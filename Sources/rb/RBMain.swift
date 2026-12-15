@@ -185,7 +185,7 @@ struct RBMain {
             let url = URL(fileURLWithPath: rawPath).standardizedFileURL
             let name = url.lastPathComponent
             let remote = GitSync.remoteURL(in: url.path)
-            guard FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) else {
+            guard GitSync.isGitProject(at: url.path) else {
                 UI.err("\(url.path) ist kein Git-Projekt (kein .git-Ordner).")
                 return 1
             }

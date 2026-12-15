@@ -543,7 +543,11 @@ final class RelayboxTUI {
         let keep = selectedProject?.name
         filterText = ""
         activePane = pane
-        if let keep { _ = selectProject(named: keep) }
+        if let keep {
+            // without the filter a project in a collapsed category has no row: open its category
+            collapsedCategories.remove(categories.first { $0.projects.contains(keep) }?.name ?? Self.looseCategoryKey)
+            _ = selectProject(named: keep)
+        }
     }
 
     /// Changes the filter text and keeps the project selection on the same project while it is still listed.
