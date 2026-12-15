@@ -148,7 +148,12 @@ final class RelayboxStore {
 
     func removeProject(_ name: String) {
         guard let pool else { return }
-        try? pool.removeProject(named: name)
+        do {
+            try pool.removeProject(named: name)
+        } catch {
+            showToast("Konnte „\(name)“ nicht entfernen: \(error.localizedDescription)")
+            return
+        }
         if selectedProjectName == name { selectedProjectName = nil }
         reloadPool()
     }
@@ -158,8 +163,7 @@ final class RelayboxStore {
         guard !clean.isEmpty, let pool else { return }
         guard !organization.categories.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { return }
         organization.categories.append(ProjectCategory(name: clean))
-        try? pool.saveOrganization(organization)
-        reloadPool()
+        persistOrganization(pool)
     }
 
     func assignProject(_ project: String, toCategory categoryName: String?) {
@@ -170,13 +174,21 @@ final class RelayboxStore {
         if let cat = categoryName, let idx = organization.categories.firstIndex(where: { $0.name == cat }) {
             organization.categories[idx].projects.append(project)
         }
-        try? pool.saveOrganization(organization)
-        reloadPool()
+        persistOrganization(pool)
     }
 
     func saveOrganization() {
         guard let pool else { return }
-        try? pool.saveOrganization(organization)
+        persistOrganization(pool)
+    }
+
+    /// Saves `organization`; on failure says so (reloading then shows what is really stored).
+    private func persistOrganization(_ pool: TaskPool) {
+        do {
+            try pool.saveOrganization(organization)
+        } catch {
+            showToast("Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
+        }
         reloadPool()
     }
 
@@ -185,10 +197,16 @@ final class RelayboxStore {
     @discardableResult
     func createItem(project: String?, title: String, details: String, isBug: Bool, isFeature: Bool = false) -> WorkItem? {
         guard let pool, let cfg = config else { return nil }
-        if isFeature, let proj = project {
-            _ = try? pool.createFeature(project: proj, title: title, details: details)
+        let item: WorkItem
+        do {
+            if isFeature, let proj = project {
+                try pool.createFeature(project: proj, title: title, details: details)
+            }
+            item = try pool.createItem(project: project, title: title, details: details, stage: .ideas, isBug: isBug)
+        } catch {
+            showToast("Konnte „\(title)“ nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
+            return nil
         }
-        let item = try? pool.createItem(project: project, title: title, details: details, stage: .ideas, isBug: isBug)
         if let p = projects.first(where: { $0.name == project }) {
             pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
         }
@@ -205,8 +223,19 @@ final class RelayboxStore {
     /// Same as `mutateItem` for several items, with a single reload at the end.
     func mutateItems(_ targets: [WorkItem], _ change: (inout WorkItem) -> Void) {
         guard let pool, let cfg = config, !targets.isEmpty else { return }
+        var failed: [String] = []
+        var lastError: Error?
         for it in targets {
-            _ = try? pool.update(id: it.id, project: it.project, change)
+            do {
+                if try pool.update(id: it.id, project: it.project, change) == nil { failed.append(it.tag) }
+            } catch {
+                failed.append(it.tag)
+                lastError = error
+            }
+        }
+        if !failed.isEmpty {
+            let why = lastError.map { ": \($0.localizedDescription)" } ?? " (nicht mehr im Pool)"
+            showToast("Konnte \(failed.joined(separator: ", ")) nicht speichern\(why)")
         }
         for name in Set(targets.compactMap(\.project)) {
             if let p = projects.first(where: { $0.name == name }) {
@@ -237,9 +266,13 @@ final class RelayboxStore {
         }
         let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"
         let name = "screenshot-\(df.string(from: Date())).png"
-        _ = try? pool.saveAttachment(data: data, filename: name, to: item)
+        do {
+            try pool.saveAttachment(data: data, filename: name, to: item)
+            showToast("Screenshot angehängt: \(name)")
+        } catch {
+            showToast("Screenshot konnte nicht gespeichert werden: \(error.localizedDescription)")
+        }
         reloadPool()
-        showToast("Screenshot angehängt: \(name)")
     }
 
     // MARK: - Git Sync
