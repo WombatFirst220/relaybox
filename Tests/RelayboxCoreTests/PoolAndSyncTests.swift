@@ -229,3 +229,28 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
     }
 }
+
+final class PoolUpdateTests: XCTestCase {
+    func testUpdateRereadsSoConcurrentChangesSurvive() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-upd-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let snapshot = try pool.createItem(project: "Demo", title: "Login")
+
+        // meanwhile another writer (rb on another machine, the AI) notes the developer and moves the item to Bauen
+        try pool.update(id: snapshot.id, project: "Demo") {
+            $0.stage = .build
+            $0.notes.append(ItemNote(machine: "B", text: "[entwickelt-mit:codex] Sitzung gestartet"))
+        }
+        // the holder of the old snapshot only ticks a criterion – nothing else may be undone
+        let after = try XCTUnwrap(pool.update(id: snapshot.id, project: "Demo") { $0.criteria.append(Criterion(text: "geht")) })
+        XCTAssertEqual(after.stage, .build)
+        XCTAssertEqual(after.lastDeveloperDrive, .codex)
+        XCTAssertEqual(pool.loadItem(id: snapshot.id, project: "Demo")?.criteria.map(\.text), ["geht"])
+        XCTAssertNil(try pool.update(id: "gibt-es-nicht", project: "Demo") { $0.title = "x" })
+
+        let withFile = try pool.saveAttachment(data: Data("png".utf8), filename: "a.png", to: snapshot)
+        XCTAssertEqual(withFile.stage, .build, "attaching must not reset the stage from an old snapshot")
+        XCTAssertEqual(withFile.attachments, ["a.png"])
+    }
+}

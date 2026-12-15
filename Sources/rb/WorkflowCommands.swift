@@ -199,9 +199,8 @@ enum WorkflowCommands {
             UI.err("Vorhaben „\(ref)“ nicht gefunden.")
             return 1
         }
-        item.stage = .done
         do {
-            try ctx.pool.saveItem(item)
+            item = try ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done } ?? item
             if let project { ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir) }
             UI.ok("\(item.tag) als Fertig markiert.")
             return 0
@@ -263,10 +262,12 @@ enum WorkflowCommands {
 
         var prompt: String? = freePrompt
         let backlogHint = "Das vollständige Projekt-Backlog findest du in `.relaybox/backlog.md` (oder per `rb ideen`)."
-        if var item = selectedItem {
-            item.stage = .build
-            item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[entwickelt-mit:\(chosenKind.cliSlug)] Sitzung gestartet"))
-            try? ctx.pool.saveItem(item)
+        if let picked = selectedItem {
+            let note = ItemNote(machine: ctx.config.machineName, text: "[entwickelt-mit:\(chosenKind.cliSlug)] Sitzung gestartet")
+            let item = (try? ctx.pool.update(id: picked.id, project: picked.project) {
+                $0.stage = .build
+                $0.notes.append(note)
+            }) ?? picked
             selectedItem = item
 
             var lines = ["Bearbeite Vorhaben \(item.tag): \(item.title)"]
@@ -289,7 +290,7 @@ enum WorkflowCommands {
         let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt)
         print()
 
-        if var item = selectedItem {
+        if let item = selectedItem {
             let dirty = GitSync.gitDirtyCount(in: cwd)
             if dirty > 0 {
                 UI.warn("Im Arbeitsordner liegen noch \(dirty) uncommittete Dateien.")
@@ -309,8 +310,9 @@ enum WorkflowCommands {
             if next == "2" {
                 return reviewAndMerge(ctx: ctx, project: project, itemRef: item.tag, autoMergeFlag: false, reviewerOverride: nil, developedWithOverride: chosenKind)
             } else if next != "3" {
-                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[ungeprueft] Fertig gebaut mit \(chosenKind.label) – wartet auf Zweit-KI-Prüfung"))
-                try? ctx.pool.saveItem(item)
+                // The session may have run for hours: re-read the item so changes made meanwhile aren't lost.
+                let note = ItemNote(machine: ctx.config.machineName, text: "[ungeprueft] Fertig gebaut mit \(chosenKind.label) – wartet auf Zweit-KI-Prüfung")
+                _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.notes.append(note) }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.ok("\(item.tag) als fertig (ungeprüft) markiert.")
             }
@@ -403,7 +405,7 @@ enum WorkflowCommands {
     ) -> Int32 {
         let org = ctx.pool.loadOrganization()
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        var targetItem = itemRef.flatMap { ctx.pool.findItem($0, in: items) }
+        let targetItem = itemRef.flatMap { ctx.pool.findItem($0, in: items) }
         let devDrive = developedWithOverride ?? targetItem?.lastDeveloperDrive ?? org.cli.develop
 
         let reviewer: DriveKind
@@ -446,22 +448,26 @@ enum WorkflowCommands {
         }
         let cleanSummary = verdict.summary
 
-        if var item = targetItem {
+        if let item = targetItem {
+            // The review may have taken a long time: write only the verdict onto a freshly read item.
             if passed {
-                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung & Tests bestanden" : cleanSummary)"))
+                let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung & Tests bestanden" : cleanSummary)")
                 let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true)
-                if shouldFinish { item.stage = .done }
-                try? ctx.pool.saveItem(item)
+                _ = try? ctx.pool.update(id: item.id, project: item.project) {
+                    $0.notes.append(note)
+                    if shouldFinish { $0.stage = .done }
+                }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.ok("\(item.tag): Zweitprüfung bestanden (\(reviewer.cliSlug)).")
             } else {
-                item.stage = .build
-                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[pruefung:zurueck:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary)"))
-                try? ctx.pool.saveItem(item)
+                let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:zurueck:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary)")
+                _ = try? ctx.pool.update(id: item.id, project: item.project) {
+                    $0.stage = .build
+                    $0.notes.append(note)
+                }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.err("\(item.tag): Zurückgegeben von \(reviewer.cliSlug).")
             }
-            targetItem = item
         }
         return passed ? 0 : 1
     }

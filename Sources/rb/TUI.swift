@@ -197,7 +197,7 @@ final class RelayboxTUI {
             case .char("f"), .char("F"):
                 if let proj = selectedProject {
                     let targets = bulkOrCurrent().filter { $0.stage != .done }
-                    for var it in targets { it.stage = .done; try? ctx.pool.saveItem(it) }
+                    for it in targets { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                     if !targets.isEmpty {
                         markedItemIDs.removeAll()
                         ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
@@ -310,7 +310,7 @@ final class RelayboxTUI {
             default: break
             }
         case .itemDetail:
-            guard var item = selectedItem else { overlay = .none; return }
+            guard let item = selectedItem else { overlay = .none; return }
             switch key {
             case .escape, .char("q"), .char("o"), .char("O"): overlay = .none
             case .char("e"), .char("E"):
@@ -323,7 +323,7 @@ final class RelayboxTUI {
                 case .failure(let e): statusMessage = e.localizedDescription
                 }
             case .char("f"), .char("F"):
-                item.stage = .done; try? ctx.pool.saveItem(item)
+                _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 reloadMeta(); reloadItems(); overlay = .none; statusMessage = "\(item.tag) als Fertig markiert."
             case .char("x"), .char("X"), .backspace:
@@ -336,9 +336,8 @@ final class RelayboxTUI {
             case .backspace: if !criterionInput.isEmpty { criterionInput.removeLast() }
             case .enter:
                 let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty, var item = selectedItem {
-                    item.criteria.append(Criterion(text: t))
-                    try? ctx.pool.saveItem(item)
+                if !t.isEmpty, let item = selectedItem {
+                    _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.criteria.append(Criterion(text: t)) }
                     if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                     reloadItems()
                 }
@@ -349,7 +348,7 @@ final class RelayboxTUI {
         case .confirmDelete:
             switch key {
             case .char("j"), .char("J"), .char("y"), .char("Y"), .enter:
-                for var it in pendingDelete { it.isDiscarded = true; try? ctx.pool.saveItem(it) }
+                for it in pendingDelete { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
                 reloadMeta(); reloadItems(); statusMessage = "Gelöscht."
@@ -363,9 +362,9 @@ final class RelayboxTUI {
     private func saveForm(isEdit: Bool) {
         let t = formTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { statusMessage = "Titel darf nicht leer sein."; return }
-        if isEdit, var item = selectedItem {
-            item.title = t; item.details = formDetails.trimmingCharacters(in: .whitespacesAndNewlines)
-            try? ctx.pool.saveItem(item)
+        if isEdit, let item = selectedItem {
+            let details = formDetails.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.title = t; $0.details = details }
             if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
             reloadItems(); overlay = .itemDetail; statusMessage = "\(item.tag) gespeichert."
             return
