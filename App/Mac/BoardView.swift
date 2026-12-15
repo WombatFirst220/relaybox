@@ -241,9 +241,11 @@ struct BoardView: View {
                             isBug: kind == .bug,
                             isFeature: kind == .feature
                         )
+                        // not saved: keep the sheet (and the typed text) open; the store shows why
+                        guard let created else { return }
                         let shouldSplit = (kind == .feature && splitFeatureWithAI)
                         creatingKind = nil
-                        if shouldSplit, let created {
+                        if shouldSplit {
                             store.runRB(project: project, args: ["ausarbeiten", created.tag])
                         }
                     }
