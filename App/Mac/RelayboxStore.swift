@@ -139,6 +139,13 @@ final class RelayboxStore {
         guard let pool, let cfg = config else { return }
         let path = folder.standardizedFileURL.path
         let name = folder.lastPathComponent
+        // like `rb projekt add`: only Git projects (a dropped file or plain folder would land in every machine's pool)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue,
+              FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) else {
+            showToast("„\(name)“ ist kein Git-Projekt (kein .git-Ordner).")
+            return
+        }
         let remote = GitSync.remoteURL(in: path)
         let entry = ProjectEntry(name: name, remote: remote, relativePath: ProjectEntry.portablePath(for: path, name: name, projectsDir: cfg.projectsDir))
         do {
