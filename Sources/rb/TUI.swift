@@ -69,6 +69,9 @@ final class RelayboxTUI {
     private var categories: [ProjectCategory] = []
     private var collapsedCategories: Set<String> = []
     private var selectedRowIdx = 0
+    /// First visible row of each pane (lists can be taller than the terminal).
+    private var projectScroll = 0
+    private var itemScroll = 0
     private var activePane: Pane = .projects
 
     private var items: [WorkItem] = []
@@ -583,15 +586,23 @@ final class RelayboxTUI {
 
         let previewH = 4
         let listH = max(2, bodyH - previewH)
+        // keep the selection on screen: row r of a pane shows entry scroll + r - 1
+        projectScroll = ScrollWindow.offset(current: projectScroll, selected: selectedRowIdx, count: pRows.count, visible: bodyH - 1)
+        itemScroll = ScrollWindow.offset(current: itemScroll, selected: selectedItemRowIdx, count: iRows.count, visible: listH - 1)
+        func marks(_ off: Int, _ count: Int, _ visible: Int) -> String {
+            (off > 0 ? " ▲" : "") + (off + visible < count ? " ▼" : "")
+        }
+        let pMarks = marks(projectScroll, pRows.count, bodyH - 1)
+        let iMarks = marks(itemScroll, iRows.count, listH - 1)
 
         for r in 0..<bodyH {
             let rowNum = 3 + r
             let leftStr: String = {
                 if r == 0 {
-                    let h = activePane == .projects ? "\(Pal.acc)\(Pal.bold)› PROJEKTE (\(ctx.projects.count))" : "\(Pal.muted)  PROJEKTE (\(ctx.projects.count))"
-                    return fit(h, visibleWidth: leftW, plain: "  PROJEKTE (\(ctx.projects.count))")
+                    let h = activePane == .projects ? "\(Pal.acc)\(Pal.bold)› PROJEKTE (\(ctx.projects.count))\(pMarks)" : "\(Pal.muted)  PROJEKTE (\(ctx.projects.count))\(pMarks)"
+                    return fit(h, visibleWidth: leftW, plain: "  PROJEKTE (\(ctx.projects.count))\(pMarks)")
                 }
-                let idx = r - 1
+                let idx = projectScroll + r - 1
                 guard idx < pRows.count else { return String(repeating: " ", count: leftW) }
                 let sel = (activePane == .projects && idx == selectedRowIdx)
                 switch pRows[idx] {
@@ -610,7 +621,7 @@ final class RelayboxTUI {
 
             let rightStr: String = {
                 if r == 0 {
-                    let title = proj.map { "BACKLOG · \($0.name)" } ?? "BACKLOG"
+                    let title = (proj.map { "BACKLOG · \($0.name)" } ?? "BACKLOG") + iMarks
                     let h = activePane == .items ? "\(Pal.acc)\(Pal.bold)› \(title)" : "\(Pal.muted)  \(title)"
                     return fit(h, visibleWidth: rightW, plain: "  \(title)")
                 }
@@ -626,7 +637,7 @@ final class RelayboxTUI {
                     let lines = previewLines(it, width: rightW)
                     return pIdx < lines.count ? lines[pIdx] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
                 }
-                let idx = r - 1
+                let idx = itemScroll + r - 1
                 guard idx < iRows.count else { return "\(Pal.bg)" + String(repeating: " ", count: rightW) }
                 let sel = (activePane == .items && idx == selectedItemRowIdx)
                 switch iRows[idx] {
