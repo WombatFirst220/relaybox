@@ -1,0 +1,126 @@
+import Foundation
+
+/// Supported AI CLI drives in Relaybox.
+public enum DriveKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case claude
+    case codex
+    case agy
+    case copilot
+
+    public var id: String { rawValue }
+
+    public var cliSlug: String { rawValue }
+
+    public var binaryName: String {
+        switch self {
+        case .claude: "claude"
+        case .codex: "codex"
+        case .agy: "agy"
+        case .copilot: "copilot"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .claude: "Claude Code"
+        case .codex: "ChatGPT (Codex)"
+        case .agy: "Antigravity (Gemini)"
+        case .copilot: "GitHub Copilot"
+        }
+    }
+
+    public static func fromCLI(_ raw: String) -> DriveKind? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "claude", "claude-code", "claude-abo", "claude-api": .claude
+        case "codex", "chatgpt", "gpt", "openai": .codex
+        case "agy", "antigravity", "gemini", "google": .agy
+        case "copilot", "copilot-enterprise", "gh-copilot": .copilot
+        default: nil
+        }
+    }
+}
+
+/// Hard quality & vendor rules enforced everywhere in Relaybox (CLI + Mac app):
+/// 1. Cross-review: the reviewer must NEVER come from the same provider family that developed the code.
+/// 2. Design & Assets: strictly GPT (Codex) or Gemini (Antigravity) — NEVER Claude.
+public enum DriveRules {
+    public enum ProviderFamily: String, Equatable, Sendable {
+        case anthropic
+        case openai
+        case google
+        case github
+    }
+
+    public static func family(of kind: DriveKind) -> ProviderFamily {
+        switch kind {
+        case .claude: .anthropic
+        case .codex: .openai
+        case .agy: .google
+        case .copilot: .github
+        }
+    }
+
+    /// Drives allowed for UI designs and visual assets (strictly GPT or Gemini, never Claude).
+    public static let allowedDesignDrives: [DriveKind] = [.codex, .agy]
+
+    public static func isAllowedForDesign(_ kind: DriveKind) -> Bool {
+        let f = family(of: kind)
+        return f == .openai || f == .google
+    }
+
+    /// Enforces that the reviewing drive belongs to a different provider family than the developing drive.
+    public static func canReview(reviewer: DriveKind, developedWith: DriveKind?) -> Bool {
+        guard let dev = developedWith else { return true }
+        return family(of: reviewer) != family(of: dev)
+    }
+
+    public static func allowedReviewDrives(developedWith: DriveKind?) -> [DriveKind] {
+        DriveKind.allCases.filter { canReview(reviewer: $0, developedWith: developedWith) }
+    }
+
+    /// Picks a valid reviewer drive: prefers `configured` if valid, otherwise falls back cleanly.
+    public static func defaultReviewer(forDevelopedWith dev: DriveKind?, configured: DriveKind?) -> DriveKind {
+        if let configured, canReview(reviewer: configured, developedWith: dev) {
+            return configured
+        }
+        let preference: [DriveKind] = [.codex, .agy, .claude, .copilot]
+        return preference.first { canReview(reviewer: $0, developedWith: dev) } ?? .codex
+    }
+
+    /// Normalizes a design/asset drive: replaces Claude or Copilot with Codex (GPT).
+    public static func sanitizedDesignDrive(_ kind: DriveKind?) -> DriveKind {
+        if let kind, isAllowedForDesign(kind) { return kind }
+        return .codex
+    }
+}
+
+/// Role-based AI configuration stored in `organize.json`.
+public struct CLIDriveConfig: Codable, Equatable, Sendable {
+    public var develop: DriveKind
+    public var plan: DriveKind
+    public var review: DriveKind
+    public var design: DriveKind
+    public var autoMergeAfterGreenReview: Bool
+
+    public init(
+        develop: DriveKind = .claude,
+        plan: DriveKind = .claude,
+        review: DriveKind = .codex,
+        design: DriveKind = .codex,
+        autoMergeAfterGreenReview: Bool = false
+    ) {
+        self.develop = develop
+        self.plan = plan
+        self.review = DriveRules.defaultReviewer(forDevelopedWith: develop, configured: review)
+        self.design = DriveRules.sanitizedDesignDrive(design)
+        self.autoMergeAfterGreenReview = autoMergeAfterGreenReview
+    }
+
+    public var effectiveDesign: DriveKind {
+        DriveRules.sanitizedDesignDrive(design)
+    }
+
+    public func effectiveReview(developedWith: DriveKind?) -> DriveKind {
+        DriveRules.defaultReviewer(forDevelopedWith: developedWith, configured: review)
+    }
+}

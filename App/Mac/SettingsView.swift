@@ -1,0 +1,108 @@
+import AppKit
+import RelayboxCore
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(RelayboxStore.self) private var store
+
+    var body: some View {
+        @Bindable var store = store
+        TabView {
+            // Tab 1: KI & CLI (rb)
+            Form {
+                Section("Terminal-Befehl (`rb`)") {
+                    LabeledContent("Pfad") {
+                        Text(store.rbBinaryPath()).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    Button("`rb` in ~/.local/bin installieren") {
+                        store.installCLISymlink()
+                    }
+                }
+
+                Section("KI-Rollen & Regeln") {
+                    Picker("Standard-Antrieb (Entwickeln)", selection: Binding(
+                        get: { store.organization.cli.develop },
+                        set: { store.organization.cli.develop = $0; store.saveOrganization() }
+                    )) {
+                        ForEach(DriveKind.allCases) { Text($0.label).tag($0) }
+                    }
+
+                    Picker("Planen & Feature-Split", selection: Binding(
+                        get: { store.organization.cli.plan },
+                        set: { store.organization.cli.plan = $0; store.saveOrganization() }
+                    )) {
+                        ForEach(DriveKind.allCases) { Text($0.label).tag($0) }
+                    }
+
+                    let allowedReviewers = DriveRules.allowedReviewDrives(developedWith: store.organization.cli.develop)
+                    Picker("Zweit-KI-Prüfung (anderer Hersteller)", selection: Binding(
+                        get: { store.organization.cli.effectiveReview(developedWith: store.organization.cli.develop) },
+                        set: { store.organization.cli.review = $0; store.saveOrganization() }
+                    )) {
+                        ForEach(allowedReviewers) { Text($0.label).tag($0) }
+                    }
+
+                    Picker("Design & Assets (nur GPT / Gemini)", selection: Binding(
+                        get: { store.organization.cli.effectiveDesign },
+                        set: { store.organization.cli.design = $0; store.saveOrganization() }
+                    )) {
+                        ForEach(DriveRules.allowedDesignDrives) { Text($0.label).tag($0) }
+                    }
+
+                    Toggle("Bei grüner Zweitprüfung automatisch abschließen", isOn: Binding(
+                        get: { store.organization.cli.autoMergeAfterGreenReview },
+                        set: { store.organization.cli.autoMergeAfterGreenReview = $0; store.saveOrganization() }
+                    ))
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("KI & CLI (rb)", systemImage: "terminal") }
+
+            // Tab 2: Pool & Ablage
+            Form {
+                Section("Gemeinsamer Pool-Ordner") {
+                    LabeledContent("Aktueller Pool") {
+                        Text(store.config?.poolPath ?? "nicht eingerichtet")
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                    }
+                    HStack(spacing: 10) {
+                        Button("Pool umziehen …") { pickFolder(title: "Neuen Pool-Ordner wählen") { store.movePool(to: $0) } }
+                            .disabled(store.config == nil)
+                        Button("Bestehenden Pool wählen …") { pickFolder(title: "Pool-Ordner wählen") { store.setPool(path: $0) } }
+                    }
+                    let detected = PoolMigration.detectSyncFolders()
+                    if !detected.isEmpty {
+                        Text("Erkannte Sync-Ordner: " + detected.map(\.service).joined(separator: ", "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("Dieser Rechner & Updates") {
+                    LabeledContent("Rechnername") { Text(store.config?.machineName ?? RelayboxConfig.defaultMachineName()) }
+                    LabeledContent("Version") { Text(RelayboxStore.appVersion) }
+                    HStack {
+                        Button("Auf GitHub nach Updates suchen") { Task { await store.checkForUpdates() } }
+                        if let upd = store.availableUpdate {
+                            Link("Update \(upd.version) öffnen", destination: upd.pageURL)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("Pool & Ablage", systemImage: "externaldrive") }
+        }
+        .frame(width: 560, height: 480)
+    }
+
+    private func pickFolder(title: String, completion: (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = title
+        if panel.runModal() == .OK, let url = panel.url {
+            completion(url.path)
+        }
+    }
+}

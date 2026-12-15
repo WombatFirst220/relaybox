@@ -1,0 +1,250 @@
+import AppKit
+import RelayboxCore
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(RelayboxStore.self) private var store
+    @AppStorage("collapsedCategories") private var collapsedRaw = ""
+    @State private var showNewCategory = false
+    @State private var newCategoryName = ""
+
+    private var collapsedSet: Set<String> {
+        Set(collapsedRaw.split(separator: "\n").map(String.init))
+    }
+
+    private func isExpanded(_ name: String) -> Binding<Bool> {
+        Binding(
+            get: { !collapsedSet.contains(name) },
+            set: { exp in
+                var set = collapsedSet
+                if exp { set.remove(name) } else { set.insert(name) }
+                collapsedRaw = set.sorted().joined(separator: "\n")
+            }
+        )
+    }
+
+    var body: some View {
+        @Bindable var store = store
+        NavigationSplitView {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 220, ideal: 250)
+        } detail: {
+            VStack(spacing: 0) {
+                if let upd = store.availableUpdate {
+                    HStack {
+                        Label("Relaybox \(upd.version) ist auf GitHub verfügbar.", systemImage: "arrow.down.circle.fill")
+                            .font(.callout)
+                        Spacer()
+                        Link("Herunterladen", destination: upd.pageURL)
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.12))
+                    Divider()
+                }
+
+                if store.config == nil {
+                    setupView
+                } else if let project = store.selectedProject {
+                    HStack(spacing: 0) {
+                        BoardView(project: project)
+                        if let item = store.inspectedItem {
+                            Divider()
+                            ItemInspectorView(item: item) { store.inspectedItemID = nil }
+                                .frame(width: 340)
+                        }
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label("Noch kein Projekt", systemImage: "folder.badge.plus")
+                    } description: {
+                        Text("Füge links ein Projekt hinzu oder ziehe einen Git-Ordner in die Seitenleiste.")
+                    } actions: {
+                        Button("Projektordner wählen …") { pickProjectFolder() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let toast = store.toastMessage {
+                    Text(toast)
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .shadow(radius: 6, y: 2)
+                        .padding(.bottom, 14)
+                }
+            }
+        }
+        .toolbar {
+            ToolbarItem {
+                if let busy = store.busyMessage {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(busy).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            ToolbarItem {
+                Button { Task { await store.syncProjects() } } label: {
+                    Label("Stand holen", systemImage: "arrow.down.circle")
+                }
+                .disabled(store.config == nil || store.busyMessage != nil)
+                .help("Holt den aktuellen Git-Stand deiner anderen Rechner (⌘R)")
+            }
+            ToolbarItem {
+                Button { Task { await store.parkProjects() } } label: {
+                    Label("Stand sichern", systemImage: "arrow.up.circle")
+                }
+                .disabled(store.config == nil || store.busyMessage != nil)
+                .help("Sichert offene Arbeit auf refs/relaybox/* (⇧⌘S)")
+            }
+            ToolbarItem {
+                Button { store.reload() } label: {
+                    Label("Aktualisieren", systemImage: "arrow.clockwise")
+                }
+                .help("Liest Pool und Git-Status neu ein")
+            }
+        }
+        .sheet(isPresented: $showNewCategory) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Neue Kategorie").font(.headline)
+                TextField("z. B. Arbeit, Privat, Homelab", text: $newCategoryName)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(createCategory)
+                HStack {
+                    Spacer()
+                    Button("Abbrechen") { showNewCategory = false }
+                    Button("Anlegen", action: createCategory)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(newCategoryName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(20)
+            .frame(width: 320)
+        }
+    }
+
+    private var sidebar: some View {
+        @Bindable var store = store
+        return List(selection: $store.selectedProjectName) {
+            if store.organization.categories.isEmpty {
+                Section("Projekte") {
+                    ForEach(store.projects) { projectRow($0) }
+                }
+            } else {
+                ForEach(store.organization.categories) { cat in
+                    let inside = store.projects.filter { cat.projects.contains($0.name) }
+                    Section(isExpanded: isExpanded(cat.name)) {
+                        ForEach(inside) { projectRow($0) }
+                    } header: {
+                        Text("\(cat.name) (\(inside.count))")
+                    }
+                }
+                let loose = store.projects.filter { store.organization.category(of: $0.name) == nil }
+                if !loose.isEmpty {
+                    Section(isExpanded: isExpanded("__loose")) {
+                        ForEach(loose) { projectRow($0) }
+                    } header: {
+                        Text("Ohne Kategorie (\(loose.count))")
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let first = urls.first else { return false }
+            store.addProject(folder: first)
+            return true
+        }
+        .safeAreaInset(edge: .bottom) {
+            HStack(spacing: 14) {
+                Button { pickProjectFolder() } label: { Label("Projekt", systemImage: "plus") }
+                    .buttonStyle(.borderless)
+                Button { newCategoryName = ""; showNewCategory = true } label: { Label("Kategorie", systemImage: "folder.badge.plus") }
+                    .buttonStyle(.borderless)
+                Spacer()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+        }
+    }
+
+    private func projectRow(_ project: ProjectEntry) -> some View {
+        let open = store.openCount(of: project.name)
+        let dirty = store.gitStatuses[project.name]?.dirtyCount ?? 0
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(dirty > 0 ? Color.orange : Color.green.opacity(0.7))
+                .frame(width: 7, height: 7)
+            Text(project.name).lineLimit(1)
+            Spacer()
+            if open > 0 {
+                Text("\(open)")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
+            }
+        }
+        .tag(project.name)
+        .contextMenu {
+            if !store.organization.categories.isEmpty {
+                Menu("Kategorie zuordnen") {
+                    Button("Ohne Kategorie") { store.assignProject(project.name, toCategory: nil) }
+                    Divider()
+                    ForEach(store.organization.categories) { cat in
+                        Button(cat.name) { store.assignProject(project.name, toCategory: cat.name) }
+                    }
+                }
+            }
+            Button("Aus Relaybox entfernen", role: .destructive) {
+                store.removeProject(project.name)
+            }
+        }
+    }
+
+    private var setupView: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                .font(.system(size: 48))
+                .foregroundStyle(Color.accentColor)
+            Text("Willkommen bei Relaybox").font(.title.bold())
+            Text("Wähle einen gemeinsamen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive) für dein Projekt-Backlog.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+            Button("Pool-Ordner wählen …") { pickPoolFolder() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func createCategory() {
+        store.addCategory(name: newCategoryName)
+        showNewCategory = false
+    }
+
+    private func pickProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "Projekt hinzufügen"
+        if panel.runModal() == .OK, let url = panel.url {
+            store.addProject(folder: url)
+        }
+    }
+
+    private func pickPoolFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Pool wählen"
+        if panel.runModal() == .OK, let url = panel.url {
+            store.setPool(path: url.path)
+        }
+    }
+}

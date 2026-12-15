@@ -1,0 +1,332 @@
+import Foundation
+import RelayboxCore
+
+@main
+struct RBMain {
+    static let version = "1.0.0"
+
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        let code = run(args: args)
+        exit(code)
+    }
+
+    static func run(args: [String]) -> Int32 {
+        if let first = args.first, ["hilfe", "help", "-h", "--help"].contains(first.lowercased()) {
+            printHelp()
+            return 0
+        }
+        if let first = args.first, ["--version", "-v", "version"].contains(first.lowercased()) {
+            print("relaybox \(version)")
+            return 0
+        }
+        if args.first == "install" {
+            return installSymlink()
+        }
+        if args.first == "pool" {
+            return poolCommand(args: Array(args.dropFirst()))
+        }
+
+        guard let ctx = CLIContext.load() else {
+            UI.header("Willkommen bei Relaybox", subtitle: "Schnelle Ersteinrichtung")
+            UI.info("Noch kein Pool-Ordner eingerichtet (~/.config/relaybox/config).")
+            let detected = PoolMigration.detectSyncFolders()
+            if !detected.isEmpty {
+                UI.section("Erkannte Sync-Ordner")
+                for d in detected {
+                    print("  \(UI.cyan("•")) \(UI.pad(d.service, to: 16)) \(UI.dim(d.path))")
+                }
+            }
+            print()
+            UI.info("Einrichten:  rb pool setzen ~/kDrive/Relaybox-Pool")
+            UI.info("Oder öffne einmal Relaybox.app.")
+            print()
+            return 1
+        }
+
+        var explicitProject: String?
+        var rest: [String] = []
+        var i = 0
+        while i < args.count {
+            if (args[i] == "--projekt" || args[i] == "-p"), i + 1 < args.count {
+                explicitProject = args[i + 1]
+                i += 2
+            } else {
+                rest.append(args[i])
+                i += 1
+            }
+        }
+
+        if rest.isEmpty {
+            return RelayboxTUI(ctx: ctx, initialProject: ctx.resolveProject(explicit: explicitProject)).run()
+        }
+
+        let cmd = rest[0].lowercased()
+        let sub = Array(rest.dropFirst())
+
+        if explicitProject == nil, sub.isEmpty, let direct = ctx.resolveProject(explicit: rest[0]) {
+            return RelayboxTUI(ctx: ctx, initialProject: direct).run()
+        }
+
+        let active = ctx.resolveProject(explicit: explicitProject)
+
+        switch cmd {
+        case "sync", "pull", "holen":
+            return WorkflowCommands.sync(ctx: ctx, project: sub.first ?? active?.name)
+
+        case "park", "sichern":
+            return WorkflowCommands.park(ctx: ctx, project: sub.first ?? active?.name)
+
+        case "status", "st":
+            return WorkflowCommands.status(ctx: ctx)
+
+        case "projekt", "project":
+            return projectCommand(ctx: ctx, args: sub)
+
+        case "ideen", "backlog", "ls", "liste":
+            let all = sub.contains("--alle") || sub.contains("-a")
+            return WorkflowCommands.listIdeas(ctx: ctx, project: active, all: all)
+
+        case "neu", "new", "idee", "bug":
+            let isBug = cmd == "bug" || sub.contains("--bug")
+            let (title, details) = parseTitleAndDetails(sub.filter { $0 != "--bug" })
+            return WorkflowCommands.createIdea(ctx: ctx, project: active, title: title, details: details, isBug: isBug)
+
+        case "show", "zeigen", "info":
+            guard let ref = sub.first else { UI.err("Nutzung: rb show <V-Nr>"); return 2 }
+            return WorkflowCommands.showItem(ctx: ctx, project: active, ref: ref)
+
+        case "fertig", "done":
+            guard let ref = sub.first else { UI.err("Nutzung: rb fertig <V-Nr>"); return 2 }
+            return WorkflowCommands.markDone(ctx: ctx, project: active, ref: ref)
+
+        case "claude", "codex", "agy", "antigravity", "copilot", "start":
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            let drive = (cmd == "start") ? nil : DriveKind.fromCLI(cmd)
+            return WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: drive, itemRef: sub.first)
+
+        case "vorschlagen", "propose":
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            return WorkflowCommands.proposeIdeas(ctx: ctx, project: proj, driveOverride: flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI))
+
+        case "ausarbeiten", "plan", "refine":
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            guard let ref = sub.first(where: { !$0.hasPrefix("-") }) else { UI.err("Nutzung: rb ausarbeiten <V-Nr>"); return 2 }
+            return WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref, driveOverride: flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI))
+
+        case "pruefen", "prüfen", "review":
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            let auto = sub.contains("--auto")
+            let reviewer = flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI)
+            let dev = flagValue("--entwickelt-mit", in: sub).flatMap(DriveKind.fromCLI)
+            let ref = firstPositional(in: sub, valueFlags: ["--mit", "--entwickelt-mit"])
+            return WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: ref, autoMergeFlag: auto, reviewerOverride: reviewer, developedWithOverride: dev)
+
+        case "design", "entwurf":
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { UI.err("Nutzung: rb design <V-Nr> [--mit codex|agy]"); return 2 }
+            return WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI))
+
+        case "bild", "asset":
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            let desc = stripFlags(sub, valueFlags: ["--mit"]).joined(separator: " ")
+            guard !desc.isEmpty else { UI.err("Nutzung: rb bild \"Beschreibung\" [--mit codex|agy]"); return 2 }
+            return WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI))
+
+        case "release", "veroeffentlichen", "veröffentlichen":
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            let override = flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI)
+            let ver = firstPositional(in: sub, valueFlags: ["--mit"])
+            return WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, versionHint: ver, explicitDrive: override)
+
+        case "antriebe", "drives":
+            return WorkflowCommands.drivesCommand(ctx: ctx, args: sub)
+
+        default:
+            UI.err("Unbekannter Befehl „rb \(cmd)“. `rb hilfe` zeigt alle Möglichkeiten.")
+            return 2
+        }
+    }
+
+    // MARK: - Project & Pool Management
+
+    private static func projectCommand(ctx: CLIContext, args: [String]) -> Int32 {
+        let sub = args.first?.lowercased() ?? "list"
+        if sub == "add" || sub == "hinzufuegen" {
+            let rawPath = args.count >= 2 ? RelayboxConfig.expandTilde(args[1]) : FileManager.default.currentDirectoryPath
+            let url = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let name = url.lastPathComponent
+            let remote = GitSync.remoteURL(in: url.path)
+            let entry = ProjectEntry(name: name, remote: remote, relativePath: url.path)
+            do {
+                try ctx.pool.addProject(entry)
+                ctx.pool.syncBacklogFile(project: entry, projectsDir: ctx.config.projectsDir)
+                UI.ok("Projekt \(UI.bold(name)) hinzugefügt (\(url.path)).")
+                return 0
+            } catch {
+                UI.err(error.localizedDescription)
+                return 1
+            }
+        }
+        if sub == "remove" || sub == "entfernen", args.count >= 2 {
+            do {
+                try ctx.pool.removeProject(named: args[1])
+                UI.ok("Projekt \(args[1]) aus Relaybox entfernt (Dateien bleiben erhalten).")
+                return 0
+            } catch {
+                UI.err(error.localizedDescription)
+                return 1
+            }
+        }
+        return WorkflowCommands.status(ctx: ctx)
+    }
+
+    private static func poolCommand(args: [String]) -> Int32 {
+        let current = RelayboxConfig.load()?.poolPath
+        let sub = args.first?.lowercased() ?? ""
+
+        if sub == "setzen" || sub == "set" {
+            guard args.count >= 2 else { UI.err("Nutzung: rb pool setzen <Pfad>"); return 2 }
+            do {
+                try PoolMigration.setPool(path: args[1])
+                UI.ok("Pool gesetzt auf: \(RelayboxConfig.expandTilde(args[1]))")
+                return 0
+            } catch {
+                UI.err(error.localizedDescription)
+                return 1
+            }
+        }
+
+        if sub == "umziehen" || sub == "move" {
+            guard args.count >= 2 else { UI.err("Nutzung: rb pool umziehen <Zielpfad>"); return 2 }
+            guard let from = current else { UI.err("Noch kein Pool eingerichtet."); return 1 }
+            do {
+                let rep = try PoolMigration.movePool(from: from, to: args[1])
+                UI.ok("\(rep.copiedFiles) Dateien kopiert, geprüft und umgestellt → \(rep.to)")
+                UI.info("Auf anderen Rechnern einfach ausführen: rb pool setzen \"\(rep.to)\"")
+                return 0
+            } catch {
+                UI.err(error.localizedDescription)
+                return 1
+            }
+        }
+
+        UI.header("Relaybox Pool", subtitle: "Sync-Ordner für alle Macs & Linux-Rechner")
+        print("  \(UI.pad("Aktueller Pool", to: 20)) \(current.map(UI.bold) ?? UI.dim("nicht eingerichtet"))")
+        let detected = PoolMigration.detectSyncFolders()
+        if !detected.isEmpty {
+            UI.section("Erkannte Sync-Ordner", count: detected.count)
+            for d in detected { print("  \(UI.cyan("•")) \(UI.pad(d.service, to: 16)) \(UI.dim(d.path))") }
+        }
+        print()
+        print("  \(UI.dim("Umziehen:  rb pool umziehen ~/kDrive/Relaybox-Pool"))")
+        print("  \(UI.dim("Verbinden: rb pool setzen ~/kDrive/Relaybox-Pool"))")
+        print()
+        return 0
+    }
+
+    private static func installSymlink() -> Int32 {
+        let exe = CommandLine.arguments.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? ""
+        guard !exe.isEmpty else { UI.err("Konnte eigenen Pfad nicht ermitteln."); return 1 }
+        let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
+        let target = binDir.appendingPathComponent("rb")
+        do {
+            try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
+            UI.ok("Befehl `rb` eingerichtet: \(target.path) → \(exe)")
+            return 0
+        } catch {
+            UI.err(error.localizedDescription)
+            return 1
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static func requireProject(ctx: CLIContext, current: ProjectEntry?) -> ProjectEntry? {
+        if let current { return current }
+        UI.err("Kein Projekt erkannt. Starte `rb` im Projektordner oder nutze `-p <Projekt>`.")
+        return nil
+    }
+
+    private static func flagValue(_ flag: String, in args: [String]) -> String? {
+        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
+    }
+
+    private static func firstPositional(in args: [String], valueFlags: [String]) -> String? {
+        var i = 0
+        while i < args.count {
+            if valueFlags.contains(args[i]) { i += 2; continue }
+            if args[i].hasPrefix("-") { i += 1; continue }
+            return args[i]
+        }
+        return nil
+    }
+
+    private static func stripFlags(_ args: [String], valueFlags: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            if valueFlags.contains(args[i]) { i += 2; continue }
+            if args[i].hasPrefix("-") { i += 1; continue }
+            out.append(args[i])
+            i += 1
+        }
+        return out
+    }
+
+    private static func parseTitleAndDetails(_ args: [String]) -> (String, String) {
+        var details = ""
+        var titleParts: [String] = []
+        var i = 0
+        while i < args.count {
+            if (args[i] == "-d" || args[i] == "--details"), i + 1 < args.count {
+                details = args[i + 1]; i += 2
+            } else {
+                titleParts.append(args[i]); i += 1
+            }
+        }
+        return (titleParts.joined(separator: " "), details)
+    }
+
+    private static func printHelp() {
+        UI.header("Relaybox CLI (`rb` \(version))", subtitle: "Multi-Machine Git-Sync · Projekt-Backlog · KI-Terminals")
+        print("""
+
+          \(UI.bold("EINSTIEG"))
+            rb                             Interaktives Zwei-Spalten-Cockpit (Projekte & Backlog)
+            rb <Projekt>                   Direkt ins Cockpit eines Projekts springen
+
+          \(UI.bold("MULTI-RECHNER GIT-SYNC (ohne Rechner-Kopplung)"))
+            rb sync [Projekt]              Neuesten Git-Stand (inkl. refs/relaybox/*) holen
+            rb park [Projekt]              Offene Arbeit für andere Rechner auf refs/relaybox/* sichern
+            rb status                      Übersicht aller Projekte, Branches und offenen Vorhaben
+
+          \(UI.bold("PROJEKT-BACKLOG"))
+            rb ideen [--alle]              Offene Ideen und Vorhaben anzeigen
+            rb neu "Titel" [-d "Text"]     Neue Idee anlegen (auch: rb bug "Titel")
+            rb show <V-Nr>                 Details, Kriterien, Anhänge & Prüfergebnis anzeigen
+            rb fertig <V-Nr>               Vorhaben als erledigt markieren
+
+          \(UI.bold("KI-ARBEIT & QUALITÄT"))
+            rb claude|codex|agy|copilot    KI direkt im Projektordner starten (danach zurück in rb)
+            rb vorschlagen                 KI schlägt Ideen aus dem Code fürs Backlog vor
+            rb ausarbeiten <V-Nr>          Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
+            rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft Diff & Tests
+            rb design <V-Nr>               UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
+            rb bild "Beschreibung"         Asset/Bild erstellen (nur GPT/Codex oder Gemini/agy)
+            rb release [Version]           Neue Fassung veröffentlichen (reine KI-Übergabe)
+
+          \(UI.bold("EINRICHTUNG"))
+            rb projekt add [Pfad]          Lokales Git-Projekt in Relaybox aufnehmen
+            rb pool                        Pool-Ordner anzeigen (kDrive, Nextcloud, Syncthing, iCloud)
+            rb pool setzen <Pfad>          Diesen Rechner mit einem Pool verbinden
+            rb pool umziehen <Zielpfad>    Pool verlustfrei in neuen Sync-Ordner umziehen
+            rb antriebe                    KI-Rollen & Regeln anzeigen/ändern
+            rb install                     `rb` in ~/.local/bin verknüpfen
+
+        """)
+    }
+}
