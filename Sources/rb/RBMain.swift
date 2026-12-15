@@ -390,7 +390,7 @@ struct RBMain {
             rb claude|codex|agy|copilot    KI direkt im Projektordner starten (danach zurück in rb)
             rb vorschlagen                 KI schlägt Ideen aus dem Code fürs Backlog vor
             rb ausarbeiten <V-Nr>          Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
-            rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft Diff & Tests
+            rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft die Änderungen
             rb design <V-Nr>               UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
             rb bild "Beschreibung"         Asset/Bild erstellen (nur GPT/Codex oder Gemini/agy)
             rb release [Version]           Neue Fassung veröffentlichen (reine KI-Übergabe)
