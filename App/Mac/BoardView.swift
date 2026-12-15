@@ -181,7 +181,7 @@ struct BoardView: View {
                     Text("\(selectedIDs.count) markiert").font(.caption).foregroundStyle(.secondary)
                     Button("Fertig") {
                         let targets = filteredItems.filter { selectedIDs.contains($0.id) }
-                        for var it in targets { it.stage = .done; store.updateItem(it) }
+                        store.mutateItems(targets) { $0.stage = .done }
                         selectedIDs.removeAll()
                     }.controlSize(.small)
                     Button("Löschen", role: .destructive) {

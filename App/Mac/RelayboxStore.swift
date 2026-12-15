@@ -44,6 +44,11 @@ final class RelayboxStore {
     init() {
         reload()
         Task { await checkForUpdates() }
+        // `rb` (in the Terminal, on another machine via the sync folder) changes the pool behind our back:
+        // read it again whenever the user comes back to the app.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reload() }
+        }
     }
 
     func reload() {
@@ -169,26 +174,29 @@ final class RelayboxStore {
         return item
     }
 
-    func updateItem(_ item: WorkItem) {
-        guard let pool, let cfg = config else { return }
-        try? pool.saveItem(item)
-        if let p = projects.first(where: { $0.name == item.project }) {
-            pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+    /// Applies `change` to the item as it is on disk right now (read-modify-write) and saves it. Never writes back a
+    /// cached copy: notes, stage or verdicts that `rb` added in the meantime survive.
+    func mutateItem(_ item: WorkItem, _ change: (inout WorkItem) -> Void) {
+        mutateItems([item], change)
+    }
+
+    /// Same as `mutateItem` for several items, with a single reload at the end.
+    func mutateItems(_ targets: [WorkItem], _ change: (inout WorkItem) -> Void) {
+        guard let pool, let cfg = config, !targets.isEmpty else { return }
+        for it in targets {
+            _ = try? pool.update(id: it.id, project: it.project, change)
+        }
+        for name in Set(targets.compactMap(\.project)) {
+            if let p = projects.first(where: { $0.name == name }) {
+                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+            }
         }
         reload()
     }
 
     func discardItems(_ targets: [WorkItem]) {
-        guard let pool, let cfg = config else { return }
-        for var it in targets {
-            it.isDiscarded = true
-            try? pool.saveItem(it)
-            if inspectedItemID == it.id { inspectedItemID = nil }
-        }
-        if let pName = targets.first?.project, let p = projects.first(where: { $0.name == pName }) {
-            pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
-        }
-        reload()
+        for it in targets where inspectedItemID == it.id { inspectedItemID = nil }
+        mutateItems(targets) { $0.isDiscarded = true }
     }
 
     func attachClipboardScreenshot(to item: WorkItem) {
