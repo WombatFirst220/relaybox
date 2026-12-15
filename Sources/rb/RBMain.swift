@@ -11,6 +11,15 @@ struct RBMain {
         exit(code)
     }
 
+    /// Every command word the switch in `run` understands; such a word is never taken as a project name.
+    static let commands: Set<String> = [
+        "sync", "pull", "holen", "park", "sichern", "status", "st", "projekt", "project",
+        "ideen", "backlog", "ls", "liste", "neu", "new", "idee", "bug", "show", "zeigen", "info", "fertig", "done",
+        "claude", "codex", "agy", "antigravity", "copilot", "start", "vorschlagen", "propose",
+        "ausarbeiten", "plan", "refine", "pruefen", "prüfen", "review", "design", "entwurf", "bild", "asset",
+        "release", "veroeffentlichen", "veröffentlichen", "antriebe", "drives"
+    ]
+
     static func run(args: [String]) -> Int32 {
         if let first = args.first, ["hilfe", "help", "-h", "--help"].contains(first.lowercased()) {
             printHelp()
@@ -57,18 +66,31 @@ struct RBMain {
             }
         }
 
+        // `-p` names a project explicitly: it must fit exactly one – never fall back to the current folder.
+        let active: ProjectEntry?
+        if let explicitProject {
+            guard let named = ctx.namedProject(explicitProject) else { return 1 }
+            active = named
+        } else {
+            active = ctx.projectOfCurrentFolder()
+        }
+
         if rest.isEmpty {
-            return RelayboxTUI(ctx: ctx, initialProject: ctx.resolveProject(explicit: explicitProject)).run()
+            return RelayboxTUI(ctx: ctx, initialProject: active).run()
         }
 
         let cmd = rest[0].lowercased()
         let sub = Array(rest.dropFirst())
 
-        if explicitProject == nil, sub.isEmpty, let direct = ctx.resolveProject(explicit: rest[0]) {
-            return RelayboxTUI(ctx: ctx, initialProject: direct).run()
+        // `rb <Projekt>` jumps into the cockpit – but only for words that aren't commands (`rb sync` must sync).
+        if explicitProject == nil, sub.isEmpty, !commands.contains(cmd) {
+            let hits = ctx.matchProjects(rest[0])
+            if hits.count == 1 { return RelayboxTUI(ctx: ctx, initialProject: hits[0]).run() }
+            if hits.count > 1 {
+                UI.err("„\(rest[0])“ passt auf mehrere Projekte: \(hits.map(\.name).joined(separator: ", ")).")
+                return 2
+            }
         }
-
-        let active = ctx.resolveProject(explicit: explicitProject)
 
         switch cmd {
         case "sync", "pull", "holen":
