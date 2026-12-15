@@ -84,13 +84,26 @@ public enum AIRunner {
         guard let bin = findBinary(drive.binaryName) else {
             return GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "`\(drive.binaryName)` nicht gefunden.")
         }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
+            return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: "Projektordner fehlt auf diesem Rechner: \(cwd)")
+        }
         let args = arguments(for: drive, prompt: prompt, interactive: false)
         return Shell.run(executable: bin, arguments: args, cwd: cwd)
     }
 
     private static func spawnInteractive(executable: String, args: [String], cwd: String) -> Int32 {
+        // Never start an AI in whatever folder rb was called from: it would edit and commit in the wrong repository.
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
+            Console.writeError("Projektordner fehlt auf diesem Rechner: \(cwd) – erst `rb sync` für das Projekt ausführen.\n")
+            return 126
+        }
         let prevCwd = FileManager.default.currentDirectoryPath
-        _ = FileManager.default.changeCurrentDirectoryPath(cwd)
+        guard FileManager.default.changeCurrentDirectoryPath(cwd) else {
+            Console.writeError("Konnte nicht in den Projektordner wechseln: \(cwd)\n")
+            return 126
+        }
         defer { _ = FileManager.default.changeCurrentDirectoryPath(prevCwd) }
 
         let prevInt = signal(SIGINT, SIG_IGN)
