@@ -22,27 +22,7 @@ public enum GitSync {
 
     #if !os(iOS)
     public static func runGit(_ args: [String], cwd: String) -> ShellResult {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["git"] + args
-        p.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        p.standardOutput = outPipe
-        p.standardError = errPipe
-        do {
-            try p.run()
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            return ShellResult(
-                exitCode: p.terminationStatus,
-                stdout: String(decoding: outData, as: UTF8.self),
-                stderr: String(decoding: errData, as: UTF8.self)
-            )
-        } catch {
-            return ShellResult(exitCode: -1, stdout: "", stderr: error.localizedDescription)
-        }
+        Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd)
     }
 
     public static func gitBranch(in dir: String) -> String {
