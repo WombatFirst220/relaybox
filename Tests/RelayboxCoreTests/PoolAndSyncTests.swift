@@ -228,6 +228,29 @@ final class PoolAndSyncTests: XCTestCase {
         try "x".write(to: b.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
         XCTAssertFalse(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
     }
+
+    func testFailedCloneNamesTheCauseNotGitsAdvice() throws {
+        let missing = ProjectEntry(name: "Weg", remote: tmp.appendingPathComponent("gibtsnicht.git").path)
+        let r = GitSync.sync(project: missing, projectsDir: tmp.appendingPathComponent("C").path, machine: "C")
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.message.contains("gibtsnicht.git"), r.message)  // the cause names the address (wording depends on git)
+        XCTAssertFalse(r.message.contains("repository exists"), r.message)
+
+        // GitHub over SSH: its own ERROR line wins over git's fatal/advice lines
+        let ssh = """
+            Cloning into 'old'...
+            ERROR: Repository not found.
+            fatal: Could not read from remote repository.
+
+            Please make sure you have the correct access rights
+            and the repository exists.
+            """
+        XCTAssertEqual(GitSync.errorReason(ssh), "Repository not found.")
+        XCTAssertEqual(GitSync.errorReason("Cloning into 'x'...\nremote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found\n"),
+                       "repository 'https://github.com/a/b.git/' not found")
+        XCTAssertEqual(GitSync.errorReason("Cloning into 'x'...\nsomething odd\n"), "something odd")
+        XCTAssertEqual(GitSync.errorReason("", exitCode: 128), "Fehler 128")
+    }
 }
 
 final class PoolUpdateTests: XCTestCase {

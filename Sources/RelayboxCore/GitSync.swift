@@ -107,6 +107,28 @@ public enum GitSync {
         return (machine, decodeBranch(encoded))
     }
 
+    /// The line of git's error output that says what went wrong. git surrounds it with progress („Cloning into …“)
+    /// and advice („Please make sure you have the correct access rights …“), so neither the first nor the last line
+    /// will do: GitHub's own `ERROR:` line first, then the first `fatal:`/`error:` line, then the last `remote:` line.
+    public static func errorReason(_ stderr: String, exitCode: Int32? = nil) -> String {
+        let lines = stderr.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        func strip(_ line: String, _ prefixes: [String]) -> String? {
+            for p in prefixes where line.lowercased().hasPrefix(p.lowercased()) {
+                let rest = line.dropFirst(p.count).trimmingCharacters(in: .whitespaces)
+                return rest.isEmpty ? nil : rest
+            }
+            return nil
+        }
+        if let hit = lines.lazy.compactMap({ strip($0, ["ERROR:"]) }).first { return hit }
+        if let hit = lines.lazy.compactMap({ strip($0, ["fatal:", "error:", "Fehler:"]) }).first { return hit }
+        if let hit = lines.reversed().lazy.compactMap({ strip($0, ["remote:"]) }).first { return hit }
+        let noise = ["Cloning into", "Klone nach", "hint:", "Hinweis:"]
+        if let last = lines.last(where: { line in !noise.contains { line.hasPrefix($0) } }) { return last }
+        return exitCode.map { "Fehler \($0)" } ?? "unbekannter Fehler"
+    }
+
     private static func firstLine(_ s: String) -> String {
         s.split(separator: "\n").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
     }
@@ -155,9 +177,7 @@ public enum GitSync {
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
             let clone = runGit(["clone", project.remote, path], cwd: parent)
             if !clone.ok {
-                // git prints "Cloning into …" first: the reason is the last line
-                let reason = clone.stderr.split(separator: "\n").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
-                return (false, "\(project.name): Klonen fehlgeschlagen (\(reason)).")
+                return (false, "\(project.name): Klonen fehlgeschlagen (\(errorReason(clone.stderr))).")
             }
         }
 
