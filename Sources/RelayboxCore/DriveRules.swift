@@ -44,19 +44,21 @@ public enum DriveKind: String, Codable, CaseIterable, Identifiable, Sendable {
 /// 1. Cross-review: the reviewer must NEVER come from the same provider family that developed the code.
 /// 2. Design & Assets: strictly GPT (Codex) or Gemini (Antigravity) — NEVER Claude.
 public enum DriveRules {
-    public enum ProviderFamily: String, Equatable, Sendable {
+    public enum ProviderFamily: String, Equatable, Hashable, Sendable {
         case anthropic
         case openai
         case google
-        case github
     }
 
-    public static func family(of kind: DriveKind) -> ProviderFamily {
+    /// The model vendors a drive may run on. GitHub Copilot is no vendor of its own: its CLI runs Anthropic models
+    /// (Claude, the default) or OpenAI models, so it counts as both – it can never review Claude or Codex work,
+    /// and work built with it can only be reviewed by Gemini (agy).
+    public static func families(of kind: DriveKind) -> Set<ProviderFamily> {
         switch kind {
-        case .claude: .anthropic
-        case .codex: .openai
-        case .agy: .google
-        case .copilot: .github
+        case .claude: [.anthropic]
+        case .codex: [.openai]
+        case .agy: [.google]
+        case .copilot: [.anthropic, .openai]
         }
     }
 
@@ -64,14 +66,13 @@ public enum DriveRules {
     public static let allowedDesignDrives: [DriveKind] = [.codex, .agy]
 
     public static func isAllowedForDesign(_ kind: DriveKind) -> Bool {
-        let f = family(of: kind)
-        return f == .openai || f == .google
+        families(of: kind).isSubset(of: [.openai, .google])
     }
 
-    /// Enforces that the reviewing drive belongs to a different provider family than the developing drive.
+    /// Enforces that the reviewing drive shares no provider family with the developing drive.
     public static func canReview(reviewer: DriveKind, developedWith: DriveKind?) -> Bool {
         guard let dev = developedWith else { return true }
-        return family(of: reviewer) != family(of: dev)
+        return families(of: reviewer).isDisjoint(with: families(of: dev))
     }
 
     public static func allowedReviewDrives(developedWith: DriveKind?) -> [DriveKind] {

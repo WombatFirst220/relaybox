@@ -9,7 +9,7 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 - **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
 - **Harte Qualitäts- & Antriebsregeln:**
-  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen).
+  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot läuft mit Claude- oder GPT-Modellen und zählt deshalb zu beiden Herstellern: Es prüft weder Claude- noch Codex-Arbeit, und mit Copilot Gebautes prüft nur Gemini/Antigravity.
   - **Design & Assets:** UI-Entwürfe und Bilder laufen ausschließlich über GPT (Codex) oder Gemini (Antigravity) – niemals über Claude.
 - **Veröffentlichen per KI-Übergabe:** `rb release [Version]` (oder `R` im Cockpit / Knopf in der Mac-App) übergibt den gesamten Release-Prozess direkt an deine gewählte KI-Sitzung im Projektordner.
 
