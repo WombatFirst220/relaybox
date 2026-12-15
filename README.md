@@ -52,7 +52,8 @@ rb zuordnen <V-Nr> <Projekt>    Idee aus dem Eingang einem Projekt geben
 rb claude|codex|agy|copilot     KI direkt im Projektordner starten (danach zurück in rb)
 rb vorschlagen                  KI schlägt neue Ideen aus dem Code vor
 rb ausarbeiten <V-Nr>           Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
-rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft Diff & Tests
+rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Änderungen
+                                (Tests nur, wenn die KI dort Befehle ausführen darf – sonst sagt sie es)
 rb design <V-Nr>                UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
 rb bild "Beschreibung"          Bild/Asset erstellen (nur GPT/Codex oder Gemini/agy)
 rb release [Version]            Neue Fassung veröffentlichen (reine KI-Übergabe)

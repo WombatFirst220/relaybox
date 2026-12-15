@@ -494,7 +494,8 @@ enum WorkflowCommands {
 
         let prompt = """
         Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devDrive.label)).
-        Prüfe die aktuellen Änderungen (Diff / letzten Commit) in diesem Projekt gründlich und führe die vorhandenen Tests aus.
+        Prüfe die aktuellen Änderungen (Diff / letzten Commit) in diesem Projekt gründlich.
+        Führe die vorhandenen Tests aus, falls du hier Befehle ausführen darfst. Darfst du das nicht oder liefen sie nicht, schreibe in deine Zusammenfassung ausdrücklich „Tests nicht ausgeführt“ – behaupte nie, Tests seien grün, die du nicht laufen gesehen hast.
         \(targetItem.map { "Vorhaben: \($0.tag) – \($0.title)\nBeschreibung: \($0.details)" } ?? "")
 
         Antworte am Ende klar mit einer Zeile:
@@ -519,7 +520,7 @@ enum WorkflowCommands {
         if let item = targetItem {
             // The review may have taken a long time: write only the verdict onto a freshly read item.
             if passed {
-                let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung & Tests bestanden" : cleanSummary)")
+                let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung bestanden (ob Tests liefen, hat der Prüfer nicht gesagt)" : cleanSummary)")
                 let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true)
                 _ = try? ctx.pool.update(id: item.id, project: item.project) {
                     $0.notes.append(note)
