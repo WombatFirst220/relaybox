@@ -151,6 +151,8 @@ final class RelayboxTUI {
     private var inRawMode = false
     /// The window was resized: wipe the screen before the next frame.
     private var needsClear = false
+    /// `:q` was entered.
+    private var quitRequested = false
 
     init(ctx: CLIContext, initialProject: ProjectEntry?) {
         self.ctx = ctx
@@ -203,7 +205,11 @@ final class RelayboxTUI {
             if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
             if key == .resize { needsClear = true; continue }
             if overlay != .none { handleOverlay(key); continue }
-            if inputMode != .normal { handleInput(key); continue }
+            if inputMode != .normal {
+                handleInput(key)
+                if quitRequested { return 0 }
+                continue
+            }
 
             switch key {
             case .char("q"), .ctrlC:
@@ -488,8 +494,9 @@ final class RelayboxTUI {
                 let line = commandBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
                 inputMode = .normal; commandBuffer = ""
                 guard !line.isEmpty else { return }
-                if line == "q" || line == "quit" { leaveTUI(); exit(0) }
-                let toks = line.split(separator: " ").map(String.init)
+                // return through run() so its defer restores the terminal and saves the state (exit() would skip it)
+                if line == "q" || line == "quit" { quitRequested = true; return }
+                let toks = ShellWords.split(line)
                 runExternal { proj in
                     var full: [String] = []
                     if let proj, !["pool", "antriebe", "status", "hilfe", "install"].contains(toks.first?.lowercased() ?? "") {
