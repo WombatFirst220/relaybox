@@ -244,30 +244,57 @@ final class RelayboxStore {
 
     // MARK: - Git Sync
 
+    /// Per-project messages of the last sync/park that need attention; shown as an alert.
+    struct SyncReport: Equatable {
+        var title: String
+        var lines: [String]
+    }
+
+    var syncReport: SyncReport?
+
+    /// Like `rb sync`: fetches every project (or one), fast-forwards it and refreshes its `.relaybox/backlog.md`.
     func syncProjects(projectName: String? = nil) async {
-        guard let cfg = config else { return }
+        guard let cfg = config, let pool, busyMessage == nil else { return }
         let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
         busyMessage = "Hole Stand …"
         defer { busyMessage = nil }
         let results = await Task.detached {
-            targets.map { GitSync.sync(project: $0, projectsDir: cfg.projectsDir, machine: cfg.machineName) }
+            targets.map { p in
+                let res = GitSync.sync(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
+                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+                return res
+            }
         }.value
         reload()
-        let okCount = results.filter(\.ok).count
-        showToast("Stand geholt: \(okCount)/\(results.count) Projekte aktuell.")
+        // "weicht ab – nicht übernommen" comes back as ok, but the user has to know about it
+        let problems = results.filter { !$0.ok || $0.message.contains("weicht ab") }
+        let current = results.count - problems.count
+        if problems.isEmpty {
+            showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.")
+        } else {
+            showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.")
+            syncReport = SyncReport(title: "Stand holen: \(problems.count) Projekte brauchen dich", lines: problems.map(\.message))
+        }
     }
 
+    /// Like `rb park`: saves open work of every project that is cloned on this Mac (others are skipped).
     func parkProjects(projectName: String? = nil) async {
-        guard let cfg = config else { return }
-        let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
+        guard let cfg = config, busyMessage == nil else { return }
+        let all = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
+        let targets = all.filter { FileManager.default.fileExists(atPath: $0.localPath(projectsDir: cfg.projectsDir)) }
+        let skipped = all.count - targets.count
         busyMessage = "Sichere Stand …"
         defer { busyMessage = nil }
         let results = await Task.detached {
             targets.map { GitSync.park(project: $0, projectsDir: cfg.projectsDir, machine: cfg.machineName) }
         }.value
         reload()
-        let okCount = results.filter(\.ok).count
-        showToast("Stand gesichert: \(okCount)/\(results.count) Projekte.")
+        let failed = results.filter { !$0.ok }
+        let notHere = skipped > 0 ? " (\(skipped) liegen auf diesem Mac nicht vor)" : ""
+        showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
+        if !failed.isEmpty {
+            syncReport = SyncReport(title: "Stand sichern: \(failed.count) Projekte nicht gesichert", lines: failed.map(\.message))
+        }
     }
 
     // MARK: - Terminal / `rb` Launcher (1:1 CLI Parity)
