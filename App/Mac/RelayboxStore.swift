@@ -51,7 +51,14 @@ final class RelayboxStore {
         }
     }
 
+    /// Pool and Git status. The Git part runs in the background; nothing here blocks the window.
     func reload() {
+        reloadPool()
+        refreshGitStatus()
+    }
+
+    /// Re-reads only the pool (projects, organization, items) – cheap, used after every edit.
+    func reloadPool() {
         config = RelayboxConfig.load()
         guard let pool, let cfg = config else {
             projects = []
@@ -64,15 +71,30 @@ final class RelayboxStore {
         organization = pool.loadOrganization()
         inboxItems = pool.loadItems(project: nil).filter { !$0.isDiscarded }
         var map: [String: [WorkItem]] = [:]
-        var gmap: [String: GitSync.ProjectGitStatus] = [:]
         for p in projects {
             map[p.name] = pool.loadItems(project: p.name).filter { !$0.isDiscarded }
-            gmap[p.name] = GitSync.status(of: p, projectsDir: cfg.projectsDir)
         }
         itemsByProject = map
-        gitStatuses = gmap
         if selectedProjectName == nil, let first = projects.first {
             selectedProjectName = first.name
+        }
+    }
+
+    private var gitRefreshGeneration = 0
+
+    /// Asks Git for every project's branch and open changes (4 git calls each) off the main thread.
+    func refreshGitStatus() {
+        guard let cfg = config else { gitStatuses = [:]; return }
+        let targets = projects
+        gitRefreshGeneration += 1
+        let generation = gitRefreshGeneration
+        Task {
+            let statuses = await Task.detached {
+                Dictionary(targets.map { ($0.name, GitSync.status(of: $0, projectsDir: cfg.projectsDir)) }, uniquingKeysWith: { a, _ in a })
+            }.value
+            // a newer refresh started meanwhile: its result wins
+            guard generation == gitRefreshGeneration else { return }
+            gitStatuses = statuses
         }
     }
 
@@ -128,7 +150,7 @@ final class RelayboxStore {
         guard let pool else { return }
         try? pool.removeProject(named: name)
         if selectedProjectName == name { selectedProjectName = nil }
-        reload()
+        reloadPool()
     }
 
     func addCategory(name: String) {
@@ -137,7 +159,7 @@ final class RelayboxStore {
         guard !organization.categories.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { return }
         organization.categories.append(ProjectCategory(name: clean))
         try? pool.saveOrganization(organization)
-        reload()
+        reloadPool()
     }
 
     func assignProject(_ project: String, toCategory categoryName: String?) {
@@ -149,13 +171,13 @@ final class RelayboxStore {
             organization.categories[idx].projects.append(project)
         }
         try? pool.saveOrganization(organization)
-        reload()
+        reloadPool()
     }
 
     func saveOrganization() {
         guard let pool else { return }
         try? pool.saveOrganization(organization)
-        reload()
+        reloadPool()
     }
 
     // MARK: - WorkItem CRUD
@@ -170,7 +192,7 @@ final class RelayboxStore {
         if let p = projects.first(where: { $0.name == project }) {
             pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
         }
-        reload()
+        reloadPool()
         return item
     }
 
@@ -191,7 +213,7 @@ final class RelayboxStore {
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
             }
         }
-        reload()
+        reloadPool()
     }
 
     func discardItems(_ targets: [WorkItem]) {
@@ -216,7 +238,7 @@ final class RelayboxStore {
         let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"
         let name = "screenshot-\(df.string(from: Date())).png"
         _ = try? pool.saveAttachment(data: data, filename: name, to: item)
-        reload()
+        reloadPool()
         showToast("Screenshot angehängt: \(name)")
     }
 
