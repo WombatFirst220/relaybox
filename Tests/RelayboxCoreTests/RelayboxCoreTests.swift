@@ -64,3 +64,21 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertFalse(GitHubUpdater.isNewer("0.9.9", than: "1.0.0"))
     }
 }
+
+final class AIRunnerArgumentTests: XCTestCase {
+    func testArgumentsPerDrive() {
+        // Antigravity has no `chat` subcommand: one-shot is the top-level -p, a first interactive prompt is -i.
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Baue", interactive: true), ["-i", "Baue"])
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Baue", interactive: true), ["Baue"])
+        XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "Prüfe", interactive: false), ["exec", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "Baue", interactive: true), ["Baue"])
+        XCTAssertEqual(AIRunner.arguments(for: .copilot, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .copilot, prompt: "Baue", interactive: true), ["-i", "Baue"])
+        for d in DriveKind.allCases {
+            XCTAssertEqual(AIRunner.arguments(for: d, prompt: nil, interactive: true), [])
+            XCTAssertFalse(AIRunner.arguments(for: d, prompt: "x", interactive: false).contains("chat"))
+        }
+    }
+}
