@@ -82,6 +82,7 @@ final class PoolAndSyncTests: XCTestCase {
         """
         XCTAssertEqual(ReviewVerdict.parse(echoed), ReviewVerdict(passed: false, summary: "Test für Leerlauf fehlt"))
         XCTAssertEqual(ReviewVerdict.parse("Alles gut.\n**ERGEBNIS: OK – Tests grün**"), ReviewVerdict(passed: true, summary: "Tests grün"))
+        XCTAssertEqual(ReviewVerdict.parse("**ERGEBNIS:** OK sauber"), ReviewVerdict(passed: true, summary: "sauber"))
         XCTAssertFalse(ReviewVerdict.parse("keine klare Antwort").passed)
     }
 
@@ -136,9 +137,21 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(newPool.nextNumber(in: "Demo"), 10)
         XCTAssertEqual(newPool.loadFeatures(project: "Demo").map(\.tag), ["F-1"])
 
-        // running again updates instead of duplicating
-        _ = try LegacyPoolImport.run(from: old.path, into: newPool)
+        // running again neither duplicates nor undoes what was changed in Relaybox since
+        var edited = dark
+        edited.stage = .done
+        try newPool.saveItem(edited)
+        let again = try LegacyPoolImport.run(from: old.path, into: newPool)
+        XCTAssertEqual(again.items, 0)
+        XCTAssertEqual(again.unchanged, 4)
         XCTAssertEqual(newPool.loadItems(project: "Demo").count, 3)
+        XCTAssertEqual(newPool.loadItems(project: "Demo").first { $0.id == dark.id }?.stage, .done)
+
+        // an old-format pool's projects.conf is never rewritten in the new layout
+        let legacyPool = TaskPool(poolPath: old.path)
+        XCTAssertThrowsError(try legacyPool.addProject(ProjectEntry(name: "X")))
+        XCTAssertEqual(try String(contentsOf: old.appendingPathComponent("projects.conf"), encoding: .utf8),
+                       "Demo   Demo   git@github.com:example/demo.git\n")
         XCTAssertThrowsError(try LegacyPoolImport.run(from: old.path, into: TaskPool(poolPath: old.path)))
     }
 
@@ -193,7 +206,15 @@ final class PoolAndSyncTests: XCTestCase {
         let s1 = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
         XCTAssertTrue(s1.ok, s1.message)
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), mainBefore, "main must not jump to another branch's parked work")
-        XCTAssertEqual(GitSync.parseParkRef("refs/relaybox/A/feature/x")?.branch, "feature/x")
+        XCTAssertEqual(GitSync.parseParkRef(GitSync.parkRef(machine: "A", branch: "feature/x"))?.branch, "feature/x")
+        XCTAssertNil(GitSync.parseParkRef("refs/relaybox/A"))
+
+        // parking `feature` after `feature/x` (branch since deleted) must not collide as file vs. folder ref
+        try git(["switch", "-q", "main"], in: a)
+        try git(["branch", "-q", "-D", "feature/x"], in: a)
+        try git(["switch", "-q", "-c", "feature"], in: a)
+        let p2 = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(p2.ok, p2.message)
 
         // A parks on main → B fast-forwards
         try git(["switch", "-q", "main"], in: a)

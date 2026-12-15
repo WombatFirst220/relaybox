@@ -88,10 +88,20 @@ public enum GitSync {
     /// The ref a machine parks a branch on: `refs/relaybox/<machine>/<branch>`.
     /// Keeping the branch in the name means another machine only ever fast-forwards the same branch.
     public static func parkRef(machine: String, branch: String) -> String {
-        "refs/relaybox/\(machine)/\(branch)"
+        "refs/relaybox/\(machine)/\(encodeBranch(branch))"
     }
 
-    /// Splits `refs/relaybox/<machine>/<branch>` (branch may contain `/`). Older flat refs
+    /// The branch is kept as ONE ref component (`feature/x` → `feature%2Fx`): otherwise parking `feature/x` after
+    /// `feature` (or the other way round) collides as file vs. folder on the remote and fails for good.
+    static func encodeBranch(_ branch: String) -> String {
+        branch.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F")
+    }
+
+    static func decodeBranch(_ component: String) -> String {
+        component.replacingOccurrences(of: "%2F", with: "/").replacingOccurrences(of: "%25", with: "%")
+    }
+
+    /// Splits `refs/relaybox/<machine>/<encoded branch>`. Older flat refs
     /// (`refs/relaybox/<machine>`, Relaybox 1.0.0) carry no branch and yield nil.
     public static func parseParkRef(_ ref: String) -> (machine: String, branch: String)? {
         let prefix = "refs/relaybox/"
@@ -99,9 +109,9 @@ public enum GitSync {
         let rest = ref.dropFirst(prefix.count)
         guard let slash = rest.firstIndex(of: "/") else { return nil }
         let machine = String(rest[..<slash])
-        let branch = String(rest[rest.index(after: slash)...])
-        guard !machine.isEmpty, !branch.isEmpty else { return nil }
-        return (machine, branch)
+        let encoded = String(rest[rest.index(after: slash)...])
+        guard !machine.isEmpty, !encoded.isEmpty, !encoded.contains("/") else { return nil }
+        return (machine, decodeBranch(encoded))
     }
 
     private static func firstLine(_ s: String) -> String {
@@ -191,7 +201,8 @@ public enum GitSync {
                 if runGit(["merge-base", "--is-ancestor", line, "HEAD"], cwd: path).ok { continue }
                 let ff = runGit(["merge", "--ff-only", line], cwd: path)
                 if ff.ok {
-                    return (true, "\(project.name): Stand von \(parsed.machine) übernommen (\(branch)).")
+                    let extra = notes.isEmpty ? "" : " – " + notes.joined(separator: ", ")
+                    return (true, "\(project.name): Stand von \(parsed.machine) übernommen (\(branch))\(extra).")
                 }
                 notes.append("Stand von \(parsed.machine) weicht ab – nicht übernommen")
             }
