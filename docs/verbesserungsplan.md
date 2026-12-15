@@ -1,6 +1,6 @@
 # Relaybox – Verbesserungsplan (Fable-Prüfung)
 
-**Stand:** Commit `cebd387` (Branch `plan/fable-pruefung` = `feature/projekte-archivieren`: `main` + Projekte archivieren) · erstellt am 15.12.2026
+**Stand:** Commit `cebd387` (Branch `plan/fable-pruefung` = `feature/projekte-archivieren`: `main` + Projekte archivieren) · erstellt am 15.12.2026 · am selben Tag um eine Lücken-Runde ergänzt (RB-116 – RB-138, dazu Korrekturen an RB-10, RB-41, RB-53, RB-59, RB-86, RB-95, RB-103, RB-113, RB-114)
 
 ## Zusammenfassung
 
@@ -14,6 +14,7 @@ Die wichtigsten Ergebnisse:
 - **Cockpit:** Eingefügter Text wird als Tastenbefehle ausgeführt (löscht Vorhaben), Rücktaste + Enter löscht, `f` wirkt auf eine nicht hervorgehobene Zeile.
 - **Mac-App:** Mit offenem Inspektor ist das Fenster in Standardgröße kaputt; Karten sind ohne Maus nicht bedienbar; mehrere Aktionen wirken ohne Rückfrage oder Rückmeldung.
 - Dazu viele kleinere Punkte zu Robustheit, Meldungen, Hilfe, Linux, Sicherheit des Pool-Eingangs und Doku.
+- **Lücken-Runde (RB-116 – RB-138):** Die Prüf-KI Antigravity arbeitet im Druckmodus in einem **fremden Ordner**, wenn sie den Projektordner noch nicht kennt (RB-116, P1); Claude darf als Prüf-KI heute keine Tests ausführen, Antigravity alles (RB-118); `agy -i` ist jetzt im echten Lauf belegt. git-Aufrufe ins Netz haben keine Zeitgrenze, die App kein „Abbrechen“ (RB-117, RB-135). Die App liest den ganzen Pool auf dem Haupt-Thread (RB-125), `rb` wartet dabei stumm (RB-121). Das Archiv der App – der neue Teil dieses Branches – wurde erstmals im Fenster angesehen (RB-126 – RB-128). Rechnername, Projekte-Ordner und Terminal-Programm sind in der App nicht einstellbar (RB-122, RB-129, RB-134). Abnahme der App-Karten ohne Klick, App-Build in der CI und der Release-Ablauf fehlten (RB-124, RB-136 – RB-138).
 
 ## Hinweise für die Umsetzung
 
@@ -23,7 +24,9 @@ Die wichtigsten Ergebnisse:
 - KI-CLIs für Abnahmen durch Attrappen ersetzen (kleines Skript namens `claude`/`codex` vorn im `PATH`, das seine Argumente protokolliert und eine vorgegebene Ausgabe/Exit-Code liefert). Achtung: `AIRunner.findBinary` sucht zusätzlich in festen Ordnern (`~/.local/bin`, `/opt/homebrew/bin` …).
 - V- und B-Nummern teilen sich je Projekt einen Zähler (`V-2` kann `B-2` treffen) – in Abnahme-Skripten beachten.
 - Zeilennummern beziehen sich auf den Stand oben; nach früheren Karten verschieben sie sich – am genannten Funktions-/Textanker orientieren.
-- Belege (Protokolle, Fensterbilder) lagen bei der Prüfung unter `$BELEGE` = `/private/tmp/claude-503/s/244743342730/scratchpad/fable` (flüchtiger Ordner; die Karten zitieren das Wesentliche wörtlich). Rechnernamen in zitierten Ausgaben sind durch `<Rechner>` ersetzt.
+- Belege (Protokolle, Fensterbilder) lagen bei der Prüfung unter `$BELEGE` = `/private/tmp/claude-503/s/244743342730/scratchpad/fable` (flüchtiger Ordner; die Karten zitieren das Wesentliche wörtlich). Rechnernamen in zitierten Ausgaben sind durch `<Rechner>` ersetzt. Die Belege der Lücken-Runde liegen unter `$BELEGE/luecken` (g2 Archiv-Bilder, g3 großer Pool, g4 Prüf-KI, g5 git-Netz, g6 Rechnername, g7 Update, g10 Terminal-Aufruf) – ebenso flüchtig.
+- **Fensterbilder der Mac-App:** Stapel 4 beginnt mit RB-124 (Fensterbild-Skript im Repo, Startwerte ohne Klick). Vorher-Bilder erzeugt die umsetzende KI damit selbst, jeweils vor der Änderung – die Bilder der Prüfung sind nach einem Neustart weg.
+- **Probeläufe mit echten KI-CLIs** (RB-116, RB-118) nur in einem Wegwerf-Repo unter dem Temp-Ordner – und bei `agy` erst, nachdem dieser Ordner dort interaktiv freigegeben wurde: Im Druckmodus arbeitet `agy` sonst in einem anderen, früher freigegebenen Projektordner des Rechners und legt dort Dateien an (so bei der Prüfung geschehen; die Datei wurde wieder entfernt).
 - Push, PR und Release nur mit Freigabe des Eigentümers.
 
 ## Entscheidungen des Planers (aufgelöste Widersprüche)
@@ -43,24 +46,42 @@ Die wichtigsten Ergebnisse:
 13. **Mac-App-Kürzel:** „Löschen widerrufen“ auf ⌥⌘Z (⌘Z bleibt Text-Undo); „Details schließen“ über Esc per `onExitCommand`, nicht als Menü-Kürzel.
 14. **KI-Knöpfe der App** werden bei „keine KI gefunden“ nicht deaktiviert (die App sieht weniger Suchpfade als das Terminal).
 15. **Prioritäten** gegenüber den Erstbefunden angepasst: Kreuz-Prüfung über alle Bau-KIs, Pool-Umzugs-Markierung, Projektpfad-Begrenzung und Karten-Bedienhilfen P1 → P2; libcurl, Reaktivieren-Adresse, `setPool`-Umgebung, Park-Rückfrage im Cockpit, Zeichenbreite P2 → P3.
+16. **Prüf-KI im falschen Ordner (RB-116):** `rb` prüft nicht die Einstellungen fremder Programme, sondern lässt sich den Arbeitsordner von der Prüf-KI nennen und vergleicht ihn; fehlt die Angabe, zählt die Prüfung nicht.
+17. **Rechte der Prüf-KI (RB-118):** Standard „darf Befehle ausführen“ – ein Urteil ohne Tests ist wenig wert; abschaltbar. Schalter gibt es nur für belegte KI-CLIs (`claude`, `agy`); `codex` und `copilot` bleiben unverändert, bis sie belegt sind.
+18. **git ins Netz (RB-117):** Rückfragen im Terminal bleiben erlaubt (wer ein Kennwort eingeben muss, soll es können); Abhilfe sind der Projektname davor, eine großzügige Zeitgrenze und – in der App – „Abbrechen“ (RB-135). Kein Abbruch über git-eigene Mindestgeschwindigkeiten (bräche große, langsam startende Abrufe ab).
+19. **Update-Abfrage (RB-131):** bleibt beim Start eingeschaltet, wird aber abschaltbar und läuft nie im Debug-/Testlauf; `rb` fragt nur auf `rb update` (RB-123).
+20. **Rechnername ändern (RB-122):** Die gesicherten Stände ziehen auf den neuen Namen um (statt unter dem alten liegen zu bleiben); ein Name, unter dem schon Stände liegen, wird abgelehnt.
+21. **„Antrieb“** bleibt als Name des Befehls `rb antriebe`; die Beschriftungen der vier Rollen lauten in App und Terminal gleich (RB-130).
 
-## Bekannte Punkte ohne eigene Karte
+## Bekannte Punkte – Stand nach der Lücken-Runde
 
-- **iCloud-Platzhalter blockieren `rb` still:** nicht im echten iCloud nachgestellt. Abgedeckt sind die Folgen (RB-6, RB-7, RB-8) und ein Doku-Hinweis (RB-113); eine Fortschrittsanzeige beim Laden fehlt weiter.
-- **`rb pruefen` nicht-interaktiv (`claude -p`/`codex exec`) – reichen Rechte/Sandbox für „Tests ausführen“?** Nicht je KI-CLI im echten Lauf belegt; offen.
-- **`agy -i <prompt>`** weiter nur aus `agy --help` abgeleitet; offen.
-- **Versionsnummer doppelt** (`RBMain.version`, `MARKETING_VERSION`): als Pflichtregel in RB-114 festgehalten, keine technische Zusammenlegung geplant.
+- **iCloud-Platzhalter blockieren `rb` still:** Im echten iCloud nicht nachgestellt (das hieße, im iCloud-Ordner des Eigentümers zu arbeiten). Die Mechanik ist mit einem großen Test-Pool belegt: `rb status` 52,6 s ohne Ausgabe; die Mac-App liest denselben Pool vollständig auf dem Haupt-Thread. Karten: RB-121 (Hinweiszeile in `rb`), RB-125 (App lädt im Hintergrund, „Lade Pool …“); Folgen unlesbarer Dateien RB-6, RB-7, RB-8; Doku RB-113.
+- **`rb pruefen` nicht-interaktiv – reichen die Rechte für „Tests ausführen“?** Belegt für `claude` 2.1.348 (nein: führt ohne Schalter keinen Befehl aus) und `agy` 1.5.31 (ja: führt ohne Rückfrage aus und schreibt). Karte: RB-118. Für `codex` und `copilot` weiter **nicht belegt** (auf dem Prüfrechner nicht installiert). Dabei gefunden: `agy -p` arbeitet in einem fremden Ordner, wenn es den Projektordner nicht kennt – RB-116.
+- **`agy -i <prompt>`:** im echten Lauf belegt (`agy` 1.5.31, Pseudo-Terminal): In einem bei `agy` freigegebenen Ordner beantwortet `agy -i "Antworte nur mit dem Wort HALLO-RELAYBOX …"` den Auftrag („HALLO-RELAYBOX“) und bleibt danach mit Eingabezeile in der Sitzung. In einem neuen Ordner zeigt es zuerst „Accessing workspace: <Ordner> – Do you trust the contents of this project?“ mit „Yes, I trust this folder“ / „No, exit“. Keine Karte nötig; `copilot -i` bleibt unbelegt (nicht installiert).
+- **Versionsnummer doppelt** (`RBMain.version`, `MARKETING_VERSION`): RB-137 legt sie in den Kern und vergleicht per Test; RB-114 hält die Regel fest; RB-138 prüft sie vor einem Release.
+- **Copilot und Gemini-Modelle:** RB-19 (unverändert).
+
+## Geprüft, kein Befund
+
+Damit diese Punkte nicht erneut geprüft werden:
+
+- **Shell-/AppleScript-Quoting beim Start von `rb` aus der App** (`RelayboxStore.runRB`, `App/Mac/RelayboxStore.swift:497-526`): hält. Acht Projektnamen mit `'`, `"`, `\`, `$HOME`, Backticks, `$(…)`, `;`/`&&`/`|`, Zeilenumbruch, Tab und Umlauten kamen unverändert als ein Argument an (Zeichenkette per `osascript -e 'return "…"'` zurückgeholt, per `zsh -c` zerlegt; kein Terminal gestartet). RB-120 sichert das nur noch mit Tests ab.
+- **Fenstersuche des Menüleisten-Eintrags** (`RelayboxApp.swift:35`): Das Hauptfenster trägt die Kennung `main` (zur Laufzeit ausgelesen). Der Eintrag selbst ist RB-132.
+- **`RelayboxStore.reactivate` kehrt bei belegter App still zurück** (`RelayboxStore.swift:301`): heute nicht erreichbar, weil der Knopf dann gesperrt ist (`ArchiveView.swift:145`). Mit dem Dialog aus RB-95 wird es erreichbar – dort ergänzt.
+- **Archivieren-Blatt und Fehlerdialog** der App (Bilder `$BELEGE/luecken/g2/archivieren-blatt.png`, `archivieren-fehler.png`): Texte vollständig, umbrechend, „Abbrechen“ auf Esc; kein Befund.
 
 ## Stapel-Übersicht
 
 | Stapel | Karten | P1 | P2 | P3 | Summe |
 |---|---|---:|---:|---:|---:|
-| Stapel 1 – Fehler & Datenverlust (P1) | RB-1 – RB-17 | 17 | 0 | 0 | 17 |
-| Stapel 2 – Kern- & CLI-Robustheit | RB-18 – RB-47 | 0 | 22 | 8 | 30 |
-| Stapel 3 – CLI- & Cockpit-UX | RB-48 – RB-82 | 0 | 18 | 17 | 35 |
-| Stapel 4 – Mac-App: Bedienung & Barrierefreiheit | RB-83 – RB-107 | 0 | 19 | 6 | 25 |
-| Stapel 5 – Doku & CI | RB-108 – RB-115 | 0 | 4 | 4 | 8 |
-| **Gesamt** | RB-1 – RB-115 | 17 | 63 | 35 | 115 |
+| Stapel 1 – Fehler & Datenverlust (P1) | RB-1 – RB-17, RB-116 | 18 | 0 | 0 | 18 |
+| Stapel 2 – Kern- & CLI-Robustheit | RB-18 – RB-47, RB-117 – RB-120 | 0 | 24 | 10 | 34 |
+| Stapel 3 – CLI- & Cockpit-UX | RB-48 – RB-82, RB-121 – RB-123 | 0 | 20 | 18 | 38 |
+| Stapel 4 – Mac-App: Bedienung & Barrierefreiheit | RB-124 (zuerst), RB-83 – RB-107, RB-125 – RB-135 | 0 | 26 | 11 | 37 |
+| Stapel 5 – Doku & CI | RB-108 – RB-115, RB-136 – RB-138 | 0 | 6 | 5 | 11 |
+| **Gesamt** | RB-1 – RB-138 | 18 | 76 | 44 | 138 |
+
+Die Karten RB-116 – RB-138 stammen aus der Lücken-Runde und stehen jeweils am Ende ihres Stapels (Ausnahme RB-124). Sie werden nach den älteren Karten des Stapels umgesetzt; wo eine ältere Karte auf sie verweist, ist das dort vermerkt.
 
 ---
 
@@ -80,7 +101,7 @@ Die wichtigsten Ergebnisse:
   3. Nach dem Lauf: `if !res.ok || verdict.outcome == .unclear` → passende Meldung, `return 1`, kein `pool.update`.
   4. Nur `.rejected` schreibt `[pruefung:zurueck:…]` und setzt `.build`; `.passed` wie bisher.
 - **Tests & Abnahme:** `Tests/RelayboxCoreTests/PoolAndSyncTests.swift` (Prüf-Urteil, Z. 76-86): `ReviewVerdict.parse("")`, `parse("Text ohne Ergebnis")`, `parse("ERGEBNIS: vielleicht")` → `.unclear`; die Gleichheitsvergleiche in Z. 83-85 an das neue Feld anpassen. Abnahme: Attrappen-`codex` mit Exit 1, `rb pruefen V-1 --entwickelt-mit claude --mit codex` → Vorhaben-JSON byte-gleich, Exit 1; Attrappe mit Exit 0 ohne Ergebniszeile → ebenso.
-- **Risiken / Abhängigkeiten:** Die Mac-App startet `rb pruefen` im Terminal und ist nicht betroffen. RB-20 und RB-54 ändern dieselbe Funktion – danach umsetzen.
+- **Risiken / Abhängigkeiten:** Die Mac-App startet `rb pruefen` im Terminal und ist nicht betroffen. RB-20 und RB-54 ändern dieselbe Funktion – danach umsetzen. RB-116 ergänzt später einen weiteren Fall „nicht gelaufen“ (Prüf-KI im falschen Ordner).
 
 ### RB-2 · Gescheiterter KI-Start darf das Vorhaben nicht nach „Bauen“ schieben und als „fertig (ungeprüft)“ markieren
 - **Priorität:** P1
@@ -201,7 +222,7 @@ Die wichtigsten Ergebnisse:
   3. Schlägt `ls-remote` selbst fehl, weiter wie bisher (der Push meldet den Fehler).
   4. Der vor dem Abbruch erzeugte lokale Commit bleibt; die Meldung sagt deshalb „nichts überschrieben“.
 - **Tests & Abnahme:** `PoolAndSyncTests` (bei `testParkAndSyncOnlyFastForwardSameBranch`, Z. 173-230): zwei Klone, beide parken mit `machine: "gleich"` → zweiter `ok == false`, Meldung enthält „heißen zwei Rechner gleich“, Ref im Bare-Repo zeigt weiter den ersten Commit. Zweiter Test: B macht zwischen A's und dem eigenen Park ein `sync` → zweiter Park wird trotzdem abgewiesen. Gegenprobe: derselbe Klon parkt zweimal, dazwischen `git commit --amend` → beide ok.
-- **Risiken / Abhängigkeiten:** Ein neu geklonter Ordner desselben Rechners wird einmal abgewiesen, wenn der alte Stand nicht Vorfahr von HEAD ist (Zusatzsatz in der Meldung; nach „Stand holen“ und Vorspulen passt es). Ein zusätzlicher Netzaufruf je Park. Keine Rechner-Kopplung.
+- **Risiken / Abhängigkeiten:** Ein neu geklonter Ordner desselben Rechners wird einmal abgewiesen, wenn der alte Stand nicht Vorfahr von HEAD ist (Zusatzsatz in der Meldung; nach „Stand holen“ und Vorspulen passt es). Ein zusätzlicher Netzaufruf je Park. Keine Rechner-Kopplung. Der Klammerzusatz „(MACHINE= in ~/.config/relaybox/config)“ gilt nur, bis es einen Befehl dafür gibt: RB-122 (`rb rechner <Name>`) und RB-129 (Einstellungen der App) ersetzen ihn.
 
 ### RB-11 · „Stand sichern“ committet kein ungelöstes Zusammenführen
 - **Priorität:** P1
@@ -308,6 +329,28 @@ Die wichtigsten Ergebnisse:
   5. Wächst das Fenster nicht von selbst (im echten Fenster prüfen): `.onChange(of: store.inspectedItemID)` → `NSApp.keyWindow?.setFrame` auf mindestens 1040 Breite.
 - **Tests & Abnahme:** Kein App-Testziel; Fensterbilder: geöffnetes Vorhaben bei angeforderten 880 (Fenster wird 1040) und bei 1100×700 – Seitenleiste vollständig, Name lesbar, Chip mit „main“, xmark und Papierkorb sichtbar; zusätzlich „Inspektor offen + Karte markiert bei 1040“; ohne Inspektor bei 880 Name nicht kürzer als in `$BELEGE/gui-ux/voll-880.png`. `xcodegen generate` + `xcodebuild … build` grün.
 - **Risiken / Abhängigkeiten:** Berührt Kopfzeile und Filterleiste wie RB-87, RB-99, RB-84 – der Reihe nach umsetzen.
+
+### RB-116 · `rb pruefen` erkennt, wenn die Prüf-KI in einem anderen Ordner gearbeitet hat
+- **Priorität:** P1
+- **Bereich:** CLI
+- **Problem:** `rb pruefen` startet die Prüf-KI nicht-interaktiv im Projektordner (`AIRunner.runPrompt` → `Shell.run(…, cwd:)`, `Sources/RelayboxCore/AIRunner.swift:83-93`) und wertet nur die Zeile `ERGEBNIS:` aus (`Sources/rb/WorkflowCommands.swift:507-512`). Antigravity (`agy` 1.5.31) arbeitet im Druckmodus aber nur dann im aktuellen Ordner, wenn dieser Ordner dort schon freigegeben ist; sonst nimmt es **stillschweigend einen anderen, früher freigegebenen Projektordner** – ohne Rückfrage, Exit 0. Belege (Wegwerf-Repo, das `agy` noch nie gesehen hat; `$BELEGE/luecken/g4`): `agy -p "… Antworte nur mit dem absoluten Pfad des Ordners, den du als Arbeitsordner verwendest"` → Pfad eines ganz anderen Projekts; `agy -p "Lege im aktuellen Ordner eine Datei geschrieben.txt … an"` → „Die Datei … wurde mit dem Inhalt `x` angelegt.“ – die Datei lag danach **in jenem anderen Projekt**, nicht im Wegwerf-Repo. Gegenprobe aus einem bei `agy` freigegebenen Ordner: derselbe Aufruf nennt den aktuellen Ordner. Interaktiv (`agy -i …`) fragt `agy` im neuen Ordner „Do you trust the contents of this project? › Yes, I trust this folder / No, exit“ – im Druckmodus entfällt die Frage. `claude -p` nennt den aktuellen Ordner. Folge: Die Prüfung von Projekt A kann über Projekt B urteilen (und dort Dateien ändern); das Urteil landet als `[pruefung:ok:agy]` am Vorhaben von A.
+- **Ziel:** Die Prüf-KI muss ihren Arbeitsordner nennen; `rb pruefen` vergleicht ihn mit dem Projektordner und verwirft das Urteil, wenn er nicht passt. Am Vorhaben wird dann nichts geändert, Exit 1, Meldungen auf stderr:
+  - anderer Ordner: „Prüfung nicht durchgeführt: <KI-Name> hat nicht in diesem Projekt gearbeitet, sondern in <genannter Pfad>. <Tag> bleibt unverändert.“ (ohne Vorhaben entfällt der letzte Satz) und als zweite Zeile (`UI.info`): „<KI-Name> kennt diesen Ordner noch nicht: einmal `rb <kürzel>` in diesem Projekt starten, den Ordner dort freigeben, die Sitzung beenden – dann nochmal prüfen.“
+  - Zeile fehlt: „Prüfung ohne Ergebnis: <KI-Name> hat seinen Arbeitsordner nicht genannt (Zeile „ORDNER: …“ fehlt). <Tag> bleibt unverändert.“
+- **Umsetzung:**
+  1. `Sources/rb/WorkflowCommands.swift`, `reviewAndMerge`, Prompt: den Schluss ersetzen durch
+     ```text
+     Antworte am Ende mit genau diesen zwei Zeilen:
+     ORDNER: <absoluter Pfad des Ordners, in dem du gearbeitet hast>
+     ERGEBNIS: OK <kurze Zusammenfassung>
+     (oder statt der zweiten Zeile: ERGEBNIS: ZURUECK <konkreter Grund>)
+     ```
+  2. `Sources/RelayboxCore/DriveRules.swift`, `ReviewVerdict`: neues Feld `public var workFolder: String?` – der Rest der **letzten** Zeile, die (nach Entfernen von `*`, Backticks und Leerzeichen am Anfang) mit `ORDNER:` beginnt; umschließende Backticks/Anführungszeichen entfernen.
+  3. Ebenda reine Funktion `public static func sameFolder(_ reported: String, _ expected: String) -> Bool`: beide Pfade über `URL(fileURLWithPath:).resolvingSymlinksInPath().standardizedFileURL.path` normalisieren (so sind `/tmp/x` und `/private/tmp/x` gleich), abschließenden `/` entfernen, ohne Beachtung der Groß-/Kleinschreibung vergleichen; `~/…` vorher über `RelayboxConfig.expandTilde` auflösen.
+  4. `reviewAndMerge`: nach dem Lauf, **vor** dem Auswerten des Urteils: `guard let folder = verdict.workFolder` (sonst Meldung „ohne Ergebnis“, `return 1`), dann `guard ReviewVerdict.sameFolder(folder, cwd)` (sonst Meldung „nicht durchgeführt“ + Hinweiszeile, `return 1`). In beiden Fällen kein `pool.update`.
+  5. `README.md`, bei `rb pruefen` einen Satz ergänzen: „Die Prüf-KI muss den Ordner nennen, in dem sie gearbeitet hat; passt er nicht zum Projekt, zählt die Prüfung nicht.“
+- **Tests & Abnahme:** `PoolAndSyncTests` (Prüf-Urteil): `parse("ORDNER: /a/b\nERGEBNIS: OK passt").workFolder == "/a/b"`; mit Backticks und `**ORDNER:**`; ohne Zeile → nil; zwei ORDNER-Zeilen → die letzte. `sameFolder("/tmp/x/", "/private/tmp/x")` wahr (nur macOS, unter Linux überspringen), `sameFolder("/a/B", "/a/b")` wahr, `sameFolder("/a/c", "/a/b")` falsch. Abnahme mit Attrappen-`codex`: (a) gibt „ORDNER: /irgendwo/anders“ + „ERGEBNIS: OK x“ aus → `rb pruefen V-1 --entwickelt-mit claude --mit codex` → Meldung „nicht in diesem Projekt gearbeitet“, Exit 1, Vorhaben-JSON byte-gleich; (b) ohne ORDNER-Zeile → „ohne Ergebnis“, Exit 1; (c) mit dem richtigen Pfad → wie bisher bestanden.
+- **Risiken / Abhängigkeiten:** Der Ordner ist eine Selbstauskunft der KI – im belegten Fehlerfall nennt sie aber gerade den falschen Ordner. Eine KI, die die Zeile weglässt, wird strenger behandelt als heute (gewollt, P1). Nach RB-1 umsetzen (gleiche Funktion, „nicht gelaufen“ gibt es dort schon); RB-20 und RB-54 ändern dieselbe Stelle. Attrappen in anderen Abnahmen (RB-1, RB-4, RB-18 …) müssen danach die ORDNER-Zeile mit ausgeben. Die Mac-App startet `rb pruefen` im Terminal und ist nicht betroffen.
 
 ---
 
@@ -615,7 +658,7 @@ Die wichtigsten Ergebnisse:
   3. Per grep prüfen, dass kein weiterer Kern- oder rb-Code FoundationNetworking/URLSession nutzt.
   4. `AGENTS.md` › „Linux im Blick“: „Kein FoundationNetworking/URLSession im Kern außerhalb von `#if canImport(Darwin)` – sonst hängt das Linux-Binary an libcurl.“
 - **Tests & Abnahme:** `swift test` macOS + Linux-Lauf grün. Abnahme im Container: `swift build -c release --static-swift-stdlib --scratch-path /tmp/b && ldd /tmp/b/release/rb | grep -c libcurl` → 0; das Binary nach `ubuntu:22.04` kopiert gibt mit `rb --version` die Fassung aus. Mac-App-Build grün.
-- **Risiken / Abhängigkeiten:** Soll `rb` später selbst auf Updates hinweisen, braucht es einen anderen Weg (z. B. `git ls-remote --tags`). RB-108 sichert das Ergebnis ab.
+- **Risiken / Abhängigkeiten:** Soll `rb` später selbst auf Updates hinweisen, braucht es einen anderen Weg – das ist RB-123 (`rb update` über `git ls-remote --tags`). RB-108 sichert das Ergebnis ab.
 
 ### RB-42 · Archivieren unter Linux: Papierkorb auch auf anderen Laufwerken
 - **Priorität:** P2
@@ -706,6 +749,69 @@ Die wichtigsten Ergebnisse:
   2. Nach der Schleife: `if skipped == targets.count { UI.warn("Kein Projekt liegt auf diesem Rechner – nichts gesichert.") }`.
 - **Tests & Abnahme:** Abnahme im Test-Pool: Projektordner umbenennen, `rb park <Name>` → Zieltext, Exit 1; `rb park` → Info-Zeile für das fehlende, ✓ für die übrigen, Exit 0. Im Cockpit zeigt `u` auf einem nicht lokalen Projekt dieselbe Fehlzeile.
 - **Risiken / Abhängigkeiten:** Exit 1 beim ausdrücklich genannten Projekt ist neu; die Mac-App nutzt `GitSync.park` direkt und ist nicht betroffen.
+
+### RB-117 · Git-Aufrufe ins Netz: Projekt wird zuerst genannt, Anmelde-Fehler auf Deutsch, Zeitgrenze bei stehender Verbindung
+- **Priorität:** P2
+- **Bereich:** Kern
+- **Problem:** `Shell.run` kennt kein Zeitlimit (`Sources/RelayboxCore/Shell.swift:10-39`), `GitSync.runGit` setzt nichts dagegen (`Sources/RelayboxCore/GitSync.swift:30-32`). Belege (Test-Pool, Projekt `demo` mit `origin` auf einem lokalen Testserver, `$BELEGE/luecken/g5`): (a) Server antwortet 401, im Terminal: `rb sync` zeigt nach der Kopfzeile nur die englische git-Zeile „Username for 'http://127.0.0.1:18473': “ und wartet – ohne Projektnamen; das zweite Projekt kommt nie dran. (b) Ohne Terminal (wie aus der Mac-App): „! demo: Abholen fehlgeschlagen (fatal: could not read Username for 'http://127.0.0.1:18473': Device not configured).“ – sofort, aber unverständlich. (c) Server nimmt die Verbindung an und antwortet nie: `rb sync` läuft nach 45 s noch (`git fetch` + `git-remote-http` warten ohne Ende); in der App bleibt dann „Hole Stand …“ stehen und sperrt alle Aktionen (`App/Mac/RelayboxStore.swift:440-443`). Gegenprobe: `SIGTERM` an `git fetch` beendet auch dessen Helfer sofort (Pipe-Ende nach 0,0 s) – ein Abbruch von außen ist also sauber möglich.
+- **Ziel:**
+  1. Im Terminal steht vor jedem Netzaufruf, worum es geht: `rb sync`/`rb park` drucken je Projekt zuerst gedimmt `• <Projekt> …` (nur wenn stdout ein Terminal ist); eine Rückfrage von git erscheint damit unter dem Projektnamen. Rückfragen im Terminal bleiben möglich.
+  2. Anmelde-Fehler werden übersetzt. Enthält die Fehlerausgabe von git eine der Stellen „could not read Username“, „could not read Password“, „terminal prompts disabled“, „Authentication failed“, „Permission denied (publickey“, lautet der Grund: „Anmeldung beim Git-Server nötig“. Meldung z. B.: „demo: Abholen fehlgeschlagen (Anmeldung beim Git-Server nötig).“ Fachhinweis fürs Terminal (`techHint` aus RB-24): „Einmal im Projektordner `git fetch` ausführen und anmelden; git merkt sich die Anmeldung danach.“ In der App (RB-85-Dialog) stattdessen: „Öffne das Projekt einmal im Terminal und hole dort den Stand – dabei fragt git nach der Anmeldung.“
+  3. Netzaufrufe (`fetch`, `push`, `ls-remote`: 5 Minuten; `clone`: 60 Minuten) werden nach Ablauf beendet: „<Projekt>: Abholen abgebrochen – der Git-Server hat 5 Minuten lang nicht fertig geantwortet. Netz prüfen und nochmal versuchen.“ (bei `park`: „Sichern abgebrochen – …“, bei `clone`: „Holen abgebrochen – … 60 Minuten …“). Die Runde geht mit dem nächsten Projekt weiter.
+- **Umsetzung:**
+  1. `Shell.swift`: `run(executable:arguments:cwd:timeout: TimeInterval? = nil)`. Mit `timeout` einen `DispatchSourceTimer` auf einer Hintergrund-Queue starten: bei Ablauf `p.terminate()`, 3 s später – falls `p.isRunning` – `kill(p.processIdentifier, SIGKILL)`; ein von einem Schloss geschütztes Flag merkt den Ablauf. Timer nach `waitUntilExit()` abbrechen. `GitSync.ShellResult` bekommt `public var timedOut = false` (Initialisierer mit Vorgabewert, damit bestehende Aufrufe kompilieren).
+  2. `GitSync.runGit`: ist `args.first` eines von `fetch`, `push`, `ls-remote` → `timeout: 300`; `clone` → `3600`; sonst keines.
+  3. `GitSync.errorReason`: vor den bisherigen Regeln die fünf Stellen aus Ziel 2 prüfen (ohne Beachtung der Groß-/Kleinschreibung) und „Anmeldung beim Git-Server nötig“ liefern. `sync` (:190) nutzt `errorReason(fetch.stderr)` statt `firstLine`, `park` (:163) ebenso.
+  4. `sync`/`park`: bei `timedOut` die Texte aus Ziel 3; mit RB-24 `issue = .other` und für den Anmelde-Fall `techHint` wie oben, zusätzlich neuer Fall `SyncIssue.needsLogin`, den die App für ihren Satz nutzt.
+  5. `Sources/rb/WorkflowCommands.swift`, `sync` und `park`: vor dem Kern-Aufruf je Projekt `if isatty(STDOUT_FILENO) != 0 { print("  \(UI.dim("• \(p.name) …"))"); Console.flush() }`.
+- **Tests & Abnahme:** `ShellTests`: `Shell.run(executable: "/bin/sleep", arguments: ["30"], timeout: 1)` kehrt in unter 6 s zurück, `timedOut == true`; ohne `timeout` unverändert (bestehender Flut-Test bleibt grün). `PoolAndSyncTests`: `errorReason("fatal: could not read Username for 'https://x': terminal prompts disabled") == "Anmeldung beim Git-Server nötig"`; die bisherigen `errorReason`-Fälle bleiben. Abnahme mit dem Testserver (kleines Python-Skript: Socket auf 127.0.0.1, Modus „401“ antwortet `HTTP/1.1 401 … WWW-Authenticate: Basic`, Modus „hängt“ antwortet nie): im Pseudo-Terminal steht „• demo …“ über der git-Rückfrage; ohne Terminal lautet die Meldung „… (Anmeldung beim Git-Server nötig).“; im Modus „hängt“ – für die Abnahme das Limit per Testschalter auf wenige Sekunden setzen (interner Parameter, kein Nutzer-Schalter) – endet `rb sync` mit „abgebrochen“ und bearbeitet das zweite Projekt.
+- **Risiken / Abhängigkeiten:** Das Zeitlimit ist bewusst großzügig (ein langsames, aber laufendes Abholen soll nicht abgebrochen werden); schneller geht es in der App mit „Abbrechen“ (RB-135), im Terminal mit Ctrl-C. `terminate()` erreicht nur den gestarteten Prozess – für git reicht das (belegt), für andere Programme wird `timeout` hier nicht verwendet. Gleiche Stellen wie RB-24, RB-27 (dort `errorReason` schon im Einsatz) und RB-36.
+
+### RB-118 · Prüf-KI: festlegen, ob sie beim nicht-interaktiven Lauf Befehle ausführen darf – je KI-CLI belegt
+- **Priorität:** P2
+- **Bereich:** Kern
+- **Problem:** `rb pruefen` bittet die Prüf-KI, „die vorhandenen Tests“ auszuführen, gibt den KI-CLIs aber keinerlei Rechte-Schalter mit (`AIRunner.arguments`, `Sources/RelayboxCore/AIRunner.swift:64-69`: `claude -p <Prompt>`, `codex exec <Prompt>`, `agy -p <Prompt>`, `copilot -p <Prompt>`). Was dann geschieht, hängt allein an der KI-CLI. Belege (Wegwerf-Repo mit Skript `./pruefe.sh`, das eine Markierungsdatei schreibt und „TESTS GRUEN 7“ ausgibt; `$BELEGE/luecken/g4`):
+  - `claude` 2.1.348: `claude -p "<Auftrag: ./pruefe.sh ausführen>"` → Antwort „NICHT ERLAUBT“, Markierung fehlt, Exit 0 – die Prüf-KI kann **keine Tests ausführen** (auch mit `--permission-mode acceptEdits` nicht, auch nicht ohne die Einstellungen des Nutzers: `--setting-sources project`). Mit `claude -p "<Auftrag>" --allowedTools "Bash"` läuft der Befehl („TESTS GRUEN 7“, Markierung da). Reihenfolge zählt: steht `--allowedTools` vor dem Auftrag, wird der Auftrag als Wert geschluckt (Exit 1).
+  - `agy` 1.5.31: `agy -p "<Auftrag>"` führt den Befehl **ohne Rückfrage** aus (Markierung da) und legt auf Auftrag auch Dateien an. `agy --mode plan -p "<Auftrag>"` → „NICHT ERLAUBT“, Markierung fehlt. Schalter müssen vor `-p` stehen (`agy -p --sandbox "<Auftrag>"` → „Error: -p took "--sandbox" as its prompt“, Exit 2). `agy --help`: `--print-timeout` „0 waits until the turn completes (default 0s)“.
+  - `codex` und `copilot` waren auf dem Prüfrechner nicht installiert – **nicht belegt**.
+  Ein „geprüft ✓“ von Claude heißt heute also: ohne Tests; eines von Antigravity: mit vollen Schreibrechten.
+- **Ziel:** Eine Einstellung legt fest, ob die Prüf-KI Befehle ausführen darf; `rb pruefen` gibt je KI-CLI die belegten Schalter mit und sagt, was gilt.
+  - Einstellung „Prüf-KI darf Befehle ausführen (für Tests)“, Standard **an**. Terminal: `rb antriebe setzen pruef-befehle an|aus`; die Übersicht (RB-53) bekommt die Zeile `pruef-befehle   an   Die Prüf-KI darf im Projektordner Befehle ausführen (nötig für Tests)`. Mac-App: Schalter mit demselben Text unter dem Prüfen-Picker (Einstellungen).
+  - Aufrufe: an → `claude -p <Prompt> --allowedTools Bash`, `agy -p <Prompt>` (wie heute); aus → `claude -p <Prompt>` (wie heute), `agy --mode plan -p <Prompt>`. `codex exec <Prompt>` und `copilot -p <Prompt>` bleiben in beiden Fällen unverändert, bis sie belegt sind.
+  - `rb pruefen` druckt nach der Kopfzeile gedimmt: an → „• Die Prüf-KI darf im Projektordner Befehle ausführen (für Tests). Abschalten: rb antriebe setzen pruef-befehle aus“; aus → „• Die Prüf-KI liest nur – Tests führt sie nicht aus. Einschalten: rb antriebe setzen pruef-befehle an“; bei `codex`/`copilot` stattdessen: „• Ob <KI-Name> hier Tests ausführen darf, bestimmt dessen eigene Einstellung.“
+  - `README.md`, bei `rb pruefen`: kleine Tabelle „Prüf-KI · darf Befehle ausführen · nur lesen“ mit den vier CLIs; `codex`/`copilot`: „nicht belegt – es gilt die Einstellung der CLI“.
+- **Umsetzung:**
+  1. `Sources/RelayboxCore/DriveRules.swift`, `CLIDriveConfig`: `public var reviewMayRunCommands: Bool = true`; beim Dekodieren `decodeIfPresent(…) ?? true` (eigener `init(from:)` bzw. der tolerante Dekoder aus RB-7 – ein fehlender Schlüssel darf die übrige `cli`-Einstellung nicht zurücksetzen).
+  2. `AIRunner.arguments(for:prompt:interactive:allowCommands: Bool = true)`: Einmal-Aufrufe wie im Ziel; interaktive Aufrufe unverändert. `AIRunner.runPrompt(drive:cwd:prompt:allowCommands:)` reicht den Wert durch; `reviewAndMerge` übergibt `org.cli.reviewMayRunCommands`.
+  3. `Sources/rb/WorkflowCommands.swift`, `drivesCommand`: Rolle `pruef-befehle` (Werte `an`/`aus`, alles andere wird abgelehnt wie bei `auto-merge` nach RB-45), Zeile in der Übersicht, Hinweiszeile in `reviewAndMerge`.
+  4. `App/Mac/SettingsView.swift`: `Toggle("Prüf-KI darf Befehle ausführen (für Tests)", …)` direkt unter dem Prüfen-Picker.
+  5. README-Tabelle; im Prompt bleibt der Satz „… schreibe ausdrücklich „Tests nicht ausgeführt“ …“.
+  6. Probelauf je installierter KI-CLI (Wegwerf-Repo: `git init`, `pruefe.sh` wie oben, Auftrag „Führe ./pruefe.sh aus und gib die Ausgabe wörtlich wieder; darfst du das nicht, antworte genau mit NICHT ERLAUBT“): mit den Argumenten für „an“ muss die Markierungsdatei entstehen, mit denen für „aus“ nicht. Sind `codex`/`copilot` auf dem Umsetzungs-Rechner installiert, denselben Probelauf mit ihren heutigen Argumenten fahren und das Ergebnis in die README-Tabelle schreiben (keine neuen Schalter ohne Beleg). Den Wegwerf-Ordner bei `agy` vorher einmal interaktiv freigeben (siehe RB-116) – sonst arbeitet `agy -p` in einem fremden Ordner.
+- **Tests & Abnahme:** `RelayboxCoreTests` (bei `AIRunner.arguments`, Z. 86-87): `arguments(for: .claude, prompt: "p", interactive: false, allowCommands: true) == ["-p", "p", "--allowedTools", "Bash"]`; `allowCommands: false` → `["-p", "p"]`; `.agy` → `["-p", "p"]` bzw. `["--mode", "plan", "-p", "p"]`; `.codex`/`.copilot` in beiden Fällen wie heute. `PoolAndSyncTests`: `organize.json` ohne den neuen Schlüssel lädt mit `true` und behält die übrigen `cli`-Werte. Abnahme: Probelauf aus Schritt 6 protokollieren (Antwort der KI + „Markierung da/fehlt“).
+- **Risiken / Abhängigkeiten:** Entscheidung des Planers (Nr. 17): Standard „an“, weil ein Urteil ohne Tests wenig wert ist. Damit darf `claude` im Prüflauf beliebige Shell-Befehle im Projektordner ausführen; der Prüf-Auftrag enthält Titel und Beschreibung aus dem Pool (RB-38/RB-39 härten diesen Eingang). Wer das nicht will, schaltet ab. Schalter fremder Programme können sich ändern – der Probelauf gehört deshalb in die Abnahme jeder Fassung, die diese Zeilen anfasst. Nach RB-7 und RB-45 umsetzen; gleiche Funktion wie RB-1, RB-54, RB-116. Kosten: Der Probelauf verbraucht echtes KI-Kontingent des Rechners.
+
+### RB-119 · Update-Vergleich ordnet Vorabfassungen richtig ein
+- **Priorität:** P3
+- **Bereich:** Kern
+- **Problem:** `GitHubUpdater.isNewer` (`Sources/RelayboxCore/GitHubUpdater.swift:61-71`) wirft jeden nicht rein numerischen Teil weg (`compactMap { Int($0) }`): aus „1.1.0-beta“ wird 1.1. Beleg (Funktion wörtlich kopiert und ausgeführt, `$BELEGE/luecken/g7/isnewer.swift`): `isNewer("1.1.0", than: "1.1.0-beta") = false` – wer eine Vorabfassung nutzt, erfährt nie von der fertigen 1.1.0; `isNewer("1.1.0-beta", than: "1.0.0") = true` – eine Vorabfassung würde allen angeboten; `isNewer("1.0.1 (2)", than: "1.0.0") = false`. Getestet ist nur der dreistellige Normalfall.
+- **Ziel:** Eine Fassung besteht aus Zahlen (`1.2.0`) und optional einem Zusatz nach `-` oder `+` (`-beta.2`). Verglichen wird zuerst die Zahlenfolge (fehlende Stellen = 0). Bei gleicher Zahlenfolge ist die Fassung **ohne** Zusatz neuer als die mit Zusatz; zwei Zusätze werden als Text mit Zahlenvergleich geordnet (`beta.2` < `beta.10` < `rc1`). Eine Fassung mit Zusatz wird nur angeboten, wenn die installierte selbst einen Zusatz trägt.
+- **Umsetzung:**
+  1. `GitHubUpdater.swift`: private Hilfsfunktion `parts(_ v: String) -> (numbers: [Int], suffix: String?)` – führendes `v` entfernen, am ersten `-` oder `+` teilen, vorn an `.` teilen und nur führende Ziffern jeder Stelle lesen (ohne Ziffern: 0).
+  2. `isNewer(_:than:)` nach den Regeln im Ziel; Text-Vergleich mit `compare(_:options: [.numeric, .caseInsensitive])`.
+- **Tests & Abnahme:** `RelayboxCoreTests` (bei „Update-Vergleich“): `("1.1.0", "1.1.0-beta")` → wahr; `("1.1.0-beta", "1.0.0")` → falsch; `("1.1.0-beta.2", "1.1.0-beta.1")` → wahr; `("1.1.0-beta.10", "1.1.0-beta.2")` → wahr; `("1.2.0-beta", "1.2.0")` → falsch; `("v1.0.1", "1.0.0")` → wahr; `("1.0.10", "1.0.9")` → wahr; `("2.0", "1.9.9")` → wahr; `("1.0.0", "1.0.0")` → falsch. Die bestehenden Fälle bleiben grün.
+- **Risiken / Abhängigkeiten:** GitHubs „latest“-Abfrage liefert ohnehin keine als Vorabfassung markierten Releases; die Regel greift für falsch markierte Tags und für Nutzer einer Vorabfassung. RB-123 (`rb update`) und RB-131 nutzen dieselbe Funktion.
+
+### RB-120 · Der Terminal-Aufruf für `rb` aus der Mac-App wird im Kern gebildet und getestet
+- **Priorität:** P3
+- **Bereich:** Kern
+- **Problem:** Wie die App `rb` im Terminal startet – Shell-Quoting mit `'…'`, danach `\` und `"` für AppleScript maskieren, Ausweichweg `.command`-Datei – steht ungetestet in `App/Mac/RelayboxStore.swift:497-539, 577-579`. Projektname und Ordner fließen dort in eine Befehlszeile. Nachgeprüft (ohne Apple Events: die Zeichenkette per `osascript -e 'return "…"'` zurückgeholt und per `zsh -c` zerlegt; `$BELEGE/luecken/g10/quote.py`): acht Namen mit `'`, `"`, `\`, `$HOME`, Backticks, `$(id)`, `;`/`&&`/`|`/`>`, Zeilenumbruch, Tab und Umlauten kommen unverändert als **ein** Argument an – das Quoting hält, es gibt keinen Sicherheitsbefund. Es fehlt aber jeder Test, der das festhält, und die Logik liegt entgegen der Regel „testbare Logik gehört in den Kern“ (RB-114) in der App.
+- **Ziel:** Keine sichtbare Änderung. Die Befehlsbildung liegt als reine Funktionen im Kern und ist durch Tests gegen genau diese Fälle abgesichert; die App ruft nur noch auf.
+- **Umsetzung:**
+  1. Neue Datei `Sources/RelayboxCore/TerminalLaunch.swift`: `public enum TerminalLaunch` mit `static func shellQuote(_ s: String) -> String`, `static func commandLine(rbPath: String, folder: String, project: String, args: [String]) -> String` (ergibt `cd '<Ordner>' && '<rb>' '-p' '<Projekt>' …`), `static func appleScript(running command: String) -> String` (der `tell application "Terminal" … do script "…"`-Text mit maskiertem `\` und `"`) und `static func commandFile(running command: String) -> String` (Inhalt der `.command`-Datei).
+  2. `RelayboxStore.runRB`/`openCommandFile`/`shellQuote` nutzen diese Funktionen; die private Kopie von `shellQuote` entfällt.
+  3. Schlägt `NSWorkspace.shared.open(url)` fehl, die angelegte `.command`-Datei wieder löschen (bleibt heute liegen).
+- **Tests & Abnahme:** Neue `Tests/RelayboxCoreTests/TerminalLaunchTests.swift`: für die acht Namen aus dem Beleg (`O'Brien App`, `Mein "Projekt"`, `back\slash`, ``$HOME `id` $(id)``, Zeilenumbruch + Tab, `Größe – ü`, `a;b&&c|d>e`, `'; rm -rf x; '`): (1) `/bin/sh -c "printf '%s\n' " + shellQuote(name)` gibt genau den Namen zurück (macOS und Linux); (2) nur macOS (`#if os(macOS)`): `osascript -e 'return "<maskiert>"'` gibt die Befehlszeile unverändert zurück (startet kein Terminal, braucht keine Freigabe). Mac-App-Build grün; Handprobe: „KI starten“ öffnet wie bisher ein Terminal-Fenster im Projektordner.
+- **Risiken / Abhängigkeiten:** Reines Umziehen. Voraussetzung für RB-127 (Knopf „Im Terminal anmelden“) und RB-134 (anderes Terminal-Programm). `AGENTS.md`-Modulliste (RB-114) um `TerminalLaunch` ergänzen.
 
 ---
 
@@ -838,18 +944,18 @@ Die wichtigsten Ergebnisse:
 - **Problem:** Nach `rb antriebe setzen bauen codex` kommt nur „✓ Antriebe gespeichert.“ – was jetzt gilt, zeigt erst ein zweiter Aufruf. Die Übersicht (`Sources/rb/WorkflowCommands.swift`, `drivesCommand`, ca. :602-609) ist uneinheitlich: „Entwickeln             ChatGPT (Codex) (codex)“ (doppelte Klammer), Prüf-Zeile ohne Kürzel, „Planen / Split“, „Auto-Merge bei Grün“; die Zeilennamen passen nicht zu den Rollenwörtern des Befehls (bauen, planen, pruefen, design).
 - **Ziel:** Nach erfolgreichem Setzen: `✓ Gespeichert.` (ggf. gefolgt von den `!`-Zeilen aus RB-21) und direkt darunter die Übersicht:
   ```text
-    bauen        ChatGPT (Codex) [codex]         Standard-Antrieb (Entwickeln)
+    bauen        ChatGPT (Codex) [codex]         Standard-KI zum Entwickeln
     planen       Claude Code [claude]            Planen & Aufteilen
-    pruefen      Antigravity (Gemini) [agy]      Zweit-KI-Prüfung, immer anderer Hersteller als „bauen“
-    design       ChatGPT (Codex) [codex]         Design & Assets, nur codex oder agy
-    auto-merge   aus                             Bei bestandener Prüfung automatisch als Fertig markieren
+    pruefen      Antigravity (Gemini) [agy]      Zweit-KI, immer anderer Hersteller als „bauen“
+    design       ChatGPT (Codex) [codex]         Design & Bilder, nur codex oder agy
+    auto-merge   aus                             Nach bestandener Prüfung automatisch als Fertig markieren
   ```
   (Erklärtexte gedimmt; KI-Namen aus `label`, Kürzel aus `cliSlug`; Prüf-Zeile zeigt den wirksamen Prüfer.)
 - **Umsetzung:**
   1. Übersicht in `printDrives(org)` ziehen und auf das Zielformat umstellen.
   2. Nach dem Speichern `UI.ok("Gespeichert.")` + `printDrives(org)`; die Hinweiszeilen „Ändern: …“ bleiben am Ende.
 - **Tests & Abnahme:** Abnahme: `rb antriebe setzen planen agy` zeigt „✓ Gespeichert.“ und die Tabelle; keine Folge „(Codex) (codex)“ mehr in der Ausgabe.
-- **Risiken / Abhängigkeiten:** Nach RB-45 und RB-21 umsetzen (gleiche Funktion; „✓ Antriebe gespeichert.“ wird hier zu „✓ Gespeichert.“).
+- **Risiken / Abhängigkeiten:** Nach RB-45 und RB-21 umsetzen (gleiche Funktion; „✓ Antriebe gespeichert.“ wird hier zu „✓ Gespeichert.“). Die Erklärtexte der rechten Spalte sind dieselben wie die Beschriftungen in den Einstellungen der App (RB-130); RB-118 fügt die Zeile `pruef-befehle` hinzu.
 
 ### RB-54 · `rb pruefen` sagt, dass geprüft wird, und nennt ohne V-Nr ein Ergebnis
 - **Priorität:** P2
@@ -925,7 +1031,7 @@ Die wichtigsten Ergebnisse:
   2. Neuer Zweig `projekte`/`projects`: Konfiguration laden (ohne: „Noch kein Pool eingerichtet.“), Ordner prüfen, `cfg.projectsDir = expandTilde(…)`, `cfg.save()`.
   3. Übersicht von `rb pool` um Zeile und Beispielbefehl ergänzen; `printHelp()` und README-Befehlsliste um `rb pool projekte <Ordner>       Ordner, in dem die Projekte auf diesem Rechner liegen`.
 - **Tests & Abnahme:** Mit `RELAYBOX_CONFIG` (RB-29): `PoolAndSyncTests` – speichern mit `projectsDir`, laden, Wert stimmt, POOL bleibt. Abnahme (Docker oder Temp-Konfiguration): `rb pool setzen ~/pool --projekte ~/code && rb pool` zeigt beide Zeilen; `rb pool projekte /gibtsnicht` → Fehlertext, Exit 1, Datei unverändert.
-- **Risiken / Abhängigkeiten:** Projekte mit relativem Pfad werden danach im neuen Ordner gesucht (die Erfolgsmeldung sagt das). Die Mac-App hat dieselbe Lücke (nicht Teil dieser Karte). Braucht RB-29 für den Test.
+- **Risiken / Abhängigkeiten:** Projekte mit relativem Pfad werden danach im neuen Ordner gesucht (die Erfolgsmeldung sagt das). Die Mac-App hat dieselbe Lücke – dafür gibt es RB-129. Braucht RB-29 für den Test.
 
 ### RB-60 · `rb install` kopiert unter Linux und prüft den Suchpfad
 - **Priorität:** P3
@@ -1263,11 +1369,84 @@ Die wichtigsten Ergebnisse:
 - **Tests & Abnahme:** pty: sauberes Projekt → „keine Änderungen“; eine Datei ändern + `r` → „1 Datei geändert“ und „●“; Projekt ohne Ordner → „noch nicht auf diesem Rechner“; bei 80 Spalten verrutscht kein Rahmen.
 - **Risiken / Abhängigkeiten:** Wortwahl wie RB-51 (Entscheidung 1 im Kopf des Plans).
 
+### RB-121 · `rb` sagt nach zwei Sekunden, dass es den Pool liest
+- **Priorität:** P2
+- **Bereich:** CLI
+- **Problem:** `rb` liest den Pool Datei für Datei und gibt währenddessen nichts aus. Liefert der Sync-Ordner Dateien erst bei Bedarf (bekannter Punkt: iCloud Drive auf einem frisch verbundenen Rechner), wartet `rb status` still. Im echten iCloud wurde das nicht nachgestellt (das hieße, im iCloud-Ordner des Eigentümers zu arbeiten); belegt ist die Mechanik mit einem großen Test-Pool (`$BELEGE/luecken/g3`, 30 000 Vorhaben-Dateien in einem Projekt, 117 MB): erster Lauf `rb status` **52,6 s ohne jede Ausgabe** (danach, aus dem Zwischenspeicher, 4–5 s); die erste Zeile erscheint erst, wenn alles gelesen ist. Jede Datei wird einzeln mit `Data(contentsOf:)` geholt (`Sources/RelayboxCore/TaskPool.swift:157-170`); `status` liest so jedes Projekt (`Sources/rb/WorkflowCommands.swift:137`), das Cockpit beim Start und nach jeder Aktion (`Sources/rb/TUI.swift:528-538`).
+- **Ziel:** Dauert das Lesen des Pools länger als 2 Sekunden, erscheint auf stderr (nur wenn stderr ein Terminal ist) die Zeile `• Lese den Pool … Das dauert, wenn der Sync-Ordner Dateien erst herunterladen muss (z. B. iCloud Drive auf einem frisch verbundenen Rechner).`; danach alle 10 Sekunden `• … lese weiter (<n> s)`. Geht es schneller, erscheint nichts. Im Cockpit steht beim Start – vor dem Wechsel in die Vollbild-Ansicht – dieselbe Zeile; beim Neu-Einlesen (`r`) zeigt die Statuszeile vorher „Lese den Pool …“.
+- **Umsetzung:**
+  1. Kern, neue Datei `Sources/RelayboxCore/SlowNotice.swift`: `public final class SlowNotice: @unchecked Sendable` mit `init(after: TimeInterval = 2, every: TimeInterval = 10, emit: @escaping @Sendable (_ seconds: Int) -> Void)` (startet einen `DispatchSourceTimer` auf einer Hintergrund-Queue) und `func stop()` (idempotent).
+  2. `Sources/rb/TerminalUI.swift`: `static func whilePoolLoads<T>(_ body: () -> T) -> T` – legt, wenn `isatty(STDERR_FILENO) != 0`, eine `SlowNotice` an, deren `emit` beim ersten Mal den langen Satz, danach „… lese weiter (<n> s)“ über `Console.writeError` schreibt; `defer { notice.stop() }`.
+  3. Aufrufstellen einhüllen: `CLIContext.load()` in `RBMain.run`; die Schleife in `WorkflowCommands.status`; `WorkflowCommands.listIdeas`; im Cockpit den ersten `reloadMeta()` im Initialisierer (`TUI.swift:159`, läuft schon vor `enterTUI()`). Nicht einhüllen: alles, was eine KI oder git startet.
+  4. Cockpit `r`: vor `reloadMeta()` die Statusmeldung auf „Lese den Pool …“ setzen und einmal `render()` aufrufen.
+- **Tests & Abnahme:** `RelayboxCoreTests`: `SlowNotice(after: 0.05, every: 0.05)` ruft `emit` innerhalb von 0,5 s mindestens zweimal mit steigender Sekundenzahl auf; nach `stop()` kommt kein Aufruf mehr; sofortiges `stop()` → kein Aufruf. Abnahme: Test-Pool mit 30 000 Dateien erzeugen (ein vorhandenes Vorhaben-JSON 30 000-mal mit neuer `id`/`number` kopieren), im Pseudo-Terminal `rb status` → die Zeile erscheint nach etwa 2 s, das Ergebnis danach; im kleinen Test-Pool erscheint sie nicht; `rb status 2>/dev/null | cat` bleibt unverändert.
+- **Risiken / Abhängigkeiten:** Der Hinweis erklärt das Warten, verkürzt es nicht (weniger Lesen je Befehl: RB-78 fürs Cockpit). Kein Wort „iCloud“ als Diagnose – der Satz nennt es nur als Beispiel. README-Hinweis: RB-113. Die Mac-App bekommt ihr eigenes „Lade Pool …“ (RB-125).
+
+### RB-122 · `rb rechner`: Namen dieses Rechners anzeigen und ändern
+- **Priorität:** P2
+- **Bereich:** CLI
+- **Problem:** Der Rechnername bestimmt, wohin „Stand sichern“ schreibt (`refs/relaybox/<Rechner>/<Branch>`), lässt sich aber nur ändern, indem man `MACHINE=` in `~/.config/relaybox/config` von Hand einträgt: In `Sources/rb/RBMain.swift` gibt es keinen Befehl dafür (`rb hilfe` nennt keinen), RB-10 muss den Nutzer deshalb in die Datei schicken. Wer den Namen dort ändert, lässt die alten Stände liegen. Beleg (`$BELEGE/luecken/g6`, Konfiguration über ein umgeleitetes Home): mit `MACHINE="alt"` `rb park demo` → „✓ demo: Stand gesichert (1 Dateien) → main auf alt“; Name auf „neu“ geändert, weitergearbeitet (`git commit --amend`), `rb park demo`, dann `rb sync demo` → „✓ demo: Aktuell (main) – Stand von alt weicht ab – nicht übernommen.“ – auf dem Server liegen `refs/relaybox/alt/main` **und** `refs/relaybox/neu/main`, der Hinweis kommt ab jetzt bei jedem `rb sync`, auf jedem Rechner.
+- **Ziel:**
+  - `rb rechner` zeigt: `Dieser Rechner heißt: <Name>` und gedimmt `Unter diesem Namen sichert „rb park“ deine Arbeit. Ändern: rb rechner <neuer Name>`.
+  - `rb rechner <Name>` setzt den Namen (bereinigt wie in RB-28; weicht das Ergebnis von der Eingabe ab: `• Als Name gilt: <bereinigt>`) und überträgt die gesicherten Stände aller Projekte, die auf diesem Rechner liegen, auf den neuen Namen. Ausgabe je Projekt: `✓ demo: 1 gesicherter Stand auf den neuen Namen übertragen.` / `• demo: nichts gesichert.` / `! demo: Server nicht erreichbar – der Stand bleibt unter „alt“ liegen. Nachholen: rb rechner <neu> --von alt`; Abschluss: `✓ Dieser Rechner heißt jetzt „<neu>“.`
+  - Liegt unter dem neuen Namen in einem der Projekte schon ein Stand: `✗ Unter dem Namen „<neu>“ liegen auf dem Server schon gesicherte Stände (Projekt <P>) – heißt ein anderer Rechner so? Bitte einen anderen Namen wählen. Es wurde nichts geändert.` (Exit 1).
+  - Gleicher Name wie bisher: `• Dieser Rechner heißt schon „<Name>“.` (Exit 0). `rb rechner <Name> --von <alter Name>` überträgt nur (für nachgeholte Projekte).
+- **Umsetzung:**
+  1. Kern, `Sources/RelayboxCore/GitSync.swift`: `public static func parkedRefs(of machine: String, in dir: String) -> Result<[(ref: String, sha: String)], String>` (`git ls-remote origin "refs/relaybox/<machine>/*"`) und `public static func moveParkedRefs(from old: String, to new: String, in dir: String) -> Result<Int, String>`: je Ref – ist das Objekt lokal unbekannt (`git cat-file -e <sha>` scheitert), erst `git fetch origin <ref>` – dann `git push --atomic origin <sha>:refs/relaybox/<new>/<Rest> :refs/relaybox/<old>/<Rest>`; danach lokal `git update-ref -d refs/relaybox/<old>/<Rest>`. Projekte ohne `origin` zählen als „nichts gesichert“.
+  2. Kern: `public enum MachineRename { public static func run(config: RelayboxConfig, projects: [ProjectEntry], newName: String, oldName: String? = nil) -> Report }` – (a) Namen bereinigen (`RelayboxConfig.sanitizedMachineName`, RB-28; leer → Fehler „Der Name darf nicht leer sein.“); (b) für alle lokal vorhandenen Projekte `parkedRefs(of: neu)` – nicht leer → Abbruch mit der ✗-Meldung; (c) Konfiguration speichern (`machineName = neu`, über `save()`; mit RB-32 ohne Umgebungswerte festzuschreiben); (d) je Projekt `moveParkedRefs`. `Report` trägt je Projekt Anzahl oder Problemtext – die Mac-App (RB-129) nutzt dieselbe Funktion.
+  3. `Sources/rb/RBMain.swift`: Befehl `rechner` (Alias `machine`) vor dem Laden des Kontexts wie `pool`; Ausgabe wie im Ziel; `printHelp()` und README-Befehlsliste: `rb rechner [Name]               Namen dieses Rechners zeigen oder ändern`.
+  4. Meldung aus RB-10 anpassen: den Klammerzusatz „(MACHINE= in ~/.config/relaybox/config)“ ersetzen durch „(rb rechner <neuer Name>, in der Mac-App: Einstellungen › Dieser Rechner)“; README (RB-113): „Den Namen ändert `rb rechner <Name>`.“
+- **Tests & Abnahme:** `PoolAndSyncTests` (zwei Klone + Bare-Repo wie bei `testParkAndSyncOnlyFastForwardSameBranch`): als „alt“ parken, `moveParkedRefs(from: "alt", to: "neu")` → im Bare-Repo gibt es `refs/relaybox/neu/main` mit derselben Commit-ID und kein `refs/relaybox/alt/…` mehr; zweiter Klon parkt als „neu“ → `parkedRefs(of: "neu")` ist nicht leer (Grundlage der ✗-Meldung); Branch `feature/x` behält seine `%2F`-Kodierung. Mit `RELAYBOX_CONFIG` (RB-29): `MachineRename.run` schreibt `MACHINE="neu"`, `POOL`/`PROJECTS` bleiben. Abnahme: den Ablauf aus dem Beleg mit `rb rechner neu` statt Handarbeit → `rb sync demo` meldet „Aktuell (main).“ ohne Zusatz.
+- **Risiken / Abhängigkeiten:** Braucht Netz zu jedem `origin` (je Projekt zwei bis drei git-Aufrufe; Zeitgrenze aus RB-117). Projekte, die nicht auf diesem Rechner liegen, behalten ihren alten Ref (kommt als Info-Zeile: `• <P>: liegt nicht auf diesem Rechner – übersprungen.`). Die lokal gemerkte Commit-ID aus RB-10 hängt am Branch, nicht am Namen – bleibt gültig. Nach RB-28 und RB-29 umsetzen; RB-10 steht in Stapel 1 und nennt bis hierhin die Datei.
+
+### RB-123 · `rb update`: auf Wunsch nach einer neueren Fassung sehen
+- **Priorität:** P3
+- **Bereich:** CLI
+- **Problem:** Nur die Mac-App sieht nach neuen Fassungen (`GitHubUpdater.checkLatest`, von der CLI nirgends aufgerufen); mit RB-41 fällt die Funktion unter Linux ganz weg. Wer nur `rb` nutzt – unter Linux jeder –, erfährt von einer neuen Fassung nichts; die README nennt für Linux keinen Weg zum Aktualisieren (ergänzt RB-113).
+- **Ziel:** `rb update` (Alias `aktualisieren`) fragt **nur auf diesen Befehl hin** bei GitHub nach und meldet:
+  - aktuell: `✓ rb <Fassung> ist aktuell.`
+  - neuer: `• Neue Fassung <neu> verfügbar (installiert: <alt>).` und darunter – macOS: `Laden: https://github.com/<Repo>/releases/latest`; Linux: `Aktualisieren: im Relaybox-Ordner  git pull && ./scripts/install-linux.sh`
+  - nicht erreichbar: `✗ GitHub war nicht erreichbar (<Grund>).` (Exit 1)
+  Von selbst fragt `rb` nie nach.
+- **Umsetzung:**
+  1. Kern, `GitHubUpdater.swift` (plattformübergreifend, ohne FoundationNetworking): `public static func latestVersion(fromTagList output: String) -> String?` – liest die Zeilen von `git ls-remote --tags --refs`, nimmt Tags der Form `v<Zahlen>[.<Zahlen>…]` ohne Zusatz und liefert die höchste Fassung nach `isNewer` (RB-119).
+  2. Kern: `public static func checkViaGit(currentVersion: String, repo: String = defaultRepo) -> Result<String?, String>` – `GitSync.runGit(["ls-remote", "--tags", "--refs", "https://github.com/\(repo).git", "v*"], cwd: NSTemporaryDirectory())` (Zeitgrenze aus RB-117); Fehler → `errorReason`; Erfolg → neuere Fassung oder nil.
+  3. `Sources/rb/RBMain.swift`: Befehl `update`/`aktualisieren` vor dem Laden des Kontexts; Ausgabe wie im Ziel (`#if os(Linux)` für die zweite Zeile); `printHelp()`, README-Befehlsliste: `rb update                       Nachsehen, ob es eine neuere Fassung gibt`.
+- **Tests & Abnahme:** `RelayboxCoreTests`: `latestVersion(fromTagList: "<sha>\trefs/tags/v1.0.0\n<sha>\trefs/tags/v1.2.0\n<sha>\trefs/tags/v1.10.0\n<sha>\trefs/tags/v2.0.0-beta\n<sha>\trefs/tags/sonstiges")` == "1.10.0"; leere Liste → nil. Abnahme (echter, nur lesender Aufruf an das öffentliche Repo; bei der Prüfung lieferte `git ls-remote --tags --refs … 'v*'` genau `refs/tags/v1.0.0`): `rb update` mit Fassung 1.0.0 → „ist aktuell“; ohne Netz → ✗-Zeile, Exit 1.
+- **Risiken / Abhängigkeiten:** Braucht `git` (ohnehin Voraussetzung) und kein libcurl – verträgt sich mit RB-41/RB-108. Nach RB-119. Kein Selbst-Update: `rb` lädt und ersetzt nichts.
+
 ---
 
 ## Stapel 4 – Mac-App: Bedienung & Barrierefreiheit
 
 Für alle Karten dieses Stapels gilt: Die App hat kein Test-Ziel. Nach jeder Karte `cd App && xcodegen generate && xcodebuild -project Relaybox.xcodeproj -scheme Relaybox build` (grün) und – wo ein Fensterbild verlangt ist – die App nur gegen einen Test-Pool starten (`RELAYBOX_POOL`/`RELAYBOX_PROJECTS` auf Scratch-Ordner), nie gegen den echten Pool. Knöpfe, die die Rechner-Konfiguration schreiben (Pool wählen/umziehen/übernehmen), nur mit umgeleiteter Konfiguration (RB-29) auslösen.
+
+**Reihenfolge und Abnahme:** RB-124 steht bewusst vor RB-83 und wird als erste Karte umgesetzt: Sie bringt `scripts/fensterbild.sh` und die Startwerte `RELAYBOX_DEBUG_*`, mit denen sich Eingang, Archiv, Inspektor, Listenansicht, Blätter und Einstellungen ohne Klick aufnehmen lassen. Jede weitere Karte des Stapels nimmt damit **vor** der Änderung ein Vorher-Bild und danach ein Nachher-Bild auf (`build/pruefbilder/RB-<Nr>-vorher.png` / `-nachher.png`) – die Bilder der Prüfung unter `$BELEGE` sind flüchtig und gelten nicht als Vorher-Stand. Wo eine Karte eine „Handprobe“ verlangt, die sich so nicht zeigen lässt (Tastatur-Fokus, Kürzel, VoiceOver, Klickfolgen), setzt die umsetzende KI die Karte um, belegt, was sich per Bild und Code belegen lässt, und führt den Rest in der PR-Beschreibung unter „Vom Eigentümer zu bestätigen“ auf – nicht stillschweigend als erledigt. Die übrigen neuen Karten (RB-125 – RB-135) stehen am Ende des Stapels.
+
+### RB-124 · Mac-App: Zustände ohne Klick erreichbar (nur im Debug-Build) und ein Fensterbild-Skript im Repo
+- **Priorität:** P2
+- **Bereich:** Mac-App
+- **Problem:** Die App hat kein Test-Ziel (`App/project.yml:12-55`), und fast alle Karten dieses Stapels verlangen eine „Handprobe“ oder ein Fensterbild (8 Stellen, z. B. RB-87, RB-93). Eine umsetzende KI kann in der App aber nicht klicken: Eingang, Archiv, Inspektor, Listenansicht, Blätter und Einstellungen sind so weder vorher noch nachher zu zeigen. Das Werkzeug, mit dem die Prüfung Fensterbilder gemacht hat, liegt nur im flüchtigen `$BELEGE`-Ordner; die Vorher-Bilder ebenso. Belegt: In einer Scratch-Kopie mit vier Zeilen Start-Code (Umgebungsvariable → `selectedProjectName`, `prepareArchive(named:)`, Fenstergröße) ließen sich Archiv, Archivieren-Blatt, Fehlermeldung und Mindestgröße ohne Klick aufnehmen (`$BELEGE/luecken/g2/*.png`). Dabei fiel auf: Der Debug-Build trägt dieselbe Bundle-ID wie die installierte App und teilt deren Einstellungen – nach den Probeläufen stand in `defaults read dev.relaybox.mac` die Fenstergröße des Testlaufs („NSWindow Frame main“).
+- **Ziel:**
+  1. Nur im Debug-Build (`#if DEBUG`) liest die App beim Start Startwerte aus der Umgebung:
+     - `RELAYBOX_DEBUG_AUSWAHL` = `eingang` | `archiv` | `<Projektname>`
+     - `RELAYBOX_DEBUG_VORHABEN` = `V-3`/`B-2` → Inspektor für dieses Vorhaben des gewählten Projekts offen
+     - `RELAYBOX_DEBUG_ANSICHT` = `spalten` | `liste`
+     - `RELAYBOX_DEBUG_GROESSE` = `880x560` → Inhaltsgröße des Hauptfensters
+     - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `einstellungen-ki` | `einstellungen-pool` (nach RB-93 zusätzlich `neu-idee` | `neu-bug`)
+  2. Der Debug-Build heißt `dev.relaybox.mac.debug` und teilt keine Einstellungen mit der installierten App.
+  3. `scripts/fensterbild.sh <bild.png> [--pool <Ordner>] [--neu] [--warten <Sek>] [--fenster <Titel>] [--gh-attrappe ok|nicht-angemeldet|netzfehler]` baut den Debug-Build, startet ihn auf einem Test-Pool mit erfundenen Projekten, nimmt **nur** sein Fenster auf und beendet ihn. `RELAYBOX_DEBUG_*` aus der Umgebung werden durchgereicht.
+  4. `scripts/pruef-attrappen/gh`: eine `gh`-Attrappe (nur für Fensterbilder), die `auth status`, `repo list … --archived`, `org list` und `repo view` mit festen Beispieldaten beantwortet und ihre Aufrufe protokolliert; `GH_ATTRAPPE=nicht-angemeldet|netzfehler` schaltet die Fehlerfälle.
+- **Umsetzung:**
+  1. `App/project.yml`, Ziel `Relaybox`: unter `settings` zusätzlich `configs: { Debug: { PRODUCT_BUNDLE_IDENTIFIER: dev.relaybox.mac.debug } }`.
+  2. Neue Datei `App/Mac/DebugStart.swift`, ganz in `#if DEBUG … #endif`: `enum DebugStart { @MainActor static func apply(to store: RelayboxStore) }` – liest die Variablen; setzt `selectedProjectName` (`eingang` → `RelayboxStore.inboxSelection`, `archiv` → `archiveSelection`), `inspectedItemID` (Vorhaben über `tag` im gewählten Projekt suchen), `store.debugLayout` (neue Eigenschaft `var debugLayout: String?`, die `BoardView` – falls gesetzt – statt `@AppStorage("boardLayout")` verwendet, ohne sie zu speichern); Größe: nach 0,8 s `NSApp.windows.first { $0.identifier?.rawValue == "main" }?.setContentSize(…)`; `archivieren:<Projekt>` → `Task { await store.prepareArchive(named:) }` (dafür `prepareArchive(named:)` von `private` auf intern stellen); `einstellungen-*` → `store.debugSettingsTab` setzen und in `ContentView` per `@Environment(\.openSettings)` in einem `.task` öffnen (`SettingsView` bekommt dafür `TabView(selection:)` mit den Marken `ki`/`pool`).
+  3. `RelayboxStore.init()`: am Ende `#if DEBUG DebugStart.apply(to: self) #endif`.
+  4. `scripts/fensterbild.sh` (bash, `set -euo pipefail`): Repo-Wurzel aus dem Skriptpfad; `POOL=${TMPDIR:-/tmp}/relaybox-fensterbild/pool`, Projekte daneben; `export RELAYBOX_POOL RELAYBOX_PROJECTS NO_COLOR=1` und – sobald RB-29 umgesetzt ist – `RELAYBOX_CONFIG=<Temp-Datei>`; fehlt der Pool oder mit `--neu`: drei Projekte (`wetterstation`, `rezeptbuch`, `vereinsseite`) mit je einem lokalen Bare-Repo als `origin`, per `swift build` gebautem `rb projekt add`, einigen `rb neu`/`rb bug`/`rb fertig` und einer Idee im Eingang anlegen; mit `--gh-attrappe`: zusätzlich drei Archiv-Einträge in `<Pool>/archive/` (einer „war öffentlich“, einer noch in der Projektliste, einer mit sehr langem Namen und liegengebliebenem Ordner) und `PATH="<Repo>/scripts/pruef-attrappen:$PATH"`, `GH_ATTRAPPE=<Modus>`; Build: `cd App && xcodegen generate && xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Debug -derivedDataPath <Repo>/.build/fensterbild-dd CODE_SIGNING_ALLOWED=NO build`; App-Binary direkt starten (Umgebung wird so vererbt), Fenster-ID über `scripts/fenster-id.swift <PID> [Titel]` suchen (bis 15 s), `sleep <warten>`, `screencapture -x -o -l <ID> <bild.png>`, Prozess per `trap` beenden.
+  5. `scripts/fenster-id.swift`: `CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)`, Fenster des PID auf Ebene 0; mit Titel das passende, sonst das größte; gibt die Fenster-ID aus.
+  6. `scripts/pruef-attrappen/gh` wie im Ziel (Beispiel-Repos unter dem erfundenen Konto `beispiel`, 25 „weitere“ Repos mit teils langer Beschreibung).
+  7. `AGENTS.md` › Pflichtregeln (bei „Oberfläche prüfen“, RB-114): „Fensterbilder macht `scripts/fensterbild.sh` (Test-Pool, nur das Relaybox-Fenster). Zustände ohne Klick: `RELAYBOX_DEBUG_*` (nur Debug-Build, siehe `App/Mac/DebugStart.swift`). Das Terminal braucht dafür die Freigabe „Bildschirmaufnahme“.“
+- **Tests & Abnahme:** Je Variable ein Bild: `RELAYBOX_DEBUG_AUSWAHL=archiv scripts/fensterbild.sh a.png --gh-attrappe ok` zeigt das Archiv mit drei Relaybox-Projekten und „Weitere archivierte Repos auf GitHub (25)“; `…=eingang` den Eingang; `RELAYBOX_DEBUG_VORHABEN=V-1` den offenen Inspektor; `RELAYBOX_DEBUG_ANSICHT=liste` die Liste; `RELAYBOX_DEBUG_GROESSE=880x560` ein 880 pt breites Bild; `RELAYBOX_DEBUG_BLATT=archivieren:wetterstation` das Blatt „Projekt „wetterstation“ archivieren?“; `…=einstellungen-pool --fenster Einstellungen` den zweiten Reiter. `defaults read dev.relaybox.mac` ist vor und nach einem Lauf gleich. Im Release-Build wirkt keine Variable (`grep -c 'RELAYBOX_DEBUG' App/Mac/*.swift` nur in `DebugStart.swift`, das ganz unter `#if DEBUG` steht). Die echte `~/.config/relaybox/config` ist nach dem Lauf unverändert (Änderungszeit vergleichen).
+- **Risiken / Abhängigkeiten:** Als **erste** Karte des Stapels umsetzen – alle folgenden Karten nehmen ihre Vorher-/Nachher-Bilder damit auf (Vorher-Bild jeweils vor der Änderung erzeugen, Ablage unter `build/pruefbilder/RB-<Nr>-vorher.png`/`-nachher.png`; `build/` ist von git ausgenommen, die Bilder gehören in die PR-Beschreibung). Klicks ersetzt das nicht: Tastatur-Fokus, Kürzel und VoiceOver bleiben Handproben des Eigentümers – diese Abnahmen in den Karten als „vom Eigentümer zu bestätigen“ kennzeichnen statt sie zu überspringen. Die andere Bundle-ID verlangt beim ersten „KI starten“ aus dem Debug-Build eine eigene Automations-Freigabe. Keine persönlichen Werte in Skript und Attrappe. RB-136 baut die App in der CI.
 
 ### RB-83 · Projektzustand in der Seitenleiste: Symbol mit Form, Tooltip und VoiceOver-Text statt Farbpunkt
 - **Priorität:** P2
@@ -1333,7 +1512,7 @@ Für alle Karten dieses Stapels gilt: Die App hat kein Test-Ziel. Nach jeder Kar
   3. Speicherfehler (`changeOrganization` aus RB-22 bzw. `persistOrganization`, Store:202-209) zusätzlich in `var settingsError: String?` ablegen und anzeigen.
   4. `grep -n '`' App/Mac/*.swift`: jeden weiteren Backtick in `showToast(`/String-Variablen genauso ersetzen (Literale in `Text("…")`, `Section("…")`, `Button("…")` rendern als Code-Schrift und bleiben).
 - **Tests & Abnahme:** Einstellungsfenster allein geöffnet, Klick auf den Installieren-Knopf (Fall „war schon eingerichtet“ oder umgeleitetes Home) zeigt die Ergebniszeile dort; Fensterbild. Pool-Knöpfe nie gegen den echten Pool auslösen.
-- **Risiken / Abhängigkeiten:** Nach RB-31 lautet der Umzugstext „… Der alte Ordner ist als umgezogen markiert; die anderen Rechner bekommen dort einen Hinweis.“ Toast aus RB-21 kann ebenfalls hierher wandern.
+- **Risiken / Abhängigkeiten:** Nach RB-31 lautet der Umzugstext „… Der alte Ordner ist als umgezogen markiert; die anderen Rechner bekommen dort einen Hinweis.“ Toast aus RB-21 kann ebenfalls hierher wandern. Nicht Teil dieser Karte: der Knopf „Auf GitHub nach Updates suchen“ (RB-131) und die neuen Reiter-/Picker-Namen (RB-130 – wird jene Karte zuerst umgesetzt, heißt der Reiter hier „KI & Terminal“). `ActionResult` nutzen auch RB-129 und RB-131.
 
 ### RB-87 · Markierung, Filter und „Nur Bugs“ gelten je Projekt; „n markiert“ zählt richtig
 - **Priorität:** P2
@@ -1439,13 +1618,14 @@ Für alle Karten dieses Stapels gilt: Die App hat kein Test-Ziel. Nach jeder Kar
 ### RB-95 · „Wieder aktivieren“ im Archiv fragt nach
 - **Priorität:** P2
 - **Bereich:** Mac-App
-- **Problem:** Im Archiv steht an jeder Zeile „Wieder aktivieren“, auch unter „Weitere archivierte Repos auf GitHub“. Ein Klick hebt ohne Rückfrage die Archivierung auf GitHub auf, trägt das Projekt für alle Rechner ein und klont es (`App/Mac/ArchiveView.swift:144-148`; `App/Mac/RelayboxStore.swift:300-325`; `Sources/RelayboxCore/ProjectArchive.swift:510-591`). Was passiert, steht nur im Tooltip. (Code-Lektüre; die Archiv-Ansicht ruft `gh` gegen das echte Konto auf und wurde nicht gestartet.)
+- **Problem:** Im Archiv steht an jeder Zeile „Wieder aktivieren“, auch unter „Weitere archivierte Repos auf GitHub“. Ein Klick hebt ohne Rückfrage die Archivierung auf GitHub auf, trägt das Projekt für alle Rechner ein und klont es (`App/Mac/ArchiveView.swift:144-148`; `App/Mac/RelayboxStore.swift:300-325`; `Sources/RelayboxCore/ProjectArchive.swift:510-591`). Was passiert, steht nur im Tooltip. Im Fenster angesehen mit einer `gh`-Attrappe im Suchpfad (Bild `$BELEGE/luecken/g2/archiv-voll.png`): In der Liste „Weitere archivierte Repos auf GitHub (25)“ trägt jede der 25 fremden Zeilen den Knopf „Wieder aktivieren“.
 - **Ziel:** Knopf „Wieder aktivieren …“. Dialog: Titel „„<Name>“ wieder aktivieren?“, Text „Auf GitHub wird die Archivierung aufgehoben. Das Projekt kommt zurück in die Projektliste (auf allen deinen Rechnern) und wird auf diesen Mac geholt.“; war es vorher öffentlich, zusätzlich: „Es bleibt auf GitHub privat – vor dem Archivieren war es öffentlich.“; ohne Relaybox-Eintrag zusätzlich: „Dieses Repository war bisher kein Relaybox-Projekt.“ Knöpfe „Abbrechen“ (Esc) und „Wieder aktivieren“ (Return). Tooltip des Knopfs: „Holt das Projekt zurück in Relaybox und auf diesen Mac.“
 - **Umsetzung:**
   1. `ArchiveView.swift`: `@State private var entryToReactivate: ArchiveEntry?`; der Knopf (144) setzt die Variable; `.confirmationDialog(…, presenting: entryToReactivate) { entry in Button("Wieder aktivieren") { Task { await store.reactivate(entry) } }.keyboardShortcut(.defaultAction); Button("Abbrechen", role: .cancel) {} } message: { entry in Text(…) }` mit den Bausteinen (Felder des Eintrags für „war öffentlich“ und „hat Relaybox-Eintrag“ verwenden, wie sie die Zeile für ihre Plaketten nutzt).
   2. `.help`-Texte kürzen.
-- **Tests & Abnahme:** Keine Kernänderung. Archiv-Ansicht nur mit injiziertem Beispiel-Listing ansehen (nie gegen echtes GitHub), Fensterbild des Dialogs.
-- **Risiken / Abhängigkeiten:** Texte müssen zu `ProjectArchive.reactivate` passen (Sichtbarkeit bleibt privat); siehe auch RB-37.
+  3. `RelayboxStore.reactivate` (`App/Mac/RelayboxStore.swift:300-301`): Ist die App gerade beschäftigt, nicht mehr still zurückkehren, sondern wie `performArchive` melden: „Relaybox ist gerade beschäftigt – bitte gleich nochmal.“ (mit dem Dialog kann der Knopf gedrückt werden, während inzwischen etwas anderes läuft).
+- **Tests & Abnahme:** Keine Kernänderung. Archiv-Ansicht nie gegen echtes GitHub ansehen: `RELAYBOX_DEBUG_AUSWAHL=archiv scripts/fensterbild.sh … --gh-attrappe ok` (RB-124) zeigt die Liste mit dem Knopf „Wieder aktivieren …“; der Dialog selbst braucht einen Klick – Handprobe mit der Attrappe (vom Eigentümer zu bestätigen) oder ein zusätzlicher Startwert im Debug-Build.
+- **Risiken / Abhängigkeiten:** Texte müssen zu `ProjectArchive.reactivate` passen (Sichtbarkeit bleibt privat); siehe auch RB-37. Gleiche Datei wie RB-126 – RB-128 (Zeilen-Aufbau, GitHub-Hinweis, Datum).
 
 ### RB-96 · Karten im Brett sind per Tastatur und VoiceOver zu öffnen
 - **Priorität:** P2
@@ -1545,7 +1725,7 @@ Für alle Karten dieses Stapels gilt: Die App hat kein Test-Ziel. Nach jeder Kar
   2. `BoardView.swift:69`: `Text("· \(d) geändert")`; :79-81 Überschrift und Zeile (Hilfsfunktion für Ein-/Mehrzahl und die Fälle 0/nicht lokal); nach dem HStack (ca. Z. 93) `Text("Gilt nur für dieses Projekt.").font(.caption2).foregroundStyle(.tertiary)`; `.help(…)` am Chip; :123 Menütext.
   3. `ItemInspectorView.swift:103, 107`: Beschriftungen und `.help`; Name der Design-KI über `store.organization.cli.effectiveDesign.label`.
 - **Tests & Abnahme:** `grep -n 'refs/relaybox\|Git-Sync\|Branch:\|autark\|[Ss]plitten\|Story' App/Mac/*.swift` ohne Treffer in Anzeigetexten (nach RB-92); Fensterbild des Bretts mit einer geänderten Datei zeigt „· 1 geändert“; Fensterbild des Popovers und des Inspektors bei 340 pt (Knöpfe nicht abgeschnitten).
-- **Risiken / Abhängigkeiten:** Bei 0 bewusst nicht „alles gesichert“ – `dirtyCount` zählt nur nicht festgehaltene Dateien; noch nicht übertragene Commits wären sonst fälschlich „gesichert“. Der Branch-Name bleibt unübersetzt. Die Texte des „Neu“-Blatts ändert RB-92. Wortwahl wie RB-51/RB-82.
+- **Risiken / Abhängigkeiten:** Bei 0 bewusst nicht „alles gesichert“ – `dirtyCount` zählt nur nicht festgehaltene Dateien; noch nicht übertragene Commits wären sonst fälschlich „gesichert“. Der Branch-Name bleibt unübersetzt. Die Texte des „Neu“-Blatts ändert RB-92, die der Einstellungen (Reiter, Picker „… Feature-Split“, „… Assets“) RB-130 – das `grep` oben deckt sie nicht ab. Wortwahl wie RB-51/RB-82.
 
 ### RB-104 · Erkannte Sync-Ordner als anklickbare Vorschläge – auch bei der Ersteinrichtung
 - **Priorität:** P3
@@ -1592,6 +1772,156 @@ Für alle Karten dieses Stapels gilt: Die App hat kein Test-Ziel. Nach jeder Kar
   1. `BoardView.swift`: `@State private var showAssetSheet = false`, `@State private var assetText = ""`; Menüpunkt nach Z. 118; `.sheet(isPresented: $showAssetSheet)` mit den Texten und `.cancelAction`/`.defaultAction`; Aktion `store.runRB(project: project, args: ["bild", assetText])` (ein Argument – `runRB` quotet jedes Argument einzeln). Name der Design-KI: `store.organization.cli.effectiveDesign.label`.
 - **Tests & Abnahme:** Fensterbild des Blatts. Handprobe auf dem Test-Pool mit Attrappen-CLI: das Terminal zeigt `rb -p <Projekt> bild '<Text>'`. Die Regel „Design/Assets nie Claude“ bleibt im Kern (`effectiveDesign`) – kein eigener Code in der App.
 - **Risiken / Abhängigkeiten:** Die Umbenennung der Inspektor-Knöpfe steht in RB-103. Bei nicht lokalem Projekt ist das Menü deaktiviert (RB-84).
+
+### RB-125 · Mac-App liest den Pool im Hintergrund und zeigt „Lade Pool …“
+- **Priorität:** P2
+- **Bereich:** Mac-App
+- **Problem:** Die App liest den gesamten Pool auf dem Haupt-Thread: `reloadPool()` lädt Projektliste, `organize.json` und **jedes Vorhaben jedes Projekts** synchron (`App/Mac/RelayboxStore.swift:72-92`), ausgelöst beim Start, nach jeder Änderung und bei jedem Aktivieren des Fensters (`:55-62`, `didBecomeActiveNotification`); der Kommentar „nothing here blocks the window“ (`:65`) stimmt nur für den Git-Teil. Auch „Pool umziehen …“ kopiert synchron (`:132-141`). Beleg (Test-Pool mit 30 000 Vorhaben-Dateien, `$BELEGE/luecken/g3/sample-start.txt`): `sample` über 4 s zeigt den Haupt-Thread in allen 2556 Proben in `RelayboxStore.init() → reloadPool() → TaskPool.loadItems(project:) → Data.init(contentsOf:)`; das Fenster erscheint erst nach 3,8 s (Dateien bereits im Zwischenspeicher – `rb status` brauchte beim ersten Lesen desselben Pools 52,6 s). Liefert der Sync-Ordner Dateien erst bei Bedarf (bekannter Punkt: iCloud Drive auf einem frisch verbundenen Mac), steht in dieser Zeit die ganze App mit Warte-Cursor – beim Start ohne Fenster.
+- **Ziel:** Das Fenster erscheint sofort. Solange der erste Stand geladen wird, steht im Detailbereich mittig ein Fortschrittsrad mit „Lade Pool …“; dauert es länger als 3 Sekunden, darunter klein: „Der Sync-Ordner lädt Dateien vielleicht erst herunter (z. B. iCloud Drive auf einem frisch verbundenen Mac).“ Späteres Neu-Einlesen (Aktivieren des Fensters, „Neu einlesen“, nach „Stand holen/sichern“) läuft im Hintergrund; die bisherigen Daten bleiben sichtbar, und nur wenn es länger als 1 Sekunde dauert, zeigt die Symbolleiste „Lese Pool …“ mit kleinem Rad. Nach einer eigenen Änderung (Vorhaben anlegen, verschieben, löschen …) wird nur das betroffene Projekt neu gelesen. „Pool umziehen …“ zeigt „Ziehe Pool um …“ und blockiert das Fenster nicht.
+- **Umsetzung:**
+  1. `RelayboxStore.swift`: `struct PoolSnapshot: Sendable { projects, organization, inboxItems, itemsByProject, isLegacyPool }` und `nonisolated static func readPool(_ cfg: RelayboxConfig) -> PoolSnapshot` (der heutige Inhalt von `reloadPool`, ohne Zugriff auf `self`).
+  2. `var isLoadingPool = false`, `var poolLoadedOnce = false`, `private var poolGeneration = 0`. `reload()`: `config = RelayboxConfig.load()`; ohne Konfiguration die Listen **und** `isLegacyPool`/`organization` zurücksetzen (heute bleiben die zwei stehen, `:74-79`); sonst Generation erhöhen, `isLoadingPool = true`, `Task { let snap = await Task.detached { Self.readPool(cfg) }.value; guard gen == poolGeneration else { return }; anwenden; isLoadingPool = false; poolLoadedOnce = true; refreshGitStatus() }`.
+  3. `func reloadItems(of project: String?)` (synchron, liest nur `loadItems(project:)` dieses Projekts bzw. des Eingangs und – wo die Änderung sie betraf – `loadOrganization()`); alle Aufrufe von `reloadPool()` nach einer einzelnen Änderung (`createItem`, `mutateItem`, `mutateItems`, `discardItems`, `assignInboxItem`, `attachClipboardScreenshot`, `persistOrganization`, `removeProject`) darauf umstellen. `addProject`/`removeProject` lesen zusätzlich `loadProjects()`.
+  4. `ContentView.swift`: vor den bisherigen Zweigen `if store.config != nil && !store.poolLoadedOnce { VStack { ProgressView("Lade Pool …"); if zeigeHinweis { Text(…).font(.caption).foregroundStyle(.secondary) } } }` (`zeigeHinweis` über `.task { try? await Task.sleep(for: .seconds(3)); zeigeHinweis = true }`); Symbolleisten-Anzeige „Lese Pool …“ neben `busyMessage`, verzögert um 1 s.
+  5. `movePool(to:)`: `busyMessage = "Ziehe Pool um …"`, Kopie in `Task.detached`, Ergebnis wie bisher (bzw. als `ActionResult` nach RB-86).
+- **Tests & Abnahme:** Kein App-Testziel. Abnahme mit dem 30 000-Dateien-Pool (Erzeugung siehe RB-121): Fenster erscheint in unter 1 s mit „Lade Pool …“ (Fensterbild über `scripts/fensterbild.sh --pool <großer Pool> --warten 0`), danach das Brett; `sample <PID> 3` direkt nach dem Start zeigt `TaskPool.loadItems` **nicht** im Haupt-Thread („com.apple.main-thread“), sondern in einem Hintergrund-Thread. Mit dem normalen Test-Pool: Vorhaben anlegen, in den Inspektor wechseln, Stufe ändern – alles wie bisher (Fensterbilder vorher/nachher gleich). Mac-App-Build grün.
+- **Risiken / Abhängigkeiten:** Zwischen einer Änderung auf einem anderen Rechner und der Anzeige liegt jetzt ein Hintergrund-Lauf; der Generationszähler verhindert, dass ein alter Lauf einen neueren überschreibt. Schreibzugriffe aus dem Hintergrund-Task von `syncProjects` (`renumberDuplicates`, `:445-452`) bleiben, wie sie sind. Verträgt sich mit RB-22 (kein Schreiben aus dem Zwischenstand) und RB-8 (Zähler unlesbarer Dateien gehört in den Schnappschuss). Nach RB-124 (Bilder). Der Hinweistext nennt iCloud nur als Beispiel – im echten iCloud nicht nachgestellt.
+
+### RB-126 · Archiv: Zeilen bleiben bei schmalem Fenster lesbar
+- **Priorität:** P2
+- **Bereich:** Mac-App
+- **Problem:** Eine Archiv-Zeile ist ein einziger `HStack` aus Symbol, Textspalte, `Spacer`, Link, Ordner-Knopf und bis zu zwei Text-Knöpfen (`App/Mac/ArchiveView.swift:86-151`); die Knöpfe behalten ihre Breite, die Textspalte bekommt den Rest. Beleg (Mindestgröße 880 × 560, Archiv mit `gh`-Attrappe, Bild `$BELEGE/luecken/g2/archiv-880.png`): bei einem Projekt mit langem Namen und liegengebliebenem Ordner bricht der Name über sechs Zeilen („kochbuch- / app-mit- / einem- / …“), die Plaketten brechen **mitten im Wort** um („pri- / vat“, „war / öf- / fentli / ch“, „Ord- / ner / liegt / noch / auf / diese / m / Rech- / ner“). Schon eine normale Zeile mit „Fertig archivieren …“ bricht ihre Plaketten zweizeilig („0 offene / Vorhaben“, „Archivieren / nicht / abgeschlossen“). Bei 1100 pt Breite passt es (`archiv-voll.png`).
+- **Ziel:** Passt alles nebeneinander, bleibt die Zeile wie heute. Wird es eng, rutschen die Knöpfe unter den Text (rechtsbündig), statt den Text zusammenzudrücken. Der Name bricht höchstens auf zwei Zeilen um; die Repo-Adresse daneben bleibt einzeilig und wird in der Mitte gekürzt („beispiel-verein…/kochbuch…-2019“); jede Plakette bleibt einzeilig, die Plaketten-Reihe bricht als Ganzes zwischen Plaketten um.
+- **Umsetzung:**
+  1. `ArchiveView.row`: die Zeile in `ViewThatFits(in: .horizontal)` mit zwei Fassungen: (a) wie heute: `HStack { Symbol; Textspalte; Spacer; Aktionen }`; (b) `HStack(alignment: .top) { Symbol; VStack(alignment: .leading) { Textspalte; HStack { Spacer; Aktionen } } }`. Textspalte und Aktionen als eigene `@ViewBuilder`-Funktionen (`info(_:)`, `actions(_:)`), damit beide Fassungen dieselben Teile nutzen.
+  2. `info`: `Text(entry.name).lineLimit(2)`; `Text(entry.slug.full).lineLimit(1).truncationMode(.middle)`; in Fassung (a) die Textspalte mit `.fixedSize(horizontal: true, vertical: false)` nur für die Plaketten-Reihe – so „passt“ (a) nur, wenn die Plaketten einzeilig Platz haben.
+  3. `badge`: `.lineLimit(1).fixedSize()`. Plaketten-Reihe: `ViewThatFits(in: .horizontal) { HStack(spacing: 6) { Plaketten }; VStack(alignment: .leading, spacing: 4) { Plaketten } }`.
+  4. `actions`: alle Knöpfe mit `.fixedSize()`.
+- **Tests & Abnahme:** Bilder mit `RELAYBOX_DEBUG_AUSWAHL=archiv scripts/fensterbild.sh … --gh-attrappe ok` (RB-124) bei `RELAYBOX_DEBUG_GROESSE=880x560` und bei 1100 × 700: in keinem Bild ist ein Wort innerhalb einer Plakette getrennt; der lange Name hat höchstens zwei Zeilen; bei 880 pt stehen die Knöpfe der langen Zeile unter dem Text; bei 1100 pt sieht die Liste aus wie in `archiv-voll.png`.
+- **Risiken / Abhängigkeiten:** Gleiche Datei wie RB-95, RB-99, RB-101 (Plaketten-Farben), RB-127, RB-128 – nacheinander umsetzen. Nach RB-124.
+
+### RB-127 · Archiv: GitHub-Hinweis untereinander, in App-Worten und mit „Im Terminal anmelden“
+- **Priorität:** P2
+- **Bereich:** Mac-App
+- **Problem:** Kann GitHub nicht gefragt werden, zeigt das Archiv ein Band, in dem Meldung und Hinweis **nebeneinander** in zwei Spalten umbrechen (`App/Mac/ArchiveView.swift:34-45`). Der Hinweis ist der Terminal-Text: `ArchiveError.appHint` fällt auf `hint` zurück, wenn keiner angegeben ist (`Sources/RelayboxCore/GitHubCLI.swift:281-285`), und die `gh`-Fehler geben keinen an (`readinessProblem` :183-198, `repoState` :200-206, `listArchived` :229-232). Belege (Attrappe, 880 pt): „gh ist nicht bei GitHub angemeldet.  Im Terminal gh auth login ausführen, dann nochmal.“ (`$BELEGE/luecken/g2/archiv-nicht-angemeldet.png`); bei Netzfehler links vierzeilig „Die archivierten Repos ließen sich nicht von GitHub holen (error connecting to api.github.com: check your internet connection or https://githubstatus.com).“ und rechts daneben „Netz und Anmeldung (gh auth status) prüfen.“ (`archiv-netzfehler.png`). Das widerspricht der Regel in `AGENTS.md` („`appHint` … für die App (ohne `rb`-/`git`-Befehle)“) und „Fehler … bieten Reparieren an“.
+- **Ziel:** Das Band zeigt links untereinander die Meldung (kräftig) und darunter den Hinweis (grau), beide umbrechend; rechts, wo es etwas zu tun gibt, einen Knopf. Texte in der App:
+  - `gh` fehlt: „Für das Archiv braucht Relaybox das kostenlose Programm „GitHub CLI“ (gh) – es fehlt auf diesem Mac.“ / „Installiere es von cli.github.com und melde dich dort einmal bei GitHub an. Danach „Neu laden“.“ – Knopf „Zur Anleitung“ (öffnet https://cli.github.com).
+  - nicht angemeldet: „Die GitHub CLI (gh) ist auf diesem Mac nicht bei GitHub angemeldet.“ / „Die Anmeldung läuft im Terminal und fragt dich Schritt für Schritt. Danach „Neu laden“.“ – Knopf „Im Terminal anmelden“ (startet `gh auth login --hostname github.com` im Terminal).
+  - GitHub nicht erreichbar / Liste nicht lesbar: „GitHub war nicht erreichbar – das Archiv zeigt nur, was im Pool vermerkt ist.“ / „Internetverbindung prüfen, dann „Neu laden“.“ – kein Knopf; der englische Text von `gh` erscheint in der App nicht.
+  Die Terminal-Texte (`hint`, `rb archiv`) bleiben unverändert.
+- **Umsetzung:**
+  1. `Sources/RelayboxCore/GitHubCLI.swift`, `ArchiveError`: neues Feld `public let kind: Kind` (`public enum Kind: Sendable, Equatable { case other, ghMissing, ghNotLoggedIn, githubUnreachable }`, Vorgabe `.other`) und optional `appMessage: String?` (Vorgabe nil → `message`). `readinessProblem()` und `listArchived(owner:)` setzen `kind`, `appMessage` und `appHint` mit den Texten aus dem Ziel; `repoState` bekommt `appHint: "Adresse prüfen und ob dein GitHub-Konto Zugriff hat."`. `nothingChanged` reicht die neuen Felder durch.
+  2. Per `grep -n 'hint:' Sources/RelayboxCore/*.swift` jede `ArchiveError`-Stelle prüfen: enthält `hint` einen Befehl (`gh `, `rb `, `git `) und fehlt `appHint`, einen App-Satz ohne Befehl ergänzen.
+  3. `App/Mac/ArchiveView.swift:34-45`: `HStack(alignment: .top) { Image(systemName: "exclamationmark.triangle.fill"); VStack(alignment: .leading, spacing: 2) { Text(problem.appMessage ?? problem.message).fontWeight(.medium); Text(problem.appHint).foregroundStyle(.secondary) }.fixedSize(horizontal: false, vertical: true); Spacer(); Knopf je nach `problem.kind` }`.
+  4. `RelayboxStore`: `func runInTerminal(_ command: String)` – der Terminal-Start aus `runRB` ohne `rb`-Teil (nutzt `TerminalLaunch` aus RB-120); „Im Terminal anmelden“ ruft `runInTerminal("gh auth login --hostname github.com")`.
+  5. Die Fehlerdialoge der App (`syncReport` bei Archivieren/Wieder aktivieren, `RelayboxStore.swift:254, 287, 322`) zeigen `appMessage ?? message`.
+- **Tests & Abnahme:** `ProjectArchiveTests` (mit `FakeGitHub`): `GitHubCLI(isInstalled: false) …readinessProblem()` → `kind == .ghMissing`; Attrappe mit fehlgeschlagenem `auth status` → `.ghNotLoggedIn`; fehlgeschlagenes `repo list` → `.githubUnreachable`; für alle drei: `appHint` und `appMessage` enthalten weder „gh auth“, „brew“, „rb “ noch „git “; `message`/`hint` unverändert (bestehende wörtliche Vergleiche bleiben grün). Bilder (RB-124): `--gh-attrappe nicht-angemeldet` und `netzfehler` bei 880 pt – Meldung und Hinweis untereinander, Knopf rechts, kein englischer Satz.
+- **Risiken / Abhängigkeiten:** „Im Terminal anmelden“ startet ein fremdes Programm im Terminal – wie „KI starten“; der Befehl ist fest, nichts aus dem Pool fließt ein. Nach RB-120 und RB-124; gleiche Datei wie RB-126.
+
+### RB-128 · Archiv: Datum in deutscher Schreibweise
+- **Priorität:** P3
+- **Bereich:** Mac-App
+- **Problem:** Das Archiv formatiert Daten mit einem `DateFormatter` ohne feste Sprache (`App/Mac/ArchiveView.swift:10-15`, `dateStyle = .medium`); er folgt der Systemsprache, die Oberfläche ist aber immer deutsch. Beleg (Mac mit englischer Systemsprache und deutscher Region, Bild `$BELEGE/luecken/g2/archiv-voll.png`): „Archiviert am 2. Nov 2026 auf <Rechner>“, „Zuletzt geändert am 1. May 2019“. `rb archiv` schreibt dieselben Daten als „02.11.2026“.
+- **Ziel:** Daten im Archiv lauten unabhängig von der Systemsprache „2. November 2026“ bzw. „1. Mai 2019“.
+- **Umsetzung:**
+  1. `ArchiveView.dateFormat`: `df.locale = Locale(identifier: "de_DE")`, `df.dateFormat = "d. MMMM yyyy"` (statt `dateStyle`/`timeStyle`).
+  2. Führt RB-94 (Inspektor-Verlauf) einen eigenen Datumsformatierer ein, beide an einer Stelle zusammenlegen (eine `static let` in einer gemeinsamen Datei) und dort dieselbe Sprache setzen.
+- **Tests & Abnahme:** Fensterbild des Archivs (RB-124, `--gh-attrappe ok`) auf einem Mac mit englischer Systemsprache: „Zuletzt geändert am 1. Mai 2019“. `grep -n 'DateFormatter()' App/Mac/*.swift`: jeder Formatierer für Anzeigetexte setzt `locale`.
+- **Risiken / Abhängigkeiten:** Keine. Gleiche Datei wie RB-126/RB-127.
+
+### RB-129 · Einstellungen › „Dieser Rechner“: Name und Projekte-Ordner in der App ändern
+- **Priorität:** P2
+- **Bereich:** Mac-App
+- **Problem:** Die Einstellungen zeigen den Rechnernamen nur an (`App/Mac/SettingsView.swift:82`: `LabeledContent("Rechnername") { Text(…) }`), den Projekte-Ordner (`PROJECTS=`, Standard `~/Developer`) gar nicht. Beides lässt sich in der App nicht ändern; `RelayboxStore.setPool` reicht nie einen Projekte-Ordner durch (`App/Mac/RelayboxStore.swift:122-130`). RB-59 macht den Projekte-Ordner nur für `rb` einstellbar („Die Mac-App hat dieselbe Lücke“), RB-122 den Namen nur für `rb`. Wer seine Projekte nicht unter `~/Developer` hat, bekommt in der App Projekte anderer Rechner als „liegt nicht vor“ und holt sie an den falschen Ort – ohne Stelle, an der sich das richten ließe. Gleichlauf App/CLI fehlt.
+- **Ziel:** Reiter „Pool & Rechner“ (bisher „Pool & Ablage“, siehe RB-130), Abschnitt „Dieser Rechner“:
+  - Zeile „Name“: Textfeld mit dem aktuellen Namen und Knopf „Ändern“ (aktiv, sobald der Text abweicht und nicht leer ist). Darunter klein: „Unter diesem Namen sichert „Stand sichern“ deine Arbeit. Jeder Rechner braucht einen eigenen Namen.“ Ergebnis an Ort und Stelle (Zeile wie in RB-86): „Dieser Mac heißt jetzt „<neu>“. <n> gesicherte Stände wurden auf den neuen Namen übertragen.“ / „Unter dem Namen „<neu>“ liegen schon gesicherte Stände (Projekt <P>) – heißt ein anderer Rechner so? Bitte einen anderen Namen wählen. Es wurde nichts geändert.“ / je nicht erreichbarem Projekt: „<P>: Server nicht erreichbar – der Stand bleibt unter „<alt>“ liegen.“
+  - Zeile „Projekte-Ordner“: Pfad (mit `~` gekürzt, auswählbar) und Knopf „Ändern …“ (Ordnerauswahl, „Ordner wählen“). Darunter klein: „Hier liegen deine Projekte auf diesem Mac; hierhin holt Relaybox Projekte von anderen Rechnern.“ Ergebnis: „Projekte-Ordner: <Pfad>“.
+  - Ist der Wert für diesen Start von außen vorgegeben (`RELAYBOX_PROJECTS` gesetzt), ist der Knopf gesperrt, Text: „Für diesen Start von außen vorgegeben.“
+  Der Abschnitt „Updates“ steht darunter für sich (Version, Update-Knopf).
+- **Umsetzung:**
+  1. `RelayboxStore.swift`: `func renameMachine(to name: String) async -> ActionResult` – `busyMessage = "Benenne Rechner um …"`, im Hintergrund `MachineRename.run(config:projects:newName:)` (Kern, RB-122), danach `reload()`; Texte aus dem `Report` wie im Ziel (ohne Terminal-Befehle). `func setProjectsFolder(_ path: String) -> ActionResult` – Konfiguration laden, `projectsDir` setzen, `save()`, `reload()`.
+  2. `SettingsView.swift`: Abschnitt „Dieser Rechner & Updates“ (81-90) teilen in `Section("Dieser Rechner")` (Textfeld `@State private var machineDraft`, beim Erscheinen und nach Erfolg mit dem aktuellen Namen füllen; Knopf; Ordner-Zeile mit `pickFolder`) und `Section("Updates")`.
+  3. Ergebniszeilen mit `ActionResult` aus RB-86 (falls dort noch nicht vorhanden: dieselbe kleine Struktur hier anlegen).
+- **Tests & Abnahme:** Kernlogik ist in RB-122 getestet. Fensterbild (RB-124): `RELAYBOX_DEBUG_BLATT=einstellungen-pool scripts/fensterbild.sh … --fenster Einstellungen` zeigt beide Zeilen mit den Erklärtexten. Handprobe nur mit umgeleiteter Konfiguration (`RELAYBOX_CONFIG`, RB-29): Name ändern → Ergebniszeile, Datei enthält `MACHINE="<neu>"`; Ordner ändern → Datei enthält den neuen `PROJECTS=`-Wert, die Projektzeilen der Seitenleiste zeigen den neuen Zustand.
+- **Risiken / Abhängigkeiten:** Nach RB-122 (Kern), RB-29, RB-86 und RB-124; sinnvoll nach RB-59 (gleiche Bedeutung des Ordners in `rb`). Nie gegen die echte Konfiguration ausprobieren. Der Ordner-Wechsel verschiebt keine Projekte – der Erklärtext sagt nur, wo gesucht wird.
+
+### RB-130 · Einstellungen: Beschriftungen in Alltagssprache und mit denselben Rollenwörtern wie `rb antriebe`
+- **Priorität:** P2
+- **Bereich:** Mac-App
+- **Problem:** Die Einstellungen sprechen eine andere Sprache als der Rest: Reiter „KI & CLI (rb)“ und „Pool & Ablage“ (`App/Mac/SettingsView.swift:59, 93`), Picker „Standard-Antrieb (Entwickeln)“ (:23), „Planen & Feature-Split“ (:30), „Zweit-KI-Prüfung (anderer Hersteller)“ (:38), „Design & Assets (nur GPT / Gemini)“ (:45), Schalter „Bei grüner Zweitprüfung automatisch abschließen“ (:52). RB-103 ersetzt „Splitten“ und „autark“ im Hauptfenster, nennt die Einstellungen aber nicht (sein Abnahme-`grep` findet „Feature-Split“ nicht); RB-53 führt für `rb antriebe` die Rollenwörter bauen/planen/pruefen/design mit eigenen Erklärtexten ein. App und Terminal benennen dieselben vier Einstellungen damit verschieden.
+- **Ziel:** Genaue Texte:
+  - Reiter: „KI & Terminal“ und „Pool & Rechner“.
+  - Abschnitt „Welche KI macht was?“ (statt „KI-Rollen & Regeln“), darunter klein: „Im Terminal stellt `rb antriebe` dasselbe ein (bauen, planen, pruefen, design).“
+  - Picker: „Bauen (Standard-KI zum Entwickeln)“, „Planen & Aufteilen“, „Prüfen (Zweit-KI, immer anderer Hersteller)“, „Design & Bilder (nur GPT oder Gemini)“.
+  - Schalter: „Nach bestandener Prüfung automatisch als Fertig markieren“.
+  Die Erklärspalte von `rb antriebe` (RB-53) verwendet dieselben Worte.
+- **Umsetzung:**
+  1. `SettingsView.swift`: die sieben Zeichenketten ersetzen (59, 93, 22, 23, 30, 38, 45, 52) und unter dem Abschnittstitel den kleinen grauen Satz aus dem Ziel (`.font(.caption).foregroundStyle(.secondary)`).
+  2. Alle Stellen nachziehen, die den alten Reiternamen nennen: `README.md:20-22` (bzw. der Text aus RB-111), RB-86-Texte, Kommentare in `SettingsView.swift:11, 61`.
+  3. `Sources/rb/WorkflowCommands.swift`, Übersicht von `rb antriebe` (nach RB-53): Erklärtexte „Standard-KI zum Entwickeln“, „Planen & Aufteilen“, „Zweit-KI, immer anderer Hersteller als „bauen““, „Design & Bilder, nur codex oder agy“, „Nach bestandener Prüfung automatisch als Fertig markieren“.
+- **Tests & Abnahme:** `grep -n 'Feature-Split\|Assets\|CLI (rb)\|Ablage\|grüner\|Standard-Antrieb' App/Mac/*.swift README.md` ohne Treffer in Anzeigetexten; `rb antriebe` zeigt die fünf Erklärtexte. Fensterbilder beider Reiter (RB-124: `RELAYBOX_DEBUG_BLATT=einstellungen-ki` bzw. `-pool`, `--fenster Einstellungen`): kein Text abgeschnitten bei 560 pt Breite.
+- **Risiken / Abhängigkeiten:** Karten RB-19, RB-21, RB-22 und RB-86 nennen die Picker noch mit den alten Titeln – gemeint sind dieselben Picker in derselben Reihenfolge. „Antriebe“ bleibt der Name des Befehls. Nach RB-53 (sonst Schritt 3 an der alten Übersicht vornehmen) und RB-124.
+
+### RB-131 · Update-Suche: Ergebnis sichtbar, Abfrage beim Start abschaltbar und nie im Testlauf
+- **Priorität:** P3
+- **Bereich:** Mac-App
+- **Problem:** (1) `RelayboxStore.init` fragt bei **jedem** Start api.github.com (`App/Mac/RelayboxStore.swift:57`, `GitHubUpdater.checkLatest`) – auch bei jedem Fensterbild-/Testlauf auf einem Test-Pool, ohne Schalter und ohne Erwähnung in der README. Die unangemeldete Abfrage ist auf 60 je Stunde und Anschluss begrenzt (Antwortkopf `x-ratelimit-limit: 60`). (2) Der Knopf „Auf GitHub nach Updates suchen“ (`App/Mac/SettingsView.swift:85`) zeigt nur dann etwas, wenn es ein Update gibt: „kein Update“ und „GitHub nicht erreichbar“ sehen gleich aus – nämlich nach gar nichts –, weil `checkLatest` in beiden Fällen nil liefert (`Sources/RelayboxCore/GitHubUpdater.swift:37-47`). RB-86 zählt diesen Knopf nicht auf.
+- **Ziel:** Unter dem Knopf „Nach neuer Fassung suchen“ steht das Ergebnis (Zeile wie in RB-86): während der Abfrage „Suche …“ mit kleinem Rad; „Relaybox <Fassung> ist aktuell.“; „Neue Fassung <neu> verfügbar.“ mit Link „Zur Download-Seite“; „GitHub war nicht erreichbar – später nochmal versuchen.“ Darüber ein Schalter „Beim Start nach einer neuen Fassung suchen“ (Standard an), darunter klein: „Fragt dafür einmal bei GitHub nach – sonst nimmt Relaybox von sich aus keine Verbindung auf.“ Im Debug-Build und wenn `RELAYBOX_POOL` gesetzt ist (Testlauf), fragt die App beim Start nie.
+- **Umsetzung:**
+  1. `GitHubUpdater.swift`: `public enum CheckResult: Sendable, Equatable { case upToDate, available(ReleaseInfo), failed }` und `public static func check(currentVersion:repo:) async -> CheckResult` (Netz-/Dekodierfehler und Status ≠ 200 → `.failed`); `checkLatest` bleibt als dünne Hülle (`.available` → Info, sonst nil).
+  2. `RelayboxStore.swift`: `var updateCheck: CheckResult?`, `var isCheckingUpdate = false`; `checkForUpdates()` setzt beide und weiterhin `availableUpdate`. In `init`: `Task { await checkForUpdates() }` nur, wenn `UserDefaults.standard.object(forKey: "checkUpdatesOnStart") as? Bool ?? true` gilt, `ProcessInfo.processInfo.environment["RELAYBOX_POOL"] == nil` ist und kein Debug-Build läuft (`#if !DEBUG`).
+  3. `SettingsView.swift` (Abschnitt „Updates“, nach RB-129 eigener Abschnitt): `Toggle("Beim Start nach einer neuen Fassung suchen", isOn: $checkOnStart)` mit `@AppStorage("checkUpdatesOnStart") private var checkOnStart = true`; Knopftext „Nach neuer Fassung suchen“; Ergebniszeile aus `store.updateCheck`.
+  4. `README.md` (Abschnitt aus RB-113): „Die Mac-App fragt beim Start einmal bei GitHub (api.github.com) nach der neuesten Fassung – abschaltbar unter Einstellungen › Pool & Rechner › Updates. `rb` fragt nur auf `rb update` hin.“ (letzter Satz nur mit RB-123).
+- **Tests & Abnahme:** `RelayboxCoreTests`: Die Auswertung der Antwort als reine Funktion herausziehen (`static func evaluate(status: Int, data: Data, currentVersion: String) -> CheckResult`) und testen: Status 404 → `.failed`; gültige Antwort mit `tag_name` „v1.0.0“ bei Fassung 1.0.0 → `.upToDate`; „v1.1.0“ → `.available` mit `version == "1.1.0"`; kaputtes JSON → `.failed`. Fensterbild des Reiters (RB-124) mit Schalter und Erklärtext. Abnahme: Debug-Start mit `RELAYBOX_POOL` – kein Aufruf an api.github.com (z. B. mit `nettop -p <PID>` oder im Debugger belegen); Knopf ohne Netz zeigt „GitHub war nicht erreichbar …“.
+- **Risiken / Abhängigkeiten:** Entscheidung des Planers (Nr. 19): Standard bleibt „an“ – wer nie in die Einstellungen sieht, soll von Fehlerbehebungen erfahren. Nach RB-41 liegt `check` wie `checkLatest` unter `#if canImport(Darwin)`. Der Update-Hinweis im Hauptfenster und in der Menüleiste bleibt unverändert. Nach RB-86, RB-119, RB-129.
+
+### RB-132 · Menüleiste: „Relaybox-Fenster zeigen“ holt das Fenster immer nach vorn
+- **Priorität:** P3
+- **Bereich:** Mac-App
+- **Problem:** Der erste Eintrag des Menüleisten-Menüs heißt „Fenster öffnen / ausblenden“ und tut je nach Lage zwei verschiedene Dinge (`App/Mac/RelayboxApp.swift:34-41`): Ist das Fenster irgendwo sichtbar (`win.isVisible`), wird es mit `orderOut` **ausgeblendet** – auch dann, wenn es nur hinter anderen Programmen liegt und man es gerade nach vorn holen wollte. Der Eintrag sagt vorher nicht, was passieren wird. (Aus dem Code; das Menü selbst lässt sich ohne Klick nicht aufnehmen. Nachgeprüft ist die Fenstersuche: Das Hauptfenster trägt wirklich die Kennung `main` – Auszug `id=main title=Relaybox`, `$BELEGE/luecken/g2/fenster-ids.txt`; daran liegt es nicht.)
+- **Ziel:** Der Eintrag heißt „Relaybox-Fenster zeigen“ und zeigt das Hauptfenster immer: öffnet es, falls geschlossen, holt es nach vorn und aktiviert die App. Ausblenden bleibt bei den Systemwegen (⌘W, ⌘H).
+- **Umsetzung:**
+  1. `RelayboxApp.swift:34-41`: `Button("Relaybox-Fenster zeigen") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }` – die Suche über `NSApp.windows` entfällt (`openWindow` holt ein bestehendes Einzelfenster nach vorn).
+- **Tests & Abnahme:** Handprobe (vom Eigentümer zu bestätigen): Relaybox-Fenster hinter ein anderes Programm legen → Menüpunkt holt es nach vorn; Fenster mit ⌘W schließen → Menüpunkt öffnet es wieder; es entsteht nie ein zweites Hauptfenster. Mac-App-Build grün.
+- **Risiken / Abhängigkeiten:** Wer den Eintrag bisher zum Ausblenden nutzte, nimmt ⌘W/⌘H. Gleiche Datei wie RB-93.
+
+### RB-133 · Ohne Pool sind „Projekt“, „Kategorie“ und „Neu einlesen“ gesperrt
+- **Priorität:** P3
+- **Bereich:** Mac-App
+- **Problem:** Im Willkommensbildschirm (noch kein Pool gewählt) sind unten in der Seitenleiste „+ Projekt“ und „Kategorie“ sowie in der Symbolleiste „Aktualisieren“ aktiv (Bild mit leerer, umgeleiteter Konfiguration: `$BELEGE/luecken/g2/willkommen.png`). Sie tun aber nichts: „+ Projekt“ öffnet die Ordnerauswahl und verwirft die Wahl kommentarlos (`RelayboxStore.addProject`: `guard let pool, let cfg = config else { return }`, `App/Mac/RelayboxStore.swift:143-144`); „Kategorie“ öffnet das Blatt, „Anlegen“ schließt es ohne Wirkung (`addCategory`: `guard …, let pool else { return }`, :177-179); ein auf die Seitenleiste gezogener Ordner verschwindet ebenso (`App/Mac/ContentView.swift:231-235`).
+- **Ziel:** Solange kein Pool eingerichtet ist, sind „+ Projekt“, „Kategorie“ und „Neu einlesen“/„Aktualisieren“ gesperrt (Tooltip: „Erst einen Pool-Ordner wählen“); ein auf die Seitenleiste gezogener Ordner wird nicht angenommen.
+- **Umsetzung:**
+  1. `ContentView.swift`, `safeAreaInset` der Seitenleiste: beide Knöpfe `.disabled(store.config == nil).help(store.config == nil ? "Erst einen Pool-Ordner wählen" : …)`.
+  2. Symbolleiste (134-139): `.disabled(store.config == nil)`.
+  3. `.dropDestination`: `guard store.config != nil, let first = urls.first else { return false }`.
+- **Tests & Abnahme:** Fensterbild des Willkommensbildschirms mit umgeleiteter, leerer Konfiguration (`RELAYBOX_CONFIG` auf eine leere Temp-Datei, RB-29; ohne `RELAYBOX_POOL`): die drei Knöpfe sind grau. Mit Pool sind sie wie bisher aktiv.
+- **Risiken / Abhängigkeiten:** Gleiche Stellen wie RB-93 (Knopftext „Neu einlesen“) und RB-104 (Willkommensbildschirm). Nach RB-124/RB-29 für das Bild.
+
+### RB-134 · KI-Sitzungen öffnen im gewählten Terminal-Programm
+- **Priorität:** P3
+- **Bereich:** Mac-App
+- **Problem:** „KI starten“ und alle anderen Aktionen, die `rb` starten, öffnen immer Terminal.app: `tell application "Terminal"` ist fest (`App/Mac/RelayboxStore.swift:508-513`); der Ausweichweg über eine `.command`-Datei greift nur, wenn AppleScript scheitert. Wer ein anderes Terminal-Programm benutzt, landet trotzdem in Terminal.app. Beleg (Prüfrechner): Neben Terminal ist iTerm installiert und meldet sich für `.command`-Dateien an (`CFBundleTypeExtensions … "command"` in dessen `Info.plist`); Standard-Programm für `.command` ist Terminal.app (`NSWorkspace.urlForApplication(toOpen:)`, `$BELEGE/luecken/g10`).
+- **Ziel:** Einstellungen › „KI & Terminal“, Abschnitt Terminal-Befehl: Auswahl „Sitzungen öffnen in“ mit „Terminal“ (Standard) und jedem weiteren installierten Programm, das `.command`-Dateien öffnen kann (Anzeigename des Programms). Bei „Terminal“ bleibt alles wie heute. Bei einem anderen Programm schreibt Relaybox die `.command`-Datei und öffnet sie mit genau diesem Programm. Ist das gewählte Programm nicht mehr da: zurück auf „Terminal“.
+- **Umsetzung:**
+  1. `RelayboxStore.swift`: `var terminalChoices: [(name: String, bundleID: String, url: URL)]` – einmal beim Start: eine leere Datei `…/relaybox-probe.command` im Temp-Ordner anlegen, `NSWorkspace.shared.urlsForApplications(toOpen:)` fragen, Datei löschen; Terminal.app (`com.apple.Terminal`) immer zuerst.
+  2. `@AppStorage("terminalApp")` (Bundle-ID, Vorgabe `com.apple.Terminal`) in `SettingsView`; `Picker("Sitzungen öffnen in", …)`.
+  3. `runRB` (und `runInTerminal` aus RB-127): Ist die Wahl `com.apple.Terminal`, der bisherige AppleScript-Weg; sonst `openCommandFile(cmd, with: appURL)` → `NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())`; scheitert das, weiter wie heute (Standard-Programm, dann Zwischenablage).
+- **Tests & Abnahme:** Befehlsbildung und `.command`-Inhalt sind in RB-120 getestet. Handprobe (vom Eigentümer zu bestätigen, nur möglich mit einem zweiten Terminal-Programm): Programm wählen, „KI starten“ mit Attrappen-CLI auf dem Test-Pool → die Sitzung erscheint in diesem Programm im Projektordner. Ohne zweites Programm zeigt die Auswahl nur „Terminal“ (Fensterbild des Reiters).
+- **Risiken / Abhängigkeiten:** Wie ein fremdes Programm eine `.command`-Datei ausführt (neues Fenster oder Reiter), bestimmt es selbst – nicht geprüft. Die Datei löscht sich beim Ausführen selbst (`rm -f "$0"`). Nach RB-120.
+
+### RB-135 · „Stand holen“ und „Stand sichern“ lassen sich in der App abbrechen
+- **Priorität:** P2
+- **Bereich:** Mac-App
+- **Problem:** Solange „Hole Stand …“ oder „Sichere Stand …“ läuft, sind Stand holen, Stand sichern und alle Archiv-Aktionen gesperrt (`busyMessage`, `App/Mac/RelayboxStore.swift:441-443, 467-472`; `App/Mac/RelayboxApp.swift:21, 24, 44, 46`). Bleibt ein git-Aufruf hängen (belegt in RB-117: Server nimmt an und antwortet nie – nach 45 s noch laufend), bleibt die Sperre bestehen; die App bietet kein Abbrechen, es hilft nur Beenden. Auch mit der Zeitgrenze aus RB-117 wären das bis zu 5 Minuten je Projekt.
+- **Ziel:** Neben der Anzeige „Hole Stand …“/„Sichere Stand …“ in der Symbolleiste steht ein Knopf „Abbrechen“ (Symbol `xmark.circle`, Name und Tooltip „Abbrechen“). Ein Klick beendet den laufenden git-Aufruf und überspringt die restlichen Projekte. Meldung danach: „Abgebrochen – <n> von <m> Projekten bearbeitet.“; ein Ergebnisdialog erscheint nur für Projekte, die vor dem Abbruch ein Problem hatten.
+- **Umsetzung:**
+  1. `Sources/RelayboxCore/Shell.swift`: laufende Prozesse mit `cancelGroup` in einer von einem Schloss geschützten Liste führen; `run(…, cancelGroup: String? = nil)`; `public static func cancel(group: String)` ruft `terminate()` für alle laufenden Prozesse der Gruppe; `ShellResult` bekommt `public var cancelled = false`.
+  2. `GitSync.runGit`: Netzaufrufe (`fetch`, `push`, `ls-remote`, `clone` – dieselbe Unterscheidung wie in RB-117) laufen mit `cancelGroup: "git-netz"`. `sync`/`park`: bei `cancelled` die Meldung „<Projekt>: abgebrochen.“ (ok = false; mit RB-24 `issue = .cancelled`).
+  3. `RelayboxStore.swift`: `var canCancelBusy = false`, `private var cancelRequested = false`; `func cancelBusy() { cancelRequested = true; Shell.cancel(group: "git-netz") }`. `syncProjects`/`parkProjects` setzen `canCancelBusy = true` für ihre Dauer; die Schleife im Hintergrund-Task prüft vor jedem Projekt einen `Sendable`-Schalter (z. B. kleine Klasse mit Schloss) und hört auf, sobald er gesetzt ist.
+  4. `ContentView.swift` (Symbolleiste, 112-119): hinter dem Text `if store.canCancelBusy { Button { store.cancelBusy() } label: { Label("Abbrechen", systemImage: "xmark.circle").labelStyle(.iconOnly) }.help("Abbrechen") }`.
+  5. Abschluss: war abgebrochen, Toast „Abgebrochen – <n> von <m> Projekten bearbeitet.“ statt der Erfolgszeile; abgebrochene Projekte nicht in den Problem-Dialog.
+- **Tests & Abnahme:** `ShellTests`: `Shell.run(executable: "/bin/sleep", arguments: ["30"], cancelGroup: "t")` in einer Hintergrund-Queue starten, nach 0,5 s `Shell.cancel(group: "t")` → kehrt in unter 3 s zurück, `cancelled == true`; ein Lauf ohne Gruppe bleibt unberührt. Abnahme mit dem hängenden Testserver aus RB-117 als `origin` eines Projekts im Test-Pool: „Stand holen“ über die Menüleiste bzw. ⌘R, Fensterbild zeigt „Hole Stand …“ mit dem Knopf; nach „Abbrechen“ (Handprobe, vom Eigentümer zu bestätigen – oder im Debug-Start per zusätzlichem Startwert auslösen) ist die Symbolleiste wieder frei.
+- **Risiken / Abhängigkeiten:** Ein abgebrochenes `fetch` hinterlässt nichts Halbes (git schreibt Refs erst am Ende); ein abgebrochenes `push` kann den Stand schon übertragen haben – die Meldung sagt deshalb „abgebrochen“, nicht „nichts gesichert“. Archiv-Aktionen (`gh`) bekommen kein Abbrechen. Nach RB-117 (gleiche Stellen in `Shell.swift`/`GitSync.swift`) und RB-24.
 
 ---
 
@@ -1686,6 +2016,7 @@ Die Doku-Karten beschreiben den Stand **nach** den Stapeln 1–4. Wird eine dort
   3. „Für Tests und Skripte gehen `RELAYBOX_POOL` und `RELAYBOX_PROJECTS` vor der Konfigurationsdatei; `RELAYBOX_CONFIG` legt die Konfigurationsdatei selbst an einen anderen Ort.“
   4. „iCloud Drive: Lass den Pool-Ordner im Finder dauerhaft auf den Mac laden. Sonst wartet `rb` auf einem frisch verbundenen Rechner beim ersten Lesen, bis iCloud alle Dateien geladen hat.“
   5. „Aktualisieren: macOS – neue ZIP von den Releases; Linux – `git pull && ./scripts/install-linux.sh`. Entfernen: App in den Papierkorb, `~/.local/bin/rb` und `~/.config/relaybox` löschen; der Pool-Ordner bleibt.“
+  6. Nur mit den jeweiligen Karten: „Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter Einstellungen › Pool & Rechner.“ (RB-122, RB-129); „Ob es eine neuere Fassung gibt, zeigt `rb update`.“ (RB-123); der Satz zur Update-Abfrage der App steht in RB-131; „Wartet `rb` länger als zwei Sekunden auf den Pool, sagt es das.“ (RB-121).
 - **Umsetzung:**
   1. Abschnitt einfügen. Sätze nur aufnehmen, wenn umgesetzt: `RELAYBOX_CONFIG` (RB-29); die Zeichenregel für `MACHINE=` (RB-28); unter Linux zusätzlich „Ist `XDG_CONFIG_HOME` gesetzt, liegt die Konfiguration unter `$XDG_CONFIG_HOME/relaybox`.“ (RB-33); „Den Projekte-Ordner ändert `rb pool projekte <Ordner>`.“ (RB-59); „Nach einem Pool-Umzug liegt im alten Ordner `UMGEZOGEN.json`; die anderen Rechner bekommen dort einen Hinweis.“ (RB-31).
   2. Den genauen Finder-Wortlaut für iCloud nicht nennen (ungeprüft) – bei der neutralen Formulierung bleiben.
@@ -1700,12 +2031,12 @@ Die Doku-Karten beschreiben den Stand **nach** den Stapeln 1–4. Wird eine dort
   - Kern: „…, `ProjectArchive` (+ `GitHubCLI`, `Trash`), `Shell` (einziger Prozess-Starter), `TerminalKeys` (Tasten-Decoder, `ScrollWindow`, `ShellWords`)“ – plus die in diesem Plan neu entstandenen Dateien (z. B. `Paths`, `CLIArguments`), soweit vorhanden.
   - App: „Menüleiste + Seitenleiste (Eingang, Projekte nach Kategorie, Archiv) + 3 Spalten `Ideen | Bauen | Fertig` oder Liste + Inspektor + 2 Einstellungs-Reiter“.
   - Tests: „Antriebsregeln, Pool-CRUD, Prüf-Badges, projects.conf/organize.json, Git-Sync (park/sync mit echtem git in Temp-Ordnern), Legacy-Import, Archiv (mit `FakeGitHub`), Shell, Tasten-Decoder, Update-Vergleich. `Sources/rb` und `App/Mac` haben keine Tests – testbare Logik gehört deshalb als reine Funktion in den Kern.“
-  Neue Pflichtregeln: „**Version:** steht in `Sources/rb/RBMain.swift` (`version`) und `App/project.yml` (`MARKETING_VERSION`) – immer beide ändern.“ und „**Oberfläche prüfen:** nie am echten Pool. `RELAYBOX_POOL` und `RELAYBOX_PROJECTS` auf Temp-Ordner mit erfundenen Projekten setzen (und `RELAYBOX_CONFIG` auf eine Temp-Datei); Cockpit im Pseudo-Terminal, Mac-App als Debug-Build mit denselben Variablen starten und nur ihr Fenster aufnehmen. In so einer Sitzung nie den Pool in den Einstellungen ändern, solange die Konfiguration nicht umgeleitet ist.“
+  Neue Pflichtregeln: „**Version:** steht in `Sources/rb/RBMain.swift` (`version`) und `App/project.yml` (`MARKETING_VERSION`) – immer beide ändern.“ (nach RB-137: „… steht in `Sources/RelayboxCore/Version.swift` und `App/project.yml` – immer beide ändern; `swift test` vergleicht sie.“) und „**Oberfläche prüfen:** nie am echten Pool. `RELAYBOX_POOL` und `RELAYBOX_PROJECTS` auf Temp-Ordner mit erfundenen Projekten setzen (und `RELAYBOX_CONFIG` auf eine Temp-Datei); Cockpit im Pseudo-Terminal, Mac-App als Debug-Build mit denselben Variablen starten und nur ihr Fenster aufnehmen. In so einer Sitzung nie den Pool in den Einstellungen ändern, solange die Konfiguration nicht umgeleitet ist.“
 - **Umsetzung:**
   1. Die drei Strukturzeilen am Text festmachen (nicht an Zeilennummern) und ersetzen; Modulliste gegen `ls Sources/RelayboxCore` abgleichen.
   2. Die zwei Punkte unter „Pflichtregeln für Änderungen“ anfügen (`RELAYBOX_CONFIG` nur nennen, wenn RB-29 umgesetzt ist).
 - **Tests & Abnahme:** Jede in `AGENTS.md` genannte Datei/jedes Modul existiert (`ls Sources/RelayboxCore Sources/rb App/Mac Tests/RelayboxCoreTests`).
-- **Risiken / Abhängigkeiten:** Zuletzt im Doku-Stapel. Andere Karten ergänzen einzelne Sätze in `AGENTS.md` (RB-41, RB-33, RB-19, RB-115) – nicht überschreiben.
+- **Risiken / Abhängigkeiten:** Zuletzt im Doku-Stapel. Andere Karten ergänzen einzelne Sätze in `AGENTS.md` (RB-41, RB-33, RB-19, RB-115, RB-124, RB-136, RB-137, RB-138) – nicht überschreiben. Neue Kern-Dateien der Lücken-Runde für die Modulliste: `TerminalLaunch` (RB-120), `SlowNotice` (RB-121), `Version` (RB-137).
 
 ### RB-115 · Regel: Commits im öffentlichen Repo nur mit der noreply-Adresse
 - **Priorität:** P3
@@ -1717,6 +2048,61 @@ Die Doku-Karten beschreiben den Stand **nach** den Stapeln 1–4. Wird eine dort
   2. **Nicht Teil der Umsetzung, sondern Handgriff/Entscheidung des Eigentümers:** (a) in jedem Klon `git config user.email <noreply-Adresse>` setzen (Adresse steht auf github.com unter Settings › Emails); (b) entscheiden, ob die bestehende Historie so bleibt oder einmalig umgeschrieben wird (Force-Push, bricht fremde Klone und Tag-Signaturen). Die umsetzende KI ändert weder `git config` noch die Historie und zitiert die Adressen nirgends.
 - **Tests & Abnahme:** Der Satz steht in `AGENTS.md`. Nach dem Handgriff des Eigentümers zeigt `git log -1 --format=%ae` des nächsten Commits die noreply-Adresse.
 - **Risiken / Abhängigkeiten:** Braucht eine Entscheidung des Eigentümers. Gleiche Datei wie RB-114.
+
+### RB-136 · CI baut die Mac-App
+- **Priorität:** P2
+- **Bereich:** CI
+- **Problem:** `.github/workflows/ci.yml` führt in beiden Jobs nur `swift test` und `swift build -c release` aus (:19-22, :29-32). Die Mac-App (`App/Mac`, rund 2100 Zeilen, kein Test-Ziel) wird in der CI nie gebaut, obwohl `AGENTS.md` den Build als Pflichtprüfung nennt („Bei Änderungen an `App/Mac/`: … `xcodebuild … build` muss grün sein“). Ein Kern-Umbau, der die App bricht (viele Karten dieses Plans ändern Kern-Signaturen, z. B. RB-24), fällt erst lokal auf. Nachgeprüft: Der Build braucht keine Signatur – `xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Debug -derivedDataPath <dd> CODE_SIGNING_ALLOWED=NO build` endet lokal mit „** BUILD SUCCEEDED **“, und `Relaybox.app/Contents/MacOS/rb` ist eingebettet.
+- **Ziel:** Der Job `test-macos` baut nach den Swift-Tests die App und prüft, dass `rb` im Bundle liegt. Der Job läuft auf einem festen Runner-Abbild, das zu `App/project.yml` passt (macOS 15, Xcode 16).
+- **Umsetzung:**
+  1. `ci.yml`, Job `test-macos`: `runs-on: macos-15` (statt `macos-latest`).
+  2. Nach „Build rb release binary“ neuer Schritt:
+     ```yaml
+     - name: Build Mac app
+       run: |
+         command -v xcodegen >/dev/null || brew install xcodegen
+         cd App
+         xcodegen generate
+         xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Debug \
+           -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
+         test -x "$RUNNER_TEMP/dd/Build/Products/Debug/Relaybox.app/Contents/MacOS/rb"
+     ```
+  3. `AGENTS.md` › Pflichtregeln: beim App-Build ergänzen „(läuft auch in der CI)“.
+- **Tests & Abnahme:** Lokal denselben Befehl mit `CODE_SIGNING_ALLOWED=NO` ausführen → „BUILD SUCCEEDED“, `rb` im Bundle. Nach einem vom Eigentümer freigegebenen Push: Job `test-macos` grün, der Schritt „Build Mac app“ erscheint im Protokoll. Gegenprobe im Zweig: ein absichtlicher Tippfehler in `App/Mac/ContentView.swift` lässt den Schritt scheitern (nicht einchecken).
+- **Risiken / Abhängigkeiten:** `brew install xcodegen` kostet nur dann Zeit, wenn das Abbild es nicht mitbringt. Der feste Runner muss beim Anheben des Mindestsystems mitgezogen werden. Gleiche Datei wie RB-108 und RB-109 (dort: Token-Rechte, gepinnte Action) – nacheinander umsetzen. UI-Tests sind bewusst nicht Teil dieser Karte (Zustände für Bilder: RB-124).
+
+### RB-137 · Die Versionsnummer steht im Kern; ein Test vergleicht sie mit der App
+- **Priorität:** P3
+- **Bereich:** Tests
+- **Problem:** Die Fassung steht an zwei Stellen von Hand: `Sources/rb/RBMain.swift:6` (`version = "1.0.0"`) und `App/project.yml:48` (`MARKETING_VERSION: "1.0.0"`), dazu als Rückfallwert in `App/Mac/RelayboxStore.swift:10` (`?? "1.0.0"`). Nichts prüft, dass sie übereinstimmen (bekannter Punkt); RB-114 hält es nur als Merksatz fest. Laufen sie auseinander, meldet `rb --version` eine andere Fassung als die App, und die Update-Abfrage der App vergleicht mit der falschen Zahl.
+- **Ziel:** Die Fassung von `rb` kommt aus dem Kern (`RelayboxVersion.current`). Ein Test schlägt fehl, sobald `MARKETING_VERSION` in `App/project.yml` davon abweicht. `AGENTS.md` nennt die zwei Stellen.
+- **Umsetzung:**
+  1. Neue Datei `Sources/RelayboxCore/Version.swift`: `public enum RelayboxVersion { public static let current = "1.0.0" }`.
+  2. `RBMain.swift:6`: `static let version = RelayboxVersion.current`. `RelayboxStore.appVersion`: Rückfallwert `RelayboxVersion.current`.
+  3. Neuer Test in `Tests/RelayboxCoreTests/RelayboxCoreTests.swift`, `testAppVersionMatchesCore`: `App/project.yml` relativ zu `#filePath` lesen (`…/Tests/RelayboxCoreTests/X.swift` → drei Ebenen hoch → `App/project.yml`), die Zeile `MARKETING_VERSION: "<x>"` per regulärem Ausdruck holen, `XCTAssertEqual(x, RelayboxVersion.current)`; fehlt die Zeile, schlägt der Test fehl.
+  4. `AGENTS.md` › Pflichtregeln (ersetzt den Satz aus RB-114): „**Version:** steht in `Sources/RelayboxCore/Version.swift` und `App/project.yml` (`MARKETING_VERSION`) – immer beide ändern; `swift test` vergleicht sie.“
+- **Tests & Abnahme:** `swift test` grün (macOS und Linux-Lauf – die Datei liegt im Repo, der Test braucht kein Xcode). Gegenprobe: `MARKETING_VERSION` probeweise auf „9.9.9“ → der Test schlägt fehl (nicht einchecken). `rb --version` gibt weiter „relaybox 1.0.0“ aus.
+- **Risiken / Abhängigkeiten:** `CURRENT_PROJECT_VERSION` (Build-Nummer) bleibt außen vor. RB-114 nennt `Sources/rb/RBMain.swift` als Ort – dort den Satz durch den aus Schritt 4 ersetzen. Grundlage für RB-138.
+
+### RB-138 · Release-Ablauf der Mac-App: Anleitung und Skript ohne persönliche Werte
+- **Priorität:** P2
+- **Bereich:** Doku
+- **Problem:** Die README verspricht „Lade die aktuelle `Relaybox-x.y.z.zip` von den GitHub Releases“ (`README.md:21`), und es gibt die Fassung `v1.0.0` mit dem Anhang `Relaybox-1.0.0.zip` (lesend geprüft: `https://api.github.com/repos/<Repo>/releases/latest` → `tag_name` „v1.0.0“, ein Anhang). Wie sie entsteht, steht nirgends im Repo: `scripts/` enthält nur `install-linux.sh`, `docs/` nur diesen Plan, `App/project.yml` keine Signatur-Einstellungen; die README nennt nur `xcodebuild … -configuration Release build` (:108). Die installierte 1.0.0 ist mit Developer ID signiert, App **und** eingebettetes `rb` tragen die Hardened Runtime (`codesign -dv`: `flags=0x10000(runtime)`), sie ist notarisiert und trägt das Ticket (`spctl -a -vv`: „accepted, source=Notarized Developer ID“; `stapler validate`: „worked“) – alles Handgriffe, die niemand nachlesen kann. `rb release` beauftragt die KI, „Release-Skripte, GitHub Releases …“ des Projekts zu prüfen (`Sources/rb/WorkflowCommands.swift:417-422`) – im eigenen Repo findet sie nichts. Die Update-Abfrage hängt zudem an einer stillen Abmachung: Tag `vX.Y.Z`, Anhang mit Endung `.zip` oder `.dmg`, kein „Pre-release“ (`Sources/RelayboxCore/GitHubUpdater.swift:31, 43, 49`).
+- **Ziel:** `docs/release.md` beschreibt den Ablauf in Schritten; `scripts/release-mac.sh` baut, signiert, notarisiert und packt `build/Relaybox-<Fassung>.zip`. Persönliche Werte kommen nur aus der Umgebung: `RELAYBOX_SIGN_IDENTITY` (Name der Signatur-Identität im Schlüsselbund) und `RELAYBOX_NOTARY_PROFILE` (Name eines mit `xcrun notarytool store-credentials` angelegten Profils). Das Skript veröffentlicht nichts: Es endet mit den zwei Befehlen für Tag und Release, die der Eigentümer selbst ausführt.
+- **Umsetzung:**
+  1. `scripts/release-mac.sh` (bash, `set -euo pipefail`), Schritte mit je einer Zeile Ausgabe:
+     1. Fassung lesen (`MARKETING_VERSION` aus `App/project.yml`), mit `RelayboxVersion.current` vergleichen (`grep` in `Sources/RelayboxCore/Version.swift`, RB-137) – ungleich → Abbruch „Versionsnummern stimmen nicht überein“.
+     2. Abbruch, wenn die Arbeitskopie nicht sauber ist, der Tag `v<Fassung>` schon existiert oder `RELAYBOX_SIGN_IDENTITY` fehlt („RELAYBOX_SIGN_IDENTITY fehlt – Name der Developer-ID-Identität aus dem Schlüsselbund“).
+     3. `swift test`.
+     4. `cd App && xcodegen generate && xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release -derivedDataPath ../build/release CODE_SIGNING_ALLOWED=NO build`.
+     5. Signieren von innen nach außen: `codesign --force --options runtime --timestamp --sign "$RELAYBOX_SIGN_IDENTITY" Relaybox.app/Contents/MacOS/rb`, dann die App mit `--entitlements App/Mac/Relaybox.entitlements`; `codesign --verify --deep --strict Relaybox.app`. (Bei der Identität `-` – nur zum Probieren – ohne `--timestamp`.)
+     6. `ditto -c -k --keepParent Relaybox.app build/Relaybox-<Fassung>.zip`.
+     7. Ohne `--ohne-notar`: `xcrun notarytool submit build/Relaybox-<Fassung>.zip --keychain-profile "$RELAYBOX_NOTARY_PROFILE" --wait`, `xcrun stapler staple Relaybox.app`, ZIP neu packen, `spctl -a -vv Relaybox.app`.
+     8. Abschluss: Pfad der ZIP und die Zeilen „Jetzt selbst ausführen: git tag v<Fassung> && git push origin v<Fassung>“ und „gh release create v<Fassung> build/Relaybox-<Fassung>.zip --title "Relaybox <Fassung>" --notes-file <Änderungen>“.
+  2. `docs/release.md`: Voraussetzungen (Xcode, XcodeGen, eine Developer-ID-Identität im Schlüsselbund, einmalig `xcrun notarytool store-credentials <Profilname>`); Ablauf (Fassung an beiden Stellen anheben → `scripts/release-mac.sh` → Tag und Release von Hand); die Abmachung für die Update-Abfrage (Tag `vX.Y.Z`, Anhang `Relaybox-X.Y.Z.zip`, nicht als „Pre-release“ markieren); Hinweis „Signieren und Notarisieren nur, wenn jemand am Mac sitzt – der Schlüsselbund fragt nach“; Linux: kein Binär-Download, `git pull && ./scripts/install-linux.sh`. Keine Namen, Team-IDs oder Profilnamen im Text.
+  3. `README.md` › „Aus dem Quellcode bauen“: Verweis „Eine Fassung veröffentlichen: `docs/release.md`.“ `AGENTS.md`: derselbe Verweis bei „Updates“.
+- **Tests & Abnahme:** `bash -n scripts/release-mac.sh` und – falls vorhanden – `shellcheck`. Probelauf ohne persönliche Werte: `RELAYBOX_SIGN_IDENTITY=- scripts/release-mac.sh --ohne-notar` in einer sauberen Arbeitskopie → `build/Relaybox-<Fassung>.zip` entsteht; nach dem Entpacken zeigt `codesign -dv Relaybox.app` und `codesign -dv Relaybox.app/Contents/MacOS/rb` jeweils die Laufzeit-Kennung (`runtime`) und „adhoc“. Fehlerfälle: ohne Variable → klare Meldung, Exit ≠ 0; mit geänderter `MARKETING_VERSION` → „Versionsnummern stimmen nicht überein“. Den echten Lauf (Developer ID, Notarisierung, Tag, Release) macht der Eigentümer; `grep -rn 'Developer ID Application:' scripts docs` findet keine Identität.
+- **Risiken / Abhängigkeiten:** Der Ablauf ist aus dem Ergebnis der Fassung 1.0.0 abgeleitet (Signatur-Merkmale wie oben), nicht aus einem vorhandenen Skript – der erste echte Lauf des Eigentümers ist die eigentliche Abnahme. Kein Schritt pusht oder veröffentlicht (Regel: nur mit Freigabe). Nach RB-137. RB-114 (`AGENTS.md`) und RB-113 (README „Aktualisieren“) verweisen auf dieselben Stellen.
 
 ---
 
@@ -1849,3 +2235,26 @@ Kennungen der Befunde aus der Prüfung (je Blickwinkel), aus denen die Karte ent
 | RB-113 | README erklärt, wo Einstellungen und Pool-Daten liegen | `a11y-doku-readme-konfiguration` |
 | RB-114 | `AGENTS.md` auf den Stand des Codes bringen | `a11y-doku-agents-md-veraltet` |
 | RB-115 | Regel: Commits im öffentlichen Repo nur mit der noreply-Adresse | `sicherheit-commit-adressen` |
+| RB-116 | `rb pruefen` erkennt, wenn die Prüf-KI in einem anderen Ordner gearbeitet hat | `luecke-pruef-ki-rechte` (beim Probelauf gefunden) |
+| RB-117 | Git-Aufrufe ins Netz: Projekt wird zuerst genannt, Anmelde-Fehler auf Deutsch, Zeitgrenze bei stehender Verbindung | `luecke-git-rueckfragen-zeitgrenze` |
+| RB-118 | Prüf-KI: festlegen, ob sie beim nicht-interaktiven Lauf Befehle ausführen darf – je KI-CLI belegt | `luecke-pruef-ki-rechte` |
+| RB-119 | Update-Vergleich ordnet Vorabfassungen richtig ein | `luecke-update-funktion` |
+| RB-120 | Der Terminal-Aufruf für `rb` aus der Mac-App wird im Kern gebildet und getestet | `luecke-terminal-start-aus-der-app` |
+| RB-121 | `rb` sagt nach zwei Sekunden, dass es den Pool liest | `luecke-icloud-pool-laden` |
+| RB-122 | `rb rechner`: Namen dieses Rechners anzeigen und ändern | `luecke-rechnername-projekte-ordner` |
+| RB-123 | `rb update`: auf Wunsch nach einer neueren Fassung sehen | `luecke-update-funktion` |
+| RB-124 | Mac-App: Zustände ohne Klick erreichbar (nur im Debug-Build) und ein Fensterbild-Skript im Repo | `luecke-app-abnahme-ohne-klick` |
+| RB-125 | Mac-App liest den Pool im Hintergrund und zeigt „Lade Pool …“ | `luecke-icloud-pool-laden` |
+| RB-126 | Archiv: Zeilen bleiben bei schmalem Fenster lesbar | `luecke-archiv-bildschirme` |
+| RB-127 | Archiv: GitHub-Hinweis untereinander, in App-Worten und mit „Im Terminal anmelden“ | `luecke-archiv-bildschirme` |
+| RB-128 | Archiv: Datum in deutscher Schreibweise | `luecke-archiv-bildschirme` |
+| RB-129 | Einstellungen › „Dieser Rechner“: Name und Projekte-Ordner in der App ändern | `luecke-rechnername-projekte-ordner` |
+| RB-130 | Einstellungen: Beschriftungen in Alltagssprache und mit denselben Rollenwörtern wie `rb antriebe` | `luecke-einstellungen-texte` |
+| RB-131 | Update-Suche: Ergebnis sichtbar, Abfrage beim Start abschaltbar und nie im Testlauf | `luecke-update-funktion` |
+| RB-132 | Menüleiste: „Relaybox-Fenster zeigen“ holt das Fenster immer nach vorn | `luecke-archiv-bildschirme` (Menüleiste) |
+| RB-133 | Ohne Pool sind „Projekt“, „Kategorie“ und „Neu einlesen“ gesperrt | `luecke-archiv-bildschirme` (Willkommensbildschirm) |
+| RB-134 | KI-Sitzungen öffnen im gewählten Terminal-Programm | `luecke-terminal-start-aus-der-app` |
+| RB-135 | „Stand holen“ und „Stand sichern“ lassen sich in der App abbrechen | `luecke-git-rueckfragen-zeitgrenze` |
+| RB-136 | CI baut die Mac-App | `luecke-app-abnahme-ohne-klick` |
+| RB-137 | Die Versionsnummer steht im Kern; ein Test vergleicht sie mit der App | `luecke-release-ablauf` |
+| RB-138 | Release-Ablauf der Mac-App: Anleitung und Skript ohne persönliche Werte | `luecke-release-ablauf` |
