@@ -221,10 +221,23 @@ final class RelayboxStore {
 
     /// Checks everything first (GitHub, `gh`, unsaved work on this Mac); only then the confirmation appears.
     func prepareArchive(_ project: ProjectEntry) async {
-        guard let archiver = archiver(), busyMessage == nil else { return }
-        busyMessage = "Prüfe „\(project.name)“ …"
+        await prepareArchive(named: project.name)
+    }
+
+    /// From the Archiv: finishes an archiving that stopped half-way, or puts a folder left on this Mac in the
+    /// trash – the same checked way, with the same confirmation.
+    func finishArchiving(_ entry: ArchiveEntry) async {
+        await prepareArchive(named: entry.name)
+    }
+
+    private func prepareArchive(named name: String) async {
+        guard let archiver = archiver() else { return }
+        guard busyMessage == nil else {
+            showToast("Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+            return
+        }
+        busyMessage = "Prüfe „\(name)“ …"
         defer { busyMessage = nil }
-        let name = project.name
         let result: Result<ArchivePlan, ArchiveError> = await Task.detached {
             do {
                 return .success(try archiver.prepareArchive(name))
@@ -238,13 +251,18 @@ final class RelayboxStore {
         case .success(let plan):
             archivePlan = plan
         case .failure(let e):
-            syncReport = SyncReport(title: "„\(name)“ lässt sich noch nicht archivieren", lines: [e.message, e.hint].filter { !$0.isEmpty })
+            syncReport = SyncReport(title: "„\(name)“ lässt sich noch nicht archivieren", lines: [e.message, e.appHint].filter { !$0.isEmpty })
         }
     }
 
     func performArchive(_ plan: ArchivePlan) async {
+        guard let archiver = archiver() else { return }
+        guard busyMessage == nil else {
+            // the confirmation stays open: nothing happened yet
+            showToast("Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+            return
+        }
         archivePlan = nil
-        guard let archiver = archiver(), busyMessage == nil else { return }
         busyMessage = "Archiviere „\(plan.project.name)“ …"
         defer { busyMessage = nil }
         let result: Result<ArchiveReport, ArchiveError> = await Task.detached {
@@ -263,10 +281,10 @@ final class RelayboxStore {
         case .success(let report):
             syncReport = SyncReport(
                 title: report.complete ? "„\(plan.project.name)“ ist archiviert" : "„\(plan.project.name)“ ist noch nicht ganz archiviert",
-                lines: report.lines + report.problems.map { "Noch offen: \($0)" }
+                lines: report.lines + report.appProblems.map { "Noch offen: \($0)" }
             )
         case .failure(let e):
-            syncReport = SyncReport(title: "„\(plan.project.name)“ wurde nicht archiviert", lines: [e.message, e.hint].filter { !$0.isEmpty })
+            syncReport = SyncReport(title: "„\(plan.project.name)“ wurde nicht archiviert", lines: [e.message, e.appHint].filter { !$0.isEmpty })
         }
         if archiveListing != nil { await loadArchive() }
     }
@@ -298,10 +316,10 @@ final class RelayboxStore {
         case .success(let report):
             syncReport = SyncReport(
                 title: report.complete ? "„\(report.name)“ ist wieder aktiv" : "„\(report.name)“ ist noch nicht ganz zurück",
-                lines: report.lines + report.problems.map { "Noch offen: \($0)" }
+                lines: report.lines + report.appProblems.map { "Noch offen: \($0)" }
             )
         case .failure(let e):
-            syncReport = SyncReport(title: "„\(entry.name)“ wurde nicht wieder aktiviert", lines: [e.message, e.hint].filter { !$0.isEmpty })
+            syncReport = SyncReport(title: "„\(entry.name)“ wurde nicht wieder aktiviert", lines: [e.message, e.appHint].filter { !$0.isEmpty })
         }
         await loadArchive()
     }
