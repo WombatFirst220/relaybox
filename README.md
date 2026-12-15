@@ -1,8 +1,8 @@
 # Relaybox
 
-**Dein ruhiges Cockpit für KI-Terminals, Projekt-Backlogs und Multi-Rechner-Git-Sync (macOS, Linux & iOS).**
+**Dein ruhiges Cockpit für KI-Terminals, Projekt-Backlogs und Multi-Rechner-Git-Sync (macOS & Linux).**
 
-Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer schlanken Mac-App (1:1 Spiegel der CLI) und einer minimalen iOS-Begleit-App zum Festhalten von Ideen unterwegs.
+Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer schlanken Mac-App (1:1 Spiegel der CLI).
 
 - **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
@@ -68,7 +68,7 @@ rb antriebe                     KI-Rollen & Regeln anzeigen/ändern
 swift test
 swift build -c release
 
-# Mac-App & iOS-App (macOS mit Xcode & XcodeGen)
+# Mac-App (macOS mit Xcode & XcodeGen)
 cd App && xcodegen generate
 xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release build
 ```
