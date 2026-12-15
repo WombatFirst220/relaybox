@@ -14,8 +14,8 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 
 ## Struktur
 
-- `Sources/RelayboxCore/` – Plattformübergreifender Swift-6-Kern (macOS & Linux): `DriveRules`, `Models`, `TaskPool`, `PoolMigration`, `LegacyPoolImport`, `GitSync`, `AIRunner`, `GitHubUpdater`.
-- `Sources/rb/` – Natives Terminal-Cockpit (`RBMain`, `TUI`, `WorkflowCommands`, `TerminalUI`).
+- `Sources/RelayboxCore/` – Plattformübergreifender Swift-6-Kern (macOS & Linux): `DriveRules`, `Models`, `TaskPool`, `PoolMigration`, `LegacyPoolImport`, `GitSync`, `AIRunner`, `GitHubUpdater`, `ProjectArchive` (+ `GitHubCLI`, `Trash`).
+- `Sources/rb/` – Natives Terminal-Cockpit (`RBMain`, `TUI`, `WorkflowCommands`, `ArchiveCommands`, `TerminalUI`).
 - `App/Mac/` – Altlastenfreie SwiftUI-Mac-App (Menüleiste + 3 Spalten `Ideen | Bauen | Fertig` + Inspektor + 2 Einstellungs-Reiter).
 - `Tests/RelayboxCoreTests/` – Unit-Tests für Antriebsregeln, Pool-CRUD, Prüf-Badges, Pool-Umzug und Update-Vergleich.
 
@@ -29,3 +29,4 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 - **Linux im Blick:** Keine C-Globalen wie `stderr`, `stdout` oder `environ` direkt referenzieren (Swift 6 auf Glibc bricht ab) – `Console.writeError` / `Console.flush` nutzen. Lokal prüfen: `docker run --rm -v "$PWD":/src:ro -w /src swift:6.0-jammy swift test --scratch-path /tmp/b`.
 - **Projektpfade im Pool** immer portabel speichern (`ProjectEntry.portablePath`), nie absolut – Benutzernamen unterscheiden sich je Rechner.
 - **Updates:** Kommen ausschließlich über öffentliche GitHub Releases (`GitHubUpdater.swift`).
+- **Archivieren (`ProjectArchive.swift`):** GitHub nur über `gh` (`GitHubCLI`, Runner in Tests austauschbar – Tests nie gegen echtes GitHub). Reihenfolge ist Pflicht: erst privat schalten, dann archivieren (archivierte Repos ändern ihre Sichtbarkeit nicht mehr); beim Reaktivieren nie die Sichtbarkeit ändern. Vorher prüfen, dass lokal nichts verloren geht; Ordner nur in den Papierkorb (`Trash`), nie hart löschen; das Backlog bleibt im Pool, der Archiv-Eintrag liegt unter `archive/<Name>.json`.

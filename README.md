@@ -64,7 +64,32 @@ rb pool setzen <Pfad>           Rechner mit bestehendem Pool verbinden
 rb pool umziehen <Zielpfad>     Pool verlustfrei in neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
 rb antriebe                     KI-Rollen & Regeln anzeigen/ändern
+
+rb archivieren <Projekt> [--ja] Projekt archivieren (fragt vorher nach, außer mit --ja)
+rb archiv                       Alle archivierten GitHub-Repos anzeigen (Relaybox-Projekte markiert)
+rb reaktivieren <Name|owner/repo>  Archiviertes Projekt wieder aktivieren
 ```
+
+### Projekte archivieren
+
+`rb archivieren <Projekt>` (in der Mac-App: Rechtsklick auf das Projekt › **Archivieren …**) räumt ein fertiges
+Projekt weg, ohne etwas zu verlieren. Voraussetzung ist die [GitHub CLI `gh`](https://cli.github.com), angemeldet
+mit `gh auth login`.
+
+1. **Erst prüfen:** Gibt es auf diesem Rechner ungesicherte Änderungen, Zweige oder Änderungen, die nicht auf GitHub
+   liegen (auch nicht per `rb park`), oder hat das Projekt kein GitHub-Repo, bricht Relaybox ab und sagt, was zu tun
+   ist. Dann ist nichts geändert.
+2. **GitHub:** Ein öffentliches Repo wird zuerst privat geschaltet, dann archiviert (nur noch lesbar).
+3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog und Features bleiben im
+   Pool. Ein Archiv-Eintrag im Pool (`archive/`) merkt sich Kategorie und frühere Sichtbarkeit – für alle Rechner.
+4. **Ordner:** Nur auf dem Rechner, der archiviert, kommt der Projektordner in den Papierkorb (macOS) bzw. in den
+   freedesktop-Papierkorb (Linux, `~/.local/share/Trash`). Gelöscht wird nie.
+
+Geht unterwegs etwas schief (z. B. Papierkorb nicht erreichbar), sagt Relaybox genau, was schon erledigt ist; derselbe
+Befehl macht dort weiter. `rb archiv` (Mac-App: **Archiv** in der Seitenleiste) zeigt alle archivierten Repos des
+GitHub-Kontos, auch die außerhalb von Relaybox archivierten. `rb reaktivieren` (**Wieder aktivieren**) hebt die
+Archivierung auf – das Repo **bleibt privat** –, nimmt das Projekt wieder auf (mit Kategorie und dem alten Backlog)
+und holt es auf diesen Rechner, falls der Ordner fehlt.
 
 ## Aus dem Quellcode bauen
 
