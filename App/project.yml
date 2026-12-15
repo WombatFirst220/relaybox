@@ -33,6 +33,7 @@ targets:
       - package: Relaybox
         product: RelayboxCore
       - target: rb
+        embed: false
     postCompileScripts:
       - name: Embed rb CLI
         script: |
