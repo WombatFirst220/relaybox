@@ -104,22 +104,41 @@ public enum LegacyPoolImport {
                 try pool.saveFeature(feature)
                 report.features += 1
             }
-            let have = Dictionary(pool.loadItems(project: project).map { ($0.id, $0.updated) }, uniquingKeysWith: max)
+            var legacy: [WorkItem] = []
             for folder in subfolders(base.appendingPathComponent("tasks")) {
                 guard let item = readItem(folder, project: project) else {
                     report.skipped.append("\(project)/\(folder.lastPathComponent)")
                     continue
                 }
-                try importItem(item, existingUpdated: have[item.id], into: pool, report: &report)
+                legacy.append(item)
             }
+            try importItems(legacy, project: project, into: pool, report: &report)
         }
-        let haveInbox = Dictionary(pool.loadItems(project: nil).map { ($0.id, $0.updated) }, uniquingKeysWith: max)
-        for folder in subfolders(src.appendingPathComponent("inbox")) {
-            if let item = readItem(folder, project: nil) {
-                try importItem(item, existingUpdated: haveInbox[item.id], into: pool, report: &report)
-            }
-        }
+        let inbox = subfolders(src.appendingPathComponent("inbox")).compactMap { readItem($0, project: nil) }
+        try importItems(inbox, project: nil, into: pool, report: &report)
         return report
+    }
+
+    /// Imports one project's items. Old numbers are kept unless the pool already uses them for another item
+    /// (importing into a pool that has items of its own): those get the next free number and a note.
+    private static func importItems(_ legacy: [WorkItem], project: String?, into pool: TaskPool, report: inout Report) throws {
+        let existing = pool.loadItems(project: project)
+        let byID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let legacyIDs = Set(legacy.map(\.id))
+        var taken = Set(existing.filter { !legacyIDs.contains($0.id) }.compactMap(\.number))
+        var next = max(taken.max() ?? 0, legacy.compactMap(\.number).max() ?? 0) + 1
+        for var item in legacy {
+            if let have = byID[item.id] {
+                item.number = have.number  // imported before: keep the number it has here
+            } else if let n = item.number, taken.contains(n) {
+                let old = item.tag
+                item.number = next
+                next += 1
+                item.notes.append(ItemNote(machine: pool.machineName, text: "Nummer \(old) aus dem alten Pool war hier schon vergeben – jetzt \(item.tag)"))
+            }
+            if let n = item.number { taken.insert(n) }
+            try importItem(item, existingUpdated: byID[item.id]?.updated, into: pool, report: &report)
+        }
     }
 
     /// Writes an item unless this pool already has it in a state at least as new: a second import picks up what

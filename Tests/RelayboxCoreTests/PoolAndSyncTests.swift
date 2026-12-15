@@ -336,3 +336,50 @@ final class ConflictCopyTests: XCTestCase {
         XCTAssertEqual(pool.loadItem(id: item.id, project: "Demo")?.lastDeveloperDrive, .codex)
     }
 }
+
+final class NumberCollisionTests: XCTestCase {
+    func testDuplicateNumbersAreRenumberedYoungestFirst() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-num-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let pool = TaskPool(poolPath: tmp.path, machineName: "A")
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        // machines A and B both created V-7 before the sync folder caught up
+        let a = WorkItem(id: "a-older", number: 7, project: "Demo", title: "Von A", created: t0)
+        let b = WorkItem(id: "b-younger", number: 7, project: "Demo", title: "Von B", created: t0.addingTimeInterval(5))
+        let c = WorkItem(id: "c", number: 3, project: "Demo", title: "Drei", created: t0.addingTimeInterval(-5))
+        for it in [a, b, c] { try pool.saveItem(it) }
+
+        let changes = pool.renumberDuplicates(project: "Demo")
+        XCTAssertEqual(changes.map(\.from), ["V-7"])
+        XCTAssertEqual(changes.map(\.to), ["V-8"])
+        XCTAssertEqual(pool.loadItem(id: "a-older", project: "Demo")?.tag, "V-7", "the older item keeps its number")
+        let renamed = try XCTUnwrap(pool.loadItem(id: "b-younger", project: "Demo"))
+        XCTAssertEqual(renamed.tag, "V-8")
+        XCTAssertTrue(renamed.notes.last?.text.contains("V-7") ?? false)
+        XCTAssertTrue(pool.renumberDuplicates(project: "Demo").isEmpty, "nothing left to do")
+        XCTAssertEqual(try pool.createItem(project: "Demo", title: "Neu").tag, "V-9")
+    }
+
+    func testImportIntoPoolWithItemsGivesTakenNumbersTheNextFreeOne() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-imp-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let old = tmp.appendingPathComponent("old")
+        for (folder, nr) in [("20261111-a", 1), ("20261112-b", 2)] {
+            let dir = old.appendingPathComponent("projects/Demo/tasks/\(folder)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try "---\ntitle: Alt \(nr)\nnr: \(nr)\n---\n".write(to: dir.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        }
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("new").path, machineName: "m")
+        try pool.createItem(project: "Demo", title: "Schon hier")  // V-1
+
+        _ = try LegacyPoolImport.run(from: old.path, into: pool)
+        let byTitle = Dictionary(pool.loadItems(project: "Demo").map { ($0.title, $0.tag) }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(byTitle["Schon hier"], "V-1")
+        XCTAssertEqual(byTitle["Alt 2"], "V-2", "free numbers are kept")
+        XCTAssertEqual(byTitle["Alt 1"], "V-3", "a taken number gets the next free one")
+
+        // a second import keeps the numbers given the first time
+        _ = try LegacyPoolImport.run(from: old.path, into: pool)
+        XCTAssertEqual(pool.loadItems(project: "Demo").map(\.tag).sorted(), ["V-1", "V-2", "V-3"])
+    }
+}
