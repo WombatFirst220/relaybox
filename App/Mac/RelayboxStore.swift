@@ -263,6 +263,10 @@ final class RelayboxStore {
     func runRB(project: ProjectEntry, args: [String]) {
         guard let cfg = config else { return }
         let folder = project.localPath(projectsDir: cfg.projectsDir)
+        guard FileManager.default.fileExists(atPath: folder) else {
+            showToast("„\(project.name)“ liegt auf diesem Mac nicht vor – erst „Stand holen“.")
+            return
+        }
         let rb = shellQuote(rbBinaryPath())
         let fullArgs = ["-p", project.name] + args
         let cmd = "cd \(shellQuote(folder)) && " + ([rb] + fullArgs.map(shellQuote)).joined(separator: " ")
@@ -273,10 +277,31 @@ final class RelayboxStore {
             do script "\(escaped)"
         end tell
         """
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", script]
-        try? p.run()
+        Task {
+            let result = await Task.detached {
+                Shell.run(executable: "/usr/bin/osascript", arguments: ["-e", script])
+            }.value
+            guard !result.ok else { return }
+            // Apple Events refused (e.g. no automation permission) or Terminal missing: open a .command file
+            // instead, which needs no Apple Events; as a last resort hand the command over via the clipboard.
+            if openCommandFile(cmd) { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cmd, forType: .string)
+            showToast("Terminal ließ sich nicht öffnen – der Befehl liegt in der Zwischenablage.")
+        }
+    }
+
+    /// Opens `cmd` in the user's default terminal app through a self-deleting `.command` file.
+    private func openCommandFile(_ cmd: String) -> Bool {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-\(UUID().uuidString).command")
+        let body = "#!/bin/sh\nrm -f \"$0\"\nexec \"${SHELL:-/bin/zsh}\" -l -c \(shellQuote(cmd))\n"
+        do {
+            try body.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        } catch {
+            return false
+        }
+        return NSWorkspace.shared.open(url)
     }
 
     func installCLISymlink() {

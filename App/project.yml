@@ -51,3 +51,5 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Relaybox
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Mac/Relaybox.entitlements
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: "Relaybox öffnet KI-Sitzungen und rb im Terminal."
