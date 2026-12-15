@@ -1,0 +1,212 @@
+import Foundation
+
+/// One-time, read-only import of an older roam/Signalbox pool into a Relaybox pool.
+///
+/// The old layout keeps one folder per Vorhaben:
+///
+///     projects/<Projekt>/tasks/<id>/task.md            front matter (title, created, nr, kind) + description
+///     projects/<Projekt>/tasks/<id>/events/*.json      append-only events (created, moved, discarded, note, …)
+///     projects/<Projekt>/features/<id>/feature.md      + events/
+///     inbox/<id>/                                      ideas without a project
+///
+/// The old pool is never written to. Ids are kept, so running the import again updates instead of duplicating.
+public enum LegacyPoolImport {
+    public struct Report: Equatable, Sendable {
+        public var projects = 0
+        public var items = 0
+        public var features = 0
+        public var categories = 0
+        public var skipped: [String] = []
+    }
+
+    public enum ImportError: LocalizedError, Sendable {
+        case notALegacyPool(String)
+        case sameLocation
+
+        public var errorDescription: String? {
+            switch self {
+            case .notALegacyPool(let p): "In \(p) liegt kein älterer Pool (keine Vorhaben-Ordner mit task.md gefunden)."
+            case .sameLocation: "Quelle und Ziel sind derselbe Ordner. Bitte zuerst einen neuen Pool setzen (rb pool setzen <Pfad>)."
+            }
+        }
+    }
+
+    private struct Event: Decodable {
+        let kind: String
+        let at: Double?
+        let mac: String?
+        let to: String?
+        let text: String?
+        let criteria: [LegacyCriterion]?
+    }
+
+    private struct LegacyCriterion: Decodable {
+        let id: String?
+        let text: String
+        let done: Bool?
+    }
+
+    public static func isLegacyPool(_ path: String) -> Bool {
+        let root = URL(fileURLWithPath: RelayboxConfig.expandTilde(path))
+        let fm = FileManager.default
+        let projects = root.appendingPathComponent("projects")
+        for p in (try? fm.contentsOfDirectory(atPath: projects.path)) ?? [] {
+            let tasks = projects.appendingPathComponent(p).appendingPathComponent("tasks")
+            for t in (try? fm.contentsOfDirectory(atPath: tasks.path)) ?? [] where !t.hasPrefix(".") {
+                if fm.fileExists(atPath: tasks.appendingPathComponent(t).appendingPathComponent("task.md").path) { return true }
+            }
+        }
+        return false
+    }
+
+    public static func run(from sourcePath: String, into pool: TaskPool) throws -> Report {
+        let src = URL(fileURLWithPath: RelayboxConfig.expandTilde(sourcePath)).standardizedFileURL
+        guard src.path != pool.rootURL.standardizedFileURL.path else { throw ImportError.sameLocation }
+        guard isLegacyPool(src.path) else { throw ImportError.notALegacyPool(src.path) }
+        var report = Report()
+        let fm = FileManager.default
+
+        // Projects
+        let legacyProjects = (try? String(contentsOf: src.appendingPathComponent("projects.conf"), encoding: .utf8))
+            .map(TaskPool.parseProjectsConf) ?? []
+        var known = Set(pool.loadProjects().map(\.name))
+        for p in legacyProjects where !known.contains(p.name) {
+            try pool.addProject(p)
+            known.insert(p.name)
+            report.projects += 1
+        }
+
+        // Categories (organize.json → categories)
+        if let data = try? Data(contentsOf: src.appendingPathComponent("organize.json")),
+           let legacyOrg = try? JSONDecoder().decode(Organization.self, from: data), !legacyOrg.categories.isEmpty {
+            var org = pool.loadOrganization()
+            for cat in legacyOrg.categories {
+                if let i = org.categories.firstIndex(where: { $0.name == cat.name }) {
+                    for p in cat.projects where !org.categories[i].projects.contains(p) { org.categories[i].projects.append(p) }
+                } else {
+                    org.categories.append(cat)
+                    report.categories += 1
+                }
+            }
+            try pool.saveOrganization(org)
+        }
+
+        // Features and Vorhaben per project folder found in the old pool
+        let projectsDir = src.appendingPathComponent("projects")
+        for project in ((try? fm.contentsOfDirectory(atPath: projectsDir.path)) ?? []).sorted() where !project.hasPrefix(".") {
+            let base = projectsDir.appendingPathComponent(project)
+            for folder in subfolders(base.appendingPathComponent("features")) {
+                if let feature = readFeature(folder, project: project) {
+                    try pool.saveFeature(feature)
+                    report.features += 1
+                }
+            }
+            for folder in subfolders(base.appendingPathComponent("tasks")) {
+                if let item = readItem(folder, project: project) {
+                    try pool.saveItem(item, keepUpdated: true)
+                    report.items += 1
+                } else {
+                    report.skipped.append("\(project)/\(folder.lastPathComponent)")
+                }
+            }
+        }
+        for folder in subfolders(src.appendingPathComponent("inbox")) {
+            if let item = readItem(folder, project: nil) {
+                try pool.saveItem(item, keepUpdated: true)
+                report.items += 1
+            }
+        }
+        return report
+    }
+
+    // MARK: - Reading the old layout
+
+    private static func subfolders(_ dir: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { !$0.hasPrefix(".") }
+            .sorted()
+            .map { dir.appendingPathComponent($0) }
+    }
+
+    static func parseFrontMatter(_ text: String) -> ([String: String], String) {
+        let lines = text.components(separatedBy: "\n")
+        guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return ([:], text) }
+        var meta: [String: String] = [:]
+        for line in lines[1..<end] {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
+            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            meta[key] = value
+        }
+        let body = lines[(end + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (meta, body)
+    }
+
+    private static func readEvents(_ folder: URL) -> [Event] {
+        let dir = folder.appendingPathComponent("events")
+        let decoder = JSONDecoder()
+        return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { $0.hasSuffix(".json") && !$0.hasPrefix(".") }
+            .sorted()
+            .compactMap { try? decoder.decode(Event.self, from: Data(contentsOf: dir.appendingPathComponent($0))) }
+            .sorted { ($0.at ?? 0) < ($1.at ?? 0) }
+    }
+
+    private static func date(_ ms: Double?) -> Date? {
+        ms.map { Date(timeIntervalSince1970: $0 / 1000) }
+    }
+
+    private static func isDiscarded(_ events: [Event]) -> Bool {
+        events.last { $0.kind == "discarded" || $0.kind == "restored" }?.kind == "discarded"
+    }
+
+    private static func readItem(_ folder: URL, project: String?) -> WorkItem? {
+        guard let text = try? String(contentsOf: folder.appendingPathComponent("task.md"), encoding: .utf8) else { return nil }
+        let (meta, body) = parseFrontMatter(text)
+        let events = readEvents(folder)
+
+        var stage = Stage.normalized(events.last { $0.kind == "moved" }?.to ?? "ideas")
+        if events.contains(where: { $0.kind == "shipped" }) { stage = .done }
+
+        let criteria: [Criterion] = (events.last { $0.kind == "criteria" }?.criteria ?? []).map {
+            Criterion(id: $0.id ?? UUID().uuidString, text: $0.text, checked: $0.done ?? false)
+        }
+        let notes: [ItemNote] = events.filter { $0.kind == "note" }.compactMap { e in
+            guard let t = e.text, !t.isEmpty else { return nil }
+            return ItemNote(date: date(e.at) ?? Date(), machine: e.mac ?? "", text: t)
+        }
+        let featureTo = events.last { $0.kind == "feature" }?.to
+        let created = meta["created"].flatMap { ISO8601DateFormatter().date(from: $0) } ?? date(events.first?.at) ?? Date()
+        let updated = date(events.last?.at) ?? created
+        return WorkItem(
+            id: folder.lastPathComponent,
+            number: meta["nr"].flatMap { Int($0) },
+            project: project,
+            title: meta["title"] ?? folder.lastPathComponent,
+            details: body,
+            stage: stage,
+            isBug: meta["kind"] == "bug" || events.contains { $0.kind == "urgency" },
+            featureID: (featureTo?.isEmpty ?? true) ? nil : featureTo,
+            criteria: criteria,
+            notes: notes,
+            created: created,
+            updated: updated,
+            isDiscarded: isDiscarded(events)
+        )
+    }
+
+    private static func readFeature(_ folder: URL, project: String) -> Feature? {
+        guard let text = try? String(contentsOf: folder.appendingPathComponent("feature.md"), encoding: .utf8) else { return nil }
+        let (meta, body) = parseFrontMatter(text)
+        let events = readEvents(folder)
+        return Feature(
+            id: folder.lastPathComponent,
+            number: meta["nr"].flatMap { Int($0) },
+            project: project,
+            title: meta["title"] ?? folder.lastPathComponent,
+            details: body,
+            created: meta["created"].flatMap { ISO8601DateFormatter().date(from: $0) } ?? date(events.first?.at) ?? Date(),
+            isDiscarded: isDiscarded(events)
+        )
+    }
+}

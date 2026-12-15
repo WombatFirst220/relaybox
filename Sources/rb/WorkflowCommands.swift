@@ -69,6 +69,10 @@ enum WorkflowCommands {
 
     static func status(ctx: CLIContext) -> Int32 {
         UI.header("Relaybox Status", subtitle: "Rechner: \(ctx.config.machineName) · Pool: \(ctx.config.poolPath)")
+        if LegacyPoolImport.isLegacyPool(ctx.config.poolPath) {
+            UI.warn("Dieser Pool ist im älteren roam/Signalbox-Format – seine Vorhaben sieht Relaybox nicht.")
+            UI.info("Übernehmen: rb pool setzen <neuer Ordner>  und dann  rb pool importieren \"\(ctx.config.poolPath)\"")
+        }
         if ctx.projects.isEmpty {
             UI.warn("Noch keine Projekte eingerichtet. `rb projekt add <Pfad>` oder in der Mac-App hinzufügen.")
             print()
@@ -78,9 +82,9 @@ enum WorkflowCommands {
             let st = GitSync.status(of: p, projectsDir: ctx.config.projectsDir)
             let open = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
             let stateStr = !st.existsLocally
-                ? UI.dim("nicht lokal")
-                : (st.dirtyCount > 0 ? UI.yellow("\(st.dirtyCount) offen") : UI.green("sauber"))
-            print("  \(UI.bold(UI.pad(p.name, to: 24))) \(UI.dim(UI.pad("[\(st.branch)]", to: 20))) \(UI.pad(stateStr, to: 18)) \(UI.cyan("\(open) Vorhaben"))")
+                ? UI.dim(UI.pad("nicht lokal", to: 14))
+                : (st.dirtyCount > 0 ? UI.yellow(UI.pad("\(st.dirtyCount) offen", to: 14)) : UI.green(UI.pad("sauber", to: 14)))
+            print("  \(UI.bold(UI.pad(p.name, to: 24))) \(UI.dim(UI.pad("[\(st.branch)]", to: 20))) \(stateStr) \(UI.cyan("\(open) Vorhaben"))")
         }
         print()
         return 0
@@ -425,11 +429,12 @@ enum WorkflowCommands {
         print(output)
         print()
 
-        let passed = res.ok && output.uppercased().contains("ERGEBNIS: OK")
-        let summaryLine = output.components(separatedBy: .newlines).last { $0.uppercased().contains("ERGEBNIS:") } ?? (passed ? "Bestanden" : "Nachbesserung nötig")
-        let cleanSummary = summaryLine.replacingOccurrences(of: "ERGEBNIS: OK", with: "", options: .caseInsensitive)
-            .replacingOccurrences(of: "ERGEBNIS: ZURUECK", with: "", options: .caseInsensitive)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let verdict = ReviewVerdict.parse(output)
+        let passed = res.ok && verdict.passed
+        if !res.ok {
+            UI.err("\(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)). \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))")
+        }
+        let cleanSummary = verdict.summary
 
         if var item = targetItem {
             if passed {
@@ -484,6 +489,9 @@ enum WorkflowCommands {
             let val = args.count >= 3 ? args[2] : ""
             if role == "auto-merge" {
                 org.cli.autoMergeAfterGreenReview = ["1", "an", "on", "true", "ja"].contains(val.lowercased())
+            } else if DriveKind.fromCLI(val) == nil {
+                UI.err("Unbekannte KI „\(val)“. Erlaubt: claude, codex, agy, copilot.")
+                return 2
             } else if let kind = DriveKind.fromCLI(val) {
                 switch role {
                 case "bauen", "develop": org.cli.develop = kind
@@ -505,7 +513,12 @@ enum WorkflowCommands {
                     return 2
                 }
             }
-            try? ctx.pool.saveOrganization(org)
+            do {
+                try ctx.pool.saveOrganization(org)
+            } catch {
+                UI.err("Konnte Antriebe nicht speichern: \(error.localizedDescription)")
+                return 1
+            }
             UI.ok("Antriebe gespeichert.")
             return 0
         }
