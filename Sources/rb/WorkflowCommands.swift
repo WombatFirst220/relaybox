@@ -30,6 +30,16 @@ struct CLIContext {
 }
 
 enum WorkflowCommands {
+    /// The project's folder on this machine, or nil (with a message) when it isn't cloned here.
+    /// Every AI start checks this first – otherwise the AI would run in the folder rb was called from.
+    static func localFolder(_ ctx: CLIContext, _ project: ProjectEntry) -> String? {
+        let path = project.localPath(projectsDir: ctx.config.projectsDir)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { return path }
+        UI.err("\(project.name) liegt auf diesem Rechner nicht unter \(path). Erst holen: rb sync \(project.name)")
+        return nil
+    }
+
     // MARK: - Sync / Park / Status
 
     static func sync(ctx: CLIContext, project: String?) -> Int32 {
@@ -204,6 +214,7 @@ enum WorkflowCommands {
     // MARK: - Launch AI directly in project folder
 
     static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil, askForItem: Bool = true) -> Int32 {
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let org = ctx.pool.loadOrganization()
         let installed = AIRunner.installedDrives()
         guard !installed.isEmpty else {
@@ -270,7 +281,6 @@ enum WorkflowCommands {
             prompt = "\(fp)\n\n\(backlogHint)"
         }
 
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
         UI.header("Starte \(chosenKind.label)", subtitle: "\(project.name) · \(cwd)")
         if let item = selectedItem { UI.info("Vorhaben: \(item.tag) – \(item.title)") }
         print("  \(UI.dim("Nach dem Beenden landest du automatisch wieder in rb."))")
@@ -311,6 +321,7 @@ enum WorkflowCommands {
     // MARK: - Release (Pure AI-Session Handoff)
 
     static func releaseWithAI(ctx: CLIContext, project: ProjectEntry, versionHint: String? = nil, explicitDrive: DriveKind? = nil) -> Int32 {
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let org = ctx.pool.loadOrganization()
         let installed = AIRunner.installedDrives()
         guard !installed.isEmpty else {
@@ -340,7 +351,6 @@ enum WorkflowCommands {
         Relaybox führt keine eigenen Release-Schritte aus – du übernimmst alles.
         Das aktuelle Projekt-Backlog findest du in `.relaybox/backlog.md`.
         """
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
         UI.header("Neue Fassung veröffentlichen · \(chosen.label)", subtitle: "\(project.name) · \(cwd)")
         print("  \(UI.dim("Die KI übernimmt den gesamten Release-Prozess. Danach landest du wieder in rb."))")
         print()
@@ -350,8 +360,8 @@ enum WorkflowCommands {
     // MARK: - Propose Ideas / Elaborate / Cross-AI Review / Design & Assets
 
     static func proposeIdeas(ctx: CLIContext, project: ProjectEntry, driveOverride: DriveKind? = nil) -> Int32 {
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         UI.header("Ideen vorschlagen · \(drive.label)", subtitle: project.name)
         let prompt = """
@@ -368,8 +378,8 @@ enum WorkflowCommands {
             UI.err("Vorhaben „\(ref)“ nicht gefunden.")
             return 1
         }
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         UI.header("Ausarbeiten & Splitten · \(item.tag)", subtitle: "\(project.name) · \(drive.label)")
         let prompt = """
@@ -408,7 +418,7 @@ enum WorkflowCommands {
             reviewer = org.cli.effectiveReview(developedWith: devDrive)
         }
 
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
         UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(project.name) · entwickelt mit \(devDrive.cliSlug)")
 
@@ -464,7 +474,7 @@ enum WorkflowCommands {
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         let item = ctx.pool.findItem(ref, in: items)
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
         let prompt = "Erstelle einen klaren, modernen UI-Entwurf für \(item.map { "\($0.tag): \($0.title) (\($0.details))" } ?? ref) im Stil dieses Projekts."
         return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
@@ -476,7 +486,7 @@ enum WorkflowCommands {
             return 2
         }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
         let prompt = "Erstelle das folgende Bild/Asset und lege es sauber im Projekt ab: \(description)"
         return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
