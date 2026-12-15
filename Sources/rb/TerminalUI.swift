@@ -48,12 +48,12 @@ enum UI {
     static func ok(_ msg: String) { print("  \(green("✓")) \(msg)") }
     static func info(_ msg: String) { print("  \(cyan("•")) \(msg)") }
     static func warn(_ msg: String) { print("  \(yellow("!")) \(msg)") }
-    static func err(_ msg: String) { fputs("  \(red("✗")) \(msg)\n", stderr) }
+    static func err(_ msg: String) { Console.flush(); Console.writeError("  \(red("✗")) \(msg)\n") }
 
     static func ask(_ prompt: String, defaultValue: String = "") -> String {
         let def = defaultValue.isEmpty ? "" : " \(dim("[\(defaultValue)]"))"
         print("  \(bold(prompt))\(def): ", terminator: "")
-        fflush(stdout)
+        Console.flush()
         let line = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return line.isEmpty ? defaultValue : line
     }

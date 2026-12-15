@@ -442,7 +442,7 @@ final class RelayboxTUI {
         body(proj)
         print()
         print("  \(UI.dim("Enter drücken, um zu Relaybox zurückzukehren …"))", terminator: "")
-        fflush(stdout)
+        Console.flush()
         _ = readLine()
         enterTUI()
         reloadMeta(); reloadItems()
