@@ -499,7 +499,7 @@ final class RelayboxTUI {
                 let toks = ShellWords.split(line)
                 runExternal { proj in
                     var full: [String] = []
-                    if let proj, !["pool", "antriebe", "status", "hilfe", "install"].contains(toks.first?.lowercased() ?? "") {
+                    if let proj, !["pool", "antriebe", "status", "hilfe", "install", "archiv", "reaktivieren"].contains(toks.first?.lowercased() ?? "") {
                         full += ["-p", proj.name]
                     }
                     _ = RBMain.run(args: full + toks)
@@ -853,7 +853,8 @@ final class RelayboxTUI {
                 " n / Space  Neu / Markieren   x / f     Löschen / Fertig",
                 " v / a      Vorschl. / Split  p / d     Prüfen / Design",
                 " R          Release (KI)      s / u     Sync / Park",
-                " / / :      Filter / Befehl   r / q     Refresh / Ende"
+                " / / :      Filter / Befehl   r / q     Refresh / Ende",
+                " :archivieren  Projekt archivieren   :archiv  Archiv"
             ] {
                 boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(h, iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
             }

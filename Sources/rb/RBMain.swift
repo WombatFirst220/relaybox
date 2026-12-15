@@ -17,7 +17,8 @@ struct RBMain {
         "ideen", "backlog", "ls", "liste", "neu", "new", "idee", "bug", "show", "zeigen", "info", "fertig", "done", "zuordnen", "assign",
         "claude", "codex", "agy", "antigravity", "copilot", "start", "vorschlagen", "propose",
         "ausarbeiten", "plan", "refine", "pruefen", "prüfen", "review", "design", "entwurf", "bild", "asset",
-        "release", "veroeffentlichen", "veröffentlichen", "antriebe", "drives"
+        "release", "veroeffentlichen", "veröffentlichen", "antriebe", "drives",
+        "archivieren", "archiv", "reaktivieren"
     ]
 
     static func run(args: [String]) -> Int32 {
@@ -169,6 +170,25 @@ struct RBMain {
 
         case "antriebe", "drives":
             return WorkflowCommands.drivesCommand(ctx: ctx, args: sub)
+
+        case "archivieren":
+            // destructive: only a project named here or with -p (the cockpit's `:archivieren`), never the current folder
+            let yes = sub.contains { ["--ja", "-j", "--yes", "-y"].contains($0) }
+            guard let name = sub.first(where: { !$0.hasPrefix("-") }) ?? (explicitProject != nil ? active?.name : nil) else {
+                UI.err("Nutzung: rb archivieren <Projekt> [--ja]")
+                return 2
+            }
+            return ArchiveCommands.archive(ctx: ctx, name: name, skipConfirmation: yes)
+
+        case "archiv":
+            return ArchiveCommands.list(ctx: ctx)
+
+        case "reaktivieren":
+            guard let query = sub.first(where: { !$0.hasPrefix("-") }) else {
+                UI.err("Nutzung: rb reaktivieren <Name|owner/repo>  (rb archiv zeigt alle archivierten Repos)")
+                return 2
+            }
+            return ArchiveCommands.reactivate(ctx: ctx, query: query)
 
         default:
             UI.err("Unbekannter Befehl „rb \(cmd)“. `rb hilfe` zeigt alle Möglichkeiten.")
@@ -403,6 +423,12 @@ struct RBMain {
             rb pool importieren <Pfad>     Älteren roam/Signalbox-Pool einmalig übernehmen
             rb antriebe                    KI-Rollen & Regeln anzeigen/ändern
             rb install                     `rb` in ~/.local/bin verknüpfen
+
+          \(UI.bold("ARCHIV (braucht gh, die GitHub CLI)"))
+            rb archivieren <Projekt> [--ja]  Projekt archivieren: auf GitHub privat schalten und archivieren,
+                                           aus Relaybox nehmen (Backlog bleibt im Pool), Ordner in den Papierkorb
+            rb archiv                      Alle archivierten GitHub-Repos anzeigen (Relaybox-Projekte markiert)
+            rb reaktivieren <Name|owner/repo>  Wieder aktivieren: Repo bleibt privat, Projekt & Backlog kommen zurück
 
         """)
     }
