@@ -63,7 +63,7 @@ enum ArchiveCommands {
                     facts.append("archiviert \(df.string(from: rec.archivedAt)) auf \(rec.machine)")
                     if let cat = rec.category { facts.append("Kategorie \(cat)") }
                 }
-                if e.isArchivedOnGitHub == false { facts.append(UI.yellow("auf GitHub nicht (mehr) archiviert")) }
+                for w in e.warnings { facts.append(UI.yellow(w)) }
                 print("  \(UI.bold(UI.pad(e.name, to: 22))) \(UI.dim(UI.pad(e.slug.full, to: 30))) \(facts.joined(separator: UI.dim(" · ")))")
             }
         }
@@ -80,6 +80,11 @@ enum ArchiveCommands {
             }
         }
         print()
+        for e in ours where e.canFinishArchiving {
+            UI.info(e.stillInProjectList
+                ? "„\(e.name)“: Archivieren nicht abgeschlossen – fertig machen mit rb archivieren \(e.name) (oder zurück mit rb reaktivieren \(e.name))"
+                : "„\(e.name)“: der Ordner liegt noch auf diesem Rechner – in den Papierkorb mit rb archivieren \(e.name)")
+        }
         if !listing.entries.isEmpty { UI.info(UI.dim("Wieder aktivieren: rb reaktivieren <Name|owner/repo>")) }
         print()
         return listing.githubProblem == nil ? 0 : 1

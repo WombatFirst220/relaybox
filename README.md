@@ -65,9 +65,11 @@ rb pool umziehen <Zielpfad>     Pool verlustfrei in neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
 rb antriebe                     KI-Rollen & Regeln anzeigen/ändern
 
-rb archivieren <Projekt> [--ja] Projekt archivieren (fragt vorher nach, außer mit --ja)
+rb archivieren <Projekt> [--ja]
+                                Projekt archivieren (fragt vorher nach, außer mit --ja)
 rb archiv                       Alle archivierten GitHub-Repos anzeigen (Relaybox-Projekte markiert)
-rb reaktivieren <Name|owner/repo>  Archiviertes Projekt wieder aktivieren
+rb reaktivieren <Name|owner/repo>
+                                Archiviertes Projekt wieder aktivieren (Sichtbarkeit bleibt, wie sie ist)
 ```
 
 ### Projekte archivieren
@@ -76,20 +78,23 @@ rb reaktivieren <Name|owner/repo>  Archiviertes Projekt wieder aktivieren
 Projekt weg, ohne etwas zu verlieren. Voraussetzung ist die [GitHub CLI `gh`](https://cli.github.com), angemeldet
 mit `gh auth login`.
 
-1. **Erst prüfen:** Gibt es auf diesem Rechner ungesicherte Änderungen, Zweige oder Änderungen, die nicht auf GitHub
-   liegen (auch nicht per `rb park`), oder hat das Projekt kein GitHub-Repo, bricht Relaybox ab und sagt, was zu tun
-   ist. Dann ist nichts geändert.
-2. **GitHub:** Ein öffentliches Repo wird zuerst privat geschaltet, dann archiviert (nur noch lesbar).
+1. **Erst prüfen:** Gibt es auf diesem Rechner ungesicherte Änderungen (auch in weiteren Arbeitskopien per
+   `git worktree`), Zweige oder Änderungen, die nicht auf GitHub liegen (auch nicht per `rb park`), zeigt `origin`
+   nicht auf das GitHub-Repo oder hat das Projekt keins, bricht Relaybox ab und sagt, was zu tun ist. Dann ist
+   nichts geändert.
+2. **GitHub:** Ein öffentliches Repo wird zuerst privat geschaltet, dann archiviert (nur noch lesbar). Ein schon
+   archiviertes öffentliches Repo bleibt öffentlich – archivierte Repos lassen sich nicht mehr umschalten.
 3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog und Features bleiben im
    Pool. Ein Archiv-Eintrag im Pool (`archive/`) merkt sich Kategorie und frühere Sichtbarkeit – für alle Rechner.
 4. **Ordner:** Nur auf dem Rechner, der archiviert, kommt der Projektordner in den Papierkorb (macOS) bzw. in den
    freedesktop-Papierkorb (Linux, `~/.local/share/Trash`). Gelöscht wird nie.
 
 Geht unterwegs etwas schief (z. B. Papierkorb nicht erreichbar), sagt Relaybox genau, was schon erledigt ist; derselbe
-Befehl macht dort weiter. `rb archiv` (Mac-App: **Archiv** in der Seitenleiste) zeigt alle archivierten Repos des
-GitHub-Kontos, auch die außerhalb von Relaybox archivierten. `rb reaktivieren` (**Wieder aktivieren**) hebt die
-Archivierung auf – das Repo **bleibt privat** –, nimmt das Projekt wieder auf (mit Kategorie und dem alten Backlog)
-und holt es auf diesen Rechner, falls der Ordner fehlt.
+Befehl macht dort weiter (Mac-App: **Fertig archivieren …** im Archiv). `rb archiv` (Mac-App: **Archiv** in der
+Seitenleiste) zeigt alle archivierten Repos des GitHub-Kontos und seiner Organisationen, auch die außerhalb von
+Relaybox archivierten. `rb reaktivieren` (**Wieder aktivieren**) hebt die Archivierung auf – Relaybox ändert dabei die
+Sichtbarkeit nicht, ein privat geschaltetes Repo **bleibt privat** –, nimmt das Projekt wieder auf (mit Kategorie und
+dem alten Backlog) und holt es auf diesen Rechner, falls der Ordner fehlt.
 
 ## Aus dem Quellcode bauen
 

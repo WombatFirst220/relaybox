@@ -425,10 +425,13 @@ struct RBMain {
             rb install                     `rb` in ~/.local/bin verknüpfen
 
           \(UI.bold("ARCHIV (braucht gh, die GitHub CLI)"))
-            rb archivieren <Projekt> [--ja]  Projekt archivieren: auf GitHub privat schalten und archivieren,
+            rb archivieren <Projekt> [--ja]
+                                           Projekt archivieren: auf GitHub privat schalten und archivieren,
                                            aus Relaybox nehmen (Backlog bleibt im Pool), Ordner in den Papierkorb
             rb archiv                      Alle archivierten GitHub-Repos anzeigen (Relaybox-Projekte markiert)
-            rb reaktivieren <Name|owner/repo>  Wieder aktivieren: Repo bleibt privat, Projekt & Backlog kommen zurück
+            rb reaktivieren <Name|owner/repo>
+                                           Wieder aktivieren: Projekt & Backlog kommen zurück; Relaybox ändert
+                                           die Sichtbarkeit nicht (ein privat geschaltetes Repo bleibt privat)
 
         """)
     }
