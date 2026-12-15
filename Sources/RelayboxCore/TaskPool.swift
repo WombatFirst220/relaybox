@@ -206,6 +206,29 @@ public final class TaskPool: Sendable {
         return (existing.max() ?? 0) + 1
     }
 
+    /// Two machines that create an item before the sync folder caught up both pick the same number. The oldest
+    /// item keeps it; every younger one gets the next free number and a note saying so. Deterministic (by creation
+    /// date, then id), so machines doing this independently agree. Returns the renamed tags (old → new).
+    @discardableResult
+    public func renumberDuplicates(project: String?) -> [(from: String, to: String)] {
+        let items = loadItems(project: project)  // oldest first
+        var next = (items.compactMap(\.number).max() ?? 0) + 1
+        var seen = Set<Int>()
+        var changes: [(from: String, to: String)] = []
+        for item in items {
+            guard let n = item.number, !seen.insert(n).inserted else { continue }
+            let old = item.tag
+            let fresh = next
+            next += 1
+            let renamed = try? update(id: item.id, project: project) { it in
+                it.number = fresh
+                it.notes.append(ItemNote(machine: machineName, text: "Nummer \(old) war doppelt vergeben – jetzt \(it.tag)"))
+            }
+            if let renamed { changes.append((old, renamed.tag)) }
+        }
+        return changes
+    }
+
     @discardableResult
     public func createItem(
         project: String?,
@@ -216,6 +239,7 @@ public final class TaskPool: Sendable {
         featureID: String? = nil,
         criteria: [Criterion] = []
     ) throws -> WorkItem {
+        renumberDuplicates(project: project)  // collisions synced in from other machines: fix before counting on
         let item = WorkItem(
             number: nextNumber(in: project),
             project: project,

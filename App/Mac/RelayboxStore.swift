@@ -319,6 +319,7 @@ final class RelayboxStore {
         let results = await Task.detached {
             targets.map { p in
                 let res = GitSync.sync(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
+                pool.renumberDuplicates(project: p.name)  // like `rb sync`
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
                 return res
             }

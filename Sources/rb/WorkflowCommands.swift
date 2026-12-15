@@ -94,6 +94,9 @@ enum WorkflowCommands {
         for p in targets {
             let res = GitSync.sync(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
             if res.ok { UI.ok(res.message) } else { UI.warn(res.message); failures += 1 }
+            for change in ctx.pool.renumberDuplicates(project: p.name) {
+                UI.info("\(p.name): \(change.from) war doppelt vergeben (zwei Rechner gleichzeitig) – das jüngere heißt jetzt \(change.to).")
+            }
             ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir)
         }
         print()
