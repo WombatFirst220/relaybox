@@ -67,7 +67,10 @@ struct ContentView: View {
                         BoardView(project: project)
                         if let item = store.inspectedItem {
                             Divider()
+                            // one inspector per item: switching items ends the old one (and saves its edits)
+                            // instead of loading the next item over unsaved text
                             ItemInspectorView(item: item) { store.inspectedItemID = nil }
+                                .id(item.id)
                                 .frame(width: 340)
                         }
                     }
