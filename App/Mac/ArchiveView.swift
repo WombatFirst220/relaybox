@@ -1,0 +1,196 @@
+import RelayboxCore
+import SwiftUI
+
+/// The „Archiv“: every archived GitHub repository of the account, Relaybox projects marked – mirrors `rb archiv`
+/// and `rb reaktivieren`.
+struct ArchiveView: View {
+    @Environment(RelayboxStore.self) private var store
+
+    private static let dateFormat: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .medium
+        df.timeStyle = .none
+        return df
+    }()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "archivebox").foregroundStyle(.secondary)
+                Text("Archiv").font(.title3.weight(.bold))
+                Text("Archivierte Projekte auf GitHub").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if store.isLoadingArchive { ProgressView().controlSize(.small) }
+                Button { Task { await store.loadArchive() } } label: {
+                    Label("Neu laden", systemImage: "arrow.clockwise")
+                }
+                .disabled(store.isLoadingArchive)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 10)
+            .background(.bar)
+            Divider()
+
+            if let problem = store.archiveListing?.githubProblem {
+                HStack(alignment: .firstTextBaseline) {
+                    Label(problem.message, systemImage: "exclamationmark.triangle.fill")
+                    if !problem.hint.isEmpty {
+                        Text(problem.hint).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .font(.callout)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Color.orange.opacity(0.12))
+                Divider()
+            }
+
+            if let listing = store.archiveListing {
+                if listing.entries.isEmpty {
+                    ContentUnavailableView {
+                        Label("Nichts archiviert", systemImage: "archivebox")
+                    } description: {
+                        Text("Ein Projekt archivierst du über das Kontextmenü in der Seitenleiste: „Archivieren …“.")
+                    }
+                } else {
+                    List {
+                        let ours = listing.entries.filter(\.isRelayboxProject)
+                        let others = listing.entries.filter { !$0.isRelayboxProject }
+                        if !ours.isEmpty {
+                            Section("Relaybox-Projekte (\(ours.count))") {
+                                ForEach(ours) { row($0) }
+                            }
+                        }
+                        if !others.isEmpty {
+                            Section("Weitere archivierte Repos auf GitHub (\(others.count))") {
+                                ForEach(others) { row($0) }
+                            }
+                        }
+                    }
+                }
+            } else {
+                ProgressView("Frage GitHub …")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task { await store.loadArchive() }
+    }
+
+    private func row(_ entry: ArchiveEntry) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: entry.isRelayboxProject ? "shippingbox" : "archivebox")
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(entry.name).fontWeight(.semibold)
+                    if entry.name != entry.slug.full {
+                        Text(entry.slug.full).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                HStack(spacing: 6) {
+                    if let repo = entry.repo {
+                        badge(GitHubCLI.visibilityLabel(repo.visibility), color: .secondary)
+                    }
+                    if entry.wasPublic {
+                        badge("war öffentlich", color: .orange)
+                    }
+                    if entry.isRelayboxProject {
+                        badge(entry.openItems == 1 ? "1 offenes Vorhaben" : "\(entry.openItems) offene Vorhaben", color: .accentColor)
+                    }
+                    if entry.isArchivedOnGitHub == false {
+                        badge("auf GitHub nicht mehr archiviert", color: .orange)
+                    }
+                }
+                if let rec = entry.record {
+                    Text("Archiviert am \(Self.dateFormat.string(from: rec.archivedAt)) auf \(rec.machine)\(rec.category.map { " · Kategorie \($0)" } ?? "")")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if let repo = entry.repo {
+                    let changed = repo.pushedAt.map { "Zuletzt geändert am \(Self.dateFormat.string(from: $0))" } ?? ""
+                    let text = [changed, repo.description].filter { !$0.isEmpty }.joined(separator: " · ")
+                    if !text.isEmpty {
+                        Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+            }
+            Spacer()
+            if let url = entry.repo.flatMap({ URL(string: $0.url) }) {
+                Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                    .help("Auf GitHub ansehen")
+            }
+            Button("Wieder aktivieren") { Task { await store.reactivate(entry) } }
+                .disabled(store.busyMessage != nil)
+                .help(entry.wasPublic
+                      ? "Holt das Projekt zurück. Auf GitHub bleibt es privat – vor dem Archivieren war es öffentlich."
+                      : "Holt das Projekt zurück in Relaybox und auf diesen Mac. Auf GitHub ändert sich die Sichtbarkeit nicht.")
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(Capsule().fill(color.opacity(0.14)))
+    }
+}
+
+/// The confirmation before archiving: exactly what will happen, from the checked plan.
+struct ArchiveConfirmSheet: View {
+    @Environment(RelayboxStore.self) private var store
+    let plan: ArchivePlan
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Projekt „\(plan.project.name)“ archivieren?", systemImage: "archivebox")
+                .font(.headline)
+            VStack(alignment: .leading, spacing: 10) {
+                step("globe", githubText)
+                step("list.bullet", relayboxText)
+                step("trash", folderText)
+                step("arrow.uturn.backward", "Zurückholen geht jederzeit im Archiv mit „Wieder aktivieren“. Auf GitHub bleibt es dann privat.")
+            }
+            HStack {
+                Spacer()
+                Button("Abbrechen") { store.archivePlan = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button("Projekt archivieren", role: .destructive) {
+                    Task { await store.performArchive(plan) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+    }
+
+    private var githubText: String {
+        if plan.github.isArchived { return "Auf GitHub ist \(plan.slug.full) schon archiviert – das bleibt so." }
+        if plan.github.isPublic { return "Auf GitHub wird \(plan.slug.full) privat geschaltet und archiviert. Danach lässt es sich nur noch lesen." }
+        return "Auf GitHub wird \(plan.slug.full) archiviert (bleibt privat). Danach lässt es sich nur noch lesen."
+    }
+
+    private var relayboxText: String {
+        guard plan.isInRelaybox else { return "In Relaybox ist „\(plan.project.name)“ schon aus der Projektliste genommen." }
+        let items = switch plan.openItems {
+        case 0: "Das Backlog bleibt erhalten und ist nach dem Wieder-Aktivieren wieder da."
+        case 1: "Das offene Vorhaben bleibt erhalten und ist nach dem Wieder-Aktivieren wieder da."
+        default: "Die \(plan.openItems) offenen Vorhaben bleiben erhalten und sind nach dem Wieder-Aktivieren wieder da."
+        }
+        return "„\(plan.project.name)“ verschwindet aus der Projektliste\(plan.category.map { " (Kategorie \($0))" } ?? ""). \(items)"
+    }
+
+    private var folderText: String {
+        plan.folderExists
+            ? "Der Ordner \(ProjectArchive.displayPath(plan.localFolder)) kommt auf diesem Mac in den Papierkorb (nicht gelöscht). Auf anderen Rechnern bleibt er liegen."
+            : "Auf diesem Mac liegt kein Ordner des Projekts – hier kommt nichts in den Papierkorb."
+    }
+
+    private func step(_ icon: String, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 18)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

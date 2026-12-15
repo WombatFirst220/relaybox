@@ -32,9 +32,14 @@ final class RelayboxStore {
 
     var isInboxSelected: Bool { selectedProjectName == Self.inboxSelection }
 
+    /// Sidebar selection value of the „Archiv“ (archived GitHub repositories, like `rb archiv`).
+    static let archiveSelection = "\u{1}archiv"
+
+    var isArchiveSelected: Bool { selectedProjectName == Self.archiveSelection }
+
     var selectedProject: ProjectEntry? {
         guard let name = selectedProjectName else { return projects.first }
-        if name == Self.inboxSelection { return nil }
+        if name == Self.inboxSelection || name == Self.archiveSelection { return nil }
         return projects.first { $0.name == name } ?? projects.first
     }
 
@@ -201,6 +206,104 @@ final class RelayboxStore {
             showToast("Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
         }
         reloadPool()
+    }
+
+    // MARK: - Archive (like `rb archivieren`, `rb archiv`, `rb reaktivieren`)
+
+    /// A checked archiving waiting for confirmation (shown as a sheet).
+    var archivePlan: ArchivePlan?
+    var archiveListing: ArchiveListing?
+    var isLoadingArchive = false
+
+    private func archiver() -> ProjectArchive? {
+        config.map { ProjectArchive.system(config: $0) }
+    }
+
+    /// Checks everything first (GitHub, `gh`, unsaved work on this Mac); only then the confirmation appears.
+    func prepareArchive(_ project: ProjectEntry) async {
+        guard let archiver = archiver(), busyMessage == nil else { return }
+        busyMessage = "Prüfe „\(project.name)“ …"
+        defer { busyMessage = nil }
+        let name = project.name
+        let result: Result<ArchivePlan, ArchiveError> = await Task.detached {
+            do {
+                return .success(try archiver.prepareArchive(name))
+            } catch let e as ArchiveError {
+                return .failure(e)
+            } catch {
+                return .failure(ArchiveError(error.localizedDescription))
+            }
+        }.value
+        switch result {
+        case .success(let plan):
+            archivePlan = plan
+        case .failure(let e):
+            syncReport = SyncReport(title: "„\(name)“ lässt sich noch nicht archivieren", lines: [e.message, e.hint].filter { !$0.isEmpty })
+        }
+    }
+
+    func performArchive(_ plan: ArchivePlan) async {
+        archivePlan = nil
+        guard let archiver = archiver(), busyMessage == nil else { return }
+        busyMessage = "Archiviere „\(plan.project.name)“ …"
+        defer { busyMessage = nil }
+        let result: Result<ArchiveReport, ArchiveError> = await Task.detached {
+            do {
+                return .success(try archiver.archive(plan))
+            } catch let e as ArchiveError {
+                return .failure(e)
+            } catch {
+                return .failure(ArchiveError(error.localizedDescription))
+            }
+        }.value
+        if selectedProjectName == plan.project.name { selectedProjectName = nil }
+        inspectedItemID = nil
+        reload()
+        switch result {
+        case .success(let report):
+            syncReport = SyncReport(
+                title: report.complete ? "„\(plan.project.name)“ ist archiviert" : "„\(plan.project.name)“ ist noch nicht ganz archiviert",
+                lines: report.lines + report.problems.map { "Noch offen: \($0)" }
+            )
+        case .failure(let e):
+            syncReport = SyncReport(title: "„\(plan.project.name)“ wurde nicht archiviert", lines: [e.message, e.hint].filter { !$0.isEmpty })
+        }
+        if archiveListing != nil { await loadArchive() }
+    }
+
+    /// All archived GitHub repositories of the account, merged with the pool's records.
+    func loadArchive() async {
+        guard let archiver = archiver(), !isLoadingArchive else { return }
+        isLoadingArchive = true
+        defer { isLoadingArchive = false }
+        archiveListing = await Task.detached { archiver.listArchived() }.value
+    }
+
+    func reactivate(_ entry: ArchiveEntry) async {
+        guard let archiver = archiver(), busyMessage == nil else { return }
+        busyMessage = "Aktiviere „\(entry.name)“ wieder …"
+        defer { busyMessage = nil }
+        let query = entry.slug.full
+        let result: Result<ReactivationReport, ArchiveError> = await Task.detached {
+            do {
+                return .success(try archiver.reactivate(query))
+            } catch let e as ArchiveError {
+                return .failure(e)
+            } catch {
+                return .failure(ArchiveError(error.localizedDescription))
+            }
+        }.value
+        reload()
+        switch result {
+        case .success(let report):
+            syncReport = SyncReport(
+                title: report.complete ? "„\(report.name)“ ist wieder aktiv" : "„\(report.name)“ ist noch nicht ganz zurück",
+                lines: report.lines + report.problems.map { "Noch offen: \($0)" }
+            )
+        case .failure(let e):
+            syncReport = SyncReport(title: "„\(entry.name)“ wurde nicht wieder aktiviert", lines: [e.message, e.hint].filter { !$0.isEmpty })
+        }
+        await loadArchive()
     }
 
     // MARK: - WorkItem CRUD

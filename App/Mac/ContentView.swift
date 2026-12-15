@@ -62,6 +62,8 @@ struct ContentView: View {
 
                 if store.config == nil {
                     setupView
+                } else if store.isArchiveSelected {
+                    ArchiveView()
                 } else if store.isInboxSelected {
                     HStack(spacing: 0) {
                         InboxView()
@@ -144,6 +146,14 @@ struct ContentView: View {
         } message: {
             Text(store.syncReport?.lines.joined(separator: "\n\n") ?? "")
         }
+        .sheet(isPresented: Binding(
+            get: { store.archivePlan != nil },
+            set: { if !$0 { store.archivePlan = nil } }
+        )) {
+            if let plan = store.archivePlan {
+                ArchiveConfirmSheet(plan: plan)
+            }
+        }
         .sheet(isPresented: $showNewCategory) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Neue Kategorie").font(.headline)
@@ -206,6 +216,16 @@ struct ContentView: View {
                     }
                 }
             }
+            if store.config != nil {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "archivebox").foregroundStyle(.secondary)
+                        Text("Archiv")
+                    }
+                    .tag(RelayboxStore.archiveSelection)
+                    .help("Archivierte Projekte auf GitHub – hier lassen sie sich wieder aktivieren")
+                }
+            }
         }
         .listStyle(.sidebar)
         .dropDestination(for: URL.self) { urls, _ in
@@ -255,6 +275,12 @@ struct ContentView: View {
                     }
                 }
             }
+            Divider()
+            Button("Archivieren …") {
+                Task { await store.prepareArchive(project) }
+            }
+            .disabled(store.busyMessage != nil)
+            .help("Auf GitHub privat schalten und archivieren, aus Relaybox nehmen (Backlog bleibt), Ordner in den Papierkorb")
             Button("Aus Relaybox entfernen", role: .destructive) {
                 store.removeProject(project.name)
             }
