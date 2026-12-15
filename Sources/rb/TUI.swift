@@ -6,6 +6,52 @@ import Darwin
 import Glibc
 #endif
 
+/// Process-wide terminal state for signal handlers, which can't capture any context.
+private enum TerminalGuard {
+    nonisolated(unsafe) static var saved = termios()
+    nonisolated(unsafe) static var rawActive = false
+    nonisolated(unsafe) static var wakeReadFD: Int32 = -1
+    nonisolated(unsafe) static var wakeWriteFD: Int32 = -1
+    nonisolated(unsafe) static var installed = false
+    /// Leaves the alternate screen, shows the cursor, resets colors (prepared up front: no allocation in a handler).
+    nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
+
+    /// Puts the terminal back the way the user had it (raw mode off, normal screen).
+    static func restore() {
+        guard rawActive else { return }
+        rawActive = false
+        _ = restoreBytes.withUnsafeBufferPointer { write(STDOUT_FILENO, $0.baseAddress, $0.count) }
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved)
+    }
+
+    /// TERM/HUP/INT/QUIT restore the terminal, then end the process as the signal would have;
+    /// WINCH (window resized) wakes the key loop through a pipe so the screen is redrawn at once.
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        var fds: [Int32] = [-1, -1]
+        if pipe(&fds) == 0 {
+            for fd in fds { _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) }
+            wakeReadFD = fds[0]
+            wakeWriteFD = fds[1]
+        }
+        for sig in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] { signal(sig, tuiTerminateHandler) }
+        signal(SIGWINCH, tuiResizeHandler)
+        atexit { TerminalGuard.restore() }
+    }
+}
+
+private func tuiTerminateHandler(_ sig: Int32) {
+    TerminalGuard.restore()
+    signal(sig, SIG_DFL)
+    raise(sig)
+}
+
+private func tuiResizeHandler(_ sig: Int32) {
+    var b: UInt8 = 1
+    _ = write(TerminalGuard.wakeWriteFD, &b, 1)
+}
+
 /// Norton-Commander-style two-pane TrueColor TUI for `rb` (macOS & Linux).
 final class RelayboxTUI {
     private enum Pane { case projects, items }
@@ -103,6 +149,8 @@ final class RelayboxTUI {
     private var statusMessage = ""
     private var origTermios = termios()
     private var inRawMode = false
+    /// The window was resized: wipe the screen before the next frame.
+    private var needsClear = false
 
     init(ctx: CLIContext, initialProject: ProjectEntry?) {
         self.ctx = ctx
@@ -144,6 +192,7 @@ final class RelayboxTUI {
         guard isatty(STDIN_FILENO) != 0, isatty(STDOUT_FILENO) != 0 else {
             return WorkflowCommands.status(ctx: ctx)
         }
+        TerminalGuard.install()
         enterTUI()
         defer { leaveTUI(); saveState() }
 
@@ -151,6 +200,8 @@ final class RelayboxTUI {
             syncSelection()
             render()
             guard let key = readKey() else { continue }
+            if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
+            if key == .resize { needsClear = true; continue }
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal { handleInput(key); continue }
 
@@ -603,6 +654,7 @@ final class RelayboxTUI {
         let proj = selectedProject
 
         var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[?7l"
+        if needsClear { out += "\u{1B}[0m\u{1B}[2J"; needsClear = false }
         // Top header bar
         let rightMeta = proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName
         let topLeft = " ◆ relaybox"
@@ -806,6 +858,8 @@ final class RelayboxTUI {
 
     private enum Key: Equatable {
         case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character)
+        /// Not keys: the window was resized / stdin is closed.
+        case resize, eof
 
         init(_ k: TerminalKey) {
             switch k {
@@ -836,6 +890,8 @@ final class RelayboxTUI {
         }
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw)
         inRawMode = true
+        TerminalGuard.saved = origTermios
+        TerminalGuard.rawActive = true
         let s = "\u{1B}[?1049h\u{1B}[?25l"
         _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
     }
@@ -846,11 +902,28 @@ final class RelayboxTUI {
         _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &origTermios)
         inRawMode = false
+        TerminalGuard.rawActive = false
     }
 
+    /// Waits for a key or a resize. nil: nothing usable (ignored sequence, interrupted wait).
     private func readKey() -> Key? {
+        var fds = [
+            pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: TerminalGuard.wakeReadFD, events: Int16(POLLIN), revents: 0)
+        ]
+        if poll(&fds, nfds_t(fds.count), -1) < 0 {
+            return errno == EINTR ? nil : .eof
+        }
+        if fds[1].revents & Int16(POLLIN) != 0 {
+            var drain = [UInt8](repeating: 0, count: 64)
+            while read(TerminalGuard.wakeReadFD, &drain, drain.count) > 0 {}
+            return .resize
+        }
+        guard fds[0].revents != 0 else { return nil }
         var b: UInt8 = 0
-        guard read(STDIN_FILENO, &b, 1) == 1 else { return nil }
+        let n = read(STDIN_FILENO, &b, 1)
+        if n == 0 { return .eof }
+        if n < 0 { return errno == EINTR || errno == EAGAIN ? nil : .eof }
         return TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: 25) }).map(Key.init)
     }
 
