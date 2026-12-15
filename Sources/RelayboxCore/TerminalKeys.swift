@@ -84,7 +84,13 @@ public enum ScrollWindow {
 /// Splits a command line like a shell would: whitespace separates words, '…' and "…" group them (quotes are not
 /// part of the word), a backslash escapes the next character (inside "…" only \" and \\).
 public enum ShellWords {
+    /// Splits like a shell. An apostrophe that is never closed counts as a normal character
+    /// (`neu geht's nicht` keeps it); an unclosed `"` groups the rest of the line.
     public static func split(_ line: String) -> [String] {
+        split(line, literal: [])
+    }
+
+    private static func split(_ line: String, literal: Set<Character>) -> [String] {
         var words: [String] = []
         var current = ""
         var inWord = false
@@ -101,7 +107,7 @@ public enum ShellWords {
             case (nil, "\\"), ("\"", "\\"):
                 escaped = true
                 inWord = true
-            case (nil, "'"), (nil, "\""):
+            case (nil, "'") where !literal.contains("'"), (nil, "\"") where !literal.contains("\""):
                 quote = ch
                 inWord = true
             case ("'", "'"), ("\"", "\""):
@@ -113,6 +119,8 @@ public enum ShellWords {
                 inWord = true
             }
         }
+        // an apostrophe that never closes is part of the text (German: geht's); an open " still takes the rest
+        if quote == "'" { return split(line, literal: literal.union(["'"])) }
         if escaped { current.append("\\") }
         if inWord { words.append(current) }
         return words

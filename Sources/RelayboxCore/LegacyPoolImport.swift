@@ -124,10 +124,17 @@ public enum LegacyPoolImport {
     private static func importItems(_ legacy: [WorkItem], project: String?, into pool: TaskPool, report: inout Report) throws {
         let existing = pool.loadItems(project: project)
         let byID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let legacyIDs = Set(legacy.map(\.id))
-        var taken = Set(existing.filter { !legacyIDs.contains($0.id) }.compactMap(\.number))
+        // ids that live in another place of this pool by now (e.g. an inbox idea assigned to a project):
+        // never write them back to where they came from
+        let elsewhere = Set(pool.loadAllItems().filter { $0.project != project }.map(\.id))
+        // every number in use blocks a new item – also those of items imported earlier
+        var taken = Set(existing.compactMap(\.number))
         var next = max(taken.max() ?? 0, legacy.compactMap(\.number).max() ?? 0) + 1
         for var item in legacy {
+            if elsewhere.contains(item.id) {
+                report.unchanged += 1
+                continue
+            }
             if let have = byID[item.id] {
                 item.number = have.number  // imported before: keep the number it has here
             } else if let n = item.number, taken.contains(n) {

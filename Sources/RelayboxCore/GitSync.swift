@@ -25,6 +25,13 @@ public enum GitSync {
         Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd)
     }
 
+    /// A folder Relaybox may take in as a project: a directory with `.git` (folder, or file for worktrees).
+    public static func isGitProject(at dir: String) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { return false }
+        return FileManager.default.fileExists(atPath: URL(fileURLWithPath: dir).appendingPathComponent(".git").path)
+    }
+
     public static func gitBranch(in dir: String) -> String {
         guard FileManager.default.fileExists(atPath: dir) else { return "-" }
         let r = runGit(["rev-parse", "--abbrev-ref", "HEAD"], cwd: dir)

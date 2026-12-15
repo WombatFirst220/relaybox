@@ -56,6 +56,8 @@ final class ShellWordsTests: XCTestCase {
     func testQuotesGroupWordsAndAreDropped() {
         XCTAssertEqual(ShellWords.split(#"neu "Login kaputt" -d "Beim Start""#), ["neu", "Login kaputt", "-d", "Beim Start"])
         XCTAssertEqual(ShellWords.split("neu 'Dark Mode'  bug"), ["neu", "Dark Mode", "bug"])
+        XCTAssertEqual(ShellWords.split("neu geht's nicht"), ["neu", "geht's", "nicht"])
+        XCTAssertEqual(ShellWords.split(#"neu "Max' Idee" jetzt"#), ["neu", "Max' Idee", "jetzt"])
         XCTAssertEqual(ShellWords.split(#"neu Kunde\ A "sagt \"hallo\"""#), ["neu", "Kunde A", #"sagt "hallo""#])
         XCTAssertEqual(ShellWords.split(#"neu "" x"#), ["neu", "", "x"])
         XCTAssertEqual(ShellWords.split("  sync   "), ["sync"])

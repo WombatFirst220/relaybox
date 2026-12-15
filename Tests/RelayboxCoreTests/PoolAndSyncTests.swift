@@ -383,3 +383,37 @@ final class NumberCollisionTests: XCTestCase {
         XCTAssertEqual(pool.loadItems(project: "Demo").map(\.tag).sorted(), ["V-1", "V-2", "V-3"])
     }
 }
+
+final class LegacyReimportTests: XCTestCase {
+    private func write(_ text: String, _ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    func testReimportKeepsAssignedInboxIdeasAndNeverDuplicatesNumbers() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-reimport-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let old = tmp.appendingPathComponent("old")
+        try write("Demo  Demo  git@github.com:example/demo.git\n", old.appendingPathComponent("projects.conf"))
+        try write("---\ntitle: Idee unterwegs\nnr: 1\n---\n", old.appendingPathComponent("inbox/i1/task.md"))
+        try write("---\ntitle: Eins\nnr: 3\n---\n", old.appendingPathComponent("projects/Demo/tasks/a1/task.md"))
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("new").path, machineName: "m")
+        _ = try LegacyPoolImport.run(from: old.path, into: pool)
+
+        // the inbox idea is assigned to Demo in Relaybox
+        var idea = try XCTUnwrap(pool.loadItems(project: nil).first)
+        try FileManager.default.removeItem(at: pool.rootURL.appendingPathComponent("inbox/\(idea.id).json"))
+        idea.project = "Demo"
+        idea.number = 4
+        try pool.saveItem(idea)
+
+        // the old pool gets a new item that also carries number 3
+        try write("---\ntitle: Neu im alten Pool\nnr: 3\n---\n", old.appendingPathComponent("projects/Demo/tasks/b2/task.md"))
+        _ = try LegacyPoolImport.run(from: old.path, into: pool)
+
+        XCTAssertTrue(pool.loadItems(project: nil).isEmpty, "assigned inbox idea must not come back to the inbox")
+        let numbers = pool.loadItems(project: "Demo").compactMap(\.number)
+        XCTAssertEqual(numbers.count, Set(numbers).count, "no number twice: \(numbers)")
+        XCTAssertEqual(pool.loadItems(project: "Demo").count, 3)
+    }
+}

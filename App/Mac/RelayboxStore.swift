@@ -140,9 +140,7 @@ final class RelayboxStore {
         let path = folder.standardizedFileURL.path
         let name = folder.lastPathComponent
         // like `rb projekt add`: only Git projects (a dropped file or plain folder would land in every machine's pool)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue,
-              FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) else {
+        guard GitSync.isGitProject(at: path) else {
             showToast("„\(name)“ ist kein Git-Projekt (kein .git-Ordner).")
             return
         }
@@ -339,7 +337,7 @@ final class RelayboxStore {
             showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.")
         } else {
             showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.")
-            syncReport = SyncReport(title: "Stand holen: \(problems.count) Projekte brauchen dich", lines: problems.map(\.message))
+            syncReport = SyncReport(title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich", lines: problems.map(\.message))
         }
     }
 
@@ -359,7 +357,7 @@ final class RelayboxStore {
         let notHere = skipped > 0 ? " (\(skipped) liegen auf diesem Mac nicht vor)" : ""
         showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
         if !failed.isEmpty {
-            syncReport = SyncReport(title: "Stand sichern: \(failed.count) Projekte nicht gesichert", lines: failed.map(\.message))
+            syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(\.message))
         }
     }
 
@@ -424,7 +422,7 @@ final class RelayboxStore {
         let target = binDir.appendingPathComponent("rb")
         let found = rbBinaryPath()
         guard found.hasPrefix("/") else {
-            showToast("In dieser App fehlt das eingebettete `rb` – bitte Relaybox neu laden.")
+            showToast("In dieser App fehlt das eingebettete `rb` – bitte Relaybox neu installieren.")
             return
         }
         let exe = URL(fileURLWithPath: found).resolvingSymlinksInPath().path
