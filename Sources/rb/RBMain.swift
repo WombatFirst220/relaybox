@@ -281,13 +281,18 @@ struct RBMain {
     }
 
     private static func installSymlink() -> Int32 {
-        let exe = CommandLine.arguments.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? ""
-        guard !exe.isEmpty else { UI.err("Konnte eigenen Pfad nicht ermitteln."); return 1 }
+        // argv[0] is just "rb" when started via PATH, or the link itself when started as ~/.local/bin/rb:
+        // only the real, resolved binary is a valid link target.
+        guard let exe = ownExecutablePath() else { UI.err("Konnte eigenen Pfad nicht ermitteln."); return 1 }
         let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
+        if FileManager.default.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
+            UI.ok("Befehl `rb` ist schon eingerichtet: \(target.path) → \(exe)")
+            return 0
+        }
         do {
             try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil { try FileManager.default.removeItem(at: target) }
             try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
             UI.ok("Befehl `rb` eingerichtet: \(target.path) → \(exe)")
             return 0
@@ -295,6 +300,21 @@ struct RBMain {
             UI.err(error.localizedDescription)
             return 1
         }
+    }
+
+    /// The path of the running binary with all symlinks resolved.
+    private static func ownExecutablePath() -> String? {
+        #if os(Linux)
+        guard let raw = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe") else { return nil }
+        return URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
+        #else
+        var size: UInt32 = 0
+        _ = _NSGetExecutablePath(nil, &size)
+        var buf = [CChar](repeating: 0, count: Int(size) + 1)
+        guard _NSGetExecutablePath(&buf, &size) == 0 else { return nil }
+        let raw = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
+        #endif
     }
 
     // MARK: - Helpers
