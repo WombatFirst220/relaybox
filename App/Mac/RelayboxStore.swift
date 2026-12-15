@@ -20,6 +20,8 @@ final class RelayboxStore {
     var busyMessage: String?
     var toastMessage: String?
     var availableUpdate: GitHubUpdater.ReleaseInfo?
+    /// The configured pool is in the older roam/Signalbox layout: its Vorhaben aren't visible until imported.
+    var isLegacyPool = false
 
     var pool: TaskPool? {
         config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
@@ -52,6 +54,7 @@ final class RelayboxStore {
             inboxItems = []
             return
         }
+        isLegacyPool = LegacyPoolImport.isLegacyPool(cfg.poolPath)
         projects = pool.loadProjects()
         organization = pool.loadOrganization()
         inboxItems = pool.loadItems(project: nil).filter { !$0.isDiscarded }

@@ -43,6 +43,23 @@ struct ContentView: View {
                     Divider()
                 }
 
+                if store.isLegacyPool, let cfg = store.config {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label("Dieser Pool ist im älteren Format – seine Vorhaben werden hier nicht angezeigt.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                        Spacer()
+                        Button("Befehl kopieren") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString("rb pool setzen <neuer Ordner> && rb pool importieren '\(cfg.poolPath)'", forType: .string)
+                        }
+                        .controlSize(.small)
+                        .help("Neuen Pool-Ordner setzen und den alten einmalig übernehmen (der alte bleibt unverändert).")
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.12))
+                    Divider()
+                }
+
                 if store.config == nil {
                     setupView
                 } else if let project = store.selectedProject {
