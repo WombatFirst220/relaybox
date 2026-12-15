@@ -40,6 +40,24 @@ enum WorkflowCommands {
         return nil
     }
 
+    /// Resolves an item reference for a command and explains why when that's not possible.
+    static func resolveItem(_ ctx: CLIContext, _ ref: String, in items: [WorkItem]) -> WorkItem? {
+        switch ctx.pool.lookupItem(ref, in: items) {
+        case .found(let item):
+            return item
+        case .notFound:
+            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
+        case .ambiguous(let hits):
+            UI.err("„\(ref)“ ist nicht eindeutig – es passen \(hits.count) Vorhaben:")
+            for h in hits {
+                print("    \(UI.cyan(UI.pad(h.tag, to: 7))) \(UI.pad(h.project ?? "Eingang", to: 18)) \(h.title) \(UI.dim("(id \(h.id.prefix(8)))"))")
+            }
+            let projects = Set(hits.map { $0.project ?? "Eingang" })
+            UI.info(projects.count > 1 ? "Projekt mit -p <Projekt> angeben." : "Mit der id angeben, z. B. rb show \(hits[0].id.prefix(8)).")
+        }
+        return nil
+    }
+
     // MARK: - Sync / Park / Status
 
     static func sync(ctx: CLIContext, project: String?) -> Int32 {
@@ -163,11 +181,8 @@ enum WorkflowCommands {
     }
 
     static func showItem(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
-        let items = project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()
-        guard let item = ctx.pool.findItem(ref, in: items) else {
-            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
-            return 1
-        }
+        let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
+        guard let item = resolveItem(ctx, ref, in: items) else { return 1 }
         UI.header("\(item.tag) · \(item.title)", subtitle: "\(item.project ?? "Eingang") · \(item.stage.label)")
         switch item.reviewBadge {
         case .passed(let r, let s): UI.ok("Zweitprüfung bestanden (\(r))\(s.isEmpty ? "" : ": \(s)")")
@@ -194,15 +209,15 @@ enum WorkflowCommands {
     }
 
     static func markDone(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
-        let items = project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()
-        guard var item = ctx.pool.findItem(ref, in: items) else {
-            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
-            return 1
-        }
+        // Item numbers are per project: without a project every project's V-1 is a candidate.
+        let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
+        guard var item = resolveItem(ctx, ref, in: items) else { return 1 }
         do {
             item = try ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done } ?? item
-            if let project { ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir) }
-            UI.ok("\(item.tag) als Fertig markiert.")
+            if let owner = ctx.projects.first(where: { $0.name == item.project }) {
+                ctx.pool.syncBacklogFile(project: owner, projectsDir: ctx.config.projectsDir)
+            }
+            UI.ok("\(item.tag) (\(item.project ?? "Eingang")) als Fertig markiert: \(item.title)")
             return 0
         } catch {
             UI.err(error.localizedDescription)
@@ -245,15 +260,23 @@ enum WorkflowCommands {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var selectedItem: WorkItem?
         var freePrompt: String?
+        // An item reference must hit exactly one item; anything else that isn't shaped like `V-3` is a free task.
+        func take(_ input: String, from list: [WorkItem]) -> Bool {
+            switch ctx.pool.lookupItem(input, in: list) {
+            case .found(let hit): selectedItem = hit
+            case .notFound where !TaskPool.looksLikeItemRef(input): freePrompt = input
+            default: return resolveItem(ctx, input, in: list) != nil
+            }
+            return true
+        }
         if let itemRef {
-            selectedItem = ctx.pool.findItem(itemRef, in: items)
+            guard take(itemRef, from: items) else { return 1 }
         } else if askForItem {
             let open = items.filter { $0.stage != .done }
             if !open.isEmpty {
                 let pick = UI.ask("Vorhaben oder Auftrag (z. B. \(open[0].tag), Enter für frei)")
                 if !pick.isEmpty {
-                    if let hit = ctx.pool.findItem(pick, in: open) { selectedItem = hit }
-                    else { freePrompt = pick }
+                    guard take(pick, from: open) else { return 1 }
                 }
             }
         }
@@ -376,10 +399,7 @@ enum WorkflowCommands {
 
     static func elaborateItem(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind? = nil) -> Int32 {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        guard let item = ctx.pool.findItem(ref, in: items) else {
-            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
-            return 1
-        }
+        guard let item = resolveItem(ctx, ref, in: items) else { return 1 }
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
@@ -405,7 +425,11 @@ enum WorkflowCommands {
     ) -> Int32 {
         let org = ctx.pool.loadOrganization()
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        let targetItem = itemRef.flatMap { ctx.pool.findItem($0, in: items) }
+        var targetItem: WorkItem?
+        if let itemRef {
+            guard let hit = resolveItem(ctx, itemRef, in: items) else { return 1 }
+            targetItem = hit
+        }
         let devDrive = developedWithOverride ?? targetItem?.lastDeveloperDrive ?? org.cli.develop
 
         let reviewer: DriveKind
@@ -479,7 +503,12 @@ enum WorkflowCommands {
         }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        let item = ctx.pool.findItem(ref, in: items)
+        var item: WorkItem?
+        switch ctx.pool.lookupItem(ref, in: items) {
+        case .found(let hit): item = hit
+        case .notFound where !TaskPool.looksLikeItemRef(ref): item = nil  // free description
+        default: guard resolveItem(ctx, ref, in: items) != nil else { return 1 }
+        }
         guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
         let prompt = "Erstelle einen klaren, modernen UI-Entwurf für \(item.map { "\($0.tag): \($0.title) (\($0.details))" } ?? ref) im Stil dieses Projekts."
