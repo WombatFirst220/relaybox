@@ -26,10 +26,26 @@ public struct GitHubSlug: Codable, Hashable, Sendable, CustomStringConvertible {
     /// `https://github.com/o/r(.git)`, `https://user@github.com/o/r`, `git@github.com:o/r.git`,
     /// `ssh://git@github.com(:22)/o/r.git`, `git://github.com/o/r.git`. Anything else yields nil.
     public static func parse(remote raw: String) -> GitHubSlug? {
+        parse(remote: raw, resolveSSHHost: { _ in nil })
+    }
+
+    /// Like `parse(remote:)`, but an SSH host alias (`github-work:o/r.git` with `Host github-work` in
+    /// `~/.ssh/config`) counts when `resolveSSHHost` maps it to github.com.
+    public static func parse(remote raw: String, resolveSSHHost: (String) -> String?) -> GitHubSlug? {
+        guard let (host, path, isSSH) = split(remote: raw) else { return nil }
+        if isGitHubHost(host) { return fromPath(path) }
+        guard isSSH, let real = resolveSSHHost(host), isGitHubHost(real) else { return nil }
+        return fromPath(path)
+    }
+
+    private static func isGitHubHost(_ host: String) -> Bool {
+        ["github.com", "www.github.com", "ssh.github.com"].contains(host.lowercased())
+    }
+
+    /// Host and path of a remote; `isSSH` for `ssh://…` and the scp-like form (only those can be SSH aliases).
+    private static func split(remote raw: String) -> (host: String, path: String, isSSH: Bool)? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
-        let host: Substring
-        let path: Substring
         if let sep = s.range(of: "://") {
             let scheme = s[..<sep.lowerBound].lowercased()
             guard ["https", "http", "ssh", "git", "git+ssh", "ssh+git"].contains(scheme) else { return nil }
@@ -38,20 +54,33 @@ public struct GitHubSlug: Codable, Hashable, Sendable, CustomStringConvertible {
             var authority = rest[..<slash]
             if let at = authority.lastIndex(of: "@") { authority = authority[authority.index(after: at)...] }
             if let colon = authority.firstIndex(of: ":") { authority = authority[..<colon] }
-            host = authority
-            path = rest[rest.index(after: slash)...]
+            return (String(authority), String(rest[rest.index(after: slash)...]), scheme.contains("ssh"))
         } else if let colon = s.firstIndex(of: ":"), !s[..<colon].contains("/") {
             // scp-like: [user@]host:owner/repo
             var userHost = s[..<colon]
             if let at = userHost.lastIndex(of: "@") { userHost = userHost[userHost.index(after: at)...] }
-            host = userHost
-            path = s[s.index(after: colon)...]
-        } else {
-            return nil
+            return (String(userHost), String(s[s.index(after: colon)...]), true)
         }
-        guard ["github.com", "www.github.com", "ssh.github.com"].contains(host.lowercased()) else { return nil }
-        return fromPath(String(path))
+        return nil
     }
+
+    #if !os(iOS)
+    /// The real host name SSH uses for `alias` (`ssh -G` only reads the configuration, it doesn't connect).
+    public static func sshHostName(_ alias: String) -> String? {
+        guard !alias.isEmpty, !alias.hasPrefix("-"), alias.allSatisfy({ $0.isLetter || $0.isNumber || "-_.".contains($0) }) else { return nil }
+        let r = Shell.run(executable: "/usr/bin/env", arguments: ["ssh", "-G", alias])
+        guard r.ok else { return nil }
+        for line in r.stdout.split(separator: "\n") where line.hasPrefix("hostname ") {
+            return String(line.dropFirst("hostname ".count)).trimmingCharacters(in: .whitespaces)
+        }
+        return nil
+    }
+
+    /// `parse(remote:)` that also follows SSH host aliases of this machine.
+    public static func parseResolvingAliases(remote raw: String) -> GitHubSlug? {
+        parse(remote: raw, resolveSSHHost: sshHostName)
+    }
+    #endif
 
     /// What a person types to name a repository: `owner/repo`, `github.com/owner/repo` or any remote `parse` takes.
     public static func parse(input raw: String) -> GitHubSlug? {
@@ -195,9 +224,10 @@ public struct GitHubCLI: Sendable {
         run(["repo", "unarchive", slug.full, "--yes"])
     }
 
-    /// Every archived repository of the logged-in account.
-    public func listArchived() -> Result<[ArchivedRepo], ArchiveError> {
-        let r = run(["repo", "list", "--archived", "--limit", "1000", "--json", "nameWithOwner,visibility,description,pushedAt,url"])
+    /// Every archived repository of the logged-in account – or, with `owner`, of that organization or user
+    /// (`gh repo list` without an owner leaves out organization repositories).
+    public func listArchived(owner: String? = nil) -> Result<[ArchivedRepo], ArchiveError> {
+        let r = run(["repo", "list"] + (owner.map { [$0] } ?? []) + ["--archived", "--limit", "1000", "--json", "nameWithOwner,visibility,description,pushedAt,url"])
         guard r.ok else {
             return .failure(ArchiveError("Die archivierten Repos ließen sich nicht von GitHub holen (\(Self.firstLine(r))).", hint: "Netz und Anmeldung (gh auth status) prüfen."))
         }
@@ -224,6 +254,16 @@ public struct GitHubCLI: Sendable {
         })
     }
 
+    /// The organizations of the logged-in account (empty when `gh` can't tell, e.g. an old version).
+    public func organizations() -> [String] {
+        let r = run(["org", "list", "--limit", "100"])
+        guard r.ok else { return [] }
+        return r.stdout.split(separator: "\n").compactMap { line in
+            let login = line.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+            return GitHubSlug(owner: login, repo: "x") == nil ? nil : login
+        }
+    }
+
     static func firstLine(_ r: GitSync.ShellResult) -> String {
         let text = r.stderr.isEmpty ? r.stdout : r.stderr
         let line = text.split(separator: "\n").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
@@ -231,14 +271,17 @@ public struct GitHubCLI: Sendable {
     }
 }
 
-/// Why archiving or reactivating can't go ahead: one sentence what is wrong, plus what to do about it.
+/// Why archiving or reactivating can't go ahead: one sentence what is wrong, plus what to do about it – `hint` for
+/// the terminal (may name `rb`/`git` commands), `appHint` in the Mac app's words (no commands).
 public struct ArchiveError: LocalizedError, Equatable, Sendable {
     public let message: String
     public let hint: String
+    public let appHint: String
 
-    public init(_ message: String, hint: String = "") {
+    public init(_ message: String, hint: String = "", appHint: String? = nil) {
         self.message = message
         self.hint = hint
+        self.appHint = appHint ?? hint
     }
 
     public var errorDescription: String? { hint.isEmpty ? message : "\(message) \(hint)" }
@@ -247,6 +290,6 @@ public struct ArchiveError: LocalizedError, Equatable, Sendable {
     public var nothingChanged: ArchiveError {
         guard !message.contains("nichts geändert") else { return self }
         let base = message.hasSuffix(".") ? String(message.dropLast()) : message
-        return ArchiveError("\(base) – es wurde nichts geändert.", hint: hint)
+        return ArchiveError("\(base) – es wurde nichts geändert.", hint: hint, appHint: appHint)
     }
 }

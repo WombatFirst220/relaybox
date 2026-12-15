@@ -10,6 +10,10 @@ final class FakeGitHub: @unchecked Sendable {
     var loggedIn = true
     var failArchive = false
     var installed = true
+    /// Owners that are organizations: `gh repo list` without an owner leaves their repositories out.
+    var orgs: [String] = []
+    /// Old `gh` versions have no `gh org list`.
+    var orgListWorks = true
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -62,8 +66,15 @@ final class FakeGitHub: @unchecked Sendable {
             case ("repo", "unarchive"):
                 repos[args[2].lowercased()]?.state.isArchived = false
                 return ok()
+            case ("org", "list"):
+                return orgListWorks ? ok(orgs.map { $0 + "\n" }.joined()) : fail("unknown command \"org\" for \"gh\"")
             case ("repo", "list"):
-                let items = repos.values.filter { $0.state.isArchived }.sorted { $0.slug < $1.slug }.map {
+                let owner = args.count > 2 && !args[2].hasPrefix("--") ? args[2].lowercased() : nil
+                let orgSet = Set(orgs.map { $0.lowercased() })
+                let items = repos.values.filter { r in
+                    let o = r.slug.split(separator: "/")[0].lowercased()
+                    return r.state.isArchived && (owner.map { $0 == o } ?? !orgSet.contains(o))
+                }.sorted { $0.slug < $1.slug }.map {
                     #"{"nameWithOwner":"\#($0.slug)","visibility":"\#($0.state.visibility)","description":"Beschreibung","pushedAt":"2025-03-04T05:06:07Z","url":"https://github.com/\#($0.slug)"}"#
                 }
                 return ok("[" + items.joined(separator: ",") + "]")
@@ -79,7 +90,10 @@ final class ProjectArchiveTests: XCTestCase {
     private var poolDir: URL!
     private var devDir: URL!
     private var trashDir: URL!
-    private var remote: URL!
+    /// Bare repositories standing in for github.com: git rewrites `https://github.com/<o>/<r>.git` to
+    /// `<githubRoot>/<o>/<r>.git` (insteadOf via GIT_CONFIG_* in the environment), so folders carry real GitHub
+    /// addresses and nothing goes over the network.
+    private var githubRoot: URL!
     private var gh: FakeGitHub!
 
     override func setUpWithError() throws {
@@ -87,14 +101,20 @@ final class ProjectArchiveTests: XCTestCase {
         poolDir = tmp.appendingPathComponent("pool")
         devDir = tmp.appendingPathComponent("Developer")
         trashDir = tmp.appendingPathComponent("Trash")
-        remote = tmp.appendingPathComponent("remote.git")
-        for d in [poolDir!, devDir!, trashDir!, remote!] {
+        githubRoot = tmp.appendingPathComponent("github")
+        for d in [poolDir!, devDir!, trashDir!, githubRoot!] {
             try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         }
+        setenv("GIT_CONFIG_COUNT", "1", 1)
+        setenv("GIT_CONFIG_KEY_0", "url.\(githubRoot.path)/.insteadOf", 1)
+        setenv("GIT_CONFIG_VALUE_0", "https://github.com/", 1)
         gh = FakeGitHub()
     }
 
     override func tearDownWithError() throws {
+        unsetenv("GIT_CONFIG_COUNT")
+        unsetenv("GIT_CONFIG_KEY_0")
+        unsetenv("GIT_CONFIG_VALUE_0")
         try? FileManager.default.removeItem(at: tmp)
     }
 
@@ -113,9 +133,11 @@ final class ProjectArchiveTests: XCTestCase {
         try git(["commit", "-qm", file], in: dir)
     }
 
-    /// `<Developer>/Demo`, pushed to the local bare remote, clean.
+    /// `<Developer>/Demo` with origin `https://github.com/acme/demo.git` (a local bare repository), pushed, clean.
     @discardableResult
-    private func makeClone(_ name: String = "Demo") throws -> URL {
+    private func makeClone(_ name: String = "Demo", slug: String = "acme/demo") throws -> URL {
+        let remote = githubRoot.appendingPathComponent("\(slug).git")
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
         try git(["init", "-q", "--bare", "-b", "main"], in: remote)
         let dir = devDir.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -124,7 +146,7 @@ final class ProjectArchiveTests: XCTestCase {
         try git(["config", "user.email", "test@example.invalid"], in: dir)
         try git(["config", "commit.gpgsign", "false"], in: dir)
         try commit("readme", in: dir)
-        try git(["remote", "add", "origin", remote.path], in: dir)
+        try git(["remote", "add", "origin", "https://github.com/\(slug).git"], in: dir)
         try git(["push", "-q", "-u", "origin", "main"], in: dir)
         return dir
     }
@@ -237,7 +259,9 @@ final class ProjectArchiveTests: XCTestCase {
         // set-aside changes (stash)
         try "z".write(to: dir.appendingPathComponent("readme"), atomically: true, encoding: .utf8)
         try git(["stash", "-q"], in: dir)
-        XCTAssertTrue(check()?.message.contains("git stash") == true, check()?.message ?? "")
+        XCTAssertTrue(check()?.message.contains("beiseitegelegte Änderungen") == true, check()?.message ?? "")
+        XCTAssertTrue(check()?.hint.contains("git stash pop") == true)
+        XCTAssertFalse(check()?.appHint.contains("git ") == true, "no git commands in the app")
         try git(["stash", "drop", "-q"], in: dir)
         XCTAssertNil(check())
 
@@ -443,6 +467,7 @@ final class ProjectArchiveTests: XCTestCase {
         _ = try arch.archive(try arch.prepareArchive("Demo"))
         gh.add("acme/alt", visibility: "PUBLIC", archived: true)
         try pool.saveArchiveRecord(ArchiveRecord(name: "Weg", remote: "", slug: "acme/weg", previousVisibility: "PRIVATE", machine: "m"))
+        gh.add("acme/weg", visibility: "PRIVATE")  // unarchived on github.com meanwhile
 
         let listing = arch.listArchived()
         XCTAssertNil(listing.githubProblem)
@@ -456,6 +481,9 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertEqual(demo.repo?.visibility, "PRIVATE")
         XCTAssertNotNil(demo.repo?.pushedAt)
         XCTAssertEqual(listing.entries[1].isArchivedOnGitHub, false, "a record GitHub doesn't list as archived")
+        XCTAssertEqual(listing.entries[1].warnings, ["auf GitHub nicht archiviert"])
+        XCTAssertTrue(demo.warnings.isEmpty, "\(demo.warnings)")
+        XCTAssertFalse(demo.canFinishArchiving)
         let alt = listing.entries[2]
         XCTAssertFalse(alt.isRelayboxProject)
         XCTAssertEqual(alt.name, "alt")
@@ -478,11 +506,6 @@ final class ProjectArchiveTests: XCTestCase {
         _ = try arch.archive(try arch.prepareArchive("Demo"))
         // the category is gone meanwhile: it comes back
         try pool.saveOrganization(Organization(categories: [ProjectCategory(name: "Privat", projects: ["Anderes"])]))
-        // clone from the local bare remote instead of github.com
-        var rec = try XCTUnwrap(pool.loadArchiveRecord(named: "Demo"))
-        rec.remote = remote.path
-        try pool.saveArchiveRecord(rec)
-
         let report = try arch.reactivate("acme/demo")
         XCTAssertTrue(report.complete, report.problems.joined(separator: "\n"))
         XCTAssertEqual(gh.changes, ["edit acme/demo", "archive acme/demo", "unarchive acme/demo"], "never public again")
@@ -491,7 +514,7 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(report.lines.joined().contains("bleibt privat (vor dem Archivieren war es öffentlich)"))
         XCTAssertTrue(report.lines.joined().contains("2 offene Vorhaben sind wieder da"))
 
-        XCTAssertEqual(pool.loadProjects().last, ProjectEntry(name: "Demo", remote: remote.path))
+        XCTAssertEqual(pool.loadProjects().last, ProjectEntry(name: "Demo", remote: "https://github.com/acme/demo.git"))
         XCTAssertEqual(pool.loadOrganization().category(of: "Demo"), "Arbeit")
         XCTAssertEqual(pool.loadItems(project: "Demo").count, 3)
         XCTAssertNil(pool.loadArchiveRecord(named: "Demo"))
@@ -509,9 +532,18 @@ final class ProjectArchiveTests: XCTestCase {
     func testReactivateRepoArchivedOutsideRelaybox() throws {
         gh.add("acme/alt", visibility: "PUBLIC", archived: true)
         gh.add("other/alt2", visibility: "PRIVATE", archived: true)
-        // already lying here: no clone needed
-        try FileManager.default.createDirectory(at: devDir.appendingPathComponent("alt"), withIntermediateDirectories: true)
+        // a folder of that name that belongs to something else is not taken over
+        let stranger = devDir.appendingPathComponent("alt")
+        try FileManager.default.createDirectory(at: stranger, withIntermediateDirectories: true)
         let arch = archiver()
+        XCTAssertThrowsError(try arch.reactivate("alt")) { err in
+            XCTAssertTrue((err as? ArchiveError)?.message.contains("nicht zu acme/alt gehört") == true, "\(err)")
+        }
+        XCTAssertTrue(gh.changes.isEmpty)
+        XCTAssertTrue(pool.loadProjects().isEmpty)
+        // already lying here as a clone of acme/alt: no clone needed
+        try FileManager.default.removeItem(at: stranger)
+        try makeClone("alt", slug: "acme/alt")
 
         let report = try arch.reactivate("alt")  // bare repo name, looked up among the archived repos
         XCTAssertTrue(report.complete, report.problems.joined())
@@ -532,6 +564,174 @@ final class ProjectArchiveTests: XCTestCase {
             XCTAssertTrue((err as? ArchiveError)?.message.contains("schon ein anderes Projekt") == true)
         }
         XCTAssertTrue(gh.changes.isEmpty)
+    }
+
+    func testReactivateFindsProjectByRepositoryNotOnlyByName() throws {
+        // project „Kundenportal“ (acme/portal) was archived on github.com directly: no record
+        try FileManager.default.removeItem(at: try makeClone("Kundenportal", slug: "acme/portal"))
+        try pool.addProject(ProjectEntry(name: "Kundenportal", remote: "https://github.com/Acme/portal.git"))
+        try pool.createItem(project: "Kundenportal", title: "Rechnung")
+        gh.add("acme/portal", visibility: "PRIVATE", archived: true)
+        let report = try archiver().reactivate("acme/portal")
+        XCTAssertTrue(report.complete, report.problems.joined())
+        XCTAssertEqual(report.name, "Kundenportal")
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["Kundenportal"], "no second project „portal“")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: devDir.appendingPathComponent("portal").path), "no second copy")
+        XCTAssertTrue(report.lines.joined().contains("1 offenes Vorhaben ist wieder da"))
+        XCTAssertEqual(gh.changes, ["unarchive acme/portal"])
+    }
+
+    // MARK: review findings
+
+    func testSafetyChecksSeeFurtherWorkingCopies() throws {
+        let dir = try makeClone()
+        let slug = GitHubSlug.parse(input: "acme/demo")
+        func check() -> ArchiveError? { ProjectArchive.localSafetyProblem(folder: dir.path, name: "Demo", slug: slug, fetch: false) }
+
+        // nested and ignored (like .claude/worktrees/…): changes there are invisible to `git status` in the folder
+        try ".wt/\n".write(to: dir.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try git(["add", "-A"], in: dir)
+        try git(["commit", "-qm", "ignore"], in: dir)
+        try git(["push", "-q"], in: dir)
+        try git(["worktree", "add", "-q", "--detach", ".wt/inner"], in: dir)
+        XCTAssertNil(check(), "a clean nested working copy goes to the trash with the folder")
+        try "x".write(to: dir.appendingPathComponent(".wt/inner/neu.txt"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(GitSync.gitDirtyCount(in: dir.path), 0)
+        XCTAssertTrue(check()?.message.contains("weiteren Arbeitskopie") == true, check()?.message ?? "")
+        try FileManager.default.removeItem(at: dir.appendingPathComponent(".wt/inner/neu.txt"))
+        // a commit there without a branch
+        try commit("lose", in: dir.appendingPathComponent(".wt/inner"))
+        XCTAssertTrue(check()?.message.contains("ohne Zweig") == true, check()?.message ?? "")
+        try git(["worktree", "remove", "--force", ".wt/inner"], in: dir)
+        XCTAssertNil(check())
+
+        // next to the folder: it would break once the repository is in the trash, even when clean
+        let sibling = devDir.appendingPathComponent("linked")
+        try git(["worktree", "add", "-q", "-b", "nebenan", sibling.path], in: dir)
+        try git(["push", "-q", "-u", "origin", "nebenan"], in: dir)
+        XCTAssertTrue(check()?.message.contains("außerhalb des Ordners") == true, check()?.message ?? "")
+        XCTAssertTrue(check()?.hint.contains("git worktree remove") == true)
+        XCTAssertFalse(check()?.appHint.contains("git ") == true)
+        try "y".write(to: sibling.appendingPathComponent("neu.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(check()?.message.contains("1 ungesicherte Änderung") == true, check()?.message ?? "")
+        try git(["worktree", "remove", "--force", sibling.path], in: dir)
+        XCTAssertNil(check())
+    }
+
+    func testSafetyChecksRequireOriginToBeTheGitHubRepository() throws {
+        let dir = try makeClone()
+        let slug = GitHubSlug.parse(input: "acme/demo")
+        func check() -> ArchiveError? { ProjectArchive.localSafetyProblem(folder: dir.path, name: "Demo", slug: slug, fetch: false) }
+        XCTAssertNil(check())
+        // a NAS mirror or local path as origin: its commits are not on GitHub
+        try git(["remote", "set-url", "origin", githubRoot.appendingPathComponent("acme/demo.git").path], in: dir)
+        XCTAssertTrue(check()?.message.contains("nicht mit acme/demo auf GitHub") == true, check()?.message ?? "")
+        // an SSH alias counts when it leads to github.com
+        XCTAssertEqual(GitHubSlug.parse(remote: "github-work:acme/demo.git") { $0 == "github-work" ? "github.com" : nil }?.full, "acme/demo")
+        XCTAssertNil(GitHubSlug.parse(remote: "nas:acme/demo.git") { _ in "nas.local" })
+        XCTAssertNil(GitHubSlug.parse(remote: "https://github-work/acme/demo.git") { _ in "github.com" }, "only SSH remotes are aliases")
+        // no origin at all
+        try git(["remote", "remove", "origin"], in: dir)
+        XCTAssertTrue(check()?.message.contains("mit keinem Repo verbunden") == true, check()?.message ?? "")
+    }
+
+    func testSafetyCheckRefusesWhenGitFails() throws {
+        let dir = try makeClone()
+        try Data("kaputt".utf8).write(to: dir.appendingPathComponent(".git/index"))
+        let problem = ProjectArchive.localSafetyProblem(folder: dir.path, name: "Demo", slug: GitHubSlug.parse(input: "acme/demo"), fetch: false)
+        XCTAssertTrue(problem?.message.contains("nicht prüfen") == true, problem?.message ?? "nil")
+        XCTAssertTrue(problem?.message.contains("nichts geändert") == true)
+    }
+
+    func testArchivedRepoHintsDoNotSayPush() throws {
+        try setUpDemoProject()
+        try pool.removeProject(named: "Demo")
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo.git", slug: "acme/demo", previousVisibility: "PUBLIC", machine: "anderer"))
+        gh.add("acme/demo", visibility: "PRIVATE", archived: true)
+        let dir = try makeClone()
+        try "x".write(to: dir.appendingPathComponent("offen.txt"), atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try archiver().prepareArchive("Demo")) { err in
+            let e = err as? ArchiveError
+            XCTAssertTrue(e?.hint.contains("rb reaktivieren Demo") == true, e?.hint ?? "")
+            XCTAssertFalse(e?.hint.contains("rb park") == true)
+            XCTAssertTrue(e?.appHint.contains("Wieder aktivieren") == true)
+        }
+    }
+
+    func testArchiveRefusesToOverwriteRecordOfAnotherRepository() throws {
+        try setUpDemoProject(visibility: "PRIVATE")
+        let old = ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo-alt.git", slug: "acme/demo-alt", category: "Früher", previousVisibility: "PUBLIC", machine: "m")
+        try pool.saveArchiveRecord(old)
+        XCTAssertThrowsError(try archiver().prepareArchive("Demo")) { err in
+            XCTAssertTrue((err as? ArchiveError)?.message.contains("schon ein anderes Projekt „Demo“ (acme/demo-alt)") == true, "\(err)")
+        }
+        XCTAssertEqual(pool.loadArchiveRecord(named: "Demo")?.slug, "acme/demo-alt")
+        XCTAssertEqual(pool.loadArchiveRecord(named: "Demo")?.category, "Früher")
+        XCTAssertTrue(gh.changes.isEmpty)
+    }
+
+    func testAlreadyArchivedPublicRepoIsDescribedHonestly() throws {
+        try setUpDemoProject()
+        gh.add("acme/demo", visibility: "PUBLIC", archived: true)
+        let arch = archiver()
+        let plan = try arch.prepareArchive("Demo")
+        XCTAssertTrue(plan.staysPublic)
+        XCTAssertTrue(plan.githubText.contains("öffentlich – das bleibt so"), plan.githubText)
+        XCTAssertTrue(plan.comebackText.contains("bleibt dann öffentlich"), plan.comebackText)
+        XCTAssertFalse(plan.summary.joined().contains("privat"), plan.summary.joined())
+        let report = try arch.archive(plan)
+        XCTAssertTrue(report.complete)
+        XCTAssertTrue(gh.changes.isEmpty, "nothing to switch: an archived repository can't change its visibility")
+        let entry = try XCTUnwrap(arch.listArchived().entries.first { $0.slug.full == "acme/demo" })
+        XCTAssertFalse(entry.wasPublic, "not „war öffentlich“ next to „öffentlich“")
+        // the ordinary case says private
+        try setUpDemoProject()
+        gh.add("acme/demo", visibility: "PUBLIC")
+        try pool.removeArchiveRecord(named: "Demo")
+        let normal = try arch.prepareArchive("Demo")
+        XCTAssertTrue(normal.comebackText.contains("bleibt dann privat"), normal.comebackText)
+    }
+
+    func testListShowsOrganizationReposAndUnfinishedArchiving() throws {
+        gh.orgs = ["firma"]
+        gh.add("acme/eigen", visibility: "PRIVATE", archived: true)
+        gh.add("firma/projekt", visibility: "PRIVATE", archived: true)
+        gh.add("firma/fremd", visibility: "PRIVATE", archived: true)
+        gh.add("partner/geteilt", visibility: "PRIVATE", archived: true)
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Projekt", remote: "https://github.com/firma/projekt.git", slug: "firma/projekt", previousVisibility: "PRIVATE", machine: "m"))
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Geteilt", remote: "", slug: "partner/geteilt", previousVisibility: "PRIVATE", machine: "m"))
+        // archiving stopped half-way: GitHub made it private, archiving failed – still in the project list
+        try pool.addProject(ProjectEntry(name: "Halb", remote: "https://github.com/acme/halb.git"))
+        gh.add("acme/halb", visibility: "PRIVATE")
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Halb", remote: "https://github.com/acme/halb.git", slug: "acme/halb", previousVisibility: "PUBLIC", machine: "m"))
+        // archived elsewhere, the folder still lies here
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Liegt", remote: "https://github.com/acme/liegt.git", slug: "acme/liegt", previousVisibility: "PRIVATE", machine: "anderer"))
+        gh.add("acme/liegt", visibility: "PRIVATE", archived: true)
+        try FileManager.default.createDirectory(at: devDir.appendingPathComponent("Liegt"), withIntermediateDirectories: true)
+
+        let listing = archiver().listArchived()
+        XCTAssertNil(listing.githubProblem)
+        let bySlug = Dictionary(uniqueKeysWithValues: listing.entries.map { ($0.slug.full, $0) })
+        XCTAssertEqual(Set(bySlug.keys), ["acme/eigen", "firma/projekt", "firma/fremd", "partner/geteilt", "acme/halb", "acme/liegt"])
+        XCTAssertEqual(bySlug["firma/projekt"]?.isArchivedOnGitHub, true, "organization repositories are listed too")
+        XCTAssertNotNil(bySlug["firma/fremd"]?.repo, "also those archived outside Relaybox")
+        XCTAssertEqual(bySlug["partner/geteilt"]?.isArchivedOnGitHub, true, "another owner's repository: asked directly")
+        XCTAssertEqual(bySlug["acme/halb"]?.stillInProjectList, true)
+        XCTAssertEqual(bySlug["acme/halb"]?.warnings, ["Archivieren nicht abgeschlossen"])
+        XCTAssertEqual(bySlug["acme/halb"]?.canFinishArchiving, true)
+        XCTAssertNotNil(bySlug["acme/liegt"]?.leftoverFolder)
+        XCTAssertEqual(bySlug["acme/liegt"]?.warnings, ["Ordner liegt noch auf diesem Rechner"])
+        XCTAssertEqual(bySlug["acme/liegt"]?.canFinishArchiving, true)
+
+        // an old gh without `gh org list`: records are still asked one by one, nothing claimed wrongly
+        gh.orgListWorks = false
+        let old = archiver().listArchived()
+        XCTAssertEqual(old.entries.first { $0.slug.full == "firma/projekt" }?.isArchivedOnGitHub, true)
+
+        // a bare name finds organization repositories when reactivating
+        gh.orgListWorks = true
+        let report = try archiver().reactivate("fremd")
+        XCTAssertEqual(report.slug.full, "firma/fremd")
     }
 
     // MARK: freedesktop trash (Linux; testable everywhere)

@@ -120,16 +120,32 @@ public struct ArchivePlan: Sendable {
 
     public var wasPublic: Bool { previousVisibility.uppercased() == "PUBLIC" }
 
+    /// Already archived and public on GitHub (archived outside Relaybox): it stays public – an archived repository
+    /// can't change its visibility any more.
+    public var staysPublic: Bool { github.isArchived && github.isPublic }
+
+    /// The visibility on GitHub once archived: a public repository is switched to private first – unless it is
+    /// archived already.
+    public var visibilityAfterwards: String { github.isPublic && !github.isArchived ? "PRIVATE" : github.visibility }
+
+    /// What happens on GitHub, in everyday language (shared by `rb` and the app).
+    public var githubText: String {
+        if staysPublic {
+            return "\(slug.full) ist auf GitHub schon archiviert und öffentlich – das bleibt so (ein archiviertes Repo lässt sich nicht mehr umschalten)."
+        }
+        if github.isArchived { return "\(slug.full) ist auf GitHub schon archiviert – das bleibt so." }
+        if github.isPublic { return "\(slug.full) ist öffentlich – wird auf GitHub privat geschaltet und dann archiviert (nur noch lesbar)." }
+        return "\(slug.full) wird auf GitHub archiviert (nur noch lesbar) und bleibt \(GitHubCLI.visibilityLabel(github.visibility))."
+    }
+
+    /// How it comes back, in everyday language.
+    public var comebackText: String {
+        "Zurückholen geht jederzeit mit „Wieder aktivieren“ – Relaybox ändert dabei die Sichtbarkeit nicht, das Repo bleibt dann \(GitHubCLI.visibilityLabel(visibilityAfterwards))."
+    }
+
     /// What will happen, line by line, in everyday language.
     public var summary: [String] {
-        var out: [String] = []
-        if github.isArchived {
-            out.append("GitHub: \(slug.full) ist dort schon archiviert – das bleibt so.")
-        } else if github.isPublic {
-            out.append("GitHub: \(slug.full) ist öffentlich – wird privat geschaltet und dann archiviert (nur noch lesbar).")
-        } else {
-            out.append("GitHub: \(slug.full) wird archiviert (nur noch lesbar) und bleibt privat.")
-        }
+        var out: [String] = ["GitHub: \(githubText)"]
         if isInRelaybox {
             let cat = category.map { " (Kategorie \($0))" } ?? ""
             let items = openItems == 0 ? "sein Backlog bleibt im Pool erhalten" : "\(openItems == 1 ? "sein offenes Vorhaben bleibt" : "seine \(openItems) offenen Vorhaben bleiben") im Pool erhalten"
@@ -142,20 +158,27 @@ public struct ArchivePlan: Sendable {
         } else {
             out.append("Ordner: liegt auf diesem Rechner nicht vor – hier kommt nichts in den Papierkorb.")
         }
-        out.append("Zurückholen: jederzeit mit „Wieder aktivieren“ (rb reaktivieren \(project.name)) – das Repo bleibt dann privat.")
+        out.append("Zurückholen: jederzeit mit „Wieder aktivieren“ (rb reaktivieren \(project.name)) – Relaybox ändert dabei die Sichtbarkeit nicht, das Repo bleibt dann \(GitHubCLI.visibilityLabel(visibilityAfterwards)).")
         return out
     }
 }
 
 /// What happened. `problems` is empty when everything went through; otherwise it says honestly what is still
-/// missing – running the same command again picks up where it stopped.
+/// missing – running the same command again picks up where it stopped. `problems` speaks to the terminal,
+/// `appProblems` says the same in the Mac app's words.
 public struct ArchiveReport: Sendable {
     public var name: String
     public var slug: GitHubSlug
     public var lines: [String] = []
     public var problems: [String] = []
+    public var appProblems: [String] = []
     public var trashedTo: String?
     public var complete: Bool { problems.isEmpty }
+
+    mutating func problem(_ text: String, cli: String, app: String) {
+        problems.append(cli.isEmpty ? text : "\(text) \(cli)")
+        appProblems.append(app.isEmpty ? text : "\(text) \(app)")
+    }
 }
 
 public struct ReactivationReport: Sendable {
@@ -163,7 +186,13 @@ public struct ReactivationReport: Sendable {
     public var slug: GitHubSlug
     public var lines: [String] = []
     public var problems: [String] = []
+    public var appProblems: [String] = []
     public var complete: Bool { problems.isEmpty }
+
+    mutating func problem(_ text: String, cli: String, app: String) {
+        problems.append(cli.isEmpty ? text : "\(text) \(cli)")
+        appProblems.append(app.isEmpty ? text : "\(text) \(app)")
+    }
 }
 
 /// One archived repository: from GitHub, from the pool's records, or both.
@@ -175,11 +204,31 @@ public struct ArchiveEntry: Identifiable, Sendable {
     public var openItems: Int
     /// nil when GitHub couldn't be asked.
     public var isArchivedOnGitHub: Bool?
+    /// The project is still in the project list: an archiving that stopped half-way (e.g. GitHub failed).
+    public var stillInProjectList: Bool = false
+    /// The project's folder still lies on this machine although the project is out of the list (the trash failed,
+    /// or it was archived on another machine).
+    public var leftoverFolder: String?
 
     public var id: String { slug.full.lowercased() }
     public var name: String { record?.name ?? slug.repo }
     public var isRelayboxProject: Bool { record != nil }
-    public var wasPublic: Bool { record?.wasPublic ?? false }
+    /// Relaybox switched it from public to private (not shown while it is public anyway).
+    public var wasPublic: Bool { (record?.wasPublic ?? false) && repo?.isPublic != true }
+    /// Archiving can be finished from the archive (repeating it picks up where it stopped).
+    public var canFinishArchiving: Bool { record != nil && (stillInProjectList || leftoverFolder != nil) }
+
+    /// Short warnings, the same words in `rb archiv` and the app.
+    public var warnings: [String] {
+        var out: [String] = []
+        if stillInProjectList {
+            out.append("Archivieren nicht abgeschlossen")
+        } else if isArchivedOnGitHub == false {
+            out.append("auf GitHub nicht archiviert")
+        }
+        if leftoverFolder != nil { out.append("Ordner liegt noch auf diesem Rechner") }
+        return out
+    }
 }
 
 public struct ArchiveListing: Sendable {
@@ -238,34 +287,48 @@ public struct ProjectArchive: Sendable {
             inRelaybox = false
         } else {
             let similar = projects.filter { $0.name.lowercased().contains(q.lowercased()) }.map(\.name)
+            let guess = "Meintest du \(similar.map { "„\($0)“" }.joined(separator: " oder "))? Den Namen bitte genau angeben."
             throw ArchiveError(
                 "Ein Projekt „\(q)“ gibt es in Relaybox nicht.",
-                hint: similar.isEmpty ? "rb status zeigt alle Projekte." : "Meintest du \(similar.map { "„\($0)“" }.joined(separator: " oder "))? Den Namen bitte genau angeben."
+                hint: similar.isEmpty ? "rb status zeigt alle Projekte." : guess,
+                appHint: similar.isEmpty ? "" : guess
             )
         }
         let folder = entry.localPath(projectsDir: projectsDir)
         let folderExists = FileManager.default.fileExists(atPath: folder)
-        let localRemote = folderExists ? GitSync.remoteURL(in: folder) : ""
-        guard let slug = GitHubSlug.parse(remote: entry.remote) ?? GitHubSlug.parse(remote: localRemote) ?? record?.githubSlug else {
+        let localSlug = folderExists ? Self.originSlug(in: folder) : nil
+        guard let slug = GitHubSlug.parseResolvingAliases(remote: entry.remote) ?? localSlug ?? record?.githubSlug else {
             throw ArchiveError(
                 "„\(entry.name)“ liegt nicht auf GitHub – archivieren geht nur für Projekte mit einem Repo auf github.com.",
-                hint: "Ohne GitHub lässt es sich mit „Aus Relaybox entfernen“ (rb projekt entfernen \(entry.name)) herausnehmen."
+                hint: "Ohne GitHub lässt es sich mit „Aus Relaybox entfernen“ (rb projekt entfernen \(entry.name)) herausnehmen.",
+                appHint: "Ohne GitHub lässt es sich mit „Aus Relaybox entfernen“ herausnehmen."
             )
         }
+        if let problem = Self.recordClash(record, name: entry.name, slug: slug) { throw problem }
         if let problem = gh.readinessProblem() { throw problem.nothingChanged }
         let state = try gh.repoState(slug).get()
-        if let problem = Self.localSafetyProblem(folder: folder, name: entry.name, slug: slug, fetch: true) { throw problem }
-        let sameRecord = record.flatMap { $0.githubSlug?.sameRepo(as: slug) == true ? $0 : nil }
+        if let problem = Self.localSafetyProblem(folder: folder, name: entry.name, slug: slug, fetch: true, repoIsArchived: state.isArchived) { throw problem }
         return ArchivePlan(
             project: entry,
             slug: slug,
             github: state,
-            previousVisibility: sameRecord?.previousVisibility ?? state.visibility,
-            category: pool.loadOrganization().category(of: entry.name) ?? sameRecord?.category,
+            previousVisibility: record?.previousVisibility ?? state.visibility,
+            category: pool.loadOrganization().category(of: entry.name) ?? record?.category,
             localFolder: folder,
             folderExists: folderExists,
             openItems: pool.openItemCount(project: entry.name),
             isInRelaybox: inRelaybox
+        )
+    }
+
+    /// An archive record of the same name for another repository (an older project of that name, archived earlier):
+    /// it must not be overwritten – its category and earlier visibility would be lost.
+    private static func recordClash(_ record: ArchiveRecord?, name: String, slug: GitHubSlug) -> ArchiveError? {
+        guard let record, record.githubSlug?.sameRepo(as: slug) != true else { return nil }
+        return ArchiveError(
+            "Im Archiv liegt schon ein anderes Projekt „\(record.name)“ (\(record.slug)) – es wurde nichts geändert.",
+            hint: "Erst das alte wieder aktivieren (rb reaktivieren \(record.slug)) oder dieses Projekt umbenennen, dann nochmal.",
+            appHint: "Erst das alte im Archiv wieder aktivieren oder dieses Projekt umbenennen, dann nochmal."
         )
     }
 
@@ -276,11 +339,13 @@ public struct ProjectArchive: Sendable {
         let slug = plan.slug
         var report = ArchiveReport(name: name, slug: slug)
         // someone may have worked in the folder while the confirmation was open
-        if let problem = Self.localSafetyProblem(folder: plan.localFolder, name: name, slug: slug, fetch: false) { throw problem }
+        if let problem = Self.localSafetyProblem(folder: plan.localFolder, name: name, slug: slug, fetch: false, repoIsArchived: plan.github.isArchived) { throw problem }
+        let existing = pool.loadArchiveRecord(named: name)
+        if let problem = Self.recordClash(existing, name: name, slug: slug) { throw problem }
+        let retryListed = (cli: "Nochmal: rb archivieren \(name)", app: "Nochmal über „Archivieren …“ im Kontextmenü des Projekts.")
 
         // 1. The record first: it outlives every later failure and keeps „war öffentlich“ for the next run.
-        let existing = pool.loadArchiveRecord(named: name)
-        let createdRecord = existing?.githubSlug?.sameRepo(as: slug) != true
+        let createdRecord = existing == nil
         let record = ArchiveRecord(
             name: name,
             remote: plan.project.remote.isEmpty ? slug.httpsRemote : plan.project.remote,
@@ -301,10 +366,12 @@ public struct ProjectArchive: Sendable {
         let state: GitHubCLI.RepoState
         switch gh.repoState(slug) {
         case .success(let s): state = s
-        case .failure(let e): undoRecord(); throw e
+        case .failure(let e): undoRecord(); throw e.nothingChanged
         }
         if state.isArchived {
-            report.lines.append("Auf GitHub war \(slug.full) schon archiviert.")
+            report.lines.append(state.isPublic
+                ? "Auf GitHub war \(slug.full) schon archiviert – es bleibt öffentlich."
+                : "Auf GitHub war \(slug.full) schon archiviert.")
         } else {
             var madePrivate = false
             if state.isPublic {
@@ -322,10 +389,10 @@ public struct ProjectArchive: Sendable {
                     throw ArchiveError("GitHub hat \(slug.full) nicht archiviert (\(GitHubCLI.firstLine(a))) – es wurde nichts geändert.", hint: "Dafür braucht es Admin-Rechte am Repo; gh auth status zeigt die Anmeldung.")
                 }
                 report.lines.append("Auf GitHub privat geschaltet: \(slug.full).")
-                report.problems.append("Archivieren auf GitHub ging nicht (\(GitHubCLI.firstLine(a))) – das Projekt bleibt in Relaybox, der Ordner bleibt liegen. Nochmal: rb archivieren \(name)")
+                report.problem("Archivieren auf GitHub ging nicht (\(GitHubCLI.firstLine(a))) – das Projekt bleibt in Relaybox, der Ordner bleibt liegen.", cli: retryListed.cli, app: retryListed.app)
                 return report
             }
-            report.lines.append(madePrivate ? "Auf GitHub privat geschaltet und archiviert: \(slug.full)." : "Auf GitHub archiviert: \(slug.full) (war schon privat).")
+            report.lines.append(madePrivate ? "Auf GitHub privat geschaltet und archiviert: \(slug.full)." : "Auf GitHub archiviert: \(slug.full) (war schon \(GitHubCLI.visibilityLabel(state.visibility))).")
         }
 
         // 3. Out of the project list and its category; the backlog stays in the pool.
@@ -334,7 +401,7 @@ public struct ProjectArchive: Sendable {
             do {
                 try pool.removeProject(named: name)
             } catch {
-                report.problems.append("„\(name)“ ließ sich nicht aus der Projektliste nehmen (\(error.localizedDescription)) – der Ordner bleibt deshalb liegen. Nochmal: rb archivieren \(name)")
+                report.problem("„\(name)“ ließ sich nicht aus der Projektliste nehmen (\(error.localizedDescription)) – der Ordner bleibt deshalb liegen.", cli: retryListed.cli, app: retryListed.app)
                 return report
             }
         }
@@ -349,7 +416,11 @@ public struct ProjectArchive: Sendable {
                 report.trashedTo = path
                 report.lines.append("Der Ordner liegt im Papierkorb\(path.map { " (\(Self.displayPath($0)))" } ?? "").")
             case .left(let why):
-                report.problems.append("Der Ordner \(Self.displayPath(plan.localFolder)) blieb liegen: \(why). Selbst in den Papierkorb legen – oder nochmal: rb archivieren \(name)")
+                report.problem(
+                    "Der Ordner \(Self.displayPath(plan.localFolder)) blieb liegen: \(why).",
+                    cli: "Selbst in den Papierkorb legen – oder nochmal: rb archivieren \(name)",
+                    app: "Selbst in den Papierkorb legen – oder im Archiv nochmal „Fertig archivieren …“."
+                )
             }
         } else {
             report.lines.append("Auf diesem Rechner lag kein Ordner – nichts in den Papierkorb.")
@@ -359,34 +430,76 @@ public struct ProjectArchive: Sendable {
 
     // MARK: List
 
-    /// Every archived repository of the logged-in GitHub account, merged with the pool's records. Without `gh`
-    /// (or offline) only the records are listed and `githubProblem` says why.
+    /// Every archived repository of the logged-in GitHub account and its organizations, merged with the pool's
+    /// records. Without `gh` (or offline) only the records are listed and `githubProblem` says why.
     public func listArchived() -> ArchiveListing {
         let records = pool.loadArchiveRecords()
+        let projects = pool.loadProjects()
         var problem = gh.readinessProblem()
         var repos: [GitHubCLI.ArchivedRepo] = []
         if problem == nil {
-            switch gh.listArchived() {
+            switch archivedRepos(alsoOwners: records.compactMap { $0.githubSlug?.owner }) {
             case .success(let list): repos = list
             case .failure(let e): problem = e
             }
+        }
+        func entry(_ slug: GitHubSlug, repo: GitHubCLI.ArchivedRepo?, record: ArchiveRecord?, onGitHub: Bool?) -> ArchiveEntry {
+            var e = ArchiveEntry(slug: slug, repo: repo, record: record, openItems: 0, isArchivedOnGitHub: onGitHub)
+            guard let record else { return e }
+            e.openItems = pool.openItemCount(project: record.name)
+            let project = projects.first { $0.name.lowercased() == record.name.lowercased() }
+            e.stillInProjectList = project != nil
+            if project == nil {
+                let folder = ProjectEntry(name: record.name, remote: record.remote, relativePath: record.relativePath).localPath(projectsDir: projectsDir)
+                if FileManager.default.fileExists(atPath: folder) { e.leftoverFolder = folder }
+            }
+            return e
         }
         var used = Set<String>()
         var entries: [ArchiveEntry] = []
         for repo in repos {
             let rec = records.first { $0.githubSlug?.sameRepo(as: repo.slug) == true }
             if let rec { used.insert(rec.name.lowercased()) }
-            entries.append(ArchiveEntry(slug: repo.slug, repo: repo, record: rec, openItems: rec.map { pool.openItemCount(project: $0.name) } ?? 0, isArchivedOnGitHub: true))
+            entries.append(entry(repo.slug, repo: repo, record: rec, onGitHub: true))
         }
         for rec in records where !used.contains(rec.name.lowercased()) {
             guard let slug = rec.githubSlug else { continue }
-            entries.append(ArchiveEntry(slug: slug, repo: nil, record: rec, openItems: pool.openItemCount(project: rec.name), isArchivedOnGitHub: problem == nil ? false : nil))
+            // not in the lists (another account's repository, or more than the list holds): ask GitHub directly
+            var repo: GitHubCLI.ArchivedRepo?
+            var onGitHub: Bool?
+            if problem == nil, case .success(let state) = gh.repoState(slug) {
+                onGitHub = state.isArchived
+                repo = GitHubCLI.ArchivedRepo(slug: slug, visibility: state.visibility, description: "", pushedAt: nil, url: "https://github.com/\(slug.full)")
+            }
+            entries.append(entry(slug, repo: repo, record: rec, onGitHub: onGitHub))
         }
         entries.sort {
             if $0.isRelayboxProject != $1.isRelayboxProject { return $0.isRelayboxProject }
             return $0.name.lowercased() < $1.name.lowercased()
         }
         return ArchiveListing(entries: entries, githubProblem: problem)
+    }
+
+    /// The archived repositories of the account, of its organizations and of `alsoOwners` (`gh repo list` alone
+    /// leaves organization repositories out). Only the account's own list must work; the others are a bonus.
+    private func archivedRepos(alsoOwners: [String] = []) -> Result<[GitHubCLI.ArchivedRepo], ArchiveError> {
+        let own: [GitHubCLI.ArchivedRepo]
+        switch gh.listArchived() {
+        case .success(let list): own = list
+        case .failure(let e): return .failure(e)
+        }
+        var seen = Set(own.map { $0.slug.full.lowercased() })
+        var all = own
+        var owners: [String] = []
+        for o in gh.organizations() + alsoOwners where !owners.contains(where: { $0.lowercased() == o.lowercased() }) {
+            owners.append(o)
+        }
+        let ownOwners = Set(own.map { $0.slug.owner.lowercased() })
+        for owner in owners where !ownOwners.contains(owner.lowercased()) {
+            guard case .success(let list) = gh.listArchived(owner: owner) else { continue }
+            for repo in list where seen.insert(repo.slug.full.lowercased()).inserted { all.append(repo) }
+        }
+        return .success(all)
     }
 
     // MARK: Reactivate
@@ -410,8 +523,8 @@ public struct ProjectArchive: Sendable {
         } else if let typed {
             slug = typed
         } else {
-            // a bare repository name: look it up among the account's archived repositories
-            let hits = try gh.listArchived().get().filter { $0.slug.repo.lowercased() == q.lowercased() }
+            // a bare repository name: look it up among the archived repositories of the account and its organizations
+            let hits = try archivedRepos().get().filter { $0.slug.repo.lowercased() == q.lowercased() }
             guard hits.count == 1 else {
                 throw hits.isEmpty
                     ? ArchiveError("Ein archiviertes Projekt „\(q)“ gibt es nicht.", hint: "rb archiv zeigt alle archivierten Repos; auch owner/repo geht.")
@@ -420,17 +533,40 @@ public struct ProjectArchive: Sendable {
             slug = hits[0].slug
         }
         let state = try gh.repoState(slug).get()
-        let name = record?.name ?? slug.repo
-        let existing = pool.loadProjects().first { $0.name.lowercased() == name.lowercased() }
-        if let existing, GitHubSlug.parse(remote: existing.remote)?.sameRepo(as: slug) != true {
-            throw ArchiveError("In Relaybox gibt es schon ein anderes Projekt „\(existing.name)“ – es wurde nichts geändert.", hint: "Das andere Projekt erst entfernen oder seinen Ordner umbenennen.")
+
+        // the same repository may already be a project – under its own name (archived on github.com directly)
+        let projects = pool.loadProjects()
+        let sameRepo = projects.first { GitHubSlug.parseResolvingAliases(remote: $0.remote)?.sameRepo(as: slug) == true }
+        let name = record?.name ?? sameRepo?.name ?? slug.repo
+        let existing = sameRepo ?? projects.first { $0.name.lowercased() == name.lowercased() }
+        if let existing, GitHubSlug.parseResolvingAliases(remote: existing.remote)?.sameRepo(as: slug) != true {
+            throw ArchiveError(
+                "In Relaybox gibt es schon ein anderes Projekt „\(existing.name)“ – es wurde nichts geändert.",
+                hint: "Das andere Projekt erst entfernen oder umbenennen.",
+                appHint: "Das andere Projekt erst entfernen oder umbenennen."
+            )
+        }
+        let entry: ProjectEntry = existing ?? ProjectEntry(
+            name: name,
+            remote: record.map(\.remote).flatMap { $0.isEmpty ? nil : $0 } ?? slug.httpsRemote,
+            relativePath: record?.relativePath
+        )
+        // a folder of that name that belongs to something else must not be taken over
+        let folder = entry.localPath(projectsDir: projectsDir)
+        let folderExists = FileManager.default.fileExists(atPath: folder)
+        let folderMismatch = folderExists && Self.originSlug(in: folder)?.sameRepo(as: slug) != true
+        if folderMismatch, existing == nil {
+            throw ArchiveError(
+                "Unter \(Self.displayPath(folder)) liegt schon ein Ordner, der nicht zu \(slug.full) gehört – es wurde nichts geändert.",
+                hint: "Den Ordner umbenennen oder wegräumen, dann nochmal."
+            )
         }
 
-        var report = ReactivationReport(name: existing?.name ?? name, slug: slug)
+        var report = ReactivationReport(name: entry.name, slug: slug)
         let wasPublic = record?.wasPublic ?? false
         let visibility = state.isPublic
             ? " – es ist öffentlich, Relaybox ändert daran nichts"
-            : (wasPublic ? " – es bleibt privat (vor dem Archivieren war es öffentlich)" : " – es bleibt privat")
+            : (wasPublic ? " – es bleibt privat (vor dem Archivieren war es öffentlich)" : " – es bleibt \(GitHubCLI.visibilityLabel(state.visibility))")
         if state.isArchived {
             let r = gh.unarchive(slug)
             guard r.ok else {
@@ -442,16 +578,15 @@ public struct ProjectArchive: Sendable {
         }
 
         // back into Relaybox
-        let entry: ProjectEntry
-        if let existing {
-            entry = existing
-        } else {
-            let remote = record.map(\.remote).flatMap { $0.isEmpty ? nil : $0 } ?? slug.httpsRemote
-            entry = ProjectEntry(name: name, remote: remote, relativePath: record?.relativePath)
+        if existing == nil {
             do {
                 try pool.addProject(entry)
             } catch {
-                report.problems.append("„\(name)“ ließ sich nicht wieder in Relaybox aufnehmen (\(error.localizedDescription)). Nochmal: rb reaktivieren \(slug.full)")
+                report.problem(
+                    "„\(entry.name)“ ließ sich nicht wieder in Relaybox aufnehmen (\(error.localizedDescription)).",
+                    cli: "Nochmal: rb reaktivieren \(slug.full)",
+                    app: "Nochmal mit „Wieder aktivieren“ im Archiv."
+                )
                 return report
             }
         }
@@ -469,7 +604,7 @@ public struct ProjectArchive: Sendable {
                 try pool.saveOrganization(org)
                 categoryNote = " (Kategorie \(cat))"
             } catch {
-                report.problems.append("Die Kategorie „\(cat)“ ließ sich nicht wiederherstellen (\(error.localizedDescription)) – bitte von Hand zuordnen.")
+                report.problem("Die Kategorie „\(cat)“ ließ sich nicht wiederherstellen (\(error.localizedDescription)) – bitte von Hand zuordnen.", cli: "", app: "")
             }
         }
         let open = pool.openItemCount(project: entry.name)
@@ -479,20 +614,25 @@ public struct ProjectArchive: Sendable {
             do {
                 try pool.removeArchiveRecord(named: record.name)
             } catch {
-                report.problems.append("Der Archiv-Eintrag im Pool ließ sich nicht löschen (\(error.localizedDescription)) – er taucht deshalb noch im Archiv auf.")
+                report.problem("Der Archiv-Eintrag im Pool ließ sich nicht löschen (\(error.localizedDescription)) – er taucht deshalb noch im Archiv auf.", cli: "", app: "")
             }
         }
 
         // the folder on this machine
-        let folder = entry.localPath(projectsDir: projectsDir)
-        if FileManager.default.fileExists(atPath: folder) {
+        if folderMismatch {
+            report.problem(
+                "Der Ordner \(Self.displayPath(folder)) gehört nicht zu \(slug.full) – Relaybox hat ihn so gelassen.",
+                cli: "Erst klären, welches Repo gemeint ist (git remote -v im Ordner).",
+                app: "Erst klären, welches Repo darin liegt."
+            )
+        } else if folderExists {
             report.lines.append("Der Ordner \(Self.displayPath(folder)) liegt schon auf diesem Rechner.")
         } else {
             let res = GitSync.sync(project: entry, projectsDir: projectsDir, machine: machine)
             if res.ok {
                 report.lines.append("Geholt nach \(Self.displayPath(folder)).")
             } else {
-                report.problems.append("Holen ging nicht: \(res.message) Später nochmal mit „Stand holen“ (rb sync \(entry.name)).")
+                report.problem("Holen ging nicht: \(res.message)", cli: "Später nochmal mit „Stand holen“ (rb sync \(entry.name)).", app: "Später nochmal mit „Stand holen“.")
             }
         }
         pool.syncBacklogFile(project: entry, projectsDir: projectsDir)
@@ -501,72 +641,233 @@ public struct ProjectArchive: Sendable {
 
     // MARK: Safety
 
-    /// Why the folder must not go to the trash yet, or nil: open changes, set-aside changes (stash), or commits on any
-    /// branch that GitHub doesn't have – neither on a branch of `origin` nor parked by `rb park` (`refs/relaybox/*`).
+    /// The GitHub repository the folder's `origin` points to: the configured address first (before `insteadOf`
+    /// rewriting), then the effective one; SSH host aliases of this machine count when they lead to github.com.
+    public static func originSlug(in folder: String) -> GitHubSlug? {
+        let raw = GitSync.runGit(["config", "--get", "remote.origin.url"], cwd: folder)
+        if raw.ok, let slug = GitHubSlug.parseResolvingAliases(remote: raw.stdout) { return slug }
+        let effective = GitSync.remoteURL(in: folder)
+        return effective.isEmpty ? nil : GitHubSlug.parseResolvingAliases(remote: effective)
+    }
+
+    /// Why the folder must not go to the trash yet, or nil: open changes (also in further working copies of the
+    /// same repository), set-aside changes (stash), or commits on any branch that GitHub doesn't have – neither on a
+    /// branch of `origin` nor parked by `rb park` (`refs/relaybox/*`). `origin` must be the GitHub repository
+    /// `slug`, otherwise „on GitHub“ can't be checked. A git call that fails refuses too.
     /// `fetch` first brings the view of `origin` up to date (otherwise the last known state counts).
-    public static func localSafetyProblem(folder: String, name: String, slug: GitHubSlug?, fetch: Bool) -> ArchiveError? {
+    /// `repoIsArchived`: the repository is read-only on GitHub already, so the hints can't say „push“.
+    public static func localSafetyProblem(folder: String, name: String, slug: GitHubSlug?, fetch: Bool, repoIsArchived: Bool = false) -> ArchiveError? {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: folder, isDirectory: &isDir) else { return nil }
         guard isDir.boolValue, GitSync.isGitProject(at: folder) else {
-            return ArchiveError("\(displayPath(folder)) ist kein Git-Projekt – Relaybox kann nicht prüfen, ob dabei etwas verloren ginge.", hint: "Den Ordner selbst sichern und mit „Aus Relaybox entfernen“ herausnehmen.")
+            return ArchiveError(
+                "\(displayPath(folder)) ist kein Git-Projekt – Relaybox kann nicht prüfen, ob dabei etwas verloren ginge.",
+                hint: "Den Ordner selbst sichern und mit „Aus Relaybox entfernen“ (rb projekt entfernen \(name)) herausnehmen.",
+                appHint: "Den Ordner selbst sichern und mit „Aus Relaybox entfernen“ herausnehmen."
+            )
         }
-        let origin = GitSync.remoteURL(in: folder)
+        let target = slug?.full ?? "das GitHub-Repo"
+        let origin = GitSync.runGit(["config", "--get", "remote.origin.url"], cwd: folder).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !origin.isEmpty else {
-            return ArchiveError("Der Ordner von „\(name)“ ist mit keinem Repo verbunden (kein origin) – ungesicherte Arbeit ließe sich nicht erkennen.", hint: "Erst origin auf das GitHub-Repo setzen, dann nochmal.")
+            return ArchiveError(
+                "Der Ordner von „\(name)“ ist mit keinem Repo verbunden – ungesicherte Arbeit ließe sich nicht erkennen.",
+                hint: "Erst origin auf \(slug?.httpsRemote ?? "das GitHub-Repo") setzen (git remote add origin …), dann nochmal.",
+                appHint: "Erst den Ordner mit \(target) auf GitHub verbinden, dann nochmal."
+            )
         }
-        if let slug, let local = GitHubSlug.parse(remote: origin), !local.sameRepo(as: slug) {
-            return ArchiveError("Der Ordner von „\(name)“ gehört zu \(local.full), das Projekt aber zu \(slug.full).", hint: "Erst klären, welches Repo gemeint ist.")
+        if let slug {
+            let local = originSlug(in: folder)
+            if let local, !local.sameRepo(as: slug) {
+                return ArchiveError("Der Ordner von „\(name)“ gehört zu \(local.full), das Projekt aber zu \(slug.full).", hint: "Erst klären, welches Repo gemeint ist.")
+            }
+            if local == nil {
+                return ArchiveError(
+                    "Der Ordner von „\(name)“ ist mit \(origin) verbunden, nicht mit \(slug.full) auf GitHub – ob alles auf GitHub liegt, lässt sich so nicht prüfen.",
+                    hint: "Erst origin auf \(slug.httpsRemote) umstellen (git remote set-url origin …), dann nochmal.",
+                    appHint: "Erst den Ordner mit \(slug.full) auf GitHub verbinden, dann nochmal."
+                )
+            }
         }
         if fetch {
             let f = GitSync.runGit(["fetch", "--quiet", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"], cwd: folder)
             guard f.ok else {
-                return ArchiveError("Der Stand von „\(name)“ ließ sich nicht mit GitHub abgleichen (\(GitHubCLI.firstLine(f))) – es wurde nichts geändert.", hint: "Netz prüfen, dann nochmal.")
+                return ArchiveError("Der Stand von „\(name)“ ließ sich nicht mit GitHub abgleichen (\(GitSync.errorReason(f.stderr, exitCode: f.exitCode))) – es wurde nichts geändert.", hint: "Netz prüfen, dann nochmal.")
             }
         }
-        let dirty = GitSync.gitDirtyCount(in: folder)
-        if dirty > 0 {
-            return ArchiveError("„\(name)“ hat auf diesem Rechner \(dirty == 1 ? "1 ungesicherte Änderung" : "\(dirty) ungesicherte Änderungen").", hint: "Erst „Stand sichern“ (rb park \(name)), dann nochmal archivieren.")
-        }
-        if GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/stash"], cwd: folder).ok {
-            return ArchiveError("„\(name)“ hat beiseitegelegte Änderungen (git stash), die nicht auf GitHub liegen.", hint: "Erst zurückholen und sichern (git stash pop, dann rb park \(name)) oder verwerfen.")
+        return Inspection(folder: folder, name: name, repoIsArchived: repoIsArchived).problem()
+    }
+
+    /// The checks of `localSafetyProblem` after `origin` is known to be the right repository.
+    private struct Inspection {
+        let folder: String
+        let name: String
+        let repoIsArchived: Bool
+
+        private struct GitFailure: Error { let reason: String }
+
+        private func git(_ args: [String], in dir: String? = nil) throws -> String {
+            let r = GitSync.runGit(args, cwd: dir ?? folder)
+            guard r.ok else { throw GitFailure(reason: GitSync.errorReason(r.stderr, exitCode: r.exitCode)) }
+            return r.stdout
         }
 
-        let exclude = ["--not", "--remotes=origin", "--glob=refs/relaybox/*"]
-        func missing(_ ref: String) -> Int {
-            let r = GitSync.runGit(["rev-list", "--count", ref] + exclude, cwd: folder)
-            return r.ok ? Int(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
+        /// Commits reachable from `ref` that neither a branch of `origin` nor a parked state has.
+        private func missing(_ ref: String, in dir: String? = nil) throws -> Int {
+            let out = try git(["rev-list", "--count", ref, "--not", "--remotes=origin", "--glob=refs/relaybox/*"], in: dir)
+            guard let n = Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw GitFailure(reason: "unerwartete Antwort von git") }
+            return n
         }
-        var unpushed: [String] = []
-        var localOnly: [String] = []
-        let branches = GitSync.runGit(["for-each-ref", "--format=%(refname)%09%(refname:short)%09%(upstream:short)", "refs/heads"], cwd: folder)
-        for line in branches.stdout.split(separator: "\n") {
-            let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard cols.count >= 2 else { continue }
-            let n = missing(cols[0])
-            guard n > 0 else { continue }
-            let label = "„\(cols[1])“ (\(n == 1 ? "1 Änderung" : "\(n) Änderungen"))"
-            if cols.count >= 3, !cols[2].isEmpty { unpushed.append(label) } else { localOnly.append(label) }
+
+        private func dirtyCount(in dir: String? = nil) throws -> Int {
+            try git(["status", "--porcelain"], in: dir).split(separator: "\n").filter { !$0.isEmpty }.count
         }
-        if !GitSync.runGit(["symbolic-ref", "-q", "HEAD"], cwd: folder).ok {
-            let n = missing("HEAD")
-            if n > 0 {
-                return ArchiveError("„\(name)“ steht auf einem losgelösten Stand mit \(n == 1 ? "1 Änderung" : "\(n) Änderungen"), die nicht auf GitHub liegen.", hint: "Erst einen Zweig dafür anlegen und hochladen (git switch -c <Name>, dann rb park \(name)).")
+
+        private static func changes(_ n: Int) -> String { n == 1 ? "1 Änderung" : "\(n) Änderungen" }
+
+        /// Hints for work that isn't on GitHub yet – or, when the repository is read-only there already, the way out.
+        private func advise(_ message: String, cli: String, app: String) -> ArchiveError {
+            guard repoIsArchived else { return ArchiveError(message, hint: cli, appHint: app) }
+            return ArchiveError(
+                message,
+                hint: "Das Repo ist auf GitHub schon archiviert und nimmt nichts mehr an: erst wieder aktivieren (rb reaktivieren \(name)), sichern, dann nochmal archivieren – oder den Ordner selbst beiseitelegen.",
+                appHint: "Das Repo ist auf GitHub schon archiviert und nimmt nichts mehr an: erst im Archiv „Wieder aktivieren“, sichern, dann nochmal archivieren – oder den Ordner selbst beiseitelegen."
+            )
+        }
+
+        func problem() -> ArchiveError? {
+            do {
+                return try check()
+            } catch let failure as GitFailure {
+                return ArchiveError(
+                    "Relaybox konnte in „\(name)“ nicht prüfen, ob alles auf GitHub liegt (\(failure.reason)) – es wurde nichts geändert.",
+                    hint: "Nochmal versuchen; klappt es dann nicht, den Ordner selbst prüfen."
+                )
+            } catch {
+                return ArchiveError("Relaybox konnte in „\(name)“ nicht prüfen, ob alles auf GitHub liegt – es wurde nichts geändert.")
             }
         }
-        if !unpushed.isEmpty {
-            return ArchiveError("In „\(name)“ liegen Änderungen, die noch nicht auf GitHub sind: Zweig \(unpushed.joined(separator: ", Zweig ")).", hint: "Erst hochladen (git push) oder „Stand sichern“ (rb park \(name) – sichert den gerade offenen Zweig), dann nochmal archivieren.")
+
+        private func check() throws -> ArchiveError? {
+            let dirty = try dirtyCount()
+            if dirty > 0 {
+                return advise(
+                    "„\(name)“ hat auf diesem Rechner \(dirty == 1 ? "1 ungesicherte Änderung" : "\(dirty) ungesicherte Änderungen").",
+                    cli: "Erst „Stand sichern“ (rb park \(name)), dann nochmal archivieren.",
+                    app: "Erst „Stand sichern“, dann nochmal archivieren."
+                )
+            }
+            if GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/stash"], cwd: folder).ok {
+                return advise(
+                    "„\(name)“ hat beiseitegelegte Änderungen, die nicht auf GitHub liegen.",
+                    cli: "Erst zurückholen und sichern (git stash pop, dann rb park \(name)) oder verwerfen (git stash drop).",
+                    app: "Erst zurückholen und mit „Stand sichern“ sichern oder verwerfen – das geht im Terminal."
+                )
+            }
+            if let p = try worktreeProblem() { return p }
+
+            var unpushed: [String] = []
+            var localOnly: [String] = []
+            let branches = try git(["for-each-ref", "--format=%(refname)%09%(refname:short)%09%(upstream:short)", "refs/heads"])
+            for line in branches.split(separator: "\n") {
+                let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                guard cols.count >= 2 else { continue }
+                let n = try missing(cols[0])
+                guard n > 0 else { continue }
+                let label = "„\(cols[1])“ (\(Self.changes(n)))"
+                if cols.count >= 3, !cols[2].isEmpty { unpushed.append(label) } else { localOnly.append(label) }
+            }
+            if !GitSync.runGit(["symbolic-ref", "-q", "HEAD"], cwd: folder).ok {
+                let n = try missing("HEAD")
+                if n > 0 {
+                    return advise(
+                        "„\(name)“ steht auf einem Stand ohne Zweig mit \(Self.changes(n)), die nicht auf GitHub liegen.",
+                        cli: "Erst einen Zweig dafür anlegen (git switch -c <Name>) und sichern (rb park \(name)), dann nochmal.",
+                        app: "Erst im Terminal einen Zweig dafür anlegen, dann „Stand sichern“ und nochmal archivieren."
+                    )
+                }
+            }
+            if !unpushed.isEmpty {
+                return advise(
+                    "In „\(name)“ liegen Änderungen, die noch nicht auf GitHub sind: Zweig \(unpushed.joined(separator: ", Zweig ")).",
+                    cli: "Erst hochladen (git push) oder „Stand sichern“ (rb park \(name) – sichert nur den gerade offenen Zweig, also vorher hinwechseln), dann nochmal archivieren.",
+                    app: "Erst auf GitHub hochladen oder „Stand sichern“ (sichert nur den gerade offenen Zweig), dann nochmal archivieren."
+                )
+            }
+            if !localOnly.isEmpty {
+                return advise(
+                    "In „\(name)“ gibt es Zweige nur auf diesem Rechner: \(localOnly.joined(separator: ", ")).",
+                    cli: "Erst hochladen (git push -u origin <Zweig>) – rb park sichert nur den gerade offenen Zweig, also vorher hinwechseln – oder den Zweig löschen, dann nochmal.",
+                    app: "Erst auf GitHub hochladen (oder hinwechseln und „Stand sichern“) oder den Zweig löschen, dann nochmal."
+                )
+            }
+            return nil
         }
-        if !localOnly.isEmpty {
-            return ArchiveError("In „\(name)“ gibt es Zweige nur auf diesem Rechner: \(localOnly.joined(separator: ", ")).", hint: "Erst hochladen (git push -u origin <Zweig>) oder mit rb park sichern – oder den Zweig löschen, dann nochmal.")
+
+        /// Further working copies of the repository (`git worktree`, e.g. the ones agents put under
+        /// `.claude/worktrees/`): `git status` in the folder doesn't see their changes. One outside the folder would
+        /// stop working once the folder (with the repository inside) is in the trash.
+        private func worktreeProblem() throws -> ArchiveError? {
+            // the folder is itself a further working copy: the repository lives elsewhere and isn't affected
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: folder + "/.git", isDirectory: &isDir), isDir.boolValue else { return nil }
+            let list = try git(["worktree", "list", "--porcelain"])
+            let me = Self.canonical(folder)
+            for block in list.components(separatedBy: "\n\n") {
+                var path = ""
+                var detached = false
+                var head = ""
+                for line in block.split(separator: "\n") {
+                    if line.hasPrefix("worktree ") { path = String(line.dropFirst("worktree ".count)) }
+                    if line == "detached" { detached = true }
+                    if line.hasPrefix("HEAD ") { head = String(line.dropFirst("HEAD ".count)) }
+                }
+                guard !path.isEmpty, Self.canonical(path) != me else { continue }
+                guard FileManager.default.fileExists(atPath: path) else { continue }  // gone already (prunable)
+                let shown = displayPath(path)
+                let inside = Self.canonical(path).hasPrefix(me + "/")
+                let dirty = try dirtyCount(in: path)
+                if dirty > 0 {
+                    return advise(
+                        "„\(name)“ hat in der weiteren Arbeitskopie \(shown) \(dirty == 1 ? "1 ungesicherte Änderung" : "\(dirty) ungesicherte Änderungen").",
+                        cli: "Erst dort sichern (git commit, dann git push) oder verwerfen, dann nochmal.",
+                        app: "Erst dort sichern oder verwerfen, dann nochmal."
+                    )
+                }
+                if detached, !head.isEmpty {
+                    let n = try missing(head)
+                    if n > 0 {
+                        return advise(
+                            "In der weiteren Arbeitskopie \(shown) von „\(name)“ liegen \(Self.changes(n)) ohne Zweig, die nicht auf GitHub sind.",
+                            cli: "Erst dort einen Zweig anlegen (git switch -c <Name>) und hochladen (git push -u origin <Name>), dann nochmal.",
+                            app: "Erst dort im Terminal einen Zweig anlegen und hochladen, dann nochmal."
+                        )
+                    }
+                }
+                if !inside {
+                    return ArchiveError(
+                        "Zu „\(name)“ gehört eine weitere Arbeitskopie außerhalb des Ordners (\(shown)) – sie ginge kaputt, wenn der Ordner in den Papierkorb kommt.",
+                        hint: "Erst entfernen (git worktree remove \(shown)), dann nochmal.",
+                        appHint: "Erst die weitere Arbeitskopie entfernen (im Terminal), dann nochmal."
+                    )
+                }
+            }
+            return nil
         }
-        return nil
+
+        private static func canonical(_ path: String) -> String {
+            URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        }
     }
     #endif
 
     private func refuseLegacyPool() throws {
         if LegacyPoolImport.isLegacyPool(pool.rootURL.path) {
-            throw ArchiveError("Dieser Pool ist im älteren roam/Signalbox-Format – Relaybox ändert seine Projektliste nicht.", hint: "Erst einen neuen Pool setzen und mit rb pool importieren übernehmen.")
+            throw ArchiveError(
+                "Dieser Pool ist im älteren roam/Signalbox-Format – Relaybox ändert seine Projektliste nicht.",
+                hint: "Erst einen neuen Pool setzen und mit rb pool importieren übernehmen.",
+                appHint: "Erst einen neuen Pool einrichten und den älteren übernehmen."
+            )
         }
     }
 
