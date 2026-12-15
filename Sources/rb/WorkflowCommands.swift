@@ -76,8 +76,15 @@ enum WorkflowCommands {
 
     // MARK: - Sync / Park / Status
 
+    /// The projects a sync/park works on: all, or the one `name` refers to (resolved like `-p`).
+    /// nil (after a message) when the name fits no project or several.
+    static func targets(_ ctx: CLIContext, _ name: String?) -> [ProjectEntry]? {
+        guard let name else { return ctx.projects }
+        return ctx.namedProject(name).map { [$0] }
+    }
+
     static func sync(ctx: CLIContext, project: String?) -> Int32 {
-        let targets = project.flatMap { name in ctx.projects.filter { $0.name.lowercased() == name.lowercased() } } ?? ctx.projects
+        guard let targets = targets(ctx, project) else { return 1 }
         guard !targets.isEmpty else {
             UI.warn("Noch keine Projekte im Pool.")
             return 0
@@ -94,7 +101,7 @@ enum WorkflowCommands {
     }
 
     static func park(ctx: CLIContext, project: String?) -> Int32 {
-        let targets = project.flatMap { name in ctx.projects.filter { $0.name.lowercased() == name.lowercased() } } ?? ctx.projects
+        guard let targets = targets(ctx, project) else { return 1 }
         guard !targets.isEmpty else {
             UI.warn("Noch keine Projekte im Pool.")
             return 0
