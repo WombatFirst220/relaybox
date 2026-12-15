@@ -8,6 +8,12 @@ public enum GitSync {
         public let stdout: String
         public let stderr: String
         public var ok: Bool { exitCode == 0 }
+
+        public init(exitCode: Int32, stdout: String, stderr: String) {
+            self.exitCode = exitCode
+            self.stdout = stdout
+            self.stderr = stderr
+        }
     }
 
     public struct ProjectGitStatus: Sendable {
