@@ -82,7 +82,19 @@ public final class TaskPool: Sendable {
         return s.hasSuffix(".git")
     }
 
+    public enum PoolError: LocalizedError, Sendable {
+        case legacyPool(String)
+        public var errorDescription: String? {
+            switch self {
+            case .legacyPool(let p):
+                "\(p) ist ein Pool im älteren roam/Signalbox-Format; seine Projektliste schreibt Relaybox nicht um. Bitte einen neuen Pool setzen und mit `rb pool importieren` übernehmen."
+            }
+        }
+    }
+
     public func saveProjects(_ projects: [ProjectEntry]) throws {
+        // Older tools read `name folder remote` – our layout would scramble every entry for them.
+        if LegacyPoolImport.isLegacyPool(rootURL.path) { throw PoolError.legacyPool(rootURL.path) }
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
         var lines = ["# Relaybox projects: <Name> <Git-Remote> [Local-Path]"]
         for p in projects {

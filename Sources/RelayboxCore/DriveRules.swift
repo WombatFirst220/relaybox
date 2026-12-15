@@ -133,7 +133,10 @@ public struct ReviewVerdict: Equatable, Sendable {
 
     public static func parse(_ output: String) -> ReviewVerdict {
         let line = output.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "*`_ ")) }
+            .map {
+                $0.replacingOccurrences(of: "*", with: "").replacingOccurrences(of: "`", with: "")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "_ \t#>-"))
+            }
             .last { $0.uppercased().hasPrefix("ERGEBNIS:") }
         guard let line else { return ReviewVerdict(passed: false, summary: "Kein klares Ergebnis der Prüfung") }
         let rest = line.dropFirst("ERGEBNIS:".count).trimmingCharacters(in: .whitespaces)

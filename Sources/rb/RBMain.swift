@@ -228,8 +228,9 @@ struct RBMain {
             do {
                 let rep = try LegacyPoolImport.run(from: args[1], into: TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName))
                 UI.ok("Übernommen: \(rep.projects) Projekte, \(rep.items) Vorhaben, \(rep.features) Features, \(rep.categories) Kategorien.")
+                if rep.unchanged > 0 { UI.info("\(rep.unchanged) schon vorhanden und hier nicht älter – unverändert gelassen.") }
                 if !rep.skipped.isEmpty { UI.warn("\(rep.skipped.count) Einträge ohne task.md übersprungen.") }
-                UI.info("Der alte Pool bleibt unverändert. Ein zweiter Lauf aktualisiert statt zu verdoppeln.")
+                UI.info("Der alte Pool bleibt unverändert. Ein zweiter Lauf holt nur Neueres nach und überschreibt nichts, was hier geändert wurde.")
                 return 0
             } catch {
                 UI.err(error.localizedDescription)

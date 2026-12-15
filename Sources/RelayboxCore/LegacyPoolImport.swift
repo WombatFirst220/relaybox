@@ -16,6 +16,8 @@ public enum LegacyPoolImport {
         public var items = 0
         public var features = 0
         public var categories = 0
+        /// Already imported and changed in Relaybox since (or unchanged in the old pool): left alone.
+        public var unchanged = 0
         public var skipped: [String] = []
     }
 
@@ -95,28 +97,40 @@ public enum LegacyPoolImport {
         let projectsDir = src.appendingPathComponent("projects")
         for project in ((try? fm.contentsOfDirectory(atPath: projectsDir.path)) ?? []).sorted() where !project.hasPrefix(".") {
             let base = projectsDir.appendingPathComponent(project)
+            let haveFeatures = Set(pool.loadFeatures(project: project).map(\.id))
             for folder in subfolders(base.appendingPathComponent("features")) {
-                if let feature = readFeature(folder, project: project) {
-                    try pool.saveFeature(feature)
-                    report.features += 1
-                }
+                guard let feature = readFeature(folder, project: project) else { continue }
+                if haveFeatures.contains(feature.id) { report.unchanged += 1; continue }
+                try pool.saveFeature(feature)
+                report.features += 1
             }
+            let have = Dictionary(pool.loadItems(project: project).map { ($0.id, $0.updated) }, uniquingKeysWith: max)
             for folder in subfolders(base.appendingPathComponent("tasks")) {
-                if let item = readItem(folder, project: project) {
-                    try pool.saveItem(item, keepUpdated: true)
-                    report.items += 1
-                } else {
+                guard let item = readItem(folder, project: project) else {
                     report.skipped.append("\(project)/\(folder.lastPathComponent)")
+                    continue
                 }
+                try importItem(item, existingUpdated: have[item.id], into: pool, report: &report)
             }
         }
+        let haveInbox = Dictionary(pool.loadItems(project: nil).map { ($0.id, $0.updated) }, uniquingKeysWith: max)
         for folder in subfolders(src.appendingPathComponent("inbox")) {
             if let item = readItem(folder, project: nil) {
-                try pool.saveItem(item, keepUpdated: true)
-                report.items += 1
+                try importItem(item, existingUpdated: haveInbox[item.id], into: pool, report: &report)
             }
         }
         return report
+    }
+
+    /// Writes an item unless this pool already has it in a state at least as new: a second import picks up what
+    /// changed in the old pool, but never undoes what was done in Relaybox since.
+    private static func importItem(_ item: WorkItem, existingUpdated: Date?, into pool: TaskPool, report: inout Report) throws {
+        if let existingUpdated, existingUpdated >= item.updated {
+            report.unchanged += 1
+            return
+        }
+        try pool.saveItem(item, keepUpdated: true)
+        report.items += 1
     }
 
     // MARK: - Reading the old layout
