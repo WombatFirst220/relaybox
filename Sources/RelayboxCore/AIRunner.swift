@@ -48,21 +48,34 @@ public enum AIRunner {
         DriveKind.allCases.filter { findBinary($0.binaryName) != nil }
     }
 
+    /// Command-line arguments for each AI CLI.
+    /// - interactive: start a session that keeps running, optionally with a first prompt.
+    /// - one-shot (`interactive: false`): answer `prompt` and exit (print mode).
+    /// Antigravity (`agy`) has no `chat` subcommand: `-i` starts with a first prompt, `-p` prints one answer.
+    public static func arguments(for drive: DriveKind, prompt: String?, interactive: Bool) -> [String] {
+        let prompt = prompt ?? ""
+        if interactive {
+            guard !prompt.isEmpty else { return [] }
+            switch drive {
+            case .claude, .codex: return [prompt]
+            case .agy, .copilot: return ["-i", prompt]
+            }
+        }
+        switch drive {
+        case .claude: return ["-p", prompt]
+        case .codex: return ["exec", prompt]
+        case .agy: return ["-p", prompt]
+        case .copilot: return ["-p", prompt]
+        }
+    }
+
     /// Launches the AI CLI interactively attached to the current TTY, blocking until exit.
     public static func launchInteractive(drive: DriveKind, cwd: String, initialPrompt: String? = nil) -> Int32 {
         guard let bin = findBinary(drive.binaryName) else {
             Console.writeError("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n")
             return 127
         }
-        var args: [String] = []
-        if let prompt = initialPrompt, !prompt.isEmpty {
-            switch drive {
-            case .claude: args.append(prompt)
-            case .codex: args.append(prompt)
-            case .agy: args += ["chat", prompt]
-            case .copilot: args += ["-i", prompt]
-            }
-        }
+        let args = arguments(for: drive, prompt: initialPrompt, interactive: true)
         return spawnInteractive(executable: bin, args: args, cwd: cwd)
     }
 
@@ -71,14 +84,7 @@ public enum AIRunner {
         guard let bin = findBinary(drive.binaryName) else {
             return GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "`\(drive.binaryName)` nicht gefunden.")
         }
-        var args: [String] = []
-        switch drive {
-        case .claude: args = ["-p", prompt]
-        case .codex: args = ["exec", prompt]
-        case .agy: args = ["chat", "-p", prompt]
-        case .copilot: args = ["-p", prompt]
-        }
-
+        let args = arguments(for: drive, prompt: prompt, interactive: false)
         return Shell.run(executable: bin, arguments: args, cwd: cwd)
     }
 
