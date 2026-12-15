@@ -58,6 +58,9 @@ final class RelayboxTUI {
         var lastProject: String?
     }
 
+    /// Collapse key of the group of projects without a category.
+    private static let looseCategoryKey = "__none"
+
     private static var stateURL: URL {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/tui-state.json")
     }
@@ -98,23 +101,32 @@ final class RelayboxTUI {
 
     init(ctx: CLIContext, initialProject: ProjectEntry?) {
         self.ctx = ctx
+        reloadMeta()  // categories first: the row of a project depends on them
         loadState(preferredProject: initialProject?.name)
-        reloadMeta()
         reloadItems()
     }
 
     private func loadState(preferredProject: String?) {
+        var lastProject: String?
         if let data = try? Data(contentsOf: Self.stateURL),
            let st = try? JSONDecoder().decode(TUIState.self, from: data) {
             collapsedCategories = Set(st.collapsedCategories)
-            let target = preferredProject ?? st.lastProject
-            if let target {
-                let rows = projectRows()
-                if let idx = rows.firstIndex(where: { if case .project(let p) = $0 { return p.name == target } else { return false } }) {
-                    selectedRowIdx = idx
-                }
-            }
+            lastProject = st.lastProject
         }
+        // `rb <Projekt>` / the current folder's project wins over the last session, also without a state file
+        guard let target = preferredProject ?? lastProject, ctx.projects.contains(where: { $0.name == target }) else { return }
+        // a project inside a collapsed category has no row: open its category
+        collapsedCategories.remove(categories.first { $0.projects.contains(target) }?.name ?? Self.looseCategoryKey)
+        _ = selectProject(named: target)
+    }
+
+    /// Moves the selection in the project pane onto `name`; false if it has no visible row.
+    private func selectProject(named name: String) -> Bool {
+        guard let idx = projectRows().firstIndex(where: { if case .project(let p) = $0 { return p.name == name } else { return false } }) else {
+            return false
+        }
+        selectedRowIdx = idx
+        return true
     }
 
     private func saveState() {
@@ -484,8 +496,8 @@ final class RelayboxTUI {
         }
         let loose = filtered.filter { !used.contains($0.name) }
         if !loose.isEmpty {
-            let col = collapsedCategories.contains("__none") && q.isEmpty
-            rows.append(.header(name: "OHNE KATEGORIE", count: loose.count, collapsed: col))
+            let col = collapsedCategories.contains(Self.looseCategoryKey) && q.isEmpty
+            rows.append(.header(name: Self.looseCategoryKey, count: loose.count, collapsed: col))
             if !col { for p in loose { rows.append(.project(p)) } }
         }
         return rows
@@ -584,7 +596,8 @@ final class RelayboxTUI {
                 let sel = (activePane == .projects && idx == selectedRowIdx)
                 switch pRows[idx] {
                 case .header(let name, let c, let col):
-                    let txt = " \(col ? "▸" : "▾") \(name.uppercased()) (\(c))"
+                    let label = name == Self.looseCategoryKey ? "OHNE KATEGORIE" : name.uppercased()
+                    let txt = " \(col ? "▸" : "▾") \(label) (\(c))"
                     return "\(sel ? Pal.selBG : Pal.bg)\(Pal.muted)\(Pal.bold)\(padPlain(txt, leftW))\(Pal.reset)"
                 case .project(let p):
                     let cnt = itemCounts[p.name] ?? 0
