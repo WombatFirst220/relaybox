@@ -14,7 +14,7 @@ struct RBMain {
     /// Every command word the switch in `run` understands; such a word is never taken as a project name.
     static let commands: Set<String> = [
         "sync", "pull", "holen", "park", "sichern", "status", "st", "projekt", "project",
-        "ideen", "backlog", "ls", "liste", "neu", "new", "idee", "bug", "show", "zeigen", "info", "fertig", "done",
+        "ideen", "backlog", "ls", "liste", "neu", "new", "idee", "bug", "show", "zeigen", "info", "fertig", "done", "zuordnen", "assign",
         "claude", "codex", "agy", "antigravity", "copilot", "start", "vorschlagen", "propose",
         "ausarbeiten", "plan", "refine", "pruefen", "prüfen", "review", "design", "entwurf", "bild", "asset",
         "release", "veroeffentlichen", "veröffentlichen", "antriebe", "drives"
@@ -113,6 +113,12 @@ struct RBMain {
             let isBug = cmd == "bug" || sub.contains("--bug")
             let (title, details) = parseTitleAndDetails(sub.filter { $0 != "--bug" })
             return WorkflowCommands.createIdea(ctx: ctx, project: active, title: title, details: details, isBug: isBug)
+
+        case "zuordnen", "assign":
+            let pos = sub.filter { !$0.hasPrefix("-") }
+            guard pos.count >= 2 else { UI.err("Nutzung: rb zuordnen <V-Nr> <Projekt>  (Idee aus dem Eingang einem Projekt geben)"); return 2 }
+            guard let target = ctx.namedProject(pos[1]) else { return 1 }
+            return WorkflowCommands.assignInboxItem(ctx: ctx, ref: pos[0], to: target)
 
         case "show", "zeigen", "info":
             guard let ref = sub.first else { UI.err("Nutzung: rb show <V-Nr>"); return 2 }
@@ -358,6 +364,7 @@ struct RBMain {
             rb neu "Titel" [-d "Text"]     Neue Idee anlegen (auch: rb bug "Titel")
             rb show <V-Nr>                 Details, Kriterien, Anhänge & Prüfergebnis anzeigen
             rb fertig <V-Nr>               Vorhaben als erledigt markieren
+            rb zuordnen <V-Nr> <Projekt>   Idee aus dem Eingang einem Projekt geben
 
           \(UI.bold("KI-ARBEIT & QUALITÄT"))
             rb claude|codex|agy|copilot    KI direkt im Projektordner starten (danach zurück in rb)

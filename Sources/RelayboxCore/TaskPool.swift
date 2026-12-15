@@ -238,6 +238,28 @@ public final class TaskPool: Sendable {
         case ambiguous([WorkItem])
     }
 
+    /// Moves an item into another project (or back to the inbox, `nil`). Numbers count per project, so it gets the
+    /// next free number there; attachments move along, a feature link (per project) is dropped. Returns the moved
+    /// item, or nil when it doesn't exist or already is there.
+    @discardableResult
+    public func moveItem(id: String, from source: String?, to target: String?) throws -> WorkItem? {
+        guard source != target, var item = loadItem(id: id, project: source) else { return nil }
+        let fm = FileManager.default
+        let oldAttachments = attachmentsDir(for: item)
+        item.project = target
+        item.number = nextNumber(in: target)
+        item.featureID = nil
+        let newAttachments = attachmentsDir(for: item)
+        if fm.fileExists(atPath: oldAttachments.path), !fm.fileExists(atPath: newAttachments.path) {
+            try fm.createDirectory(at: newAttachments.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: oldAttachments, to: newAttachments)
+        }
+        try saveItem(item)
+        let oldDir = source.map(projectTasksDir) ?? inboxDir
+        try? fm.removeItem(at: oldDir.appendingPathComponent("\(id).json"))
+        return item
+    }
+
     /// Resolves `V-3`, `B-3`, `3` or an item id (or its first 8+ characters). Titles are never searched, and an
     /// unknown number is "not found" – a destructive command must not silently pick some other item.
     public func lookupItem(_ ref: String, in items: [WorkItem]) -> ItemLookup {

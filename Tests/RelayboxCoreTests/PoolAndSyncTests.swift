@@ -279,3 +279,24 @@ final class ItemLookupTests: XCTestCase {
         XCTAssertFalse(TaskPool.looksLikeItemRef("login reparieren"))
     }
 }
+
+final class MoveItemTests: XCTestCase {
+    func testInboxItemMovesIntoProjectWithNextNumberAndAttachments() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-move-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.createItem(project: "Demo", title: "Schon da")
+        try pool.createItem(project: "Demo", title: "Auch da")
+        let idea = try pool.createItem(project: nil, title: "Dark Mode")
+        XCTAssertEqual(idea.tag, "V-1")
+        try pool.saveAttachment(data: Data("png".utf8), filename: "s.png", to: idea)
+
+        let moved = try XCTUnwrap(pool.moveItem(id: idea.id, from: nil, to: "Demo"))
+        XCTAssertEqual(moved.tag, "V-3", "numbers count per project")
+        XCTAssertEqual(moved.project, "Demo")
+        XCTAssertTrue(pool.loadItems(project: nil).isEmpty, "gone from the inbox")
+        XCTAssertEqual(pool.loadItems(project: "Demo").count, 3)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pool.attachmentURL(filename: "s.png", of: moved).path))
+        XCTAssertNil(try pool.moveItem(id: idea.id, from: nil, to: "Demo"), "already moved")
+    }
+}

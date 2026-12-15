@@ -47,6 +47,7 @@ rb ideen [--alle]               Offene Ideen und Vorhaben anzeigen
 rb neu "Titel" [-d "Text"]      Neue Idee anlegen (auch: rb bug "Titel")
 rb show <V-Nr>                  Details, Kriterien, Anhänge & Prüfergebnis anzeigen
 rb fertig <V-Nr>                Vorhaben als Fertig markieren
+rb zuordnen <V-Nr> <Projekt>    Idee aus dem Eingang einem Projekt geben
 
 rb claude|codex|agy|copilot     KI direkt im Projektordner starten (danach zurück in rb)
 rb vorschlagen                  KI schlägt neue Ideen aus dem Code vor

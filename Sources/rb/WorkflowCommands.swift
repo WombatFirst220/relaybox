@@ -241,6 +241,24 @@ enum WorkflowCommands {
         }
     }
 
+    /// `rb zuordnen <V-Nr> <Projekt>`: gives an idea from the inbox (created outside any project) to a project.
+    static func assignInboxItem(ctx: CLIContext, ref: String, to project: ProjectEntry) -> Int32 {
+        let inbox = ctx.pool.loadItems(project: nil).filter { !$0.isDiscarded }
+        guard let item = resolveItem(ctx, ref, in: inbox) else { return 1 }
+        do {
+            guard let moved = try ctx.pool.moveItem(id: item.id, from: nil, to: project.name) else {
+                UI.err("\(item.tag) liegt nicht mehr im Eingang.")
+                return 1
+            }
+            ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+            UI.ok("\(item.tag) aus dem Eingang ist jetzt \(moved.tag) in \(UI.bold(project.name)): \(moved.title)")
+            return 0
+        } catch {
+            UI.err("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)")
+            return 1
+        }
+    }
+
     // MARK: - Launch AI directly in project folder
 
     static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil, askForItem: Bool = true) -> Int32 {
