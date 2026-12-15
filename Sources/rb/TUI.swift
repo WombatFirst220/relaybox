@@ -752,7 +752,24 @@ final class RelayboxTUI {
 
     // MARK: - Raw TTY & Key Reading
 
-    private enum Key: Equatable { case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character) }
+    private enum Key: Equatable {
+        case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character)
+
+        init(_ k: TerminalKey) {
+            switch k {
+            case .up: self = .up
+            case .down: self = .down
+            case .left: self = .left
+            case .right: self = .right
+            case .enter: self = .enter
+            case .tab: self = .tab
+            case .escape: self = .escape
+            case .backspace: self = .backspace
+            case .ctrlC: self = .ctrlC
+            case .char(let c): self = .char(c)
+            }
+        }
+    }
 
     private func enterTUI() {
         guard !inRawMode else { return }
@@ -782,37 +799,15 @@ final class RelayboxTUI {
     private func readKey() -> Key? {
         var b: UInt8 = 0
         guard read(STDIN_FILENO, &b, 1) == 1 else { return nil }
-        switch b {
-        case 3: return .ctrlC
-        case 9: return .tab
-        case 10, 13: return .enter
-        case 127, 8: return .backspace
-        case 27:
-            var seq: [UInt8] = [0, 0]
-            var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-            if poll(&fds, 1, 25) > 0, read(STDIN_FILENO, &seq[0], 1) == 1, seq[0] == 91,
-               poll(&fds, 1, 25) > 0, read(STDIN_FILENO, &seq[1], 1) == 1 {
-                switch seq[1] {
-                case 65: return .up
-                case 66: return .down
-                case 67: return .right
-                case 68: return .left
-                default: return .escape
-                }
-            }
-            return .escape
-        default:
-            var bytes = [b]
-            if b >= 0xC0 {
-                let extra = (b & 0xE0) == 0xC0 ? 1 : ((b & 0xF0) == 0xE0 ? 2 : 3)
-                for _ in 0..<extra {
-                    var nb: UInt8 = 0
-                    if read(STDIN_FILENO, &nb, 1) == 1 { bytes.append(nb) }
-                }
-            }
-            if let str = String(bytes: bytes, encoding: .utf8), let ch = str.first { return .char(ch) }
-            return nil
-        }
+        return TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: 25) }).map(Key.init)
+    }
+
+    /// The next byte of stdin if it arrives within `timeoutMs` (the rest of an escape sequence or UTF-8 character).
+    private static func readByte(timeoutMs: Int32) -> UInt8? {
+        var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        guard poll(&fds, 1, timeoutMs) > 0 else { return nil }
+        var b: UInt8 = 0
+        return read(STDIN_FILENO, &b, 1) == 1 ? b : nil
     }
 
     private func termSize() -> (Int, Int) {

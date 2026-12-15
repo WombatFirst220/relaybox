@@ -1,0 +1,69 @@
+import Foundation
+
+/// A key press decoded from the raw bytes of a terminal in raw mode.
+public enum TerminalKey: Equatable, Sendable {
+    case up, down, left, right, enter, tab, escape, backspace, ctrlC
+    case char(Character)
+
+    /// Decodes one key press. `first` is the byte already read; `next` returns the following byte if one arrives
+    /// shortly (nil otherwise). Returns nil for input that must be ignored: unknown escape sequences (Delete, Home,
+    /// End, PgUp/PgDn, Shift-Tab, F-keys …) and Alt+key – they are consumed whole, so none of their bytes can leak
+    /// out as single-key commands, and none of them counts as Escape (which would quit or close a form).
+    public static func decode(first: UInt8, next: () -> UInt8?) -> TerminalKey? {
+        switch first {
+        case 3: return .ctrlC
+        case 9: return .tab
+        case 10, 13: return .enter
+        case 127, 8: return .backspace
+        case 27: return decodeEscape(next: next)
+        case 0..<32: return nil
+        default: return decodeUTF8(first: first, next: next)
+        }
+    }
+
+    private static func decodeEscape(next: () -> UInt8?) -> TerminalKey? {
+        guard let b = next() else { return .escape }  // a lone ESC is the Escape key
+        switch b {
+        case UInt8(ascii: "["):
+            // CSI: parameter/intermediate bytes, then one final byte in 0x40–0x7E (e.g. ESC [ 1 ; 5 D, ESC [ 3 ~)
+            var count = 0
+            while count < 32, let c = next() {
+                if (0x40...0x7E).contains(c) { return arrow(c) }
+                count += 1
+            }
+            return nil
+        case UInt8(ascii: "O"):
+            // SS3 (application cursor keys): ESC O A …
+            return next().flatMap(arrow)
+        case 27:
+            return .escape
+        default:
+            // ESC + printable byte is Alt+key: ignored (and not Escape plus a stray key)
+            if b >= 0xC0 { _ = decodeUTF8(first: b, next: next) }
+            return nil
+        }
+    }
+
+    private static func arrow(_ final: UInt8) -> TerminalKey? {
+        switch final {
+        case UInt8(ascii: "A"): .up
+        case UInt8(ascii: "B"): .down
+        case UInt8(ascii: "C"): .right
+        case UInt8(ascii: "D"): .left
+        default: nil
+        }
+    }
+
+    private static func decodeUTF8(first: UInt8, next: () -> UInt8?) -> TerminalKey? {
+        var bytes = [first]
+        if first >= 0xC0 {
+            let extra = (first & 0xE0) == 0xC0 ? 1 : ((first & 0xF0) == 0xE0 ? 2 : 3)
+            for _ in 0..<extra {
+                guard let b = next() else { break }
+                bytes.append(b)
+            }
+        }
+        if let s = String(bytes: bytes, encoding: .utf8), let ch = s.first { return .char(ch) }
+        return nil
+    }
+}
