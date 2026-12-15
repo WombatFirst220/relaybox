@@ -215,6 +215,22 @@ public final class TaskPool: Sendable {
         try data.write(to: url, options: .atomic)
     }
 
+    /// Reads one item fresh from disk (nil if it doesn't exist).
+    public func loadItem(id: String, project: String?) -> WorkItem? {
+        loadItems(project: project).first { $0.id == id }
+    }
+
+    /// Read-modify-write: re-reads the item right before writing and applies only `change`, so whatever other
+    /// writers (the Mac app, `rb` on another machine, the AI itself) did to the item in the meantime is kept.
+    /// Use this instead of saving an older snapshot. Returns nil when the item no longer exists.
+    @discardableResult
+    public func update(id: String, project: String?, _ change: (inout WorkItem) throws -> Void) throws -> WorkItem? {
+        guard var item = loadItem(id: id, project: project) else { return nil }
+        try change(&item)
+        try saveItem(item)
+        return item
+    }
+
     public func findItem(_ ref: String, in items: [WorkItem]) -> WorkItem? {
         let q = ref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return nil }
@@ -264,10 +280,10 @@ public final class TaskPool: Sendable {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(filename)
         try data.write(to: url, options: .atomic)
+        let add: (inout WorkItem) -> Void = { if !$0.attachments.contains(filename) { $0.attachments.append(filename) } }
+        if let fresh = try update(id: item.id, project: item.project, add) { return fresh }
         var updated = item
-        if !updated.attachments.contains(filename) {
-            updated.attachments.append(filename)
-        }
+        add(&updated)
         try saveItem(updated)
         return updated
     }
