@@ -40,3 +40,14 @@ final class TerminalKeyTests: XCTestCase {
         XCTAssertEqual(decode(esc("b")).1, 0)
     }
 }
+
+final class ScrollWindowTests: XCTestCase {
+    func testSelectionStaysVisible() {
+        XCTAssertEqual(ScrollWindow.offset(current: 0, selected: 5, count: 10, visible: 20), 0, "fits: no scrolling")
+        XCTAssertEqual(ScrollWindow.offset(current: 0, selected: 19, count: 40, visible: 20), 0)
+        XCTAssertEqual(ScrollWindow.offset(current: 0, selected: 20, count: 40, visible: 20), 1, "one past the bottom")
+        XCTAssertEqual(ScrollWindow.offset(current: 10, selected: 15, count: 40, visible: 20), 10, "inside: keep")
+        XCTAssertEqual(ScrollWindow.offset(current: 10, selected: 3, count: 40, visible: 20), 3, "above: scroll up")
+        XCTAssertEqual(ScrollWindow.offset(current: 30, selected: 39, count: 25, visible: 20), 5, "list shrank")
+    }
+}

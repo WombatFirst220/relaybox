@@ -67,3 +67,16 @@ public enum TerminalKey: Equatable, Sendable {
         return nil
     }
 }
+
+/// Scrolling of a list that is taller than its pane.
+public enum ScrollWindow {
+    /// The first visible row so that `selected` stays visible, moving as little as possible from `current`.
+    public static func offset(current: Int, selected: Int, count: Int, visible: Int) -> Int {
+        guard visible > 0, count > visible else { return 0 }
+        let sel = min(max(0, selected), count - 1)
+        var off = min(max(0, current), count - visible)
+        if sel < off { off = sel }
+        if sel >= off + visible { off = sel - visible + 1 }
+        return off
+    }
+}
