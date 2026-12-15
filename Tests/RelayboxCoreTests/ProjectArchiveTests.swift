@@ -568,7 +568,8 @@ final class ProjectArchiveTests: XCTestCase {
 
     func testReactivateFindsProjectByRepositoryNotOnlyByName() throws {
         // project „Kundenportal“ (acme/portal) was archived on github.com directly: no record
-        try FileManager.default.removeItem(at: try makeClone("Kundenportal", slug: "acme/portal"))
+        try makeClone("Kundenportal", slug: "acme/portal")
+        // GitHub names are case-insensitive: the project may spell the address differently
         try pool.addProject(ProjectEntry(name: "Kundenportal", remote: "https://github.com/Acme/portal.git"))
         try pool.createItem(project: "Kundenportal", title: "Rechnung")
         gh.add("acme/portal", visibility: "PRIVATE", archived: true)
@@ -578,6 +579,7 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects().map(\.name), ["Kundenportal"], "no second project „portal“")
         XCTAssertFalse(FileManager.default.fileExists(atPath: devDir.appendingPathComponent("portal").path), "no second copy")
         XCTAssertTrue(report.lines.joined().contains("1 offenes Vorhaben ist wieder da"))
+        XCTAssertTrue(report.lines.joined().contains("liegt schon auf diesem Rechner"), report.lines.joined())
         XCTAssertEqual(gh.changes, ["unarchive acme/portal"])
     }
 
