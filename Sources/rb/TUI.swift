@@ -75,6 +75,8 @@ final class RelayboxTUI {
     private var activePane: Pane = .projects
 
     private var items: [WorkItem] = []
+    /// The project `items` were loaded for.
+    private var itemsProject: String?
     private var collapsedStages: Set<String> = ["done"]
     private var selectedItemRowIdx = 0
     private var itemCounts: [String: Int] = [:]
@@ -146,6 +148,7 @@ final class RelayboxTUI {
         defer { leaveTUI(); saveState() }
 
         while true {
+            syncSelection()
             render()
             guard let key = readKey() else { continue }
             if overlay != .none { handleOverlay(key); continue }
@@ -155,16 +158,16 @@ final class RelayboxTUI {
             case .char("q"), .ctrlC:
                 return 0
             case .escape:
-                if !filterText.isEmpty { filterText = "" }
+                if !filterText.isEmpty { changeFilter { $0 = "" } }
                 else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); statusMessage = "Markierung aufgehoben." }
-                else if activePane == .items { activePane = .projects }
+                else if activePane == .items { switchPane(to: .projects) }
                 else { return 0 }
             case .tab:
-                if selectedProject != nil { activePane = (activePane == .projects) ? .items : .projects }
+                if selectedProject != nil { switchPane(to: activePane == .projects ? .items : .projects) }
             case .left:
                 if activePane == .items {
                     if case .header(let k, _, _, let c, _) = selectedItemRow, !c { collapsedStages.insert(k) }
-                    else { activePane = .projects }
+                    else { switchPane(to: .projects) }
                 } else if case .header(let n, _, let c) = selectedProjectRow, !c {
                     collapsedCategories.insert(n); saveState()
                 }
@@ -174,7 +177,7 @@ final class RelayboxTUI {
                 } else if activePane == .items, case .header(let k, _, _, let c, _) = selectedItemRow {
                     if c { collapsedStages.remove(k) }
                 } else if selectedProject != nil {
-                    activePane = .items
+                    switchPane(to: .items)
                 }
             case .up, .char("k"): moveSelection(-1)
             case .down, .char("j"): moveSelection(1)
@@ -422,8 +425,8 @@ final class RelayboxTUI {
         case .filter:
             switch key {
             case .escape, .enter: inputMode = .normal
-            case .backspace: if !filterText.isEmpty { filterText.removeLast() }
-            case .char(let c): filterText.append(c)
+            case .backspace: if !filterText.isEmpty { changeFilter { $0.removeLast() } }
+            case .char(let c): changeFilter { $0.append(c) }
             default: break
             }
         case .command:
@@ -476,7 +479,32 @@ final class RelayboxTUI {
         }
     }
 
+    /// Switches the active pane. The filter belongs to the pane it was typed in, so it is cleared – and the
+    /// selected project stays the same even though the project list changes with the filter.
+    private func switchPane(to pane: Pane) {
+        let keep = selectedProject?.name
+        filterText = ""
+        activePane = pane
+        if let keep { _ = selectProject(named: keep) }
+    }
+
+    /// Changes the filter text and keeps the project selection on the same project while it is still listed.
+    private func changeFilter(_ change: (inout String) -> Void) {
+        let keep = selectedProject?.name
+        change(&filterText)
+        if activePane == .projects, let keep, !selectProject(named: keep) { selectedRowIdx = 0 }
+    }
+
+    /// Clamps both selections to their lists and reloads the items when the selected project changed
+    /// (filtering, collapsing …): the right pane must always show the project named in its header.
+    private func syncSelection() {
+        selectedRowIdx = min(max(0, selectedRowIdx), max(0, projectRows().count - 1))
+        if selectedProject?.name != itemsProject { reloadItems() }
+        selectedItemRowIdx = min(max(0, selectedItemRowIdx), max(0, itemRows().count - 1))
+    }
+
     private func reloadItems() {
+        itemsProject = selectedProject?.name
         guard let proj = selectedProject else { items = []; return }
         items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
         markedItemIDs.removeAll()
