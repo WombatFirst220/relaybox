@@ -11,6 +11,15 @@ struct RBMain {
         exit(code)
     }
 
+    /// Every command word the switch in `run` understands; such a word is never taken as a project name.
+    static let commands: Set<String> = [
+        "sync", "pull", "holen", "park", "sichern", "status", "st", "projekt", "project",
+        "ideen", "backlog", "ls", "liste", "neu", "new", "idee", "bug", "show", "zeigen", "info", "fertig", "done", "zuordnen", "assign",
+        "claude", "codex", "agy", "antigravity", "copilot", "start", "vorschlagen", "propose",
+        "ausarbeiten", "plan", "refine", "pruefen", "prüfen", "review", "design", "entwurf", "bild", "asset",
+        "release", "veroeffentlichen", "veröffentlichen", "antriebe", "drives"
+    ]
+
     static func run(args: [String]) -> Int32 {
         if let first = args.first, ["hilfe", "help", "-h", "--help"].contains(first.lowercased()) {
             printHelp()
@@ -57,18 +66,31 @@ struct RBMain {
             }
         }
 
+        // `-p` names a project explicitly: it must fit exactly one – never fall back to the current folder.
+        let active: ProjectEntry?
+        if let explicitProject {
+            guard let named = ctx.namedProject(explicitProject) else { return 1 }
+            active = named
+        } else {
+            active = ctx.projectOfCurrentFolder()
+        }
+
         if rest.isEmpty {
-            return RelayboxTUI(ctx: ctx, initialProject: ctx.resolveProject(explicit: explicitProject)).run()
+            return RelayboxTUI(ctx: ctx, initialProject: active).run()
         }
 
         let cmd = rest[0].lowercased()
         let sub = Array(rest.dropFirst())
 
-        if explicitProject == nil, sub.isEmpty, let direct = ctx.resolveProject(explicit: rest[0]) {
-            return RelayboxTUI(ctx: ctx, initialProject: direct).run()
+        // `rb <Projekt>` jumps into the cockpit – but only for words that aren't commands (`rb sync` must sync).
+        if explicitProject == nil, sub.isEmpty, !commands.contains(cmd) {
+            let hits = ctx.matchProjects(rest[0])
+            if hits.count == 1 { return RelayboxTUI(ctx: ctx, initialProject: hits[0]).run() }
+            if hits.count > 1 {
+                UI.err("„\(rest[0])“ passt auf mehrere Projekte: \(hits.map(\.name).joined(separator: ", ")).")
+                return 2
+            }
         }
-
-        let active = ctx.resolveProject(explicit: explicitProject)
 
         switch cmd {
         case "sync", "pull", "holen":
@@ -91,6 +113,12 @@ struct RBMain {
             let isBug = cmd == "bug" || sub.contains("--bug")
             let (title, details) = parseTitleAndDetails(sub.filter { $0 != "--bug" })
             return WorkflowCommands.createIdea(ctx: ctx, project: active, title: title, details: details, isBug: isBug)
+
+        case "zuordnen", "assign":
+            let pos = sub.filter { !$0.hasPrefix("-") }
+            guard pos.count >= 2 else { UI.err("Nutzung: rb zuordnen <V-Nr> <Projekt>  (Idee aus dem Eingang einem Projekt geben)"); return 2 }
+            guard let target = ctx.namedProject(pos[1]) else { return 1 }
+            return WorkflowCommands.assignInboxItem(ctx: ctx, ref: pos[0], to: target)
 
         case "show", "zeigen", "info":
             guard let ref = sub.first else { UI.err("Nutzung: rb show <V-Nr>"); return 2 }
@@ -157,7 +185,11 @@ struct RBMain {
             let url = URL(fileURLWithPath: rawPath).standardizedFileURL
             let name = url.lastPathComponent
             let remote = GitSync.remoteURL(in: url.path)
-            let entry = ProjectEntry(name: name, remote: remote, relativePath: url.path)
+            guard GitSync.isGitProject(at: url.path) else {
+                UI.err("\(url.path) ist kein Git-Projekt (kein .git-Ordner).")
+                return 1
+            }
+            let entry = ProjectEntry(name: name, remote: remote, relativePath: ProjectEntry.portablePath(for: url.path, name: name, projectsDir: ctx.config.projectsDir))
             do {
                 try ctx.pool.addProject(entry)
                 ctx.pool.syncBacklogFile(project: entry, projectsDir: ctx.config.projectsDir)
@@ -211,6 +243,29 @@ struct RBMain {
             }
         }
 
+        if sub == "importieren" || sub == "import" {
+            guard args.count >= 2 else { UI.err("Nutzung: rb pool importieren <alter-Pool>"); return 2 }
+            guard let cfg = RelayboxConfig.load() else {
+                UI.err("Erst einen (neuen, leeren) Pool setzen: rb pool setzen <Pfad>")
+                return 1
+            }
+            if LegacyPoolImport.isLegacyPool(cfg.poolPath) {
+                UI.err("Der aktuelle Pool ist selbst ein älterer Pool. Bitte zuerst einen neuen Ordner setzen: rb pool setzen <Pfad>")
+                return 1
+            }
+            do {
+                let rep = try LegacyPoolImport.run(from: args[1], into: TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName))
+                UI.ok("Übernommen: \(rep.projects) Projekte, \(rep.items) Vorhaben, \(rep.features) Features, \(rep.categories) Kategorien.")
+                if rep.unchanged > 0 { UI.info("\(rep.unchanged) schon vorhanden und hier nicht älter – unverändert gelassen.") }
+                if !rep.skipped.isEmpty { UI.warn("\(rep.skipped.count) Einträge ohne task.md übersprungen.") }
+                UI.info("Der alte Pool bleibt unverändert. Ein zweiter Lauf holt nur Neueres nach und überschreibt nichts, was hier geändert wurde.")
+                return 0
+            } catch {
+                UI.err(error.localizedDescription)
+                return 1
+            }
+        }
+
         UI.header("Relaybox Pool", subtitle: "Sync-Ordner für alle Macs & Linux-Rechner")
         print("  \(UI.pad("Aktueller Pool", to: 20)) \(current.map(UI.bold) ?? UI.dim("nicht eingerichtet"))")
         let detected = PoolMigration.detectSyncFolders()
@@ -226,13 +281,18 @@ struct RBMain {
     }
 
     private static func installSymlink() -> Int32 {
-        let exe = CommandLine.arguments.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? ""
-        guard !exe.isEmpty else { UI.err("Konnte eigenen Pfad nicht ermitteln."); return 1 }
+        // argv[0] is just "rb" when started via PATH, or the link itself when started as ~/.local/bin/rb:
+        // only the real, resolved binary is a valid link target.
+        guard let exe = ownExecutablePath() else { UI.err("Konnte eigenen Pfad nicht ermitteln."); return 1 }
         let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
+        if FileManager.default.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
+            UI.ok("Befehl `rb` ist schon eingerichtet: \(target.path) → \(exe)")
+            return 0
+        }
         do {
             try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil { try FileManager.default.removeItem(at: target) }
             try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
             UI.ok("Befehl `rb` eingerichtet: \(target.path) → \(exe)")
             return 0
@@ -240,6 +300,21 @@ struct RBMain {
             UI.err(error.localizedDescription)
             return 1
         }
+    }
+
+    /// The path of the running binary with all symlinks resolved.
+    private static func ownExecutablePath() -> String? {
+        #if os(Linux)
+        guard let raw = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe") else { return nil }
+        return URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
+        #else
+        var size: UInt32 = 0
+        _ = _NSGetExecutablePath(nil, &size)
+        var buf = [CChar](repeating: 0, count: Int(size) + 1)
+        guard _NSGetExecutablePath(&buf, &size) == 0 else { return nil }
+        let raw = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
+        #endif
     }
 
     // MARK: - Helpers
@@ -309,12 +384,13 @@ struct RBMain {
             rb neu "Titel" [-d "Text"]     Neue Idee anlegen (auch: rb bug "Titel")
             rb show <V-Nr>                 Details, Kriterien, Anhänge & Prüfergebnis anzeigen
             rb fertig <V-Nr>               Vorhaben als erledigt markieren
+            rb zuordnen <V-Nr> <Projekt>   Idee aus dem Eingang einem Projekt geben
 
           \(UI.bold("KI-ARBEIT & QUALITÄT"))
             rb claude|codex|agy|copilot    KI direkt im Projektordner starten (danach zurück in rb)
             rb vorschlagen                 KI schlägt Ideen aus dem Code fürs Backlog vor
             rb ausarbeiten <V-Nr>          Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
-            rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft Diff & Tests
+            rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft die Änderungen
             rb design <V-Nr>               UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
             rb bild "Beschreibung"         Asset/Bild erstellen (nur GPT/Codex oder Gemini/agy)
             rb release [Version]           Neue Fassung veröffentlichen (reine KI-Übergabe)
@@ -324,6 +400,7 @@ struct RBMain {
             rb pool                        Pool-Ordner anzeigen (kDrive, Nextcloud, Syncthing, iCloud)
             rb pool setzen <Pfad>          Diesen Rechner mit einem Pool verbinden
             rb pool umziehen <Zielpfad>    Pool verlustfrei in neuen Sync-Ordner umziehen
+            rb pool importieren <Pfad>     Älteren roam/Signalbox-Pool einmalig übernehmen
             rb antriebe                    KI-Rollen & Regeln anzeigen/ändern
             rb install                     `rb` in ~/.local/bin verknüpfen
 

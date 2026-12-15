@@ -44,19 +44,21 @@ public enum DriveKind: String, Codable, CaseIterable, Identifiable, Sendable {
 /// 1. Cross-review: the reviewer must NEVER come from the same provider family that developed the code.
 /// 2. Design & Assets: strictly GPT (Codex) or Gemini (Antigravity) — NEVER Claude.
 public enum DriveRules {
-    public enum ProviderFamily: String, Equatable, Sendable {
+    public enum ProviderFamily: String, Equatable, Hashable, Sendable {
         case anthropic
         case openai
         case google
-        case github
     }
 
-    public static func family(of kind: DriveKind) -> ProviderFamily {
+    /// The model vendors a drive may run on. GitHub Copilot is no vendor of its own: its CLI runs Anthropic models
+    /// (Claude, the default) or OpenAI models, so it counts as both – it can never review Claude or Codex work,
+    /// and work built with it can only be reviewed by Gemini (agy).
+    public static func families(of kind: DriveKind) -> Set<ProviderFamily> {
         switch kind {
-        case .claude: .anthropic
-        case .codex: .openai
-        case .agy: .google
-        case .copilot: .github
+        case .claude: [.anthropic]
+        case .codex: [.openai]
+        case .agy: [.google]
+        case .copilot: [.anthropic, .openai]
         }
     }
 
@@ -64,14 +66,13 @@ public enum DriveRules {
     public static let allowedDesignDrives: [DriveKind] = [.codex, .agy]
 
     public static func isAllowedForDesign(_ kind: DriveKind) -> Bool {
-        let f = family(of: kind)
-        return f == .openai || f == .google
+        families(of: kind).isSubset(of: [.openai, .google])
     }
 
-    /// Enforces that the reviewing drive belongs to a different provider family than the developing drive.
+    /// Enforces that the reviewing drive shares no provider family with the developing drive.
     public static func canReview(reviewer: DriveKind, developedWith: DriveKind?) -> Bool {
         guard let dev = developedWith else { return true }
-        return family(of: reviewer) != family(of: dev)
+        return families(of: reviewer).isDisjoint(with: families(of: dev))
     }
 
     public static func allowedReviewDrives(developedWith: DriveKind?) -> [DriveKind] {
@@ -122,5 +123,29 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
 
     public func effectiveReview(developedWith: DriveKind?) -> DriveKind {
         DriveRules.defaultReviewer(forDevelopedWith: developedWith, configured: review)
+    }
+}
+
+/// Reads the reviewer's verdict: the *last* line starting with `ERGEBNIS:` decides, so an echoed instruction
+/// („ERGEBNIS: OK … oder ERGEBNIS: ZURUECK …“) earlier in the output can't count as a pass.
+public struct ReviewVerdict: Equatable, Sendable {
+    public let passed: Bool
+    public let summary: String
+
+    public static func parse(_ output: String) -> ReviewVerdict {
+        let line = output.components(separatedBy: .newlines)
+            .map {
+                $0.replacingOccurrences(of: "*", with: "").replacingOccurrences(of: "`", with: "")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "_ \t#>-"))
+            }
+            .last { $0.uppercased().hasPrefix("ERGEBNIS:") }
+        guard let line else { return ReviewVerdict(passed: false, summary: "Kein klares Ergebnis der Prüfung") }
+        let rest = line.dropFirst("ERGEBNIS:".count).trimmingCharacters(in: .whitespaces)
+        let upper = rest.uppercased()
+        for (word, ok) in [("OK", true), ("ZURUECK", false), ("ZURÜCK", false)] where upper.hasPrefix(word) {
+            let summary = rest.dropFirst(word.count).trimmingCharacters(in: CharacterSet(charactersIn: " :–-"))
+            return ReviewVerdict(passed: ok, summary: summary)
+        }
+        return ReviewVerdict(passed: false, summary: rest)
     }
 }

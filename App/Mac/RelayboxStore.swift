@@ -20,13 +20,21 @@ final class RelayboxStore {
     var busyMessage: String?
     var toastMessage: String?
     var availableUpdate: GitHubUpdater.ReleaseInfo?
+    /// The configured pool is in the older roam/Signalbox layout: its Vorhaben aren't visible until imported.
+    var isLegacyPool = false
 
     var pool: TaskPool? {
         config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
     }
 
+    /// Sidebar selection value of the „Eingang“ (ideas without a project, e.g. from `rb neu` outside a project).
+    static let inboxSelection = "\u{1}eingang"
+
+    var isInboxSelected: Bool { selectedProjectName == Self.inboxSelection }
+
     var selectedProject: ProjectEntry? {
         guard let name = selectedProjectName else { return projects.first }
+        if name == Self.inboxSelection { return nil }
         return projects.first { $0.name == name } ?? projects.first
     }
 
@@ -42,9 +50,21 @@ final class RelayboxStore {
     init() {
         reload()
         Task { await checkForUpdates() }
+        // `rb` (in the Terminal, on another machine via the sync folder) changes the pool behind our back:
+        // read it again whenever the user comes back to the app.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reload() }
+        }
     }
 
+    /// Pool and Git status. The Git part runs in the background; nothing here blocks the window.
     func reload() {
+        reloadPool()
+        refreshGitStatus()
+    }
+
+    /// Re-reads only the pool (projects, organization, items) – cheap, used after every edit.
+    func reloadPool() {
         config = RelayboxConfig.load()
         guard let pool, let cfg = config else {
             projects = []
@@ -52,19 +72,35 @@ final class RelayboxStore {
             inboxItems = []
             return
         }
+        isLegacyPool = LegacyPoolImport.isLegacyPool(cfg.poolPath)
         projects = pool.loadProjects()
         organization = pool.loadOrganization()
         inboxItems = pool.loadItems(project: nil).filter { !$0.isDiscarded }
         var map: [String: [WorkItem]] = [:]
-        var gmap: [String: GitSync.ProjectGitStatus] = [:]
         for p in projects {
             map[p.name] = pool.loadItems(project: p.name).filter { !$0.isDiscarded }
-            gmap[p.name] = GitSync.status(of: p, projectsDir: cfg.projectsDir)
         }
         itemsByProject = map
-        gitStatuses = gmap
         if selectedProjectName == nil, let first = projects.first {
             selectedProjectName = first.name
+        }
+    }
+
+    private var gitRefreshGeneration = 0
+
+    /// Asks Git for every project's branch and open changes (4 git calls each) off the main thread.
+    func refreshGitStatus() {
+        guard let cfg = config else { gitStatuses = [:]; return }
+        let targets = projects
+        gitRefreshGeneration += 1
+        let generation = gitRefreshGeneration
+        Task {
+            let statuses = await Task.detached {
+                Dictionary(targets.map { ($0.name, GitSync.status(of: $0, projectsDir: cfg.projectsDir)) }, uniquingKeysWith: { a, _ in a })
+            }.value
+            // a newer refresh started meanwhile: its result wins
+            guard generation == gitRefreshGeneration else { return }
+            gitStatuses = statuses
         }
     }
 
@@ -103,8 +139,13 @@ final class RelayboxStore {
         guard let pool, let cfg = config else { return }
         let path = folder.standardizedFileURL.path
         let name = folder.lastPathComponent
+        // like `rb projekt add`: only Git projects (a dropped file or plain folder would land in every machine's pool)
+        guard GitSync.isGitProject(at: path) else {
+            showToast("„\(name)“ ist kein Git-Projekt (kein .git-Ordner).")
+            return
+        }
         let remote = GitSync.remoteURL(in: path)
-        let entry = ProjectEntry(name: name, remote: remote, relativePath: path)
+        let entry = ProjectEntry(name: name, remote: remote, relativePath: ProjectEntry.portablePath(for: path, name: name, projectsDir: cfg.projectsDir))
         do {
             try pool.addProject(entry)
             pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir)
@@ -118,9 +159,14 @@ final class RelayboxStore {
 
     func removeProject(_ name: String) {
         guard let pool else { return }
-        try? pool.removeProject(named: name)
+        do {
+            try pool.removeProject(named: name)
+        } catch {
+            showToast("Konnte „\(name)“ nicht entfernen: \(error.localizedDescription)")
+            return
+        }
         if selectedProjectName == name { selectedProjectName = nil }
-        reload()
+        reloadPool()
     }
 
     func addCategory(name: String) {
@@ -128,8 +174,7 @@ final class RelayboxStore {
         guard !clean.isEmpty, let pool else { return }
         guard !organization.categories.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { return }
         organization.categories.append(ProjectCategory(name: clean))
-        try? pool.saveOrganization(organization)
-        reload()
+        persistOrganization(pool)
     }
 
     func assignProject(_ project: String, toCategory categoryName: String?) {
@@ -140,14 +185,22 @@ final class RelayboxStore {
         if let cat = categoryName, let idx = organization.categories.firstIndex(where: { $0.name == cat }) {
             organization.categories[idx].projects.append(project)
         }
-        try? pool.saveOrganization(organization)
-        reload()
+        persistOrganization(pool)
     }
 
     func saveOrganization() {
         guard let pool else { return }
-        try? pool.saveOrganization(organization)
-        reload()
+        persistOrganization(pool)
+    }
+
+    /// Saves `organization`; on failure says so (reloading then shows what is really stored).
+    private func persistOrganization(_ pool: TaskPool) {
+        do {
+            try pool.saveOrganization(organization)
+        } catch {
+            showToast("Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
+        }
+        reloadPool()
     }
 
     // MARK: - WorkItem CRUD
@@ -155,37 +208,76 @@ final class RelayboxStore {
     @discardableResult
     func createItem(project: String?, title: String, details: String, isBug: Bool, isFeature: Bool = false) -> WorkItem? {
         guard let pool, let cfg = config else { return nil }
-        if isFeature, let proj = project {
-            _ = try? pool.createFeature(project: proj, title: title, details: details)
+        let item: WorkItem
+        do {
+            if isFeature, let proj = project {
+                try pool.createFeature(project: proj, title: title, details: details)
+            }
+            item = try pool.createItem(project: project, title: title, details: details, stage: .ideas, isBug: isBug)
+        } catch {
+            showToast("Konnte „\(title)“ nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
+            return nil
         }
-        let item = try? pool.createItem(project: project, title: title, details: details, stage: .ideas, isBug: isBug)
         if let p = projects.first(where: { $0.name == project }) {
             pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
         }
-        reload()
+        reloadPool()
         return item
     }
 
-    func updateItem(_ item: WorkItem) {
-        guard let pool, let cfg = config else { return }
-        try? pool.saveItem(item)
-        if let p = projects.first(where: { $0.name == item.project }) {
-            pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+    /// Applies `change` to the item as it is on disk right now (read-modify-write) and saves it. Never writes back a
+    /// cached copy: notes, stage or verdicts that `rb` added in the meantime survive.
+    func mutateItem(_ item: WorkItem, _ change: (inout WorkItem) -> Void) {
+        mutateItems([item], change)
+    }
+
+    /// Same as `mutateItem` for several items, with a single reload at the end.
+    func mutateItems(_ targets: [WorkItem], _ change: (inout WorkItem) -> Void) {
+        guard let pool, let cfg = config, !targets.isEmpty else { return }
+        var failed: [String] = []
+        var lastError: Error?
+        for it in targets {
+            do {
+                if try pool.update(id: it.id, project: it.project, change) == nil { failed.append(it.tag) }
+            } catch {
+                failed.append(it.tag)
+                lastError = error
+            }
         }
-        reload()
+        if !failed.isEmpty {
+            let why = lastError.map { ": \($0.localizedDescription)" } ?? " (nicht mehr im Pool)"
+            showToast("Konnte \(failed.joined(separator: ", ")) nicht speichern\(why)")
+        }
+        for name in Set(targets.compactMap(\.project)) {
+            if let p = projects.first(where: { $0.name == name }) {
+                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+            }
+        }
+        reloadPool()
+    }
+
+    /// Like `rb zuordnen`: gives an inbox idea to a project (it gets that project's next number).
+    func assignInboxItem(_ item: WorkItem, to projectName: String) {
+        guard let pool, let cfg = config else { return }
+        do {
+            guard let moved = try pool.moveItem(id: item.id, from: nil, to: projectName) else {
+                showToast("\(item.tag) liegt nicht mehr im Eingang.")
+                reloadPool()
+                return
+            }
+            if let p = projects.first(where: { $0.name == projectName }) {
+                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+            }
+            showToast("„\(moved.title)“ ist jetzt \(moved.tag) in \(projectName).")
+        } catch {
+            showToast("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)")
+        }
+        reloadPool()
     }
 
     func discardItems(_ targets: [WorkItem]) {
-        guard let pool, let cfg = config else { return }
-        for var it in targets {
-            it.isDiscarded = true
-            try? pool.saveItem(it)
-            if inspectedItemID == it.id { inspectedItemID = nil }
-        }
-        if let pName = targets.first?.project, let p = projects.first(where: { $0.name == pName }) {
-            pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
-        }
-        reload()
+        for it in targets where inspectedItemID == it.id { inspectedItemID = nil }
+        mutateItems(targets) { $0.isDiscarded = true }
     }
 
     func attachClipboardScreenshot(to item: WorkItem) {
@@ -204,37 +296,69 @@ final class RelayboxStore {
         }
         let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"
         let name = "screenshot-\(df.string(from: Date())).png"
-        _ = try? pool.saveAttachment(data: data, filename: name, to: item)
-        reload()
-        showToast("Screenshot angehängt: \(name)")
+        do {
+            try pool.saveAttachment(data: data, filename: name, to: item)
+            showToast("Screenshot angehängt: \(name)")
+        } catch {
+            showToast("Screenshot konnte nicht gespeichert werden: \(error.localizedDescription)")
+        }
+        reloadPool()
     }
 
     // MARK: - Git Sync
 
+    /// Per-project messages of the last sync/park that need attention; shown as an alert.
+    struct SyncReport: Equatable {
+        var title: String
+        var lines: [String]
+    }
+
+    var syncReport: SyncReport?
+
+    /// Like `rb sync`: fetches every project (or one), fast-forwards it and refreshes its `.relaybox/backlog.md`.
     func syncProjects(projectName: String? = nil) async {
-        guard let cfg = config else { return }
+        guard let cfg = config, let pool, busyMessage == nil else { return }
         let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
         busyMessage = "Hole Stand …"
         defer { busyMessage = nil }
         let results = await Task.detached {
-            targets.map { GitSync.sync(project: $0, projectsDir: cfg.projectsDir, machine: cfg.machineName) }
+            targets.map { p in
+                let res = GitSync.sync(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
+                pool.renumberDuplicates(project: p.name)  // like `rb sync`
+                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+                return res
+            }
         }.value
         reload()
-        let okCount = results.filter(\.ok).count
-        showToast("Stand geholt: \(okCount)/\(results.count) Projekte aktuell.")
+        // "weicht ab – nicht übernommen" comes back as ok, but the user has to know about it
+        let problems = results.filter { !$0.ok || $0.message.contains("weicht ab") }
+        let current = results.count - problems.count
+        if problems.isEmpty {
+            showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.")
+        } else {
+            showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.")
+            syncReport = SyncReport(title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich", lines: problems.map(\.message))
+        }
     }
 
+    /// Like `rb park`: saves open work of every project that is cloned on this Mac (others are skipped).
     func parkProjects(projectName: String? = nil) async {
-        guard let cfg = config else { return }
-        let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
+        guard let cfg = config, busyMessage == nil else { return }
+        let all = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
+        let targets = all.filter { FileManager.default.fileExists(atPath: $0.localPath(projectsDir: cfg.projectsDir)) }
+        let skipped = all.count - targets.count
         busyMessage = "Sichere Stand …"
         defer { busyMessage = nil }
         let results = await Task.detached {
             targets.map { GitSync.park(project: $0, projectsDir: cfg.projectsDir, machine: cfg.machineName) }
         }.value
         reload()
-        let okCount = results.filter(\.ok).count
-        showToast("Stand gesichert: \(okCount)/\(results.count) Projekte.")
+        let failed = results.filter { !$0.ok }
+        let notHere = skipped > 0 ? " (\(skipped) liegen auf diesem Mac nicht vor)" : ""
+        showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
+        if !failed.isEmpty {
+            syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(\.message))
+        }
     }
 
     // MARK: - Terminal / `rb` Launcher (1:1 CLI Parity)
@@ -252,6 +376,10 @@ final class RelayboxStore {
     func runRB(project: ProjectEntry, args: [String]) {
         guard let cfg = config else { return }
         let folder = project.localPath(projectsDir: cfg.projectsDir)
+        guard FileManager.default.fileExists(atPath: folder) else {
+            showToast("„\(project.name)“ liegt auf diesem Mac nicht vor – erst „Stand holen“.")
+            return
+        }
         let rb = shellQuote(rbBinaryPath())
         let fullArgs = ["-p", project.name] + args
         let cmd = "cd \(shellQuote(folder)) && " + ([rb] + fullArgs.map(shellQuote)).joined(separator: " ")
@@ -262,19 +390,50 @@ final class RelayboxStore {
             do script "\(escaped)"
         end tell
         """
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", script]
-        try? p.run()
+        Task {
+            let result = await Task.detached {
+                Shell.run(executable: "/usr/bin/osascript", arguments: ["-e", script])
+            }.value
+            guard !result.ok else { return }
+            // Apple Events refused (e.g. no automation permission) or Terminal missing: open a .command file
+            // instead, which needs no Apple Events; as a last resort hand the command over via the clipboard.
+            if openCommandFile(cmd) { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cmd, forType: .string)
+            showToast("Terminal ließ sich nicht öffnen – der Befehl liegt in der Zwischenablage.")
+        }
+    }
+
+    /// Opens `cmd` in the user's default terminal app through a self-deleting `.command` file.
+    private func openCommandFile(_ cmd: String) -> Bool {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-\(UUID().uuidString).command")
+        let body = "#!/bin/sh\nrm -f \"$0\"\nexec \"${SHELL:-/bin/zsh}\" -l -c \(shellQuote(cmd))\n"
+        do {
+            try body.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        } catch {
+            return false
+        }
+        return NSWorkspace.shared.open(url)
     }
 
     func installCLISymlink() {
-        let exe = rbBinaryPath()
         let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
+        let found = rbBinaryPath()
+        guard found.hasPrefix("/") else {
+            showToast("In dieser App fehlt das eingebettete `rb` – bitte Relaybox neu installieren.")
+            return
+        }
+        let exe = URL(fileURLWithPath: found).resolvingSymlinksInPath().path
+        // never replace the link with a link to itself (rbBinaryPath falls back to ~/.local/bin/rb)
+        if FileManager.default.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
+            showToast("Befehl `rb` ist schon eingerichtet.")
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil { try FileManager.default.removeItem(at: target) }
             try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
             showToast("Befehl `rb` in ~/.local/bin eingerichtet.")
         } catch {

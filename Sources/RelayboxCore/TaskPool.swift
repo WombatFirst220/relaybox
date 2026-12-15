@@ -1,8 +1,10 @@
 import Foundation
 
 /// File-based backlog & organization store inside the shared sync folder (Pool).
-/// Every WorkItem and Feature is its own small JSON file so sync services (kDrive, Nextcloud,
-/// Syncthing, Dropbox, iCloud Drive) never conflict across machines.
+/// Every WorkItem and Feature is its own small JSON file, so sync services (kDrive, Nextcloud,
+/// Syncthing, Dropbox, iCloud Drive) only conflict when two machines change the *same* item while
+/// apart. The conflict copies they then create (`<id>.sync-conflict-….json`, `<id> (conflicted copy …).json`,
+/// `<id> 2.json`) are merged into one item on load and removed with the next save of that item.
 public final class TaskPool: Sendable {
     public let rootURL: URL
     public let machineName: String
@@ -48,20 +50,53 @@ public final class TaskPool: Sendable {
 
     public func loadProjects() -> [ProjectEntry] {
         guard let raw = try? String(contentsOf: projectsConfURL, encoding: .utf8) else { return [] }
+        return Self.parseProjectsConf(raw)
+    }
+
+    /// Parses `projects.conf`. Two layouts are understood:
+    /// - Relaybox: `<Name>\t<Git-Remote or ->\t[Folder]` (tab-separated, so folders may contain spaces)
+    /// - older roam/Signalbox pools: `<Name> <Folder> <Git-Remote> [extras]` (whitespace-separated)
+    public static func parseProjectsConf(_ raw: String) -> [ProjectEntry] {
         var out: [ProjectEntry] = []
         for line in raw.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            let cols = trimmed.split(whereSeparator: { $0 == "\t" || $0 == " " }).map(String.init)
+            let cols: [String] = trimmed.contains("\t")
+                ? trimmed.split(separator: "\t").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                : trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
             guard let name = cols.first, !name.isEmpty else { continue }
-            let remote = cols.count > 1 ? cols[1] : ""
+            if cols.count >= 3, cols[1] != "-", !looksLikeGitRemote(cols[1]), looksLikeGitRemote(cols[2]) {
+                // older layout: name, folder, remote, extras
+                out.append(ProjectEntry(name: name, remote: cols[2], relativePath: cols[1] == name ? nil : cols[1]))
+                continue
+            }
+            let remote = cols.count > 1 && cols[1] != "-" ? cols[1] : ""
             let rel = cols.count > 2 ? cols[2] : nil
             out.append(ProjectEntry(name: name, remote: remote, relativePath: rel))
         }
         return out
     }
 
+    public static func looksLikeGitRemote(_ s: String) -> Bool {
+        if s.contains("://") { return true }
+        // scp-like: user@host:path
+        if let at = s.firstIndex(of: "@"), let colon = s[at...].firstIndex(of: ":"), colon > at { return true }
+        return s.hasSuffix(".git")
+    }
+
+    public enum PoolError: LocalizedError, Sendable {
+        case legacyPool(String)
+        public var errorDescription: String? {
+            switch self {
+            case .legacyPool(let p):
+                "\(p) ist ein Pool im älteren roam/Signalbox-Format; seine Projektliste schreibt Relaybox nicht um. Bitte einen neuen Pool setzen und mit `rb pool importieren` übernehmen."
+            }
+        }
+    }
+
     public func saveProjects(_ projects: [ProjectEntry]) throws {
+        // Older tools read `name folder remote` – our layout would scramble every entry for them.
+        if LegacyPoolImport.isLegacyPool(rootURL.path) { throw PoolError.legacyPool(rootURL.path) }
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
         var lines = ["# Relaybox projects: <Name> <Git-Remote> [Local-Path]"]
         for p in projects {
@@ -103,9 +138,17 @@ public final class TaskPool: Sendable {
         return org
     }
 
+    /// Writes `categories` and `cli` and keeps every other key already in `organize.json`, so a pool that other
+    /// tools (or older versions) also use doesn't lose their settings.
     public func saveOrganization(_ org: Organization) throws {
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        let data = try Self.encoder.encode(org)
+        let ours = try Self.encoder.encode(org)
+        var merged = (try? Data(contentsOf: organizeURL))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        if let fresh = try JSONSerialization.jsonObject(with: ours) as? [String: Any] {
+            for (k, v) in fresh { merged[k] = v }
+        }
+        let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: organizeURL, options: .atomic)
     }
 
@@ -116,14 +159,38 @@ public final class TaskPool: Sendable {
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
         }
-        var items: [WorkItem] = []
+        var byID: [String: WorkItem] = [:]
         for url in files where url.pathExtension == "json" {
             if let data = try? Data(contentsOf: url),
                let item = try? Self.decoder.decode(WorkItem.self, from: data) {
-                items.append(item)
+                byID[item.id] = byID[item.id].map { Self.merge($0, item) } ?? item
             }
         }
-        return items.sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+        return byID.values.sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+    }
+
+    /// Two copies of one item (a sync service's conflict copy): the more recently updated one wins, and the notes
+    /// and attachments of both are kept – a developer note or a review verdict is never dropped.
+    static func merge(_ a: WorkItem, _ b: WorkItem) -> WorkItem {
+        var base = a.updated >= b.updated ? a : b
+        let other = a.updated >= b.updated ? b : a
+        var seen = Set(base.notes.map(\.id))
+        for n in other.notes where seen.insert(n.id).inserted { base.notes.append(n) }
+        base.notes = base.notes.enumerated().sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }.map(\.element)
+        for f in other.attachments where !base.attachments.contains(f) { base.attachments.append(f) }
+        return base
+    }
+
+    /// Deletes the sync conflict copies of an item (other files in `dir` holding the same id). Only called right
+    /// after `<id>.json` was written from a merged, freshly loaded state.
+    private func removeConflictCopies(of id: String, in dir: URL) {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        for url in files where url.pathExtension == "json" && url.lastPathComponent != "\(id).json" && url.lastPathComponent.hasPrefix(id) {
+            // ids may be prefixes of other ids (older pools): delete only files that really hold this item
+            if let data = try? Data(contentsOf: url), let other = try? Self.decoder.decode(WorkItem.self, from: data), other.id == id {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     public func loadAllItems() -> [WorkItem] {
@@ -139,6 +206,29 @@ public final class TaskPool: Sendable {
         return (existing.max() ?? 0) + 1
     }
 
+    /// Two machines that create an item before the sync folder caught up both pick the same number. The oldest
+    /// item keeps it; every younger one gets the next free number and a note saying so. Deterministic (by creation
+    /// date, then id), so machines doing this independently agree. Returns the renamed tags (old → new).
+    @discardableResult
+    public func renumberDuplicates(project: String?) -> [(from: String, to: String)] {
+        let items = loadItems(project: project)  // oldest first
+        var next = (items.compactMap(\.number).max() ?? 0) + 1
+        var seen = Set<Int>()
+        var changes: [(from: String, to: String)] = []
+        for item in items {
+            guard let n = item.number, !seen.insert(n).inserted else { continue }
+            let old = item.tag
+            let fresh = next
+            next += 1
+            let renamed = try? update(id: item.id, project: project) { it in
+                it.number = fresh
+                it.notes.append(ItemNote(machine: machineName, text: "Nummer \(old) war doppelt vergeben – jetzt \(it.tag)"))
+            }
+            if let renamed { changes.append((old, renamed.tag)) }
+        }
+        return changes
+    }
+
     @discardableResult
     public func createItem(
         project: String?,
@@ -149,6 +239,7 @@ public final class TaskPool: Sendable {
         featureID: String? = nil,
         criteria: [Criterion] = []
     ) throws -> WorkItem {
+        renumberDuplicates(project: project)  // collisions synced in from other machines: fix before counting on
         let item = WorkItem(
             number: nextNumber(in: project),
             project: project,
@@ -163,27 +254,97 @@ public final class TaskPool: Sendable {
         return item
     }
 
-    public func saveItem(_ item: WorkItem) throws {
+    /// `keepUpdated`: keep the item's own `updated` date (imports) instead of stamping now.
+    public func saveItem(_ item: WorkItem, keepUpdated: Bool = false) throws {
         var copy = item
-        copy.updated = Date()
+        if !keepUpdated { copy.updated = Date() }
         let dir = copy.project.map(projectTasksDir) ?? inboxDir
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("\(copy.id).json")
         let data = try Self.encoder.encode(copy)
         try data.write(to: url, options: .atomic)
+        removeConflictCopies(of: copy.id, in: dir)
     }
 
-    public func findItem(_ ref: String, in items: [WorkItem]) -> WorkItem? {
+    /// Reads one item fresh from disk (nil if it doesn't exist).
+    public func loadItem(id: String, project: String?) -> WorkItem? {
+        loadItems(project: project).first { $0.id == id }
+    }
+
+    /// Read-modify-write: re-reads the item right before writing and applies only `change`, so whatever other
+    /// writers (the Mac app, `rb` on another machine, the AI itself) did to the item in the meantime is kept.
+    /// Use this instead of saving an older snapshot. Returns nil when the item no longer exists.
+    @discardableResult
+    public func update(id: String, project: String?, _ change: (inout WorkItem) throws -> Void) throws -> WorkItem? {
+        guard var item = loadItem(id: id, project: project) else { return nil }
+        try change(&item)
+        try saveItem(item)
+        return item
+    }
+
+    public enum ItemLookup: Equatable, Sendable {
+        case found(WorkItem)
+        case notFound
+        /// Several items fit (the same V-number in several projects, or a number given twice): never guess.
+        case ambiguous([WorkItem])
+    }
+
+    /// Moves an item into another project (or back to the inbox, `nil`). Numbers count per project, so it gets the
+    /// next free number there; attachments move along, a feature link (per project) is dropped. Returns the moved
+    /// item, or nil when it doesn't exist or already is there.
+    @discardableResult
+    public func moveItem(id: String, from source: String?, to target: String?) throws -> WorkItem? {
+        guard source != target, var item = loadItem(id: id, project: source) else { return nil }
+        let fm = FileManager.default
+        let oldAttachments = attachmentsDir(for: item)
+        item.project = target
+        item.number = nextNumber(in: target)
+        item.featureID = nil
+        let newAttachments = attachmentsDir(for: item)
+        if fm.fileExists(atPath: oldAttachments.path), !fm.fileExists(atPath: newAttachments.path) {
+            try fm.createDirectory(at: newAttachments.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: oldAttachments, to: newAttachments)
+        }
+        try saveItem(item)
+        let oldDir = source.map(projectTasksDir) ?? inboxDir
+        try? fm.removeItem(at: oldDir.appendingPathComponent("\(id).json"))
+        removeConflictCopies(of: id, in: oldDir)
+        return item
+    }
+
+    /// Resolves `V-3`, `B-3`, `3` or an item id (or its first 8+ characters). Titles are never searched, and an
+    /// unknown number is "not found" – a destructive command must not silently pick some other item.
+    public func lookupItem(_ ref: String, in items: [WorkItem]) -> ItemLookup {
         let q = ref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return nil }
-        if let exact = items.first(where: { $0.tag.lowercased() == q || $0.id.lowercased() == q }) {
-            return exact
+        guard !q.isEmpty else { return .notFound }
+        func verdict(_ hits: [WorkItem]) -> ItemLookup? {
+            switch hits.count {
+            case 0: nil
+            case 1: .found(hits[0])
+            default: .ambiguous(hits)
+            }
         }
-        if let n = Int(q.replacingOccurrences(of: "v-", with: "").replacingOccurrences(of: "b-", with: "")),
-           let byNum = items.first(where: { $0.number == n }) {
-            return byNum
+        let exact = items.filter {
+            $0.tag.lowercased() == q || $0.id.lowercased() == q || (q.count >= 8 && $0.id.lowercased().hasPrefix(q))
         }
-        return items.first(where: { $0.title.lowercased().contains(q) })
+        if let v = verdict(exact) { return v }
+        var digits = Substring(q)
+        if digits.hasPrefix("v-") || digits.hasPrefix("b-") { digits = digits.dropFirst(2) }
+        if let n = Int(digits), let v = verdict(items.filter { $0.number == n }) { return v }
+        return .notFound
+    }
+
+    /// True for input shaped like an item reference (`V-12`, `b-3`, `12`) rather than free text.
+    public static func looksLikeItemRef(_ ref: String) -> Bool {
+        var q = Substring(ref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        if q.hasPrefix("v-") || q.hasPrefix("b-") { q = q.dropFirst(2) }
+        return !q.isEmpty && q.allSatisfy(\.isNumber)
+    }
+
+    /// The single item `ref` refers to, or nil when there is none or more than one (see `lookupItem`).
+    public func findItem(_ ref: String, in items: [WorkItem]) -> WorkItem? {
+        if case .found(let item) = lookupItem(ref, in: items) { return item }
+        return nil
     }
 
     // MARK: - Features
@@ -193,21 +354,30 @@ public final class TaskPool: Sendable {
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
         }
-        return files.filter { $0.pathExtension == "json" }.compactMap { url in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? Self.decoder.decode(Feature.self, from: data)
-        }.sorted { $0.created < $1.created }
+        // one feature per id; a sync conflict copy only counts when the `<id>.json` file itself is missing
+        var byID: [String: (feature: Feature, canonical: Bool)] = [:]
+        for url in files where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url), let f = try? Self.decoder.decode(Feature.self, from: data) else { continue }
+            let canonical = url.lastPathComponent == "\(f.id).json"
+            if let have = byID[f.id], have.canonical || !canonical { continue }
+            byID[f.id] = (f, canonical)
+        }
+        return byID.values.map(\.feature).sorted { ($0.created, $0.id) < ($1.created, $1.id) }
     }
 
     @discardableResult
     public func createFeature(project: String, title: String, details: String = "") throws -> Feature {
         let existing = loadFeatures(project: project).compactMap(\.number)
         let feat = Feature(number: (existing.max() ?? 0) + 1, project: project, title: title, details: details)
-        let dir = projectFeaturesDir(project)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let data = try Self.encoder.encode(feat)
-        try data.write(to: dir.appendingPathComponent("\(feat.id).json"), options: .atomic)
+        try saveFeature(feat)
         return feat
+    }
+
+    public func saveFeature(_ feature: Feature) throws {
+        let dir = projectFeaturesDir(feature.project)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = try Self.encoder.encode(feature)
+        try data.write(to: dir.appendingPathComponent("\(feature.id).json"), options: .atomic)
     }
 
     // MARK: - Attachments
@@ -218,10 +388,10 @@ public final class TaskPool: Sendable {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(filename)
         try data.write(to: url, options: .atomic)
+        let add: (inout WorkItem) -> Void = { if !$0.attachments.contains(filename) { $0.attachments.append(filename) } }
+        if let fresh = try update(id: item.id, project: item.project, add) { return fresh }
         var updated = item
-        if !updated.attachments.contains(filename) {
-            updated.attachments.append(filename)
-        }
+        add(&updated)
         try saveItem(updated)
         return updated
     }

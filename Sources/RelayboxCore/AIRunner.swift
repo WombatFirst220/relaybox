@@ -5,6 +5,19 @@ import Darwin
 import Glibc
 #endif
 
+/// Writes to the standard streams without touching the C globals `stdout`/`stderr`,
+/// which Swift 6 rejects as not concurrency-safe on Linux (Glibc).
+public enum Console {
+    public static func writeError(_ text: String) {
+        FileHandle.standardError.write(Data(text.utf8))
+    }
+
+    /// Flushes all C stdio output streams (`print` buffers through stdio).
+    public static func flush() {
+        fflush(nil)
+    }
+}
+
 /// Launches AI CLIs (`claude`, `codex`, `agy`, `copilot`) interactively in a project folder
 /// with clean TTY handoff (`posix_spawn` + `waitpid`), and runs non-interactive prompts.
 public enum AIRunner {
@@ -35,21 +48,34 @@ public enum AIRunner {
         DriveKind.allCases.filter { findBinary($0.binaryName) != nil }
     }
 
+    /// Command-line arguments for each AI CLI.
+    /// - interactive: start a session that keeps running, optionally with a first prompt.
+    /// - one-shot (`interactive: false`): answer `prompt` and exit (print mode).
+    /// Antigravity (`agy`) has no `chat` subcommand: `-i` starts with a first prompt, `-p` prints one answer.
+    public static func arguments(for drive: DriveKind, prompt: String?, interactive: Bool) -> [String] {
+        let prompt = prompt ?? ""
+        if interactive {
+            guard !prompt.isEmpty else { return [] }
+            switch drive {
+            case .claude, .codex: return [prompt]
+            case .agy, .copilot: return ["-i", prompt]
+            }
+        }
+        switch drive {
+        case .claude: return ["-p", prompt]
+        case .codex: return ["exec", prompt]
+        case .agy: return ["-p", prompt]
+        case .copilot: return ["-p", prompt]
+        }
+    }
+
     /// Launches the AI CLI interactively attached to the current TTY, blocking until exit.
     public static func launchInteractive(drive: DriveKind, cwd: String, initialPrompt: String? = nil) -> Int32 {
         guard let bin = findBinary(drive.binaryName) else {
-            fputs("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n", stderr)
+            Console.writeError("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n")
             return 127
         }
-        var args: [String] = []
-        if let prompt = initialPrompt, !prompt.isEmpty {
-            switch drive {
-            case .claude: args.append(prompt)
-            case .codex: args.append(prompt)
-            case .agy: args += ["chat", prompt]
-            case .copilot: args += ["-i", prompt]
-            }
-        }
+        let args = arguments(for: drive, prompt: initialPrompt, interactive: true)
         return spawnInteractive(executable: bin, args: args, cwd: cwd)
     }
 
@@ -58,40 +84,26 @@ public enum AIRunner {
         guard let bin = findBinary(drive.binaryName) else {
             return GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "`\(drive.binaryName)` nicht gefunden.")
         }
-        var args: [String] = []
-        switch drive {
-        case .claude: args = ["-p", prompt]
-        case .codex: args = ["exec", prompt]
-        case .agy: args = ["chat", "-p", prompt]
-        case .copilot: args = ["-p", prompt]
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
+            return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: "Projektordner fehlt auf diesem Rechner: \(cwd)")
         }
-
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: bin)
-        p.arguments = args
-        p.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        p.standardOutput = outPipe
-        p.standardError = errPipe
-        do {
-            try p.run()
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            return GitSync.ShellResult(
-                exitCode: p.terminationStatus,
-                stdout: String(decoding: outData, as: UTF8.self),
-                stderr: String(decoding: errData, as: UTF8.self)
-            )
-        } catch {
-            return GitSync.ShellResult(exitCode: -1, stdout: "", stderr: error.localizedDescription)
-        }
+        let args = arguments(for: drive, prompt: prompt, interactive: false)
+        return Shell.run(executable: bin, arguments: args, cwd: cwd)
     }
 
     private static func spawnInteractive(executable: String, args: [String], cwd: String) -> Int32 {
+        // Never start an AI in whatever folder rb was called from: it would edit and commit in the wrong repository.
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
+            Console.writeError("Projektordner fehlt auf diesem Rechner: \(cwd) – erst `rb sync` für das Projekt ausführen.\n")
+            return 126
+        }
         let prevCwd = FileManager.default.currentDirectoryPath
-        _ = FileManager.default.changeCurrentDirectoryPath(cwd)
+        guard FileManager.default.changeCurrentDirectoryPath(cwd) else {
+            Console.writeError("Konnte nicht in den Projektordner wechseln: \(cwd)\n")
+            return 126
+        }
         defer { _ = FileManager.default.changeCurrentDirectoryPath(prevCwd) }
 
         let prevInt = signal(SIGINT, SIG_IGN)
@@ -100,9 +112,13 @@ public enum AIRunner {
         let argvStrings = [executable] + args
         let cArgs: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
         defer { for ptr in cArgs { if let ptr { free(ptr) } } }
+        // Build envp from ProcessInfo instead of the C global `environ` (not concurrency-safe under Swift 6 on Linux).
+        let envStrings = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+        let cEnv: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
+        defer { for ptr in cEnv { if let ptr { free(ptr) } } }
 
         var pid: pid_t = 0
-        let status = posix_spawn(&pid, executable, nil, nil, cArgs, environ)
+        let status = posix_spawn(&pid, executable, nil, nil, cArgs, cEnv)
         guard status == 0 else {
             return status
         }

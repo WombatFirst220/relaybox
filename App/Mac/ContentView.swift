@@ -43,14 +43,44 @@ struct ContentView: View {
                     Divider()
                 }
 
+                if store.isLegacyPool, let cfg = store.config {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label("Dieser Pool ist im älteren Format – seine Vorhaben werden hier nicht angezeigt.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                        Spacer()
+                        Button("Befehl kopieren") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString("rb pool setzen <neuer Ordner> && rb pool importieren '\(cfg.poolPath)'", forType: .string)
+                        }
+                        .controlSize(.small)
+                        .help("Neuen Pool-Ordner setzen und den alten einmalig übernehmen (der alte bleibt unverändert).")
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.12))
+                    Divider()
+                }
+
                 if store.config == nil {
                     setupView
+                } else if store.isInboxSelected {
+                    HStack(spacing: 0) {
+                        InboxView()
+                        if let item = store.inspectedItem {
+                            Divider()
+                            ItemInspectorView(item: item) { store.inspectedItemID = nil }
+                                .id(item.id)
+                                .frame(width: 340)
+                        }
+                    }
                 } else if let project = store.selectedProject {
                     HStack(spacing: 0) {
                         BoardView(project: project)
                         if let item = store.inspectedItem {
                             Divider()
+                            // one inspector per item: switching items ends the old one (and saves its edits)
+                            // instead of loading the next item over unsaved text
                             ItemInspectorView(item: item) { store.inspectedItemID = nil }
+                                .id(item.id)
                                 .frame(width: 340)
                         }
                     }
@@ -106,6 +136,14 @@ struct ContentView: View {
                 .help("Liest Pool und Git-Status neu ein")
             }
         }
+        .alert(store.syncReport?.title ?? "", isPresented: Binding(
+            get: { store.syncReport != nil },
+            set: { if !$0 { store.syncReport = nil } }
+        )) {
+            Button("OK") { store.syncReport = nil }
+        } message: {
+            Text(store.syncReport?.lines.joined(separator: "\n\n") ?? "")
+        }
         .sheet(isPresented: $showNewCategory) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Neue Kategorie").font(.headline)
@@ -128,6 +166,24 @@ struct ContentView: View {
     private var sidebar: some View {
         @Bindable var store = store
         return List(selection: $store.selectedProjectName) {
+            if !store.inboxItems.isEmpty || store.isInboxSelected {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "tray").foregroundStyle(.secondary)
+                        Text("Eingang")
+                        Spacer()
+                        if !store.inboxItems.isEmpty {
+                            Text("\(store.inboxItems.count)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        }
+                    }
+                    .tag(RelayboxStore.inboxSelection)
+                    .help("Ideen ohne Projekt, z. B. mit `rb neu` außerhalb eines Projektordners angelegt")
+                }
+            }
             if store.organization.categories.isEmpty {
                 Section("Projekte") {
                     ForEach(store.projects) { projectRow($0) }

@@ -9,6 +9,9 @@ struct ItemInspectorView: View {
 
     @State private var title = ""
     @State private var details = ""
+    /// The values `title`/`details` were last loaded from: tells our own edits apart from changes made elsewhere.
+    @State private var loadedTitle = ""
+    @State private var loadedDetails = ""
     @State private var newCriterion = ""
     @State private var newNote = ""
 
@@ -40,8 +43,7 @@ struct ItemInspectorView: View {
                     Picker("Stufe", selection: Binding(
                         get: { item.stage },
                         set: { newStage in
-                            var updated = item; updated.stage = newStage
-                            store.updateItem(updated)
+                            store.mutateItem(item) { $0.stage = newStage }
                         }
                     )) {
                         Text("Ideen").tag(Stage.ideas)
@@ -53,6 +55,9 @@ struct ItemInspectorView: View {
                     Spacer()
 
                     Button(role: .destructive) {
+                        // drop pending edits first, or closing would save them and bring the item back
+                        title = loadedTitle
+                        details = loadedDetails
                         store.discardItems([item])
                         close()
                     } label: { Image(systemName: "trash") }
@@ -113,7 +118,7 @@ struct ItemInspectorView: View {
                         HStack {
                             Text("BESCHREIBUNG").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             Spacer()
-                            if title != item.title || details != item.details {
+                            if title != loadedTitle || details != loadedDetails {
                                 Button("Sichern", action: saveText).controlSize(.small)
                             }
                         }
@@ -131,10 +136,8 @@ struct ItemInspectorView: View {
                         ForEach(item.criteria) { c in
                             HStack(spacing: 6) {
                                 Button {
-                                    var u = item
-                                    if let idx = u.criteria.firstIndex(where: { $0.id == c.id }) {
-                                        u.criteria[idx].checked.toggle()
-                                        store.updateItem(u)
+                                    store.mutateItem(item) { u in
+                                        if let idx = u.criteria.firstIndex(where: { $0.id == c.id }) { u.criteria[idx].checked.toggle() }
                                     }
                                 } label: {
                                     Image(systemName: c.checked ? "checkmark.circle.fill" : "circle")
@@ -145,9 +148,7 @@ struct ItemInspectorView: View {
                                     .strikethrough(c.checked)
                                 Spacer()
                                 Button {
-                                    var u = item
-                                    u.criteria.removeAll { $0.id == c.id }
-                                    store.updateItem(u)
+                                    store.mutateItem(item) { $0.criteria.removeAll { $0.id == c.id } }
                                 } label: { Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary) }
                                 .buttonStyle(.borderless)
                             }
@@ -208,7 +209,15 @@ struct ItemInspectorView: View {
             }
         }
         .onAppear(perform: load)
-        .onChange(of: item.id) { load() }
+        // renamed or re-described elsewhere (rb, another machine): take it over unless the field is being edited
+        .onChange(of: item.title) { _, new in
+            if title == loadedTitle { title = new }
+            loadedTitle = new
+        }
+        .onChange(of: item.details) { _, new in
+            if details == loadedDetails { details = new }
+            loadedDetails = new
+        }
         .onDisappear(perform: saveText)
     }
 
@@ -237,27 +246,37 @@ struct ItemInspectorView: View {
     private func load() {
         title = item.title
         details = item.details
+        loadedTitle = item.title
+        loadedDetails = item.details
     }
 
+    /// Writes only the fields edited here onto the item as it is on disk now.
     private func saveText() {
-        guard title != item.title || details != item.details else { return }
-        var u = item; u.title = title; u.details = details
-        store.updateItem(u)
+        let newTitle = title != loadedTitle ? title : nil
+        let newDetails = details != loadedDetails ? details : nil
+        guard newTitle != nil || newDetails != nil else { return }
+        // deleted (here or elsewhere) or gone meanwhile: never write it back
+        guard let fresh = store.pool?.loadItem(id: item.id, project: item.project), !fresh.isDiscarded else { return }
+        store.mutateItem(item) {
+            if let newTitle { $0.title = newTitle }
+            if let newDetails { $0.details = newDetails }
+        }
+        loadedTitle = title
+        loadedDetails = details
     }
 
     private func addCriterion() {
         let t = newCriterion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        var u = item; u.criteria.append(Criterion(text: t))
-        store.updateItem(u)
+        store.mutateItem(item) { $0.criteria.append(Criterion(text: t)) }
         newCriterion = ""
     }
 
     private func addNote() {
         let t = newNote.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        var u = item; u.notes.append(ItemNote(machine: store.config?.machineName ?? "Mac", text: t))
-        store.updateItem(u)
+        let note = ItemNote(machine: store.config?.machineName ?? "Mac", text: t)
+        store.mutateItem(item) { $0.notes.append(note) }
         newNote = ""
     }
 }

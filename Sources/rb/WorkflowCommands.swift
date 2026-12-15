@@ -12,12 +12,28 @@ struct CLIContext {
         return CLIContext(config: cfg, pool: pool, projects: pool.loadProjects())
     }
 
-    func resolveProject(explicit: String?) -> ProjectEntry? {
-        if let explicit, !explicit.isEmpty {
-            let low = explicit.lowercased()
-            if let exact = projects.first(where: { $0.name.lowercased() == low }) { return exact }
-            if let partial = projects.first(where: { $0.name.lowercased().contains(low) }) { return partial }
+    /// Projects a typed name refers to: the exact name (any case), otherwise every project whose name contains it.
+    func matchProjects(_ query: String) -> [ProjectEntry] {
+        let low = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !low.isEmpty else { return [] }
+        if let exact = projects.first(where: { $0.name.lowercased() == low }) { return [exact] }
+        return projects.filter { $0.name.lowercased().contains(low) }
+    }
+
+    /// The one project a typed name (e.g. `-p Dem`) refers to; explains and returns nil when none or several fit.
+    func namedProject(_ query: String) -> ProjectEntry? {
+        let hits = matchProjects(query)
+        if hits.count == 1 { return hits[0] }
+        if hits.isEmpty {
+            UI.err("Projekt „\(query)“ nicht gefunden. `rb status` zeigt alle Projekte.")
+        } else {
+            UI.err("Projekt „\(query)“ ist nicht eindeutig: \(hits.map(\.name).joined(separator: ", ")).")
         }
+        return nil
+    }
+
+    /// The project whose folder contains the current directory, if any.
+    func projectOfCurrentFolder() -> ProjectEntry? {
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
         for p in projects {
             let pPath = URL(fileURLWithPath: p.localPath(projectsDir: config.projectsDir)).standardizedFileURL.path
@@ -30,10 +46,45 @@ struct CLIContext {
 }
 
 enum WorkflowCommands {
+    /// The project's folder on this machine, or nil (with a message) when it isn't cloned here.
+    /// Every AI start checks this first – otherwise the AI would run in the folder rb was called from.
+    static func localFolder(_ ctx: CLIContext, _ project: ProjectEntry) -> String? {
+        let path = project.localPath(projectsDir: ctx.config.projectsDir)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { return path }
+        UI.err("\(project.name) liegt auf diesem Rechner nicht unter \(path). Erst holen: rb sync \(project.name)")
+        return nil
+    }
+
+    /// Resolves an item reference for a command and explains why when that's not possible.
+    static func resolveItem(_ ctx: CLIContext, _ ref: String, in items: [WorkItem]) -> WorkItem? {
+        switch ctx.pool.lookupItem(ref, in: items) {
+        case .found(let item):
+            return item
+        case .notFound:
+            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
+        case .ambiguous(let hits):
+            UI.err("„\(ref)“ ist nicht eindeutig – es passen \(hits.count) Vorhaben:")
+            for h in hits {
+                print("    \(UI.cyan(UI.pad(h.tag, to: 7))) \(UI.pad(h.project ?? "Eingang", to: 18)) \(h.title) \(UI.dim("(id \(h.id.prefix(8)))"))")
+            }
+            let projects = Set(hits.map { $0.project ?? "Eingang" })
+            UI.info(projects.count > 1 ? "Projekt mit -p <Projekt> angeben." : "Mit der id angeben, z. B. rb show \(hits[0].id.prefix(8)).")
+        }
+        return nil
+    }
+
     // MARK: - Sync / Park / Status
 
+    /// The projects a sync/park works on: all, or the one `name` refers to (resolved like `-p`).
+    /// nil (after a message) when the name fits no project or several.
+    static func targets(_ ctx: CLIContext, _ name: String?) -> [ProjectEntry]? {
+        guard let name else { return ctx.projects }
+        return ctx.namedProject(name).map { [$0] }
+    }
+
     static func sync(ctx: CLIContext, project: String?) -> Int32 {
-        let targets = project.flatMap { name in ctx.projects.filter { $0.name.lowercased() == name.lowercased() } } ?? ctx.projects
+        guard let targets = targets(ctx, project) else { return 1 }
         guard !targets.isEmpty else {
             UI.warn("Noch keine Projekte im Pool.")
             return 0
@@ -43,6 +94,9 @@ enum WorkflowCommands {
         for p in targets {
             let res = GitSync.sync(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
             if res.ok { UI.ok(res.message) } else { UI.warn(res.message); failures += 1 }
+            for change in ctx.pool.renumberDuplicates(project: p.name) {
+                UI.info("\(p.name): \(change.from) war doppelt vergeben (zwei Rechner gleichzeitig) – das jüngere heißt jetzt \(change.to).")
+            }
             ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir)
         }
         print()
@@ -50,7 +104,7 @@ enum WorkflowCommands {
     }
 
     static func park(ctx: CLIContext, project: String?) -> Int32 {
-        let targets = project.flatMap { name in ctx.projects.filter { $0.name.lowercased() == name.lowercased() } } ?? ctx.projects
+        guard let targets = targets(ctx, project) else { return 1 }
         guard !targets.isEmpty else {
             UI.warn("Noch keine Projekte im Pool.")
             return 0
@@ -69,6 +123,10 @@ enum WorkflowCommands {
 
     static func status(ctx: CLIContext) -> Int32 {
         UI.header("Relaybox Status", subtitle: "Rechner: \(ctx.config.machineName) · Pool: \(ctx.config.poolPath)")
+        if LegacyPoolImport.isLegacyPool(ctx.config.poolPath) {
+            UI.warn("Dieser Pool ist im älteren roam/Signalbox-Format – seine Vorhaben sieht Relaybox nicht.")
+            UI.info("Übernehmen: rb pool setzen <neuer Ordner>  und dann  rb pool importieren \"\(ctx.config.poolPath)\"")
+        }
         if ctx.projects.isEmpty {
             UI.warn("Noch keine Projekte eingerichtet. `rb projekt add <Pfad>` oder in der Mac-App hinzufügen.")
             print()
@@ -78,9 +136,9 @@ enum WorkflowCommands {
             let st = GitSync.status(of: p, projectsDir: ctx.config.projectsDir)
             let open = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
             let stateStr = !st.existsLocally
-                ? UI.dim("nicht lokal")
-                : (st.dirtyCount > 0 ? UI.yellow("\(st.dirtyCount) offen") : UI.green("sauber"))
-            print("  \(UI.bold(UI.pad(p.name, to: 24))) \(UI.dim(UI.pad("[\(st.branch)]", to: 20))) \(UI.pad(stateStr, to: 18)) \(UI.cyan("\(open) Vorhaben"))")
+                ? UI.dim(UI.pad("nicht lokal", to: 14))
+                : (st.dirtyCount > 0 ? UI.yellow(UI.pad("\(st.dirtyCount) offen", to: 14)) : UI.green(UI.pad("sauber", to: 14)))
+            print("  \(UI.bold(UI.pad(p.name, to: 24))) \(UI.dim(UI.pad("[\(st.branch)]", to: 20))) \(stateStr) \(UI.cyan("\(open) Vorhaben"))")
         }
         print()
         return 0
@@ -149,11 +207,8 @@ enum WorkflowCommands {
     }
 
     static func showItem(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
-        let items = project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()
-        guard let item = ctx.pool.findItem(ref, in: items) else {
-            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
-            return 1
-        }
+        let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
+        guard let item = resolveItem(ctx, ref, in: items) else { return 1 }
         UI.header("\(item.tag) · \(item.title)", subtitle: "\(item.project ?? "Eingang") · \(item.stage.label)")
         switch item.reviewBadge {
         case .passed(let r, let s): UI.ok("Zweitprüfung bestanden (\(r))\(s.isEmpty ? "" : ": \(s)")")
@@ -180,16 +235,15 @@ enum WorkflowCommands {
     }
 
     static func markDone(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
-        let items = project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()
-        guard var item = ctx.pool.findItem(ref, in: items) else {
-            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
-            return 1
-        }
-        item.stage = .done
+        // Item numbers are per project: without a project every project's V-1 is a candidate.
+        let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
+        guard var item = resolveItem(ctx, ref, in: items) else { return 1 }
         do {
-            try ctx.pool.saveItem(item)
-            if let project { ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir) }
-            UI.ok("\(item.tag) als Fertig markiert.")
+            item = try ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done } ?? item
+            if let owner = ctx.projects.first(where: { $0.name == item.project }) {
+                ctx.pool.syncBacklogFile(project: owner, projectsDir: ctx.config.projectsDir)
+            }
+            UI.ok("\(item.tag) (\(item.project ?? "Eingang")) als Fertig markiert: \(item.title)")
             return 0
         } catch {
             UI.err(error.localizedDescription)
@@ -197,9 +251,28 @@ enum WorkflowCommands {
         }
     }
 
+    /// `rb zuordnen <V-Nr> <Projekt>`: gives an idea from the inbox (created outside any project) to a project.
+    static func assignInboxItem(ctx: CLIContext, ref: String, to project: ProjectEntry) -> Int32 {
+        let inbox = ctx.pool.loadItems(project: nil).filter { !$0.isDiscarded }
+        guard let item = resolveItem(ctx, ref, in: inbox) else { return 1 }
+        do {
+            guard let moved = try ctx.pool.moveItem(id: item.id, from: nil, to: project.name) else {
+                UI.err("\(item.tag) liegt nicht mehr im Eingang.")
+                return 1
+            }
+            ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+            UI.ok("\(item.tag) aus dem Eingang ist jetzt \(moved.tag) in \(UI.bold(project.name)): \(moved.title)")
+            return 0
+        } catch {
+            UI.err("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)")
+            return 1
+        }
+    }
+
     // MARK: - Launch AI directly in project folder
 
     static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil, askForItem: Bool = true) -> Int32 {
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let org = ctx.pool.loadOrganization()
         let installed = AIRunner.installedDrives()
         guard !installed.isEmpty else {
@@ -231,15 +304,23 @@ enum WorkflowCommands {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var selectedItem: WorkItem?
         var freePrompt: String?
+        // An item reference must hit exactly one item; anything else that isn't shaped like `V-3` is a free task.
+        func take(_ input: String, from list: [WorkItem]) -> Bool {
+            switch ctx.pool.lookupItem(input, in: list) {
+            case .found(let hit): selectedItem = hit
+            case .notFound where !TaskPool.looksLikeItemRef(input): freePrompt = input
+            default: return resolveItem(ctx, input, in: list) != nil
+            }
+            return true
+        }
         if let itemRef {
-            selectedItem = ctx.pool.findItem(itemRef, in: items)
+            guard take(itemRef, from: items) else { return 1 }
         } else if askForItem {
             let open = items.filter { $0.stage != .done }
             if !open.isEmpty {
                 let pick = UI.ask("Vorhaben oder Auftrag (z. B. \(open[0].tag), Enter für frei)")
                 if !pick.isEmpty {
-                    if let hit = ctx.pool.findItem(pick, in: open) { selectedItem = hit }
-                    else { freePrompt = pick }
+                    guard take(pick, from: open) else { return 1 }
                 }
             }
         }
@@ -248,10 +329,12 @@ enum WorkflowCommands {
 
         var prompt: String? = freePrompt
         let backlogHint = "Das vollständige Projekt-Backlog findest du in `.relaybox/backlog.md` (oder per `rb ideen`)."
-        if var item = selectedItem {
-            item.stage = .build
-            item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[entwickelt-mit:\(chosenKind.cliSlug)] Sitzung gestartet"))
-            try? ctx.pool.saveItem(item)
+        if let picked = selectedItem {
+            let note = ItemNote(machine: ctx.config.machineName, text: "[entwickelt-mit:\(chosenKind.cliSlug)] Sitzung gestartet")
+            let item = (try? ctx.pool.update(id: picked.id, project: picked.project) {
+                $0.stage = .build
+                $0.notes.append(note)
+            }) ?? picked
             selectedItem = item
 
             var lines = ["Bearbeite Vorhaben \(item.tag): \(item.title)"]
@@ -266,7 +349,6 @@ enum WorkflowCommands {
             prompt = "\(fp)\n\n\(backlogHint)"
         }
 
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
         UI.header("Starte \(chosenKind.label)", subtitle: "\(project.name) · \(cwd)")
         if let item = selectedItem { UI.info("Vorhaben: \(item.tag) – \(item.title)") }
         print("  \(UI.dim("Nach dem Beenden landest du automatisch wieder in rb."))")
@@ -275,7 +357,7 @@ enum WorkflowCommands {
         let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt)
         print()
 
-        if var item = selectedItem {
+        if let item = selectedItem {
             let dirty = GitSync.gitDirtyCount(in: cwd)
             if dirty > 0 {
                 UI.warn("Im Arbeitsordner liegen noch \(dirty) uncommittete Dateien.")
@@ -295,8 +377,9 @@ enum WorkflowCommands {
             if next == "2" {
                 return reviewAndMerge(ctx: ctx, project: project, itemRef: item.tag, autoMergeFlag: false, reviewerOverride: nil, developedWithOverride: chosenKind)
             } else if next != "3" {
-                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[ungeprueft] Fertig gebaut mit \(chosenKind.label) – wartet auf Zweit-KI-Prüfung"))
-                try? ctx.pool.saveItem(item)
+                // The session may have run for hours: re-read the item so changes made meanwhile aren't lost.
+                let note = ItemNote(machine: ctx.config.machineName, text: "[ungeprueft] Fertig gebaut mit \(chosenKind.label) – wartet auf Zweit-KI-Prüfung")
+                _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.notes.append(note) }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.ok("\(item.tag) als fertig (ungeprüft) markiert.")
             }
@@ -307,6 +390,7 @@ enum WorkflowCommands {
     // MARK: - Release (Pure AI-Session Handoff)
 
     static func releaseWithAI(ctx: CLIContext, project: ProjectEntry, versionHint: String? = nil, explicitDrive: DriveKind? = nil) -> Int32 {
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let org = ctx.pool.loadOrganization()
         let installed = AIRunner.installedDrives()
         guard !installed.isEmpty else {
@@ -336,7 +420,6 @@ enum WorkflowCommands {
         Relaybox führt keine eigenen Release-Schritte aus – du übernimmst alles.
         Das aktuelle Projekt-Backlog findest du in `.relaybox/backlog.md`.
         """
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
         UI.header("Neue Fassung veröffentlichen · \(chosen.label)", subtitle: "\(project.name) · \(cwd)")
         print("  \(UI.dim("Die KI übernimmt den gesamten Release-Prozess. Danach landest du wieder in rb."))")
         print()
@@ -346,8 +429,8 @@ enum WorkflowCommands {
     // MARK: - Propose Ideas / Elaborate / Cross-AI Review / Design & Assets
 
     static func proposeIdeas(ctx: CLIContext, project: ProjectEntry, driveOverride: DriveKind? = nil) -> Int32 {
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         UI.header("Ideen vorschlagen · \(drive.label)", subtitle: project.name)
         let prompt = """
@@ -360,12 +443,9 @@ enum WorkflowCommands {
 
     static func elaborateItem(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind? = nil) -> Int32 {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        guard let item = ctx.pool.findItem(ref, in: items) else {
-            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
-            return 1
-        }
+        guard let item = resolveItem(ctx, ref, in: items) else { return 1 }
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         UI.header("Ausarbeiten & Splitten · \(item.tag)", subtitle: "\(project.name) · \(drive.label)")
         let prompt = """
@@ -389,7 +469,11 @@ enum WorkflowCommands {
     ) -> Int32 {
         let org = ctx.pool.loadOrganization()
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        var targetItem = itemRef.flatMap { ctx.pool.findItem($0, in: items) }
+        var targetItem: WorkItem?
+        if let itemRef {
+            guard let hit = resolveItem(ctx, itemRef, in: items) else { return 1 }
+            targetItem = hit
+        }
         let devDrive = developedWithOverride ?? targetItem?.lastDeveloperDrive ?? org.cli.develop
 
         let reviewer: DriveKind
@@ -404,13 +488,14 @@ enum WorkflowCommands {
             reviewer = org.cli.effectiveReview(developedWith: devDrive)
         }
 
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
         UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(project.name) · entwickelt mit \(devDrive.cliSlug)")
 
         let prompt = """
         Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devDrive.label)).
-        Prüfe die aktuellen Änderungen (Diff / letzten Commit) in diesem Projekt gründlich und führe die vorhandenen Tests aus.
+        Prüfe die aktuellen Änderungen (Diff / letzten Commit) in diesem Projekt gründlich.
+        Führe die vorhandenen Tests aus, falls du hier Befehle ausführen darfst. Darfst du das nicht oder liefen sie nicht, schreibe in deine Zusammenfassung ausdrücklich „Tests nicht ausgeführt“ – behaupte nie, Tests seien grün, die du nicht laufen gesehen hast.
         \(targetItem.map { "Vorhaben: \($0.tag) – \($0.title)\nBeschreibung: \($0.details)" } ?? "")
 
         Antworte am Ende klar mit einer Zeile:
@@ -425,28 +510,33 @@ enum WorkflowCommands {
         print(output)
         print()
 
-        let passed = res.ok && output.uppercased().contains("ERGEBNIS: OK")
-        let summaryLine = output.components(separatedBy: .newlines).last { $0.uppercased().contains("ERGEBNIS:") } ?? (passed ? "Bestanden" : "Nachbesserung nötig")
-        let cleanSummary = summaryLine.replacingOccurrences(of: "ERGEBNIS: OK", with: "", options: .caseInsensitive)
-            .replacingOccurrences(of: "ERGEBNIS: ZURUECK", with: "", options: .caseInsensitive)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let verdict = ReviewVerdict.parse(output)
+        let passed = res.ok && verdict.passed
+        if !res.ok {
+            UI.err("\(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)). \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))")
+        }
+        let cleanSummary = verdict.summary
 
-        if var item = targetItem {
+        if let item = targetItem {
+            // The review may have taken a long time: write only the verdict onto a freshly read item.
             if passed {
-                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung & Tests bestanden" : cleanSummary)"))
+                let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung bestanden (ob Tests liefen, hat der Prüfer nicht gesagt)" : cleanSummary)")
                 let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true)
-                if shouldFinish { item.stage = .done }
-                try? ctx.pool.saveItem(item)
+                _ = try? ctx.pool.update(id: item.id, project: item.project) {
+                    $0.notes.append(note)
+                    if shouldFinish { $0.stage = .done }
+                }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.ok("\(item.tag): Zweitprüfung bestanden (\(reviewer.cliSlug)).")
             } else {
-                item.stage = .build
-                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[pruefung:zurueck:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary)"))
-                try? ctx.pool.saveItem(item)
+                let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:zurueck:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary)")
+                _ = try? ctx.pool.update(id: item.id, project: item.project) {
+                    $0.stage = .build
+                    $0.notes.append(note)
+                }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.err("\(item.tag): Zurückgegeben von \(reviewer.cliSlug).")
             }
-            targetItem = item
         }
         return passed ? 0 : 1
     }
@@ -458,8 +548,13 @@ enum WorkflowCommands {
         }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        let item = ctx.pool.findItem(ref, in: items)
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        var item: WorkItem?
+        switch ctx.pool.lookupItem(ref, in: items) {
+        case .found(let hit): item = hit
+        case .notFound where !TaskPool.looksLikeItemRef(ref): item = nil  // free description
+        default: guard resolveItem(ctx, ref, in: items) != nil else { return 1 }
+        }
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
         let prompt = "Erstelle einen klaren, modernen UI-Entwurf für \(item.map { "\($0.tag): \($0.title) (\($0.details))" } ?? ref) im Stil dieses Projekts."
         return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
@@ -471,7 +566,7 @@ enum WorkflowCommands {
             return 2
         }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
-        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
         let prompt = "Erstelle das folgende Bild/Asset und lege es sauber im Projekt ab: \(description)"
         return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
@@ -484,6 +579,9 @@ enum WorkflowCommands {
             let val = args.count >= 3 ? args[2] : ""
             if role == "auto-merge" {
                 org.cli.autoMergeAfterGreenReview = ["1", "an", "on", "true", "ja"].contains(val.lowercased())
+            } else if DriveKind.fromCLI(val) == nil {
+                UI.err("Unbekannte KI „\(val)“. Erlaubt: claude, codex, agy, copilot.")
+                return 2
             } else if let kind = DriveKind.fromCLI(val) {
                 switch role {
                 case "bauen", "develop": org.cli.develop = kind
@@ -505,7 +603,12 @@ enum WorkflowCommands {
                     return 2
                 }
             }
-            try? ctx.pool.saveOrganization(org)
+            do {
+                try ctx.pool.saveOrganization(org)
+            } catch {
+                UI.err("Konnte Antriebe nicht speichern: \(error.localizedDescription)")
+                return 1
+            }
             UI.ok("Antriebe gespeichert.")
             return 0
         }

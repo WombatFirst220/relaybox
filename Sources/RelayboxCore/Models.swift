@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 public enum Stage: String, Codable, CaseIterable, Identifiable, Sendable {
     case ideas
@@ -194,6 +199,15 @@ public struct Organization: Codable, Equatable, Sendable {
         self.cli = cli
     }
 
+    private enum CodingKeys: String, CodingKey { case categories, cli }
+
+    /// Tolerant: an `organize.json` without `cli` (or written by an older tool) still yields its categories.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        categories = (try? c.decodeIfPresent([ProjectCategory].self, forKey: .categories)) ?? []
+        cli = ((try? c.decodeIfPresent(CLIDriveConfig.self, forKey: .cli)) ?? nil) ?? CLIDriveConfig()
+    }
+
     public func category(of project: String) -> String? {
         categories.first { $0.projects.contains(project) }?.name
     }
@@ -210,6 +224,23 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
         self.name = name
         self.remote = remote
         self.relativePath = relativePath
+    }
+
+    /// How a project folder is stored in the shared pool: relative to the projects folder (or `~/…`) whenever
+    /// possible, so the same entry works on every machine even with different user names or home folders.
+    /// Returns nil when the folder is simply `<projectsDir>/<name>`.
+    public static func portablePath(for absolutePath: String, name: String, projectsDir: String) -> String? {
+        let abs = URL(fileURLWithPath: absolutePath).standardizedFileURL.path
+        let base = URL(fileURLWithPath: projectsDir).standardizedFileURL.path
+        if abs.hasPrefix(base + "/") {
+            let rel = String(abs.dropFirst(base.count + 1))
+            return rel == name ? nil : rel
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
+        if abs.hasPrefix(home + "/") {
+            return "~/" + String(abs.dropFirst(home.count + 1))
+        }
+        return abs
     }
 
     public func localPath(projectsDir: String) -> String {
@@ -239,9 +270,12 @@ public struct RelayboxConfig: Equatable, Sendable {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config")
     }
 
+    /// The machine's own host name (as `hostname` prints it). Unlike `ProcessInfo.hostName`, which may answer
+    /// with a reverse-DNS name that changes with the network, this stays the same – parked refs keep their name.
     public static func defaultMachineName() -> String {
-        let host = ProcessInfo.processInfo.hostName
-            .replacingOccurrences(of: ".local", with: "")
+        var buf = [CChar](repeating: 0, count: 256)
+        let raw = gethostname(&buf, buf.count) == 0 ? String(cString: buf) : ProcessInfo.processInfo.hostName
+        let host = (raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
         let clean = String(host.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })

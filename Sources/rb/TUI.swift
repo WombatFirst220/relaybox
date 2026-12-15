@@ -6,6 +6,52 @@ import Darwin
 import Glibc
 #endif
 
+/// Process-wide terminal state for signal handlers, which can't capture any context.
+private enum TerminalGuard {
+    nonisolated(unsafe) static var saved = termios()
+    nonisolated(unsafe) static var rawActive = false
+    nonisolated(unsafe) static var wakeReadFD: Int32 = -1
+    nonisolated(unsafe) static var wakeWriteFD: Int32 = -1
+    nonisolated(unsafe) static var installed = false
+    /// Leaves the alternate screen, shows the cursor, resets colors (prepared up front: no allocation in a handler).
+    nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
+
+    /// Puts the terminal back the way the user had it (raw mode off, normal screen).
+    static func restore() {
+        guard rawActive else { return }
+        rawActive = false
+        _ = restoreBytes.withUnsafeBufferPointer { write(STDOUT_FILENO, $0.baseAddress, $0.count) }
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved)
+    }
+
+    /// TERM/HUP/INT/QUIT restore the terminal, then end the process as the signal would have;
+    /// WINCH (window resized) wakes the key loop through a pipe so the screen is redrawn at once.
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        var fds: [Int32] = [-1, -1]
+        if pipe(&fds) == 0 {
+            for fd in fds { _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) }
+            wakeReadFD = fds[0]
+            wakeWriteFD = fds[1]
+        }
+        for sig in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] { signal(sig, tuiTerminateHandler) }
+        signal(SIGWINCH, tuiResizeHandler)
+        atexit { TerminalGuard.restore() }
+    }
+}
+
+private func tuiTerminateHandler(_ sig: Int32) {
+    TerminalGuard.restore()
+    signal(sig, SIG_DFL)
+    raise(sig)
+}
+
+private func tuiResizeHandler(_ sig: Int32) {
+    var b: UInt8 = 1
+    _ = write(TerminalGuard.wakeWriteFD, &b, 1)
+}
+
 /// Norton-Commander-style two-pane TrueColor TUI for `rb` (macOS & Linux).
 final class RelayboxTUI {
     private enum Pane { case projects, items }
@@ -58,6 +104,9 @@ final class RelayboxTUI {
         var lastProject: String?
     }
 
+    /// Collapse key of the group of projects without a category.
+    private static let looseCategoryKey = "__none"
+
     private static var stateURL: URL {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/tui-state.json")
     }
@@ -66,9 +115,14 @@ final class RelayboxTUI {
     private var categories: [ProjectCategory] = []
     private var collapsedCategories: Set<String> = []
     private var selectedRowIdx = 0
+    /// First visible row of each pane (lists can be taller than the terminal).
+    private var projectScroll = 0
+    private var itemScroll = 0
     private var activePane: Pane = .projects
 
     private var items: [WorkItem] = []
+    /// The project `items` were loaded for.
+    private var itemsProject: String?
     private var collapsedStages: Set<String> = ["done"]
     private var selectedItemRowIdx = 0
     private var itemCounts: [String: Int] = [:]
@@ -95,26 +149,39 @@ final class RelayboxTUI {
     private var statusMessage = ""
     private var origTermios = termios()
     private var inRawMode = false
+    /// The window was resized: wipe the screen before the next frame.
+    private var needsClear = false
+    /// `:q` was entered.
+    private var quitRequested = false
 
     init(ctx: CLIContext, initialProject: ProjectEntry?) {
         self.ctx = ctx
+        reloadMeta()  // categories first: the row of a project depends on them
         loadState(preferredProject: initialProject?.name)
-        reloadMeta()
         reloadItems()
     }
 
     private func loadState(preferredProject: String?) {
+        var lastProject: String?
         if let data = try? Data(contentsOf: Self.stateURL),
            let st = try? JSONDecoder().decode(TUIState.self, from: data) {
             collapsedCategories = Set(st.collapsedCategories)
-            let target = preferredProject ?? st.lastProject
-            if let target {
-                let rows = projectRows()
-                if let idx = rows.firstIndex(where: { if case .project(let p) = $0 { return p.name == target } else { return false } }) {
-                    selectedRowIdx = idx
-                }
-            }
+            lastProject = st.lastProject
         }
+        // `rb <Projekt>` / the current folder's project wins over the last session, also without a state file
+        guard let target = preferredProject ?? lastProject, ctx.projects.contains(where: { $0.name == target }) else { return }
+        // a project inside a collapsed category has no row: open its category
+        collapsedCategories.remove(categories.first { $0.projects.contains(target) }?.name ?? Self.looseCategoryKey)
+        _ = selectProject(named: target)
+    }
+
+    /// Moves the selection in the project pane onto `name`; false if it has no visible row.
+    private func selectProject(named name: String) -> Bool {
+        guard let idx = projectRows().firstIndex(where: { if case .project(let p) = $0 { return p.name == name } else { return false } }) else {
+            return false
+        }
+        selectedRowIdx = idx
+        return true
     }
 
     private func saveState() {
@@ -127,29 +194,37 @@ final class RelayboxTUI {
         guard isatty(STDIN_FILENO) != 0, isatty(STDOUT_FILENO) != 0 else {
             return WorkflowCommands.status(ctx: ctx)
         }
+        TerminalGuard.install()
         enterTUI()
         defer { leaveTUI(); saveState() }
 
         while true {
+            syncSelection()
             render()
             guard let key = readKey() else { continue }
+            if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
+            if key == .resize { needsClear = true; continue }
             if overlay != .none { handleOverlay(key); continue }
-            if inputMode != .normal { handleInput(key); continue }
+            if inputMode != .normal {
+                handleInput(key)
+                if quitRequested { return 0 }
+                continue
+            }
 
             switch key {
             case .char("q"), .ctrlC:
                 return 0
             case .escape:
-                if !filterText.isEmpty { filterText = "" }
+                if !filterText.isEmpty { changeFilter { $0 = "" } }
                 else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); statusMessage = "Markierung aufgehoben." }
-                else if activePane == .items { activePane = .projects }
+                else if activePane == .items { switchPane(to: .projects) }
                 else { return 0 }
             case .tab:
-                if selectedProject != nil { activePane = (activePane == .projects) ? .items : .projects }
+                if selectedProject != nil { switchPane(to: activePane == .projects ? .items : .projects) }
             case .left:
                 if activePane == .items {
                     if case .header(let k, _, _, let c, _) = selectedItemRow, !c { collapsedStages.insert(k) }
-                    else { activePane = .projects }
+                    else { switchPane(to: .projects) }
                 } else if case .header(let n, _, let c) = selectedProjectRow, !c {
                     collapsedCategories.insert(n); saveState()
                 }
@@ -159,7 +234,7 @@ final class RelayboxTUI {
                 } else if activePane == .items, case .header(let k, _, _, let c, _) = selectedItemRow {
                     if c { collapsedStages.remove(k) }
                 } else if selectedProject != nil {
-                    activePane = .items
+                    switchPane(to: .items)
                 }
             case .up, .char("k"): moveSelection(-1)
             case .down, .char("j"): moveSelection(1)
@@ -197,7 +272,7 @@ final class RelayboxTUI {
             case .char("f"), .char("F"):
                 if let proj = selectedProject {
                     let targets = bulkOrCurrent().filter { $0.stage != .done }
-                    for var it in targets { it.stage = .done; try? ctx.pool.saveItem(it) }
+                    for it in targets { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                     if !targets.isEmpty {
                         markedItemIDs.removeAll()
                         ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
@@ -310,7 +385,7 @@ final class RelayboxTUI {
             default: break
             }
         case .itemDetail:
-            guard var item = selectedItem else { overlay = .none; return }
+            guard let item = selectedItem else { overlay = .none; return }
             switch key {
             case .escape, .char("q"), .char("o"), .char("O"): overlay = .none
             case .char("e"), .char("E"):
@@ -323,7 +398,7 @@ final class RelayboxTUI {
                 case .failure(let e): statusMessage = e.localizedDescription
                 }
             case .char("f"), .char("F"):
-                item.stage = .done; try? ctx.pool.saveItem(item)
+                _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 reloadMeta(); reloadItems(); overlay = .none; statusMessage = "\(item.tag) als Fertig markiert."
             case .char("x"), .char("X"), .backspace:
@@ -336,9 +411,8 @@ final class RelayboxTUI {
             case .backspace: if !criterionInput.isEmpty { criterionInput.removeLast() }
             case .enter:
                 let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty, var item = selectedItem {
-                    item.criteria.append(Criterion(text: t))
-                    try? ctx.pool.saveItem(item)
+                if !t.isEmpty, let item = selectedItem {
+                    _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.criteria.append(Criterion(text: t)) }
                     if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                     reloadItems()
                 }
@@ -349,7 +423,7 @@ final class RelayboxTUI {
         case .confirmDelete:
             switch key {
             case .char("j"), .char("J"), .char("y"), .char("Y"), .enter:
-                for var it in pendingDelete { it.isDiscarded = true; try? ctx.pool.saveItem(it) }
+                for it in pendingDelete { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
                 reloadMeta(); reloadItems(); statusMessage = "Gelöscht."
@@ -363,9 +437,9 @@ final class RelayboxTUI {
     private func saveForm(isEdit: Bool) {
         let t = formTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { statusMessage = "Titel darf nicht leer sein."; return }
-        if isEdit, var item = selectedItem {
-            item.title = t; item.details = formDetails.trimmingCharacters(in: .whitespacesAndNewlines)
-            try? ctx.pool.saveItem(item)
+        if isEdit, let item = selectedItem {
+            let details = formDetails.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.title = t; $0.details = details }
             if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
             reloadItems(); overlay = .itemDetail; statusMessage = "\(item.tag) gespeichert."
             return
@@ -408,8 +482,8 @@ final class RelayboxTUI {
         case .filter:
             switch key {
             case .escape, .enter: inputMode = .normal
-            case .backspace: if !filterText.isEmpty { filterText.removeLast() }
-            case .char(let c): filterText.append(c)
+            case .backspace: if !filterText.isEmpty { changeFilter { $0.removeLast() } }
+            case .char(let c): changeFilter { $0.append(c) }
             default: break
             }
         case .command:
@@ -420,8 +494,9 @@ final class RelayboxTUI {
                 let line = commandBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
                 inputMode = .normal; commandBuffer = ""
                 guard !line.isEmpty else { return }
-                if line == "q" || line == "quit" { leaveTUI(); exit(0) }
-                let toks = line.split(separator: " ").map(String.init)
+                // return through run() so its defer restores the terminal and saves the state (exit() would skip it)
+                if line == "q" || line == "quit" { quitRequested = true; return }
+                let toks = ShellWords.split(line)
                 runExternal { proj in
                     var full: [String] = []
                     if let proj, !["pool", "antriebe", "status", "hilfe", "install"].contains(toks.first?.lowercased() ?? "") {
@@ -442,7 +517,7 @@ final class RelayboxTUI {
         body(proj)
         print()
         print("  \(UI.dim("Enter drücken, um zu Relaybox zurückzukehren …"))", terminator: "")
-        fflush(stdout)
+        Console.flush()
         _ = readLine()
         enterTUI()
         reloadMeta(); reloadItems()
@@ -462,7 +537,36 @@ final class RelayboxTUI {
         }
     }
 
+    /// Switches the active pane. The filter belongs to the pane it was typed in, so it is cleared – and the
+    /// selected project stays the same even though the project list changes with the filter.
+    private func switchPane(to pane: Pane) {
+        let keep = selectedProject?.name
+        filterText = ""
+        activePane = pane
+        if let keep {
+            // without the filter a project in a collapsed category has no row: open its category
+            collapsedCategories.remove(categories.first { $0.projects.contains(keep) }?.name ?? Self.looseCategoryKey)
+            _ = selectProject(named: keep)
+        }
+    }
+
+    /// Changes the filter text and keeps the project selection on the same project while it is still listed.
+    private func changeFilter(_ change: (inout String) -> Void) {
+        let keep = selectedProject?.name
+        change(&filterText)
+        if activePane == .projects, let keep, !selectProject(named: keep) { selectedRowIdx = 0 }
+    }
+
+    /// Clamps both selections to their lists and reloads the items when the selected project changed
+    /// (filtering, collapsing …): the right pane must always show the project named in its header.
+    private func syncSelection() {
+        selectedRowIdx = min(max(0, selectedRowIdx), max(0, projectRows().count - 1))
+        if selectedProject?.name != itemsProject { reloadItems() }
+        selectedItemRowIdx = min(max(0, selectedItemRowIdx), max(0, itemRows().count - 1))
+    }
+
     private func reloadItems() {
+        itemsProject = selectedProject?.name
         guard let proj = selectedProject else { items = []; return }
         items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
         markedItemIDs.removeAll()
@@ -485,8 +589,8 @@ final class RelayboxTUI {
         }
         let loose = filtered.filter { !used.contains($0.name) }
         if !loose.isEmpty {
-            let col = collapsedCategories.contains("__none") && q.isEmpty
-            rows.append(.header(name: "OHNE KATEGORIE", count: loose.count, collapsed: col))
+            let col = collapsedCategories.contains(Self.looseCategoryKey) && q.isEmpty
+            rows.append(.header(name: Self.looseCategoryKey, count: loose.count, collapsed: col))
             if !col { for p in loose { rows.append(.project(p)) } }
         }
         return rows
@@ -561,6 +665,7 @@ final class RelayboxTUI {
         let proj = selectedProject
 
         var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[?7l"
+        if needsClear { out += "\u{1B}[0m\u{1B}[2J"; needsClear = false }
         // Top header bar
         let rightMeta = proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName
         let topLeft = " ◆ relaybox"
@@ -572,20 +677,29 @@ final class RelayboxTUI {
 
         let previewH = 4
         let listH = max(2, bodyH - previewH)
+        // keep the selection on screen: row r of a pane shows entry scroll + r - 1
+        projectScroll = ScrollWindow.offset(current: projectScroll, selected: selectedRowIdx, count: pRows.count, visible: bodyH - 1)
+        itemScroll = ScrollWindow.offset(current: itemScroll, selected: selectedItemRowIdx, count: iRows.count, visible: listH - 1)
+        func marks(_ off: Int, _ count: Int, _ visible: Int) -> String {
+            (off > 0 ? " ▲" : "") + (off + visible < count ? " ▼" : "")
+        }
+        let pMarks = marks(projectScroll, pRows.count, bodyH - 1)
+        let iMarks = marks(itemScroll, iRows.count, listH - 1)
 
         for r in 0..<bodyH {
             let rowNum = 3 + r
             let leftStr: String = {
                 if r == 0 {
-                    let h = activePane == .projects ? "\(Pal.acc)\(Pal.bold)› PROJEKTE (\(ctx.projects.count))" : "\(Pal.muted)  PROJEKTE (\(ctx.projects.count))"
-                    return fit(h, visibleWidth: leftW, plain: "  PROJEKTE (\(ctx.projects.count))")
+                    let h = activePane == .projects ? "\(Pal.acc)\(Pal.bold)› PROJEKTE (\(ctx.projects.count))\(pMarks)" : "\(Pal.muted)  PROJEKTE (\(ctx.projects.count))\(pMarks)"
+                    return fit(h, visibleWidth: leftW, plain: "  PROJEKTE (\(ctx.projects.count))\(pMarks)")
                 }
-                let idx = r - 1
+                let idx = projectScroll + r - 1
                 guard idx < pRows.count else { return String(repeating: " ", count: leftW) }
                 let sel = (activePane == .projects && idx == selectedRowIdx)
                 switch pRows[idx] {
                 case .header(let name, let c, let col):
-                    let txt = " \(col ? "▸" : "▾") \(name.uppercased()) (\(c))"
+                    let label = name == Self.looseCategoryKey ? "OHNE KATEGORIE" : name.uppercased()
+                    let txt = " \(col ? "▸" : "▾") \(label) (\(c))"
                     return "\(sel ? Pal.selBG : Pal.bg)\(Pal.muted)\(Pal.bold)\(padPlain(txt, leftW))\(Pal.reset)"
                 case .project(let p):
                     let cnt = itemCounts[p.name] ?? 0
@@ -598,7 +712,7 @@ final class RelayboxTUI {
 
             let rightStr: String = {
                 if r == 0 {
-                    let title = proj.map { "BACKLOG · \($0.name)" } ?? "BACKLOG"
+                    let title = (proj.map { "BACKLOG · \($0.name)" } ?? "BACKLOG") + iMarks
                     let h = activePane == .items ? "\(Pal.acc)\(Pal.bold)› \(title)" : "\(Pal.muted)  \(title)"
                     return fit(h, visibleWidth: rightW, plain: "  \(title)")
                 }
@@ -614,7 +728,7 @@ final class RelayboxTUI {
                     let lines = previewLines(it, width: rightW)
                     return pIdx < lines.count ? lines[pIdx] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
                 }
-                let idx = r - 1
+                let idx = itemScroll + r - 1
                 guard idx < iRows.count else { return "\(Pal.bg)" + String(repeating: " ", count: rightW) }
                 let sel = (activePane == .items && idx == selectedItemRowIdx)
                 switch iRows[idx] {
@@ -753,7 +867,26 @@ final class RelayboxTUI {
 
     // MARK: - Raw TTY & Key Reading
 
-    private enum Key: Equatable { case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character) }
+    private enum Key: Equatable {
+        case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character)
+        /// Not keys: the window was resized / stdin is closed.
+        case resize, eof
+
+        init(_ k: TerminalKey) {
+            switch k {
+            case .up: self = .up
+            case .down: self = .down
+            case .left: self = .left
+            case .right: self = .right
+            case .enter: self = .enter
+            case .tab: self = .tab
+            case .escape: self = .escape
+            case .backspace: self = .backspace
+            case .ctrlC: self = .ctrlC
+            case .char(let c): self = .char(c)
+            }
+        }
+    }
 
     private func enterTUI() {
         guard !inRawMode else { return }
@@ -768,6 +901,8 @@ final class RelayboxTUI {
         }
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw)
         inRawMode = true
+        TerminalGuard.saved = origTermios
+        TerminalGuard.rawActive = true
         let s = "\u{1B}[?1049h\u{1B}[?25l"
         _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
     }
@@ -778,42 +913,37 @@ final class RelayboxTUI {
         _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &origTermios)
         inRawMode = false
+        TerminalGuard.rawActive = false
     }
 
+    /// Waits for a key or a resize. nil: nothing usable (ignored sequence, interrupted wait).
     private func readKey() -> Key? {
-        var b: UInt8 = 0
-        guard read(STDIN_FILENO, &b, 1) == 1 else { return nil }
-        switch b {
-        case 3: return .ctrlC
-        case 9: return .tab
-        case 10, 13: return .enter
-        case 127, 8: return .backspace
-        case 27:
-            var seq: [UInt8] = [0, 0]
-            var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-            if poll(&fds, 1, 25) > 0, read(STDIN_FILENO, &seq[0], 1) == 1, seq[0] == 91,
-               poll(&fds, 1, 25) > 0, read(STDIN_FILENO, &seq[1], 1) == 1 {
-                switch seq[1] {
-                case 65: return .up
-                case 66: return .down
-                case 67: return .right
-                case 68: return .left
-                default: return .escape
-                }
-            }
-            return .escape
-        default:
-            var bytes = [b]
-            if b >= 0xC0 {
-                let extra = (b & 0xE0) == 0xC0 ? 1 : ((b & 0xF0) == 0xE0 ? 2 : 3)
-                for _ in 0..<extra {
-                    var nb: UInt8 = 0
-                    if read(STDIN_FILENO, &nb, 1) == 1 { bytes.append(nb) }
-                }
-            }
-            if let str = String(bytes: bytes, encoding: .utf8), let ch = str.first { return .char(ch) }
-            return nil
+        var fds = [
+            pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: TerminalGuard.wakeReadFD, events: Int16(POLLIN), revents: 0)
+        ]
+        if poll(&fds, nfds_t(fds.count), -1) < 0 {
+            return errno == EINTR ? nil : .eof
         }
+        if fds[1].revents & Int16(POLLIN) != 0 {
+            var drain = [UInt8](repeating: 0, count: 64)
+            while read(TerminalGuard.wakeReadFD, &drain, drain.count) > 0 {}
+            return .resize
+        }
+        guard fds[0].revents != 0 else { return nil }
+        var b: UInt8 = 0
+        let n = read(STDIN_FILENO, &b, 1)
+        if n == 0 { return .eof }
+        if n < 0 { return errno == EINTR || errno == EAGAIN ? nil : .eof }
+        return TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: 25) }).map(Key.init)
+    }
+
+    /// The next byte of stdin if it arrives within `timeoutMs` (the rest of an escape sequence or UTF-8 character).
+    private static func readByte(timeoutMs: Int32) -> UInt8? {
+        var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        guard poll(&fds, 1, timeoutMs) > 0 else { return nil }
+        var b: UInt8 = 0
+        return read(STDIN_FILENO, &b, 1) == 1 ? b : nil
     }
 
     private func termSize() -> (Int, Int) {

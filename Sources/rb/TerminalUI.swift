@@ -27,9 +27,28 @@ enum UI {
     static func red(_ s: String) -> String { ansi("31", s) }
     static func magenta(_ s: String) -> String { ansi("35", s) }
 
+    /// Pads to a visible width. Colored strings (ANSI escapes) are never cut, so a reset code can't get lost.
     static func pad(_ s: String, to width: Int) -> String {
-        if s.count >= width { return String(s.prefix(width)) }
-        return s + String(repeating: " ", count: width - s.count)
+        let visible = visibleCount(s)
+        if visible >= width {
+            return s.contains("\u{1B}") ? s : String(s.prefix(width))
+        }
+        return s + String(repeating: " ", count: width - visible)
+    }
+
+    static func visibleCount(_ s: String) -> Int {
+        var count = 0
+        var inEscape = false
+        for ch in s {
+            if inEscape {
+                if ch.isLetter { inEscape = false }
+            } else if ch == "\u{1B}" {
+                inEscape = true
+            } else {
+                count += 1
+            }
+        }
+        return count
     }
 
     static func header(_ title: String, subtitle: String = "") {
@@ -48,12 +67,12 @@ enum UI {
     static func ok(_ msg: String) { print("  \(green("✓")) \(msg)") }
     static func info(_ msg: String) { print("  \(cyan("•")) \(msg)") }
     static func warn(_ msg: String) { print("  \(yellow("!")) \(msg)") }
-    static func err(_ msg: String) { fputs("  \(red("✗")) \(msg)\n", stderr) }
+    static func err(_ msg: String) { Console.flush(); Console.writeError("  \(red("✗")) \(msg)\n") }
 
     static func ask(_ prompt: String, defaultValue: String = "") -> String {
         let def = defaultValue.isEmpty ? "" : " \(dim("[\(defaultValue)]"))"
         print("  \(bold(prompt))\(def): ", terminator: "")
-        fflush(stdout)
+        Console.flush()
         let line = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return line.isEmpty ? defaultValue : line
     }

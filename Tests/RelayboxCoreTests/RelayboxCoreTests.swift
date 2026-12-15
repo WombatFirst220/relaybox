@@ -12,6 +12,21 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertFalse(DriveRules.canReview(reviewer: .agy, developedWith: .agy))
     }
 
+    func testCopilotRunsClaudeOrGPTSoItNeverCrossReviewsThem() {
+        // Copilot's CLI runs Anthropic (default) or OpenAI models: no independent review of/for Claude or Codex
+        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .claude))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .claude, developedWith: .copilot))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .codex))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .codex, developedWith: .copilot))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .copilot))
+        XCTAssertTrue(DriveRules.canReview(reviewer: .agy, developedWith: .copilot))
+        XCTAssertTrue(DriveRules.canReview(reviewer: .copilot, developedWith: .agy))
+        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: .copilot), [.agy])
+        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: .claude), [.codex, .agy])
+        XCTAssertEqual(DriveRules.defaultReviewer(forDevelopedWith: .copilot, configured: .codex), .agy)
+        XCTAssertEqual(DriveRules.defaultReviewer(forDevelopedWith: .claude, configured: .copilot), .codex)
+    }
+
     func testDesignAndAssetsStrictlyGPTorGeminiNeverClaude() {
         XCTAssertFalse(DriveRules.isAllowedForDesign(.claude))
         XCTAssertFalse(DriveRules.isAllowedForDesign(.copilot))
@@ -62,5 +77,23 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertTrue(GitHubUpdater.isNewer("1.1.0", than: "1.0.9"))
         XCTAssertFalse(GitHubUpdater.isNewer("1.0.0", than: "1.0.0"))
         XCTAssertFalse(GitHubUpdater.isNewer("0.9.9", than: "1.0.0"))
+    }
+}
+
+final class AIRunnerArgumentTests: XCTestCase {
+    func testArgumentsPerDrive() {
+        // Antigravity has no `chat` subcommand: one-shot is the top-level -p, a first interactive prompt is -i.
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Baue", interactive: true), ["-i", "Baue"])
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Baue", interactive: true), ["Baue"])
+        XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "Prüfe", interactive: false), ["exec", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "Baue", interactive: true), ["Baue"])
+        XCTAssertEqual(AIRunner.arguments(for: .copilot, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .copilot, prompt: "Baue", interactive: true), ["-i", "Baue"])
+        for d in DriveKind.allCases {
+            XCTAssertEqual(AIRunner.arguments(for: d, prompt: nil, interactive: true), [])
+            XCTAssertFalse(AIRunner.arguments(for: d, prompt: "x", interactive: false).contains("chat"))
+        }
     }
 }
