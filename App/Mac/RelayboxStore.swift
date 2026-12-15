@@ -412,12 +412,22 @@ final class RelayboxStore {
     }
 
     func installCLISymlink() {
-        let exe = rbBinaryPath()
         let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
+        let found = rbBinaryPath()
+        guard found.hasPrefix("/") else {
+            showToast("In dieser App fehlt das eingebettete `rb` – bitte Relaybox neu laden.")
+            return
+        }
+        let exe = URL(fileURLWithPath: found).resolvingSymlinksInPath().path
+        // never replace the link with a link to itself (rbBinaryPath falls back to ~/.local/bin/rb)
+        if FileManager.default.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
+            showToast("Befehl `rb` ist schon eingerichtet.")
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil { try FileManager.default.removeItem(at: target) }
             try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
             showToast("Befehl `rb` in ~/.local/bin eingerichtet.")
         } catch {
