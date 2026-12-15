@@ -18,8 +18,10 @@ struct RelayboxApp: App {
             CommandGroup(after: .newItem) {
                 Button("Stand holen") { Task { await store.syncProjects() } }
                     .keyboardShortcut("r", modifiers: .command)
+                    .disabled(store.config == nil || store.busyMessage != nil)
                 Button("Stand sichern") { Task { await store.parkProjects() } }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+                    .disabled(store.config == nil || store.busyMessage != nil)
             }
         }
 
@@ -39,7 +41,9 @@ struct RelayboxApp: App {
             }
             Divider()
             Button("Stand holen (alle Projekte)") { Task { await store.syncProjects() } }
+                .disabled(store.config == nil || store.busyMessage != nil)
             Button("Stand sichern (alle Projekte)") { Task { await store.parkProjects() } }
+                .disabled(store.config == nil || store.busyMessage != nil)
             Divider()
             if let upd = store.availableUpdate {
                 Link("Update verfügbar: \(upd.version)", destination: upd.pageURL)

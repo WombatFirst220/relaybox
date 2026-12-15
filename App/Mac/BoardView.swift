@@ -90,6 +90,7 @@ struct BoardView: View {
                                     Task { await store.parkProjects(projectName: project.name) }
                                 }
                             }
+                            .disabled(store.busyMessage != nil)
                         }
                         .padding(14)
                     }

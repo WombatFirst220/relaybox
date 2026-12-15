@@ -126,6 +126,14 @@ struct ContentView: View {
                 .help("Liest Pool und Git-Status neu ein")
             }
         }
+        .alert(store.syncReport?.title ?? "", isPresented: Binding(
+            get: { store.syncReport != nil },
+            set: { if !$0 { store.syncReport = nil } }
+        )) {
+            Button("OK") { store.syncReport = nil }
+        } message: {
+            Text(store.syncReport?.lines.joined(separator: "\n\n") ?? "")
+        }
         .sheet(isPresented: $showNewCategory) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Neue Kategorie").font(.headline)
