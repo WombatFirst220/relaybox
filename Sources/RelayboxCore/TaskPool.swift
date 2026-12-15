@@ -1,8 +1,10 @@
 import Foundation
 
 /// File-based backlog & organization store inside the shared sync folder (Pool).
-/// Every WorkItem and Feature is its own small JSON file so sync services (kDrive, Nextcloud,
-/// Syncthing, Dropbox, iCloud Drive) never conflict across machines.
+/// Every WorkItem and Feature is its own small JSON file, so sync services (kDrive, Nextcloud,
+/// Syncthing, Dropbox, iCloud Drive) only conflict when two machines change the *same* item while
+/// apart. The conflict copies they then create (`<id>.sync-conflict-….json`, `<id> (conflicted copy …).json`,
+/// `<id> 2.json`) are merged into one item on load and removed with the next save of that item.
 public final class TaskPool: Sendable {
     public let rootURL: URL
     public let machineName: String
@@ -157,14 +159,38 @@ public final class TaskPool: Sendable {
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
         }
-        var items: [WorkItem] = []
+        var byID: [String: WorkItem] = [:]
         for url in files where url.pathExtension == "json" {
             if let data = try? Data(contentsOf: url),
                let item = try? Self.decoder.decode(WorkItem.self, from: data) {
-                items.append(item)
+                byID[item.id] = byID[item.id].map { Self.merge($0, item) } ?? item
             }
         }
-        return items.sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+        return byID.values.sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+    }
+
+    /// Two copies of one item (a sync service's conflict copy): the more recently updated one wins, and the notes
+    /// and attachments of both are kept – a developer note or a review verdict is never dropped.
+    static func merge(_ a: WorkItem, _ b: WorkItem) -> WorkItem {
+        var base = a.updated >= b.updated ? a : b
+        let other = a.updated >= b.updated ? b : a
+        var seen = Set(base.notes.map(\.id))
+        for n in other.notes where seen.insert(n.id).inserted { base.notes.append(n) }
+        base.notes = base.notes.enumerated().sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }.map(\.element)
+        for f in other.attachments where !base.attachments.contains(f) { base.attachments.append(f) }
+        return base
+    }
+
+    /// Deletes the sync conflict copies of an item (other files in `dir` holding the same id). Only called right
+    /// after `<id>.json` was written from a merged, freshly loaded state.
+    private func removeConflictCopies(of id: String, in dir: URL) {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        for url in files where url.pathExtension == "json" && url.lastPathComponent != "\(id).json" && url.lastPathComponent.hasPrefix(id) {
+            // ids may be prefixes of other ids (older pools): delete only files that really hold this item
+            if let data = try? Data(contentsOf: url), let other = try? Self.decoder.decode(WorkItem.self, from: data), other.id == id {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     public func loadAllItems() -> [WorkItem] {
@@ -213,6 +239,7 @@ public final class TaskPool: Sendable {
         let url = dir.appendingPathComponent("\(copy.id).json")
         let data = try Self.encoder.encode(copy)
         try data.write(to: url, options: .atomic)
+        removeConflictCopies(of: copy.id, in: dir)
     }
 
     /// Reads one item fresh from disk (nil if it doesn't exist).
@@ -257,6 +284,7 @@ public final class TaskPool: Sendable {
         try saveItem(item)
         let oldDir = source.map(projectTasksDir) ?? inboxDir
         try? fm.removeItem(at: oldDir.appendingPathComponent("\(id).json"))
+        removeConflictCopies(of: id, in: oldDir)
         return item
     }
 
@@ -302,10 +330,15 @@ public final class TaskPool: Sendable {
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
         }
-        return files.filter { $0.pathExtension == "json" }.compactMap { url in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? Self.decoder.decode(Feature.self, from: data)
-        }.sorted { $0.created < $1.created }
+        // one feature per id; a sync conflict copy only counts when the `<id>.json` file itself is missing
+        var byID: [String: (feature: Feature, canonical: Bool)] = [:]
+        for url in files where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url), let f = try? Self.decoder.decode(Feature.self, from: data) else { continue }
+            let canonical = url.lastPathComponent == "\(f.id).json"
+            if let have = byID[f.id], have.canonical || !canonical { continue }
+            byID[f.id] = (f, canonical)
+        }
+        return byID.values.map(\.feature).sorted { ($0.created, $0.id) < ($1.created, $1.id) }
     }
 
     @discardableResult

@@ -300,3 +300,39 @@ final class MoveItemTests: XCTestCase {
         XCTAssertNil(try pool.moveItem(id: idea.id, from: nil, to: "Demo"), "already moved")
     }
 }
+
+final class ConflictCopyTests: XCTestCase {
+    func testConflictCopiesAreMergedAndCleanedUp() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-conf-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let pool = TaskPool(poolPath: tmp.path, machineName: "A")
+        var item = try pool.createItem(project: "Demo", title: "Login")
+        let dir = tmp.appendingPathComponent("projects/Demo/tasks")
+
+        // machine B edited the same item while apart: its sync service left two conflict copies
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        var other = item
+        other.notes.append(ItemNote(date: Date().addingTimeInterval(-60), machine: "B", text: "[entwickelt-mit:codex] Sitzung gestartet"))
+        other.updated = Date().addingTimeInterval(-60)
+        try enc.encode(other).write(to: dir.appendingPathComponent("\(item.id).sync-conflict-20261215-120000-ABCDEFG.json"))
+        try enc.encode(other).write(to: dir.appendingPathComponent("\(item.id) (conflicted copy 2026-12-15).json"))
+        // an unrelated item whose id merely starts with this id must survive any clean-up
+        let neighbour = WorkItem(id: item.id + "-2", number: 9, project: "Demo", title: "Nachbar")
+        try pool.saveItem(neighbour)
+
+        item.stage = .build
+        item.updated = Date()
+        try enc.encode(item).write(to: dir.appendingPathComponent("\(item.id).json"))
+
+        let loaded = pool.loadItems(project: "Demo")
+        XCTAssertEqual(loaded.count, 2, "one entry per id")
+        let merged = try XCTUnwrap(loaded.first { $0.id == item.id })
+        XCTAssertEqual(merged.stage, .build, "the newer copy wins")
+        XCTAssertEqual(merged.lastDeveloperDrive, .codex, "notes of the conflict copy are kept")
+
+        try pool.update(id: item.id, project: "Demo") { $0.title = "Login reparieren" }
+        let left = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+        XCTAssertEqual(left, ["\(item.id)-2.json", "\(item.id).json"].sorted(), "conflict copies removed after the merged save")
+        XCTAssertEqual(pool.loadItem(id: item.id, project: "Demo")?.lastDeveloperDrive, .codex)
+    }
+}
