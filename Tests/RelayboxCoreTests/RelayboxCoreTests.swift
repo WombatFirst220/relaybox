@@ -12,6 +12,21 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertFalse(DriveRules.canReview(reviewer: .agy, developedWith: .agy))
     }
 
+    func testCopilotRunsClaudeOrGPTSoItNeverCrossReviewsThem() {
+        // Copilot's CLI runs Anthropic (default) or OpenAI models: no independent review of/for Claude or Codex
+        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .claude))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .claude, developedWith: .copilot))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .codex))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .codex, developedWith: .copilot))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .copilot))
+        XCTAssertTrue(DriveRules.canReview(reviewer: .agy, developedWith: .copilot))
+        XCTAssertTrue(DriveRules.canReview(reviewer: .copilot, developedWith: .agy))
+        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: .copilot), [.agy])
+        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: .claude), [.codex, .agy])
+        XCTAssertEqual(DriveRules.defaultReviewer(forDevelopedWith: .copilot, configured: .codex), .agy)
+        XCTAssertEqual(DriveRules.defaultReviewer(forDevelopedWith: .claude, configured: .copilot), .codex)
+    }
+
     func testDesignAndAssetsStrictlyGPTorGeminiNeverClaude() {
         XCTAssertFalse(DriveRules.isAllowedForDesign(.claude))
         XCTAssertFalse(DriveRules.isAllowedForDesign(.copilot))
