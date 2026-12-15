@@ -117,6 +117,16 @@ public struct GitHubCLI: Sendable {
 
     public func run(_ args: [String]) -> GitSync.ShellResult { runner(args) }
 
+    /// `PUBLIC` → „öffentlich“, `PRIVATE` → „privat“, `INTERNAL` → „intern“.
+    public static func visibilityLabel(_ visibility: String) -> String {
+        switch visibility.uppercased() {
+        case "PUBLIC": "öffentlich"
+        case "PRIVATE": "privat"
+        case "INTERNAL": "intern"
+        default: visibility.lowercased()
+        }
+    }
+
     public struct RepoState: Codable, Equatable, Sendable {
         /// `PUBLIC`, `PRIVATE` or `INTERNAL`
         public var visibility: String
@@ -144,16 +154,16 @@ public struct GitHubCLI: Sendable {
     public func readinessProblem() -> ArchiveError? {
         guard isInstalled else {
             return ArchiveError(
-                "Das Programm gh (GitHub CLI) fehlt auf diesem Rechner – es wurde nichts geändert.",
+                "Das Programm gh (GitHub CLI) fehlt auf diesem Rechner.",
                 hint: "gh installieren (z. B. brew install gh oder über die Paketverwaltung) und mit gh auth login anmelden."
             )
         }
         let r = run(["auth", "status", "--hostname", "github.com"])
         if r.exitCode == 127 || r.exitCode == -1 {
-            return ArchiveError("gh (GitHub CLI) ließ sich nicht starten – es wurde nichts geändert.", hint: "gh neu installieren und nochmal versuchen.")
+            return ArchiveError("gh (GitHub CLI) ließ sich nicht starten.", hint: "gh neu installieren und nochmal versuchen.")
         }
         guard r.ok else {
-            return ArchiveError("gh ist nicht bei GitHub angemeldet – es wurde nichts geändert.", hint: "Im Terminal gh auth login ausführen, dann nochmal.")
+            return ArchiveError("gh ist nicht bei GitHub angemeldet.", hint: "Im Terminal gh auth login ausführen, dann nochmal.")
         }
         return nil
     }
@@ -232,4 +242,11 @@ public struct ArchiveError: LocalizedError, Equatable, Sendable {
     }
 
     public var errorDescription: String? { hint.isEmpty ? message : "\(message) \(hint)" }
+
+    /// The same problem, saying that nothing was changed (for archiving and reactivating).
+    public var nothingChanged: ArchiveError {
+        guard !message.contains("nichts geändert") else { return self }
+        let base = message.hasSuffix(".") ? String(message.dropLast()) : message
+        return ArchiveError("\(base) – es wurde nichts geändert.", hint: hint)
+    }
 }

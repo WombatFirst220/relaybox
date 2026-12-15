@@ -252,7 +252,7 @@ public struct ProjectArchive: Sendable {
                 hint: "Ohne GitHub lässt es sich mit „Aus Relaybox entfernen“ (rb projekt entfernen \(entry.name)) herausnehmen."
             )
         }
-        if let problem = gh.readinessProblem() { throw problem }
+        if let problem = gh.readinessProblem() { throw problem.nothingChanged }
         let state = try gh.repoState(slug).get()
         if let problem = Self.localSafetyProblem(folder: folder, name: entry.name, slug: slug, fetch: true) { throw problem }
         let sameRecord = record.flatMap { $0.githubSlug?.sameRepo(as: slug) == true ? $0 : nil }
@@ -402,7 +402,7 @@ public struct ProjectArchive: Sendable {
         let typed = GitHubSlug.parse(input: q)
         var record = records.first { $0.name.lowercased() == q.lowercased() }
         if record == nil, let typed { record = records.first { $0.githubSlug?.sameRepo(as: typed) == true } }
-        if let problem = gh.readinessProblem() { throw problem }
+        if let problem = gh.readinessProblem() { throw problem.nothingChanged }
 
         let slug: GitHubSlug
         if let s = record?.githubSlug {
@@ -555,7 +555,7 @@ public struct ProjectArchive: Sendable {
             }
         }
         if !unpushed.isEmpty {
-            return ArchiveError("In „\(name)“ liegen Änderungen, die noch nicht auf GitHub sind: Zweig \(unpushed.joined(separator: ", Zweig ")).", hint: "Erst „Stand sichern“ (rb park \(name), je Zweig) oder hochladen (git push), dann nochmal archivieren.")
+            return ArchiveError("In „\(name)“ liegen Änderungen, die noch nicht auf GitHub sind: Zweig \(unpushed.joined(separator: ", Zweig ")).", hint: "Erst hochladen (git push) oder „Stand sichern“ (rb park \(name) – sichert den gerade offenen Zweig), dann nochmal archivieren.")
         }
         if !localOnly.isEmpty {
             return ArchiveError("In „\(name)“ gibt es Zweige nur auf diesem Rechner: \(localOnly.joined(separator: ", ")).", hint: "Erst hochladen (git push -u origin <Zweig>) oder mit rb park sichern – oder den Zweig löschen, dann nochmal.")

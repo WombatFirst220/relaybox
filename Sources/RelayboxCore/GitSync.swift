@@ -155,7 +155,9 @@ public enum GitSync {
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
             let clone = runGit(["clone", project.remote, path], cwd: parent)
             if !clone.ok {
-                return (false, "\(project.name): Klonen fehlgeschlagen (\(firstLine(clone.stderr))).")
+                // git prints "Cloning into …" first: the reason is the last line
+                let reason = clone.stderr.split(separator: "\n").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+                return (false, "\(project.name): Klonen fehlgeschlagen (\(reason)).")
             }
         }
 
