@@ -12,12 +12,28 @@ struct CLIContext {
         return CLIContext(config: cfg, pool: pool, projects: pool.loadProjects())
     }
 
-    func resolveProject(explicit: String?) -> ProjectEntry? {
-        if let explicit, !explicit.isEmpty {
-            let low = explicit.lowercased()
-            if let exact = projects.first(where: { $0.name.lowercased() == low }) { return exact }
-            if let partial = projects.first(where: { $0.name.lowercased().contains(low) }) { return partial }
+    /// Projects a typed name refers to: the exact name (any case), otherwise every project whose name contains it.
+    func matchProjects(_ query: String) -> [ProjectEntry] {
+        let low = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !low.isEmpty else { return [] }
+        if let exact = projects.first(where: { $0.name.lowercased() == low }) { return [exact] }
+        return projects.filter { $0.name.lowercased().contains(low) }
+    }
+
+    /// The one project a typed name (e.g. `-p Dem`) refers to; explains and returns nil when none or several fit.
+    func namedProject(_ query: String) -> ProjectEntry? {
+        let hits = matchProjects(query)
+        if hits.count == 1 { return hits[0] }
+        if hits.isEmpty {
+            UI.err("Projekt „\(query)“ nicht gefunden. `rb status` zeigt alle Projekte.")
+        } else {
+            UI.err("Projekt „\(query)“ ist nicht eindeutig: \(hits.map(\.name).joined(separator: ", ")).")
         }
+        return nil
+    }
+
+    /// The project whose folder contains the current directory, if any.
+    func projectOfCurrentFolder() -> ProjectEntry? {
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
         for p in projects {
             let pPath = URL(fileURLWithPath: p.localPath(projectsDir: config.projectsDir)).standardizedFileURL.path
