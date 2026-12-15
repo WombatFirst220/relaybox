@@ -55,6 +55,9 @@ struct ItemInspectorView: View {
                     Spacer()
 
                     Button(role: .destructive) {
+                        // drop pending edits first, or closing would save them and bring the item back
+                        title = loadedTitle
+                        details = loadedDetails
                         store.discardItems([item])
                         close()
                     } label: { Image(systemName: "trash") }
@@ -206,7 +209,6 @@ struct ItemInspectorView: View {
             }
         }
         .onAppear(perform: load)
-        .onChange(of: item.id) { load() }
         // renamed or re-described elsewhere (rb, another machine): take it over unless the field is being edited
         .onChange(of: item.title) { _, new in
             if title == loadedTitle { title = new }
@@ -253,6 +255,8 @@ struct ItemInspectorView: View {
         let newTitle = title != loadedTitle ? title : nil
         let newDetails = details != loadedDetails ? details : nil
         guard newTitle != nil || newDetails != nil else { return }
+        // deleted (here or elsewhere) or gone meanwhile: never write it back
+        guard let fresh = store.pool?.loadItem(id: item.id, project: item.project), !fresh.isDiscarded else { return }
         store.mutateItem(item) {
             if let newTitle { $0.title = newTitle }
             if let newDetails { $0.details = newDetails }
