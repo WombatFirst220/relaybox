@@ -62,6 +62,16 @@ struct ContentView: View {
 
                 if store.config == nil {
                     setupView
+                } else if store.isInboxSelected {
+                    HStack(spacing: 0) {
+                        InboxView()
+                        if let item = store.inspectedItem {
+                            Divider()
+                            ItemInspectorView(item: item) { store.inspectedItemID = nil }
+                                .id(item.id)
+                                .frame(width: 340)
+                        }
+                    }
                 } else if let project = store.selectedProject {
                     HStack(spacing: 0) {
                         BoardView(project: project)
@@ -156,6 +166,24 @@ struct ContentView: View {
     private var sidebar: some View {
         @Bindable var store = store
         return List(selection: $store.selectedProjectName) {
+            if !store.inboxItems.isEmpty || store.isInboxSelected {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "tray").foregroundStyle(.secondary)
+                        Text("Eingang")
+                        Spacer()
+                        if !store.inboxItems.isEmpty {
+                            Text("\(store.inboxItems.count)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        }
+                    }
+                    .tag(RelayboxStore.inboxSelection)
+                    .help("Ideen ohne Projekt, z. B. mit `rb neu` außerhalb eines Projektordners angelegt")
+                }
+            }
             if store.organization.categories.isEmpty {
                 Section("Projekte") {
                     ForEach(store.projects) { projectRow($0) }

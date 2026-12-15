@@ -27,8 +27,14 @@ final class RelayboxStore {
         config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
     }
 
+    /// Sidebar selection value of the „Eingang“ (ideas without a project, e.g. from `rb neu` outside a project).
+    static let inboxSelection = "\u{1}eingang"
+
+    var isInboxSelected: Bool { selectedProjectName == Self.inboxSelection }
+
     var selectedProject: ProjectEntry? {
         guard let name = selectedProjectName else { return projects.first }
+        if name == Self.inboxSelection { return nil }
         return projects.first { $0.name == name } ?? projects.first
     }
 
@@ -241,6 +247,25 @@ final class RelayboxStore {
             if let p = projects.first(where: { $0.name == name }) {
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
             }
+        }
+        reloadPool()
+    }
+
+    /// Like `rb zuordnen`: gives an inbox idea to a project (it gets that project's next number).
+    func assignInboxItem(_ item: WorkItem, to projectName: String) {
+        guard let pool, let cfg = config else { return }
+        do {
+            guard let moved = try pool.moveItem(id: item.id, from: nil, to: projectName) else {
+                showToast("\(item.tag) liegt nicht mehr im Eingang.")
+                reloadPool()
+                return
+            }
+            if let p = projects.first(where: { $0.name == projectName }) {
+                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+            }
+            showToast("„\(moved.title)“ ist jetzt \(moved.tag) in \(projectName).")
+        } catch {
+            showToast("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)")
         }
         reloadPool()
     }
