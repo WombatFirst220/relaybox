@@ -5,6 +5,19 @@ import Darwin
 import Glibc
 #endif
 
+/// Writes to the standard streams without touching the C globals `stdout`/`stderr`,
+/// which Swift 6 rejects as not concurrency-safe on Linux (Glibc).
+public enum Console {
+    public static func writeError(_ text: String) {
+        FileHandle.standardError.write(Data(text.utf8))
+    }
+
+    /// Flushes all C stdio output streams (`print` buffers through stdio).
+    public static func flush() {
+        fflush(nil)
+    }
+}
+
 /// Launches AI CLIs (`claude`, `codex`, `agy`, `copilot`) interactively in a project folder
 /// with clean TTY handoff (`posix_spawn` + `waitpid`), and runs non-interactive prompts.
 public enum AIRunner {
@@ -38,7 +51,7 @@ public enum AIRunner {
     /// Launches the AI CLI interactively attached to the current TTY, blocking until exit.
     public static func launchInteractive(drive: DriveKind, cwd: String, initialPrompt: String? = nil) -> Int32 {
         guard let bin = findBinary(drive.binaryName) else {
-            fputs("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n", stderr)
+            Console.writeError("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n")
             return 127
         }
         var args: [String] = []
@@ -100,9 +113,13 @@ public enum AIRunner {
         let argvStrings = [executable] + args
         let cArgs: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
         defer { for ptr in cArgs { if let ptr { free(ptr) } } }
+        // Build envp from ProcessInfo instead of the C global `environ` (not concurrency-safe under Swift 6 on Linux).
+        let envStrings = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+        let cEnv: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
+        defer { for ptr in cEnv { if let ptr { free(ptr) } } }
 
         var pid: pid_t = 0
-        let status = posix_spawn(&pid, executable, nil, nil, cArgs, environ)
+        let status = posix_spawn(&pid, executable, nil, nil, cArgs, cEnv)
         guard status == 0 else {
             return status
         }
