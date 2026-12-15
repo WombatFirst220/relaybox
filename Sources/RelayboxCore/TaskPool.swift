@@ -48,17 +48,38 @@ public final class TaskPool: Sendable {
 
     public func loadProjects() -> [ProjectEntry] {
         guard let raw = try? String(contentsOf: projectsConfURL, encoding: .utf8) else { return [] }
+        return Self.parseProjectsConf(raw)
+    }
+
+    /// Parses `projects.conf`. Two layouts are understood:
+    /// - Relaybox: `<Name>\t<Git-Remote or ->\t[Folder]` (tab-separated, so folders may contain spaces)
+    /// - older roam/Signalbox pools: `<Name> <Folder> <Git-Remote> [extras]` (whitespace-separated)
+    public static func parseProjectsConf(_ raw: String) -> [ProjectEntry] {
         var out: [ProjectEntry] = []
         for line in raw.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            let cols = trimmed.split(whereSeparator: { $0 == "\t" || $0 == " " }).map(String.init)
+            let cols: [String] = trimmed.contains("\t")
+                ? trimmed.split(separator: "\t").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                : trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
             guard let name = cols.first, !name.isEmpty else { continue }
-            let remote = cols.count > 1 ? cols[1] : ""
+            if cols.count >= 3, cols[1] != "-", !looksLikeGitRemote(cols[1]), looksLikeGitRemote(cols[2]) {
+                // older layout: name, folder, remote, extras
+                out.append(ProjectEntry(name: name, remote: cols[2], relativePath: cols[1] == name ? nil : cols[1]))
+                continue
+            }
+            let remote = cols.count > 1 && cols[1] != "-" ? cols[1] : ""
             let rel = cols.count > 2 ? cols[2] : nil
             out.append(ProjectEntry(name: name, remote: remote, relativePath: rel))
         }
         return out
+    }
+
+    public static func looksLikeGitRemote(_ s: String) -> Bool {
+        if s.contains("://") { return true }
+        // scp-like: user@host:path
+        if let at = s.firstIndex(of: "@"), let colon = s[at...].firstIndex(of: ":"), colon > at { return true }
+        return s.hasSuffix(".git")
     }
 
     public func saveProjects(_ projects: [ProjectEntry]) throws {
@@ -103,9 +124,17 @@ public final class TaskPool: Sendable {
         return org
     }
 
+    /// Writes `categories` and `cli` and keeps every other key already in `organize.json`, so a pool that other
+    /// tools (or older versions) also use doesn't lose their settings.
     public func saveOrganization(_ org: Organization) throws {
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        let data = try Self.encoder.encode(org)
+        let ours = try Self.encoder.encode(org)
+        var merged = (try? Data(contentsOf: organizeURL))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        if let fresh = try JSONSerialization.jsonObject(with: ours) as? [String: Any] {
+            for (k, v) in fresh { merged[k] = v }
+        }
+        let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: organizeURL, options: .atomic)
     }
 
@@ -163,9 +192,10 @@ public final class TaskPool: Sendable {
         return item
     }
 
-    public func saveItem(_ item: WorkItem) throws {
+    /// `keepUpdated`: keep the item's own `updated` date (imports) instead of stamping now.
+    public func saveItem(_ item: WorkItem, keepUpdated: Bool = false) throws {
         var copy = item
-        copy.updated = Date()
+        if !keepUpdated { copy.updated = Date() }
         let dir = copy.project.map(projectTasksDir) ?? inboxDir
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("\(copy.id).json")
@@ -203,11 +233,15 @@ public final class TaskPool: Sendable {
     public func createFeature(project: String, title: String, details: String = "") throws -> Feature {
         let existing = loadFeatures(project: project).compactMap(\.number)
         let feat = Feature(number: (existing.max() ?? 0) + 1, project: project, title: title, details: details)
-        let dir = projectFeaturesDir(project)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let data = try Self.encoder.encode(feat)
-        try data.write(to: dir.appendingPathComponent("\(feat.id).json"), options: .atomic)
+        try saveFeature(feat)
         return feat
+    }
+
+    public func saveFeature(_ feature: Feature) throws {
+        let dir = projectFeaturesDir(feature.project)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = try Self.encoder.encode(feature)
+        try data.write(to: dir.appendingPathComponent("\(feature.id).json"), options: .atomic)
     }
 
     // MARK: - Attachments

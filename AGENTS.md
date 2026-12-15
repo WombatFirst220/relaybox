@@ -5,7 +5,7 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 ## Leitprinzipien
 
 - **Kein autonomes Hintergrund-Bauen:** Relaybox startet keine Hintergrund-Agenten. Alle KI-Sitzungen laufen interaktiv und bewusst auf Auslösung des Nutzers.
-- **Null Rechner-Kopplung:** Rechner kennen sich nicht untereinander (kein SSH, kein Tailscale, kein zentraler Server). Code reist über Git (`refs/relaybox/<Rechner>`), das Backlog über den eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
+- **Null Rechner-Kopplung:** Rechner kennen sich nicht untereinander (kein SSH, kein Tailscale, kein zentraler Server). Code reist über Git (`refs/relaybox/<Rechner>/<Branch>`; `rb sync` spult nur denselben Branch vor), das Backlog über den eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
 - **Mac-App = 1:1 Spiegel der CLI (`rb`):** Keine doppelte Logik. Die Mac-App (`App/Mac/`) nutzt `RelayboxCore` für Pool/Sync/Ansicht und startet KI-Workflows direkt über das eingebettete `rb`-Binary.
 - **Harte Antriebsregeln (`Sources/RelayboxCore/DriveRules.swift`):**
   - **Kreuz-Prüfung:** Der Prüfer darf niemals aus derselben Herstellerfamilie stammen wie der Entwicklungs-Antrieb.
@@ -14,7 +14,7 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 
 ## Struktur
 
-- `Sources/RelayboxCore/` – Plattformübergreifender Swift-6-Kern (macOS & Linux): `DriveRules`, `Models`, `TaskPool`, `PoolMigration`, `GitSync`, `AIRunner`, `GitHubUpdater`.
+- `Sources/RelayboxCore/` – Plattformübergreifender Swift-6-Kern (macOS & Linux): `DriveRules`, `Models`, `TaskPool`, `PoolMigration`, `LegacyPoolImport`, `GitSync`, `AIRunner`, `GitHubUpdater`.
 - `Sources/rb/` – Natives Terminal-Cockpit (`RBMain`, `TUI`, `WorkflowCommands`, `TerminalUI`).
 - `App/Mac/` – Altlastenfreie SwiftUI-Mac-App (Menüleiste + 3 Spalten `Ideen | Bauen | Fertig` + Inspektor + 2 Einstellungs-Reiter).
 - `Tests/RelayboxCoreTests/` – Unit-Tests für Antriebsregeln, Pool-CRUD, Prüf-Badges, Pool-Umzug und Update-Vergleich.
@@ -26,4 +26,6 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 - **Vor jedem Commit prüfen:**
   - `swift test` muss grün sein.
   - Bei Änderungen an `App/Mac/`: `cd App && xcodegen generate && xcodebuild -project Relaybox.xcodeproj -scheme Relaybox build` muss grün sein.
+- **Linux im Blick:** Keine C-Globalen wie `stderr`, `stdout` oder `environ` direkt referenzieren (Swift 6 auf Glibc bricht ab) – `Console.writeError` / `Console.flush` nutzen. Lokal prüfen: `docker run --rm -v "$PWD":/src:ro -w /src swift:6.0-jammy swift test --scratch-path /tmp/b`.
+- **Projektpfade im Pool** immer portabel speichern (`ProjectEntry.portablePath`), nie absolut – Benutzernamen unterscheiden sich je Rechner.
 - **Updates:** Kommen ausschließlich über öffentliche GitHub Releases (`GitHubUpdater.swift`).

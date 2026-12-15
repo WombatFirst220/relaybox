@@ -104,7 +104,7 @@ final class RelayboxStore {
         let path = folder.standardizedFileURL.path
         let name = folder.lastPathComponent
         let remote = GitSync.remoteURL(in: path)
-        let entry = ProjectEntry(name: name, remote: remote, relativePath: path)
+        let entry = ProjectEntry(name: name, remote: remote, relativePath: ProjectEntry.portablePath(for: path, name: name, projectsDir: cfg.projectsDir))
         do {
             try pool.addProject(entry)
             pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir)

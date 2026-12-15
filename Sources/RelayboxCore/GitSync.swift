@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pure Git-based state sync across machines (`refs/relaybox/<machine>`).
+/// Pure Git-based state sync across machines (`refs/relaybox/<machine>/<branch>`).
 /// Machines NEVER need to know about each other, never need SSH, and never need a central server.
 public enum GitSync {
     public struct ShellResult: Sendable {
@@ -85,41 +85,74 @@ public enum GitSync {
         return ProjectGitStatus(project: project.name, existsLocally: true, branch: branch, dirtyCount: dirty, aheadCount: ahead, behindCount: behind, remoteRelays: relays)
     }
 
-    /// Parks current open work on `refs/relaybox/<machine>` so any other machine can pick it up.
+    /// The ref a machine parks a branch on: `refs/relaybox/<machine>/<branch>`.
+    /// Keeping the branch in the name means another machine only ever fast-forwards the same branch.
+    public static func parkRef(machine: String, branch: String) -> String {
+        "refs/relaybox/\(machine)/\(branch)"
+    }
+
+    /// Splits `refs/relaybox/<machine>/<branch>` (branch may contain `/`). Older flat refs
+    /// (`refs/relaybox/<machine>`, Relaybox 1.0.0) carry no branch and yield nil.
+    public static func parseParkRef(_ ref: String) -> (machine: String, branch: String)? {
+        let prefix = "refs/relaybox/"
+        guard ref.hasPrefix(prefix) else { return nil }
+        let rest = ref.dropFirst(prefix.count)
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        let machine = String(rest[..<slash])
+        let branch = String(rest[rest.index(after: slash)...])
+        guard !machine.isEmpty, !branch.isEmpty else { return nil }
+        return (machine, branch)
+    }
+
+    private static func firstLine(_ s: String) -> String {
+        s.split(separator: "\n").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+    }
+
+    /// Parks current open work on `refs/relaybox/<machine>/<branch>` so any other machine can pick it up.
     public static func park(project: ProjectEntry, projectsDir: String, machine: String) -> (ok: Bool, message: String) {
         let path = project.localPath(projectsDir: projectsDir)
         guard FileManager.default.fileExists(atPath: path) else {
             return (false, "\(project.name): liegt nicht lokal unter \(path).")
+        }
+        let branch = gitBranch(in: path)
+        guard branch != "-", branch != "HEAD" else {
+            return (false, "\(project.name): Kein Branch ausgecheckt (losgelöster Stand) – bitte erst einen Branch wählen.")
         }
         let dirty = gitDirtyCount(in: path)
         if dirty > 0 {
             _ = runGit(["add", "-A"], cwd: path)
             let commit = runGit(["commit", "-m", "relaybox: Stand gesichert (\(machine))"], cwd: path)
             if !commit.ok {
-                return (false, "\(project.name): Konnte Stand nicht sichern (\(commit.stderr.trimmingCharacters(in: .whitespacesAndNewlines))).")
+                return (false, "\(project.name): Konnte Stand nicht sichern (\(firstLine(commit.stderr + commit.stdout))).")
             }
         }
-        let pushRef = "HEAD:refs/relaybox/\(machine)"
-        let push = runGit(["push", "--force", "origin", pushRef], cwd: path)
-        if !push.ok {
-            return (false, "\(project.name): Push fehlgeschlagen (\(push.stderr.trimmingCharacters(in: .whitespacesAndNewlines))).")
+        // Relaybox 1.0.0 parked on the flat ref refs/relaybox/<machine>; it would block refs/relaybox/<machine>/<branch>.
+        let legacy = "refs/relaybox/\(machine)"
+        if runGit(["ls-remote", "--exit-code", "origin", legacy], cwd: path).ok {
+            _ = runGit(["push", "origin", ":\(legacy)"], cwd: path)
+            _ = runGit(["update-ref", "-d", legacy], cwd: path)
         }
-        return (true, "\(project.name): Stand gesichert (\(dirty > 0 ? "\(dirty) Dateien" : "aktueller Commit")) → refs/relaybox/\(machine)")
+        let ref = parkRef(machine: machine, branch: branch)
+        let push = runGit(["push", "--force", "origin", "HEAD:\(ref)"], cwd: path)
+        if !push.ok {
+            return (false, "\(project.name): Push fehlgeschlagen (\(firstLine(push.stderr))).")
+        }
+        return (true, "\(project.name): Stand gesichert (\(dirty > 0 ? "\(dirty) Dateien" : "aktueller Commit")) → \(branch) auf \(machine)")
     }
 
-    /// Pulls latest `origin` + any parked `refs/relaybox/*` work from other machines into the local checkout.
+    /// Pulls latest `origin` + parked work of the *same branch* from other machines into the local checkout.
     public static func sync(project: ProjectEntry, projectsDir: String, machine: String) -> (ok: Bool, message: String) {
         let path = project.localPath(projectsDir: projectsDir)
         let fm = FileManager.default
         if !fm.fileExists(atPath: path) {
             guard !project.remote.isEmpty, project.remote != "-" else {
-                return (false, "\(project.name): Kein Git-Remote konfiguriert.")
+                return (false, "\(project.name): Liegt nicht lokal und hat keine Git-Adresse.")
             }
             let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
             let clone = runGit(["clone", project.remote, path], cwd: parent)
             if !clone.ok {
-                return (false, "\(project.name): Klonen fehlgeschlagen (\(clone.stderr.trimmingCharacters(in: .whitespacesAndNewlines))).")
+                return (false, "\(project.name): Klonen fehlgeschlagen (\(firstLine(clone.stderr))).")
             }
         }
 
@@ -127,37 +160,44 @@ public enum GitSync {
             return (false, "\(project.name): Offene lokale Änderungen – bitte erst mit `rb park` sichern.")
         }
 
-        let fetch = runGit(["fetch", "origin", "--prune", "+refs/relaybox/*:refs/relaybox/*"], cwd: path)
+        let fetch = runGit(["fetch", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"], cwd: path)
         if !fetch.ok {
-            return (false, "\(project.name): Fetch fehlgeschlagen (\(fetch.stderr.trimmingCharacters(in: .whitespacesAndNewlines))).")
+            return (false, "\(project.name): Abholen fehlgeschlagen (\(firstLine(fetch.stderr))).")
         }
 
-        // Check if another machine parked a newer commit on refs/relaybox/*
-        let list = runGit(["for-each-ref", "--sort=-committerdate", "--format=%(refname) %(committerdate:unix)", "refs/relaybox/"], cwd: path)
-        let headTsStr = runGit(["show", "-s", "--format=%ct", "HEAD"], cwd: path).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let headTs = Int(headTsStr) ?? 0
+        let branch = gitBranch(in: path)
+        guard branch != "-", branch != "HEAD" else {
+            return (true, "\(project.name): Losgelöster Stand – nur abgeholt, nichts vorgespult.")
+        }
 
+        var notes: [String] = []
+        // 1. origin/<branch>
+        let upstream = runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd: path)
+        if upstream.ok {
+            let ff = runGit(["merge", "--ff-only", "@{u}"], cwd: path)
+            if !ff.ok {
+                return (false, "\(project.name): \(branch) und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
+            }
+        } else {
+            notes.append("kein Upstream")
+        }
+
+        // 2. the newest parked work of this branch from another machine, if it is ahead of us
+        let list = runGit(["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/relaybox/"], cwd: path)
         if list.ok {
-            for line in list.stdout.split(separator: "\n") {
-                let parts = line.split(separator: " ")
-                guard parts.count == 2 else { continue }
-                let ref = String(parts[0])
-                let ts = Int(parts[1]) ?? 0
-                if ref != "refs/relaybox/\(machine)" && ts > headTs {
-                    let ff = runGit(["merge", "--ff-only", ref], cwd: path)
-                    if ff.ok {
-                        let source = ref.replacingOccurrences(of: "refs/relaybox/", with: "")
-                        return (true, "\(project.name): Stand von \(source) übernommen.")
-                    }
+            for line in list.stdout.split(separator: "\n").map(String.init) {
+                guard let parsed = parseParkRef(line), parsed.machine != machine, parsed.branch == branch else { continue }
+                // already contained? then nothing to take over
+                if runGit(["merge-base", "--is-ancestor", line, "HEAD"], cwd: path).ok { continue }
+                let ff = runGit(["merge", "--ff-only", line], cwd: path)
+                if ff.ok {
+                    return (true, "\(project.name): Stand von \(parsed.machine) übernommen (\(branch)).")
                 }
+                notes.append("Stand von \(parsed.machine) weicht ab – nicht übernommen")
             }
         }
-
-        let pull = runGit(["pull", "--ff-only"], cwd: path)
-        if pull.ok {
-            return (true, "\(project.name): Aktuell (\(gitBranch(in: path))).")
-        }
-        return (true, "\(project.name): Abgeglichen (\(gitBranch(in: path))).")
+        let suffix = notes.isEmpty ? "" : " – " + notes.joined(separator: ", ")
+        return (true, "\(project.name): Aktuell (\(branch))\(suffix).")
     }
     #endif
 }

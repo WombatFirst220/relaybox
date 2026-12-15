@@ -157,7 +157,11 @@ struct RBMain {
             let url = URL(fileURLWithPath: rawPath).standardizedFileURL
             let name = url.lastPathComponent
             let remote = GitSync.remoteURL(in: url.path)
-            let entry = ProjectEntry(name: name, remote: remote, relativePath: url.path)
+            guard FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) else {
+                UI.err("\(url.path) ist kein Git-Projekt (kein .git-Ordner).")
+                return 1
+            }
+            let entry = ProjectEntry(name: name, remote: remote, relativePath: ProjectEntry.portablePath(for: url.path, name: name, projectsDir: ctx.config.projectsDir))
             do {
                 try ctx.pool.addProject(entry)
                 ctx.pool.syncBacklogFile(project: entry, projectsDir: ctx.config.projectsDir)
@@ -204,6 +208,28 @@ struct RBMain {
                 let rep = try PoolMigration.movePool(from: from, to: args[1])
                 UI.ok("\(rep.copiedFiles) Dateien kopiert, geprüft und umgestellt → \(rep.to)")
                 UI.info("Auf anderen Rechnern einfach ausführen: rb pool setzen \"\(rep.to)\"")
+                return 0
+            } catch {
+                UI.err(error.localizedDescription)
+                return 1
+            }
+        }
+
+        if sub == "importieren" || sub == "import" {
+            guard args.count >= 2 else { UI.err("Nutzung: rb pool importieren <alter-Pool>"); return 2 }
+            guard let cfg = RelayboxConfig.load() else {
+                UI.err("Erst einen (neuen, leeren) Pool setzen: rb pool setzen <Pfad>")
+                return 1
+            }
+            if LegacyPoolImport.isLegacyPool(cfg.poolPath) {
+                UI.err("Der aktuelle Pool ist selbst ein älterer Pool. Bitte zuerst einen neuen Ordner setzen: rb pool setzen <Pfad>")
+                return 1
+            }
+            do {
+                let rep = try LegacyPoolImport.run(from: args[1], into: TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName))
+                UI.ok("Übernommen: \(rep.projects) Projekte, \(rep.items) Vorhaben, \(rep.features) Features, \(rep.categories) Kategorien.")
+                if !rep.skipped.isEmpty { UI.warn("\(rep.skipped.count) Einträge ohne task.md übersprungen.") }
+                UI.info("Der alte Pool bleibt unverändert. Ein zweiter Lauf aktualisiert statt zu verdoppeln.")
                 return 0
             } catch {
                 UI.err(error.localizedDescription)
@@ -324,6 +350,7 @@ struct RBMain {
             rb pool                        Pool-Ordner anzeigen (kDrive, Nextcloud, Syncthing, iCloud)
             rb pool setzen <Pfad>          Diesen Rechner mit einem Pool verbinden
             rb pool umziehen <Zielpfad>    Pool verlustfrei in neuen Sync-Ordner umziehen
+            rb pool importieren <Pfad>     Älteren roam/Signalbox-Pool einmalig übernehmen
             rb antriebe                    KI-Rollen & Regeln anzeigen/ändern
             rb install                     `rb` in ~/.local/bin verknüpfen
 

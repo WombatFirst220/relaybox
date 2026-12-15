@@ -1,0 +1,210 @@
+import Foundation
+import XCTest
+@testable import RelayboxCore
+
+final class PoolAndSyncTests: XCTestCase {
+    private var tmp: URL!
+
+    override func setUpWithError() throws {
+        tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tmp)
+    }
+
+    // MARK: projects.conf
+
+    func testProjectsConfReadsRelayboxAndOlderLayout() {
+        let raw = """
+        # comment
+        WIMM         WIMM         git@github.com:example/wimm.git
+        Fortbildo    fortbildo    https://github.com/example/fortbildo.git   local=Local.xcconfig
+        Neu\thttps://github.com/example/neu.git\tSub Ordner/Neu
+        Lokal\t-
+        """
+        let list = TaskPool.parseProjectsConf(raw)
+        XCTAssertEqual(list.count, 4)
+        XCTAssertEqual(list[0], ProjectEntry(name: "WIMM", remote: "git@github.com:example/wimm.git", relativePath: nil))
+        XCTAssertEqual(list[1], ProjectEntry(name: "Fortbildo", remote: "https://github.com/example/fortbildo.git", relativePath: "fortbildo"))
+        XCTAssertEqual(list[2], ProjectEntry(name: "Neu", remote: "https://github.com/example/neu.git", relativePath: "Sub Ordner/Neu"))
+        XCTAssertEqual(list[3], ProjectEntry(name: "Lokal", remote: "", relativePath: nil))
+    }
+
+    func testProjectsConfRoundTripKeepsFoldersWithSpaces() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let entries = [
+            ProjectEntry(name: "A", remote: "git@github.com:x/a.git", relativePath: "Mein Ordner/A"),
+            ProjectEntry(name: "B", remote: "", relativePath: nil)
+        ]
+        try pool.saveProjects(entries)
+        XCTAssertEqual(pool.loadProjects(), entries)
+    }
+
+    func testPortablePathIsRelativeToProjectsFolderOrHome() {
+        let home = NSHomeDirectory()
+        let dev = home + "/Developer"
+        XCTAssertNil(ProjectEntry.portablePath(for: dev + "/App", name: "App", projectsDir: dev))
+        XCTAssertEqual(ProjectEntry.portablePath(for: dev + "/Kunde/App", name: "App", projectsDir: dev), "Kunde/App")
+        XCTAssertEqual(ProjectEntry.portablePath(for: home + "/Code/App", name: "App", projectsDir: dev), "~/Code/App")
+        XCTAssertEqual(ProjectEntry.portablePath(for: "/opt/src/App", name: "App", projectsDir: dev), "/opt/src/App")
+        XCTAssertEqual(ProjectEntry(name: "App", relativePath: "Kunde/App").localPath(projectsDir: dev), dev + "/Kunde/App")
+    }
+
+    // MARK: organize.json
+
+    func testOrganizationToleratesForeignKeysAndKeepsThem() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        try #"{"categories":[{"name":"HomeLab","projects":["A"]}],"pipelines":{"A":{"x":1}},"defaultDrive":"claude"}"#
+            .write(to: url, atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        var org = pool.loadOrganization()
+        XCTAssertEqual(org.categories.map(\.name), ["HomeLab"])
+        XCTAssertEqual(org.cli, CLIDriveConfig())
+
+        org.cli.design = .agy
+        try pool.saveOrganization(org)
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        XCTAssertNotNil(json?["pipelines"], "unknown keys must survive a save")
+        XCTAssertEqual(json?["defaultDrive"] as? String, "claude")
+        XCTAssertEqual(pool.loadOrganization().cli.design, .agy)
+    }
+
+    // MARK: review verdict
+
+    func testReviewVerdictUsesLastResultLine() {
+        let echoed = """
+        Antworte am Ende mit ERGEBNIS: OK <…>
+        ERGEBNIS: OK <kurze Zusammenfassung>
+        oder
+        ERGEBNIS: ZURUECK Test für Leerlauf fehlt
+        """
+        XCTAssertEqual(ReviewVerdict.parse(echoed), ReviewVerdict(passed: false, summary: "Test für Leerlauf fehlt"))
+        XCTAssertEqual(ReviewVerdict.parse("Alles gut.\n**ERGEBNIS: OK – Tests grün**"), ReviewVerdict(passed: true, summary: "Tests grün"))
+        XCTAssertFalse(ReviewVerdict.parse("keine klare Antwort").passed)
+    }
+
+    // MARK: legacy pool import
+
+    func testLegacyPoolImport() throws {
+        let old = tmp.appendingPathComponent("old")
+        let task = old.appendingPathComponent("projects/Demo/tasks/20261111-1200-dark-mode")
+        let bug = old.appendingPathComponent("projects/Demo/tasks/20261112-1200-absturz")
+        let gone = old.appendingPathComponent("projects/Demo/tasks/20261113-1200-weg")
+        let feat = old.appendingPathComponent("projects/Demo/features/20261110-feature")
+        for d in [task, bug, gone, feat] {
+            try FileManager.default.createDirectory(at: d.appendingPathComponent("events"), withIntermediateDirectories: true)
+        }
+        try "Demo   Demo   git@github.com:example/demo.git\n".write(to: old.appendingPathComponent("projects.conf"), atomically: true, encoding: .utf8)
+        try #"{"categories":[{"name":"Spaß","projects":["Demo"]}],"drives":{}}"#.write(to: old.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)
+        try "---\ntitle: Dark Mode\ncreated: 2026-11-11T12:00:00Z\nnr: 7\n---\nRuhige Farben.\n"
+            .write(to: task.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        try #"{"kind":"created","mac":"A","to":"ideen","at":1794400000000}"#.write(to: task.appendingPathComponent("events/1-A-created.json"), atomically: true, encoding: .utf8)
+        try #"{"kind":"moved","mac":"A","to":"erkunden","at":1794400001000}"#.write(to: task.appendingPathComponent("events/2-A-moved.json"), atomically: true, encoding: .utf8)
+        try #"{"kind":"note","mac":"A","text":"bitte dunkler","at":1794400002000}"#.write(to: task.appendingPathComponent("events/3-A-note.json"), atomically: true, encoding: .utf8)
+        try #"{"kind":"criteria","mac":"A","text":"agent","criteria":[{"id":"c1","text":"Kontrast passt","by":"agent"}],"at":1794400003000}"#.write(to: task.appendingPathComponent("events/4-A-criteria.json"), atomically: true, encoding: .utf8)
+        try #"{"kind":"feature","mac":"A","to":"20261110-feature","rank":1,"at":1794400004000}"#.write(to: task.appendingPathComponent("events/5-A-feature.json"), atomically: true, encoding: .utf8)
+        try "---\ntitle: Absturz\nkind: bug\nnr: 8\n---\n".write(to: bug.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        try #"{"kind":"moved","to":"fertig","at":1794400005000}"#.write(to: bug.appendingPathComponent("events/1-A-moved.json"), atomically: true, encoding: .utf8)
+        try "---\ntitle: Weg\nnr: 9\n---\n".write(to: gone.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        try #"{"kind":"discarded","at":1794400006000}"#.write(to: gone.appendingPathComponent("events/1-A-discarded.json"), atomically: true, encoding: .utf8)
+        try "---\ntitle: Ruhiger\nnr: 1\n---\nAlles leiser.\n".write(to: feat.appendingPathComponent("feature.md"), atomically: true, encoding: .utf8)
+
+        XCTAssertTrue(LegacyPoolImport.isLegacyPool(old.path))
+        let newPool = TaskPool(poolPath: tmp.appendingPathComponent("new").path, machineName: "m")
+        let rep = try LegacyPoolImport.run(from: old.path, into: newPool)
+        XCTAssertEqual(rep.projects, 1)
+        XCTAssertEqual(rep.items, 3)
+        XCTAssertEqual(rep.features, 1)
+        XCTAssertFalse(LegacyPoolImport.isLegacyPool(newPool.rootURL.path))
+
+        XCTAssertEqual(newPool.loadProjects(), [ProjectEntry(name: "Demo", remote: "git@github.com:example/demo.git")])
+        XCTAssertEqual(newPool.loadOrganization().categories, [ProjectCategory(name: "Spaß", projects: ["Demo"])])
+        let items = newPool.loadItems(project: "Demo")
+        let dark = try XCTUnwrap(items.first { $0.title == "Dark Mode" })
+        XCTAssertEqual(dark.tag, "V-7")
+        XCTAssertEqual(dark.stage, .build)
+        XCTAssertEqual(dark.details, "Ruhige Farben.")
+        XCTAssertEqual(dark.notes.map(\.text), ["bitte dunkler"])
+        XCTAssertEqual(dark.criteria.map(\.text), ["Kontrast passt"])
+        XCTAssertEqual(dark.featureID, "20261110-feature")
+        let crash = try XCTUnwrap(items.first { $0.title == "Absturz" })
+        XCTAssertEqual(crash.tag, "B-8")
+        XCTAssertEqual(crash.stage, .done)
+        XCTAssertTrue(try XCTUnwrap(items.first { $0.title == "Weg" }).isDiscarded)
+        XCTAssertEqual(newPool.nextNumber(in: "Demo"), 10)
+        XCTAssertEqual(newPool.loadFeatures(project: "Demo").map(\.tag), ["F-1"])
+
+        // running again updates instead of duplicating
+        _ = try LegacyPoolImport.run(from: old.path, into: newPool)
+        XCTAssertEqual(newPool.loadItems(project: "Demo").count, 3)
+        XCTAssertThrowsError(try LegacyPoolImport.run(from: old.path, into: TaskPool(poolPath: old.path)))
+    }
+
+    // MARK: Git sync (real git, local bare remote)
+
+    @discardableResult
+    private func git(_ args: [String], in dir: URL) throws -> String {
+        let r = GitSync.runGit(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"] + args, cwd: dir.path)
+        guard r.ok else { throw NSError(domain: "git", code: Int(r.exitCode), userInfo: [NSLocalizedDescriptionKey: "git \(args): \(r.stderr)"]) }
+        return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func commit(_ file: String, _ text: String, in dir: URL) throws {
+        try text.write(to: dir.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        try git(["add", "-A"], in: dir)
+        try git(["commit", "-qm", file], in: dir)
+    }
+
+    func testParkAndSyncOnlyFastForwardSameBranch() throws {
+        let remote = tmp.appendingPathComponent("remote.git")
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: remote)
+
+        let devA = tmp.appendingPathComponent("A"), devB = tmp.appendingPathComponent("B")
+        try FileManager.default.createDirectory(at: devA.appendingPathComponent("Demo"), withIntermediateDirectories: true)
+        let a = devA.appendingPathComponent("Demo")
+        try git(["init", "-q", "-b", "main"], in: a)
+        try git(["config", "user.name", "Test"], in: a)
+        try git(["config", "user.email", "test@example.invalid"], in: a)
+        try commit("readme", "1", in: a)
+        try git(["remote", "add", "origin", remote.path], in: a)
+        try git(["push", "-q", "-u", "origin", "main"], in: a)
+
+        let project = ProjectEntry(name: "Demo", remote: remote.path)
+        // B clones through sync
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
+        let b = devB.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: b)
+        try git(["config", "user.email", "test@example.invalid"], in: b)
+
+        // A has an old 1.0.0-style flat ref on the remote; parking must replace it with <machine>/<branch>
+        try git(["push", "-q", "origin", "HEAD:refs/relaybox/A"], in: a)
+
+        // A parks unfinished work on a feature branch → B (on main) must NOT move main
+        try git(["switch", "-q", "-c", "feature/x"], in: a)
+        try "wip".write(to: a.appendingPathComponent("wip"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertFalse(GitSync.runGit(["ls-remote", "--exit-code", "origin", "refs/relaybox/A"], cwd: a.path).ok)
+
+        let mainBefore = try git(["rev-parse", "HEAD"], in: b)
+        let s1 = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(s1.ok, s1.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), mainBefore, "main must not jump to another branch's parked work")
+        XCTAssertEqual(GitSync.parseParkRef("refs/relaybox/A/feature/x")?.branch, "feature/x")
+
+        // A parks on main → B fast-forwards
+        try git(["switch", "-q", "main"], in: a)
+        try "more".write(to: a.appendingPathComponent("more"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "A").ok)
+        let s2 = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(s2.ok, s2.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), try git(["rev-parse", "HEAD"], in: a))
+
+        // dirty working copy blocks sync
+        try "x".write(to: b.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
+    }
+}

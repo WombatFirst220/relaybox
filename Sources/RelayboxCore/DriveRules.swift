@@ -124,3 +124,24 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         DriveRules.defaultReviewer(forDevelopedWith: developedWith, configured: review)
     }
 }
+
+/// Reads the reviewer's verdict: the *last* line starting with `ERGEBNIS:` decides, so an echoed instruction
+/// („ERGEBNIS: OK … oder ERGEBNIS: ZURUECK …“) earlier in the output can't count as a pass.
+public struct ReviewVerdict: Equatable, Sendable {
+    public let passed: Bool
+    public let summary: String
+
+    public static func parse(_ output: String) -> ReviewVerdict {
+        let line = output.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "*`_ ")) }
+            .last { $0.uppercased().hasPrefix("ERGEBNIS:") }
+        guard let line else { return ReviewVerdict(passed: false, summary: "Kein klares Ergebnis der Prüfung") }
+        let rest = line.dropFirst("ERGEBNIS:".count).trimmingCharacters(in: .whitespaces)
+        let upper = rest.uppercased()
+        for (word, ok) in [("OK", true), ("ZURUECK", false), ("ZURÜCK", false)] where upper.hasPrefix(word) {
+            let summary = rest.dropFirst(word.count).trimmingCharacters(in: CharacterSet(charactersIn: " :–-"))
+            return ReviewVerdict(passed: ok, summary: summary)
+        }
+        return ReviewVerdict(passed: false, summary: rest)
+    }
+}

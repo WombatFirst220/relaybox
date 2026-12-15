@@ -6,7 +6,7 @@ Webseite: [relaybox.elchkram.de](https://relaybox.elchkram.de) · Releases: [Git
 
 Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer schlanken Mac-App (1:1 Spiegel der CLI).
 
-- **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
+- **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
 - **Harte Qualitäts- & Antriebsregeln:**
   - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen).
@@ -39,7 +39,7 @@ rb
 rb                              Interaktives Zwei-Spalten-Cockpit starten
 rb <Projekt>                    Direkt ins Cockpit eines Projekts springen
 
-rb sync [Projekt]               Neuesten Git-Stand (inkl. refs/relaybox/*) holen
+rb sync [Projekt]               Neuesten Git-Stand holen (inkl. geparkter Arbeit desselben Branches)
 rb park [Projekt]               Offene Arbeit für andere Rechner sichern
 rb status                       Übersicht aller Projekte, Branches & offenen Vorhaben
 
@@ -60,6 +60,7 @@ rb projekt add [Pfad]           Lokales Git-Projekt aufnehmen
 rb pool                         Pool-Ordner anzeigen
 rb pool setzen <Pfad>           Rechner mit bestehendem Pool verbinden
 rb pool umziehen <Zielpfad>     Pool verlustfrei in neuen Sync-Ordner umziehen
+rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
 rb antriebe                     KI-Rollen & Regeln anzeigen/ändern
 ```
 
