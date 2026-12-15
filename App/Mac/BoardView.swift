@@ -1,0 +1,390 @@
+import AppKit
+import RelayboxCore
+import SwiftUI
+
+struct BoardView: View {
+    @Environment(RelayboxStore.self) private var store
+    let project: ProjectEntry
+
+    @State private var search = ""
+    @State private var onlyBugs = false
+    @AppStorage("boardLayout") private var layout = "columns"
+    @State private var selectedIDs: Set<String> = []
+    @State private var creatingKind: CreateKind?
+    @State private var newTitle = ""
+    @State private var newDetails = ""
+    @State private var splitFeatureWithAI = true
+    @State private var showSyncPopover = false
+
+    enum CreateKind: Identifiable {
+        case idea, bug, feature
+        var id: String { "\(self)" }
+        var title: String {
+            switch self {
+            case .idea: "Neue Idee"
+            case .bug: "Neuer Bug"
+            case .feature: "Neues Feature"
+            }
+        }
+    }
+
+    private var filteredItems: [WorkItem] {
+        let all = store.items(of: project.name)
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return all.filter { item in
+            if onlyBugs && !item.isBug { return false }
+            if !q.isEmpty {
+                let hay = "\(item.tag) \(item.title) \(item.details)".lowercased()
+                if !hay.contains(q) { return false }
+            }
+            return true
+        }
+    }
+
+    var body: some View {
+        let git = store.gitStatuses[project.name]
+        let drives = AIRunner.installedDrives()
+        let activeDrives = drives.isEmpty ? DriveKind.allCases : drives
+        let defaultDrive = store.organization.cli.develop
+
+        VStack(spacing: 0) {
+            // Project Header — mirrors `rb` 1:1
+            HStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Text(String(project.name.prefix(1)).uppercased())
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 26)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor))
+                    Text(project.name).font(.title3.weight(.bold)).lineLimit(1)
+
+                    Button { showSyncPopover.toggle() } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill((git?.dirtyCount ?? 0) > 0 ? Color.orange : Color.green)
+                                .frame(width: 7, height: 7)
+                            Text(git?.branch ?? "-")
+                                .font(.caption.monospaced())
+                            if let d = git?.dirtyCount, d > 0 {
+                                Text("· \(d) offen").font(.caption).foregroundStyle(.orange)
+                            }
+                            Image(systemName: "chevron.down").font(.system(size: 8))
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $showSyncPopover, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Git-Sync · \(project.name)").font(.headline)
+                            Text("Branch: \(git?.branch ?? "-") · \(git?.dirtyCount ?? 0) offene Dateien")
+                                .font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button("Stand holen") {
+                                    showSyncPopover = false
+                                    Task { await store.syncProjects(projectName: project.name) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                Button("Stand sichern") {
+                                    showSyncPopover = false
+                                    Task { await store.parkProjects(projectName: project.name) }
+                                }
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+
+                Spacer()
+
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(activeDrives) { kind in
+                            Button(kind.label) { store.runRB(project: project, args: [kind.cliSlug]) }
+                        }
+                    } label: {
+                        Label("KI starten", systemImage: "terminal")
+                    } primaryAction: {
+                        let pick = activeDrives.contains(defaultDrive) ? defaultDrive : (activeDrives.first ?? .claude)
+                        store.runRB(project: project, args: [pick.cliSlug])
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .fixedSize()
+
+                    Menu {
+                        Button { store.runRB(project: project, args: ["vorschlagen"]) } label: {
+                            Label("Ideen vorschlagen", systemImage: "sparkles")
+                        }
+                        Button { store.runRB(project: project, args: ["pruefen"]) } label: {
+                            Label("Mit Zweit-KI prüfen", systemImage: "checkmark.shield")
+                        }
+                        Button { store.runRB(project: project, args: ["pruefen", "--auto"]) } label: {
+                            Label("Zweit-KI prüfen & autark übernehmen", systemImage: "checkmark.seal")
+                        }
+                        Divider()
+                        Button { store.runRB(project: project, args: ["release"]) } label: {
+                            Label("Neue Fassung veröffentlichen (KI)", systemImage: "shippingbox")
+                        }
+                    } label: {
+                        Label("Aktionen", systemImage: "wand.and.stars")
+                    }
+                    .fixedSize()
+
+                    Menu {
+                        Button("Neue Idee") { openCreate(.idea) }
+                        Button("Neuer Bug") { openCreate(.bug) }
+                        Button("Neues Feature") { openCreate(.feature) }
+                    } label: {
+                        Label("Neu", systemImage: "plus")
+                    } primaryAction: {
+                        openCreate(.idea)
+                    }
+                    .fixedSize()
+
+                    Menu {
+                        if let cfg = store.config {
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.localPath(projectsDir: cfg.projectsDir))])
+                            } label: { Label("Im Finder zeigen", systemImage: "folder") }
+                        }
+                        Button { store.runRB(project: project, args: []) } label: {
+                            Label("Im Terminal (rb) öffnen", systemImage: "rectangle.and.text.magnifyingglass")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                }
+            }
+            .padding(.horizontal, 18).padding(.vertical, 10)
+            .background(.bar)
+            Divider()
+
+            // Filter & Bulk Bar
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption)
+                    TextField("Filtern …", text: $search).textFieldStyle(.plain).frame(width: 170)
+                    if !search.isEmpty {
+                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.quaternary))
+
+                Toggle("Nur Bugs", isOn: $onlyBugs).toggleStyle(.button).controlSize(.small)
+
+                if !selectedIDs.isEmpty {
+                    Divider().frame(height: 16)
+                    Text("\(selectedIDs.count) markiert").font(.caption).foregroundStyle(.secondary)
+                    Button("Fertig") {
+                        let targets = filteredItems.filter { selectedIDs.contains($0.id) }
+                        for var it in targets { it.stage = .done; store.updateItem(it) }
+                        selectedIDs.removeAll()
+                    }.controlSize(.small)
+                    Button("Löschen", role: .destructive) {
+                        let targets = filteredItems.filter { selectedIDs.contains($0.id) }
+                        store.discardItems(targets)
+                        selectedIDs.removeAll()
+                    }.controlSize(.small)
+                    Button("Auswahl aufheben") { selectedIDs.removeAll() }.controlSize(.small)
+                }
+
+                Spacer()
+
+                Picker("Ansicht", selection: $layout) {
+                    Image(systemName: "rectangle.split.3x1").tag("columns")
+                    Image(systemName: "list.bullet").tag("list")
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 6)
+
+            // 3 Calm Columns: Ideen | Bauen | Fertig (or List)
+            if layout == "list" {
+                List(filteredItems) { item in
+                    itemRow(item)
+                }
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    stageColumn(.ideas, color: .purple)
+                    stageColumn(.build, color: .blue)
+                    stageColumn(.done, color: .green)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .sheet(item: $creatingKind) { kind in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("\(kind.title) · \(project.name)").font(.headline)
+                TextField("Titel", text: $newTitle).textFieldStyle(.roundedBorder)
+                Text("Story / Beschreibung (optional)").font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $newDetails)
+                    .frame(height: 100)
+                    .padding(4)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
+                if kind == .feature {
+                    Toggle("Direkt danach durch KI in Einzelvorhaben splitten", isOn: $splitFeatureWithAI)
+                }
+                HStack {
+                    Spacer()
+                    Button("Abbrechen") { creatingKind = nil }
+                    Button("Anlegen") {
+                        let created = store.createItem(
+                            project: project.name,
+                            title: newTitle,
+                            details: newDetails,
+                            isBug: kind == .bug,
+                            isFeature: kind == .feature
+                        )
+                        let shouldSplit = (kind == .feature && splitFeatureWithAI)
+                        creatingKind = nil
+                        if shouldSplit, let created {
+                            store.runRB(project: project, args: ["ausarbeiten", created.tag])
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(newTitle.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(20)
+            .frame(width: 420)
+        }
+    }
+
+    private func stageColumn(_ stage: Stage, color: Color) -> some View {
+        let list = filteredItems.filter { $0.stage == stage }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(stage.label.uppercased()).font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                Text("\(list.count)")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(color.opacity(0.14)))
+                Spacer()
+                if stage == .ideas {
+                    Button { openCreate(.idea) } label: { Image(systemName: "plus.circle.fill").foregroundStyle(color) }
+                        .buttonStyle(.borderless)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(list) { item in
+                        itemCard(item, accent: color)
+                    }
+                }
+                .padding(.bottom, 8)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor).opacity(0.65)))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.18)))
+    }
+
+    private func itemCard(_ item: WorkItem, accent: Color) -> some View {
+        let isInspected = store.inspectedItemID == item.id
+        let isMarked = selectedIDs.contains(item.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Button {
+                    if isMarked { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
+                } label: {
+                    Image(systemName: isMarked ? "checkmark.square.fill" : "square")
+                        .font(.caption)
+                        .foregroundStyle(isMarked ? Color.accentColor : .secondary.opacity(0.5))
+                }
+                .buttonStyle(.borderless)
+
+                Text(item.tag)
+                    .font(.caption2.monospacedDigit().weight(.bold))
+                    .foregroundStyle(item.isBug ? .red : accent)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Capsule().fill((item.isBug ? Color.red : accent).opacity(0.13)))
+
+                Text(item.title).font(.callout.weight(.semibold)).lineLimit(2)
+                Spacer(minLength: 0)
+            }
+
+            if !item.details.isEmpty {
+                Text(item.details).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+
+            reviewBadgePill(item.reviewBadge)
+
+            HStack(spacing: 8) {
+                if !item.criteria.isEmpty {
+                    let done = item.criteria.filter(\.checked).count
+                    Label("\(done)/\(item.criteria.count)", systemImage: "checklist")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                if !item.attachments.isEmpty {
+                    Label("\(item.attachments.count)", systemImage: "paperclip")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if item.stage != .done {
+                    Button {
+                        store.runRB(project: project, args: [store.organization.cli.develop.cliSlug, item.tag])
+                    } label: { Image(systemName: "terminal") }
+                        .buttonStyle(.borderless).font(.caption).foregroundStyle(.blue)
+                        .help("Mit KI bearbeiten (\(item.tag))")
+                    Button {
+                        store.runRB(project: project, args: ["pruefen", item.tag])
+                    } label: { Image(systemName: "checkmark.shield") }
+                        .buttonStyle(.borderless).font(.caption).foregroundStyle(.green)
+                        .help("Mit Zweit-KI prüfen (\(item.tag))")
+                }
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isInspected ? accent : Color.secondary.opacity(0.15), lineWidth: isInspected ? 2 : 1))
+        .onTapGesture { store.inspectedItemID = item.id }
+    }
+
+    private func itemRow(_ item: WorkItem) -> some View {
+        HStack(spacing: 10) {
+            Text(item.tag).font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(item.isBug ? .red : .accentColor)
+            Text(item.title).fontWeight(.medium)
+            Spacer()
+            reviewBadgePill(item.reviewBadge)
+            Text(item.stage.label).font(.caption).foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { store.inspectedItemID = item.id }
+    }
+
+    @ViewBuilder private func reviewBadgePill(_ badge: ReviewBadge) -> some View {
+        switch badge {
+        case .passed(let rev, _):
+            Label("Geprüft (\(rev))", systemImage: "checkmark.seal.fill")
+                .font(.caption2.weight(.semibold)).foregroundStyle(.green)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(Color.green.opacity(0.14)))
+        case .rejected(let rev, _):
+            Label("Zurückgegeben (\(rev))", systemImage: "xmark.octagon.fill")
+                .font(.caption2.weight(.semibold)).foregroundStyle(.red)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(Color.red.opacity(0.14)))
+        case .unreviewed:
+            Label("Ungeprüft", systemImage: "questionmark.circle")
+                .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(Color.orange.opacity(0.14)))
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func openCreate(_ kind: CreateKind) {
+        newTitle = ""; newDetails = ""; splitFeatureWithAI = true; creatingKind = kind
+    }
+}

@@ -1,0 +1,837 @@
+import Foundation
+import RelayboxCore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Norton-Commander-style two-pane TrueColor TUI for `rb` (macOS & Linux).
+final class RelayboxTUI {
+    private enum Pane { case projects, items }
+    private enum InputMode { case normal, filter, command }
+    private enum Overlay {
+        case none, help, aiPicker, createType, createForm, itemDetail, editForm, addCriterion, confirmDelete
+    }
+    private enum CreateKind: Int, CaseIterable {
+        case idea = 0, bug, feature
+        var label: String {
+            switch self {
+            case .idea: "Idee (neues Vorhaben)"
+            case .bug: "Bug (Fehler melden)"
+            case .feature: "Feature (optional durch KI in Vorhaben splitten)"
+            }
+        }
+    }
+
+    private enum Pal {
+        static let reset  = "\u{1B}[0m"
+        static let bold   = "\u{1B}[1m"
+        static let bg     = "\u{1B}[48;2;15;17;23m"
+        static let barBG  = "\u{1B}[48;2;24;28;40m"
+        static let selBG  = "\u{1B}[48;2;45;38;72m"
+        static let pillBG = "\u{1B}[48;2;167;139;250m"
+        static let border = "\u{1B}[38;2;55;62;82m"
+        static let text   = "\u{1B}[38;2;234;237;247m"
+        static let muted  = "\u{1B}[38;2;138;146;166m"
+        static let acc    = "\u{1B}[38;2;167;139;250m"
+        static let acc2   = "\u{1B}[38;2;244;114;182m"
+        static let cyan   = "\u{1B}[38;2;103;232;249m"
+        static let ok     = "\u{1B}[38;2;74;222;128m"
+        static let warn   = "\u{1B}[38;2;250;204;21m"
+        static let err    = "\u{1B}[38;2;248;113;113m"
+        static let ink    = "\u{1B}[38;2;15;17;23m"
+    }
+
+    private enum ProjectRow {
+        case header(name: String, count: Int, collapsed: Bool)
+        case project(ProjectEntry)
+    }
+
+    private enum ItemRow {
+        case header(key: String, title: String, count: Int, collapsed: Bool, color: String)
+        case item(WorkItem)
+    }
+
+    private struct TUIState: Codable {
+        var collapsedCategories: [String] = []
+        var lastProject: String?
+    }
+
+    private static var stateURL: URL {
+        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/tui-state.json")
+    }
+
+    private var ctx: CLIContext
+    private var categories: [ProjectCategory] = []
+    private var collapsedCategories: Set<String> = []
+    private var selectedRowIdx = 0
+    private var activePane: Pane = .projects
+
+    private var items: [WorkItem] = []
+    private var collapsedStages: Set<String> = ["done"]
+    private var selectedItemRowIdx = 0
+    private var itemCounts: [String: Int] = [:]
+    private var branchCache: [String: String] = [:]
+    private var dirtyCache: [String: Int] = [:]
+
+    private var overlay: Overlay = .none
+    private var aiPickerDrives: [DriveKind] = []
+    private var aiPickerIdx = 0
+    private var aiPickerForRelease = false
+
+    private var createKindIdx = 0
+    private var formTitle = ""
+    private var formDetails = ""
+    private var formActiveField = 0
+    private var formSplitFeature = true
+    private var criterionInput = ""
+    private var markedItemIDs: Set<String> = []
+    private var pendingDelete: [WorkItem] = []
+
+    private var inputMode: InputMode = .normal
+    private var filterText = ""
+    private var commandBuffer = ""
+    private var statusMessage = ""
+    private var origTermios = termios()
+    private var inRawMode = false
+
+    init(ctx: CLIContext, initialProject: ProjectEntry?) {
+        self.ctx = ctx
+        loadState(preferredProject: initialProject?.name)
+        reloadMeta()
+        reloadItems()
+    }
+
+    private func loadState(preferredProject: String?) {
+        if let data = try? Data(contentsOf: Self.stateURL),
+           let st = try? JSONDecoder().decode(TUIState.self, from: data) {
+            collapsedCategories = Set(st.collapsedCategories)
+            let target = preferredProject ?? st.lastProject
+            if let target {
+                let rows = projectRows()
+                if let idx = rows.firstIndex(where: { if case .project(let p) = $0 { return p.name == target } else { return false } }) {
+                    selectedRowIdx = idx
+                }
+            }
+        }
+    }
+
+    private func saveState() {
+        let st = TUIState(collapsedCategories: Array(collapsedCategories).sorted(), lastProject: selectedProject?.name)
+        try? FileManager.default.createDirectory(at: Self.stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(st) { try? data.write(to: Self.stateURL) }
+    }
+
+    func run() -> Int32 {
+        guard isatty(STDIN_FILENO) != 0, isatty(STDOUT_FILENO) != 0 else {
+            return WorkflowCommands.status(ctx: ctx)
+        }
+        enterTUI()
+        defer { leaveTUI(); saveState() }
+
+        while true {
+            render()
+            guard let key = readKey() else { continue }
+            if overlay != .none { handleOverlay(key); continue }
+            if inputMode != .normal { handleInput(key); continue }
+
+            switch key {
+            case .char("q"), .ctrlC:
+                return 0
+            case .escape:
+                if !filterText.isEmpty { filterText = "" }
+                else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); statusMessage = "Markierung aufgehoben." }
+                else if activePane == .items { activePane = .projects }
+                else { return 0 }
+            case .tab:
+                if selectedProject != nil { activePane = (activePane == .projects) ? .items : .projects }
+            case .left:
+                if activePane == .items {
+                    if case .header(let k, _, _, let c, _) = selectedItemRow, !c { collapsedStages.insert(k) }
+                    else { activePane = .projects }
+                } else if case .header(let n, _, let c) = selectedProjectRow, !c {
+                    collapsedCategories.insert(n); saveState()
+                }
+            case .right:
+                if activePane == .projects, case .header(let n, _, let c) = selectedProjectRow {
+                    if c { collapsedCategories.remove(n); saveState() }
+                } else if activePane == .items, case .header(let k, _, _, let c, _) = selectedItemRow {
+                    if c { collapsedStages.remove(k) }
+                } else if selectedProject != nil {
+                    activePane = .items
+                }
+            case .up, .char("k"): moveSelection(-1)
+            case .down, .char("j"): moveSelection(1)
+            case .char(" "):
+                if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
+                    if collapsedCategories.contains(n) { collapsedCategories.remove(n) } else { collapsedCategories.insert(n) }
+                    saveState()
+                } else if activePane == .items, case .header(let k, _, _, _, _) = selectedItemRow {
+                    if collapsedStages.contains(k) { collapsedStages.remove(k) } else { collapsedStages.insert(k) }
+                } else if activePane == .items, let item = selectedItem {
+                    if markedItemIDs.contains(item.id) { markedItemIDs.remove(item.id) } else { markedItemIDs.insert(item.id) }
+                    moveSelection(1)
+                    statusMessage = markedItemIDs.isEmpty ? "" : "\(markedItemIDs.count) markiert ([x] Löschen · [f] Fertig · [Esc] Aufheben)"
+                }
+            case .enter:
+                if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
+                    if collapsedCategories.contains(n) { collapsedCategories.remove(n) } else { collapsedCategories.insert(n) }
+                    saveState()
+                } else if activePane == .items, case .header(let k, _, _, _, _) = selectedItemRow {
+                    if collapsedStages.contains(k) { collapsedStages.remove(k) } else { collapsedStages.insert(k) }
+                } else {
+                    openAIPicker(forRelease: false)
+                }
+            case .char("o"), .char("O"), .char("i"), .char("I"):
+                if selectedItem != nil { overlay = .itemDetail }
+                else { statusMessage = "Erst ein Vorhaben rechts markieren." }
+            case .char("n"), .char("N"):
+                createKindIdx = 0; formTitle = ""; formDetails = ""; formActiveField = 0; formSplitFeature = true
+                overlay = .createType
+            case .char("x"), .char("X"), .backspace:
+                if activePane == .items {
+                    let targets = bulkOrCurrent()
+                    if !targets.isEmpty { pendingDelete = targets; overlay = .confirmDelete }
+                }
+            case .char("f"), .char("F"):
+                if let proj = selectedProject {
+                    let targets = bulkOrCurrent().filter { $0.stage != .done }
+                    for var it in targets { it.stage = .done; try? ctx.pool.saveItem(it) }
+                    if !targets.isEmpty {
+                        markedItemIDs.removeAll()
+                        ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                        reloadMeta(); reloadItems()
+                        statusMessage = "\(targets.count) Vorhaben als Fertig markiert."
+                    }
+                }
+            case .char("/"): inputMode = .filter
+            case .char(":"): inputMode = .command; commandBuffer = ""
+            case .char("?"): overlay = .help
+            case .char("s"), .char("S"):
+                runExternal { proj in _ = WorkflowCommands.sync(ctx: ctx, project: proj?.name) }
+            case .char("u"), .char("U"):
+                runExternal { proj in _ = WorkflowCommands.park(ctx: ctx, project: proj?.name) }
+            case .char("v"), .char("V"):
+                runExternal { proj in if let proj { _ = WorkflowCommands.proposeIdeas(ctx: ctx, project: proj) } }
+            case .char("a"), .char("A"):
+                runExternal { proj in
+                    guard let proj else { return }
+                    let ref = selectedItem?.tag ?? UI.ask("Vorhaben-Nr")
+                    if !ref.isEmpty { _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref) }
+                }
+            case .char("p"), .char("P"):
+                runExternal { proj in
+                    guard let proj else { return }
+                    let auto = UI.confirm("Bei grünem Ergebnis direkt als Fertig übernehmen?", defaultYes: false)
+                    _ = WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: selectedItem?.tag, autoMergeFlag: auto, reviewerOverride: nil, developedWithOverride: nil)
+                }
+            case .char("d"), .char("D"):
+                runExternal { proj in
+                    guard let proj else { return }
+                    let mode = UI.ask("[1] UI-Entwurf (GPT/Gemini)  [2] Bild/Asset (GPT/Gemini)", defaultValue: "1")
+                    if mode == "2" {
+                        let desc = UI.ask("Beschreibung")
+                        if !desc.isEmpty { _ = WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: nil) }
+                    } else {
+                        let ref = selectedItem?.tag ?? UI.ask("Vorhaben-Nr")
+                        if !ref.isEmpty { _ = WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: nil) }
+                    }
+                }
+            case .char("r"):
+                reloadMeta(); reloadItems(); statusMessage = "Aktualisiert."
+            case .char("R"):
+                openAIPicker(forRelease: true)
+            default: break
+            }
+        }
+    }
+
+    // MARK: - Overlays
+
+    private func openAIPicker(forRelease: Bool) {
+        guard selectedProject != nil else { statusMessage = "Kein Projekt gewählt."; return }
+        aiPickerDrives = AIRunner.installedDrives()
+        guard !aiPickerDrives.isEmpty else { statusMessage = "Keine KI-CLI gefunden."; return }
+        aiPickerIdx = aiPickerDrives.firstIndex(of: ctx.pool.loadOrganization().cli.develop) ?? 0
+        aiPickerForRelease = forRelease
+        overlay = .aiPicker
+    }
+
+    private func handleOverlay(_ key: Key) {
+        switch overlay {
+        case .none: return
+        case .help: overlay = .none
+        case .aiPicker:
+            switch key {
+            case .escape, .char("q"): overlay = .none
+            case .up, .char("k"): aiPickerIdx = max(0, aiPickerIdx - 1)
+            case .down, .char("j"): aiPickerIdx = min(aiPickerDrives.count - 1, aiPickerIdx + 1)
+            case .enter:
+                let k = aiPickerDrives[aiPickerIdx]; overlay = .none; launchPickedAI(k)
+            case .char(let c) where c >= "1" && c <= "9":
+                if let idx = Int(String(c)), idx >= 1, idx <= aiPickerDrives.count {
+                    overlay = .none; launchPickedAI(aiPickerDrives[idx - 1])
+                }
+            default: break
+            }
+        case .createType:
+            switch key {
+            case .escape, .char("q"): overlay = .none
+            case .up, .char("k"): createKindIdx = max(0, createKindIdx - 1)
+            case .down, .char("j"): createKindIdx = min(CreateKind.allCases.count - 1, createKindIdx + 1)
+            case .char("1"): createKindIdx = 0; overlay = .createForm
+            case .char("2"): createKindIdx = 1; overlay = .createForm
+            case .char("3"): createKindIdx = 2; overlay = .createForm
+            case .enter: overlay = .createForm
+            default: break
+            }
+        case .createForm, .editForm:
+            let isEdit = (overlay == .editForm)
+            switch key {
+            case .escape: overlay = isEdit ? .itemDetail : .none
+            case .tab, .down, .up:
+                let maxF = (!isEdit && createKindIdx == 2) ? 2 : 1
+                formActiveField = (key == .up) ? max(0, formActiveField - 1) : (formActiveField + 1) % (maxF + 1)
+            case .char(" ") where !isEdit && createKindIdx == 2 && formActiveField == 2:
+                formSplitFeature.toggle()
+            case .backspace:
+                if formActiveField == 0, !formTitle.isEmpty { formTitle.removeLast() }
+                else if formActiveField == 1, !formDetails.isEmpty { formDetails.removeLast() }
+            case .enter:
+                if formActiveField == 0 && !formTitle.trimmingCharacters(in: .whitespaces).isEmpty && formDetails.isEmpty {
+                    formActiveField = 1
+                } else {
+                    saveForm(isEdit: isEdit)
+                }
+            case .char(let c):
+                if formActiveField == 0 { formTitle.append(c) }
+                else if formActiveField == 1 { formDetails.append(c) }
+            default: break
+            }
+        case .itemDetail:
+            guard var item = selectedItem else { overlay = .none; return }
+            switch key {
+            case .escape, .char("q"), .char("o"), .char("O"): overlay = .none
+            case .char("e"), .char("E"):
+                formTitle = item.title; formDetails = item.details; formActiveField = 0; overlay = .editForm
+            case .char("c"), .char("C"):
+                criterionInput = ""; overlay = .addCriterion
+            case .char("g"), .char("G"):
+                switch ClipboardAttachment.saveScreenshot(to: item, pool: ctx.pool) {
+                case .success(let f): reloadItems(); statusMessage = "Screenshot angehängt: \(f)"
+                case .failure(let e): statusMessage = e.localizedDescription
+                }
+            case .char("f"), .char("F"):
+                item.stage = .done; try? ctx.pool.saveItem(item)
+                if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                reloadMeta(); reloadItems(); overlay = .none; statusMessage = "\(item.tag) als Fertig markiert."
+            case .char("x"), .char("X"), .backspace:
+                pendingDelete = [item]; overlay = .confirmDelete
+            default: break
+            }
+        case .addCriterion:
+            switch key {
+            case .escape: overlay = .itemDetail
+            case .backspace: if !criterionInput.isEmpty { criterionInput.removeLast() }
+            case .enter:
+                let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty, var item = selectedItem {
+                    item.criteria.append(Criterion(text: t))
+                    try? ctx.pool.saveItem(item)
+                    if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                    reloadItems()
+                }
+                overlay = .itemDetail
+            case .char(let c): criterionInput.append(c)
+            default: break
+            }
+        case .confirmDelete:
+            switch key {
+            case .char("j"), .char("J"), .char("y"), .char("Y"), .enter:
+                for var it in pendingDelete { it.isDiscarded = true; try? ctx.pool.saveItem(it) }
+                if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
+                reloadMeta(); reloadItems(); statusMessage = "Gelöscht."
+            case .escape, .char("n"), .char("N"), .char("q"):
+                pendingDelete = []; overlay = .none
+            default: break
+            }
+        }
+    }
+
+    private func saveForm(isEdit: Bool) {
+        let t = formTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { statusMessage = "Titel darf nicht leer sein."; return }
+        if isEdit, var item = selectedItem {
+            item.title = t; item.details = formDetails.trimmingCharacters(in: .whitespacesAndNewlines)
+            try? ctx.pool.saveItem(item)
+            if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+            reloadItems(); overlay = .itemDetail; statusMessage = "\(item.tag) gespeichert."
+            return
+        }
+        guard let proj = selectedProject else { overlay = .none; return }
+        let kind = CreateKind(rawValue: createKindIdx) ?? .idea
+        if kind == .feature {
+            _ = try? ctx.pool.createFeature(project: proj.name, title: t, details: formDetails)
+            if let created = try? ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: false) {
+                ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                reloadMeta(); reloadItems(); overlay = .none
+                if formSplitFeature {
+                    runExternal { _ in _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: created.tag) }
+                } else {
+                    statusMessage = "Feature angelegt (\(created.tag))."
+                }
+            }
+        } else {
+            if let created = try? ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: kind == .bug) {
+                ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                reloadMeta(); reloadItems(); overlay = .none
+                statusMessage = "\(created.tag) angelegt."
+            }
+        }
+    }
+
+    private func launchPickedAI(_ kind: DriveKind) {
+        guard let proj = selectedProject else { return }
+        let isRel = aiPickerForRelease; aiPickerForRelease = false
+        let ref = (activePane == .items) ? selectedItem?.tag : nil
+        leaveTUI()
+        if isRel { _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind) }
+        else { _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false) }
+        enterTUI(); reloadMeta(); reloadItems()
+        statusMessage = isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label)."
+    }
+
+    private func handleInput(_ key: Key) {
+        switch inputMode {
+        case .filter:
+            switch key {
+            case .escape, .enter: inputMode = .normal
+            case .backspace: if !filterText.isEmpty { filterText.removeLast() }
+            case .char(let c): filterText.append(c)
+            default: break
+            }
+        case .command:
+            switch key {
+            case .escape: inputMode = .normal; commandBuffer = ""
+            case .backspace: if !commandBuffer.isEmpty { commandBuffer.removeLast() }
+            case .enter:
+                let line = commandBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                inputMode = .normal; commandBuffer = ""
+                guard !line.isEmpty else { return }
+                if line == "q" || line == "quit" { leaveTUI(); exit(0) }
+                let toks = line.split(separator: " ").map(String.init)
+                runExternal { proj in
+                    var full: [String] = []
+                    if let proj, !["pool", "antriebe", "status", "hilfe", "install"].contains(toks.first?.lowercased() ?? "") {
+                        full += ["-p", proj.name]
+                    }
+                    _ = RBMain.run(args: full + toks)
+                }
+            case .char(let c): commandBuffer.append(c)
+            default: break
+            }
+        case .normal: break
+        }
+    }
+
+    private func runExternal(_ body: (ProjectEntry?) -> Void) {
+        let proj = selectedProject
+        leaveTUI()
+        body(proj)
+        print()
+        print("  \(UI.dim("Enter drücken, um zu Relaybox zurückzukehren …"))", terminator: "")
+        fflush(stdout)
+        _ = readLine()
+        enterTUI()
+        reloadMeta(); reloadItems()
+    }
+
+    // MARK: - Data
+
+    private func reloadMeta() {
+        ctx.projects = ctx.pool.loadProjects()
+        categories = ctx.pool.loadOrganization().categories
+        itemCounts = [:]
+        for p in ctx.projects {
+            itemCounts[p.name] = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
+            let path = p.localPath(projectsDir: ctx.config.projectsDir)
+            branchCache[p.name] = GitSync.gitBranch(in: path)
+            dirtyCache[p.name] = GitSync.gitDirtyCount(in: path)
+        }
+    }
+
+    private func reloadItems() {
+        guard let proj = selectedProject else { items = []; return }
+        items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
+        markedItemIDs.removeAll()
+        selectedItemRowIdx = min(selectedItemRowIdx, max(0, itemRows().count - 1))
+    }
+
+    private func projectRows() -> [ProjectRow] {
+        let q = (activePane == .projects ? filterText : "").lowercased()
+        let filtered = q.isEmpty ? ctx.projects : ctx.projects.filter { $0.name.lowercased().contains(q) }
+        if categories.isEmpty { return filtered.map { .project($0) } }
+        var rows: [ProjectRow] = []
+        var used = Set<String>()
+        for cat in categories {
+            let list = filtered.filter { cat.projects.contains($0.name) }
+            if list.isEmpty && !q.isEmpty { continue }
+            let col = collapsedCategories.contains(cat.name) && q.isEmpty
+            rows.append(.header(name: cat.name, count: list.count, collapsed: col))
+            if !col { for p in list { rows.append(.project(p)); used.insert(p.name) } }
+            else { for p in list { used.insert(p.name) } }
+        }
+        let loose = filtered.filter { !used.contains($0.name) }
+        if !loose.isEmpty {
+            let col = collapsedCategories.contains("__none") && q.isEmpty
+            rows.append(.header(name: "OHNE KATEGORIE", count: loose.count, collapsed: col))
+            if !col { for p in loose { rows.append(.project(p)) } }
+        }
+        return rows
+    }
+
+    private func itemRows() -> [ItemRow] {
+        let q = (activePane == .items ? filterText : "").lowercased()
+        let f = q.isEmpty ? items : items.filter { "\($0.tag) \($0.title) \($0.details)".lowercased().contains(q) }
+        let groups: [(String, String, [WorkItem], String)] = [
+            ("build", "BAUEN", f.filter { $0.stage == .build }, Pal.warn),
+            ("ideas", "IDEEN", f.filter { $0.stage == .ideas }, Pal.cyan),
+            ("done", "FERTIG", f.filter { $0.stage == .done }, Pal.ok)
+        ]
+        var rows: [ItemRow] = []
+        for (k, title, list, col) in groups where !list.isEmpty {
+            let collapsed = collapsedStages.contains(k) && q.isEmpty
+            rows.append(.header(key: k, title: title, count: list.count, collapsed: collapsed, color: col))
+            if !collapsed { for it in list { rows.append(.item(it)) } }
+        }
+        return rows
+    }
+
+    private var selectedProjectRow: ProjectRow? {
+        let r = projectRows(); guard !r.isEmpty else { return nil }
+        return r[min(max(0, selectedRowIdx), r.count - 1)]
+    }
+
+    private var selectedProject: ProjectEntry? {
+        let r = projectRows()
+        guard !r.isEmpty else { return nil }
+        let idx = min(max(0, selectedRowIdx), r.count - 1)
+        if case .project(let p) = r[idx] { return p }
+        for row in r { if case .project(let p) = row { return p } }
+        return nil
+    }
+
+    private var selectedItemRow: ItemRow? {
+        let r = itemRows(); guard !r.isEmpty else { return nil }
+        return r[min(max(0, selectedItemRowIdx), r.count - 1)]
+    }
+
+    private var selectedItem: WorkItem? {
+        if case .item(let it) = selectedItemRow { return it }
+        return nil
+    }
+
+    private func bulkOrCurrent() -> [WorkItem] {
+        if !markedItemIDs.isEmpty { return items.filter { markedItemIDs.contains($0.id) } }
+        return selectedItem.map { [$0] } ?? []
+    }
+
+    private func moveSelection(_ delta: Int) {
+        if activePane == .projects {
+            let r = projectRows(); guard !r.isEmpty else { return }
+            selectedRowIdx = min(max(0, selectedRowIdx + delta), r.count - 1)
+            reloadItems()
+        } else {
+            let r = itemRows(); guard !r.isEmpty else { return }
+            selectedItemRowIdx = min(max(0, selectedItemRowIdx + delta), r.count - 1)
+        }
+    }
+
+    // MARK: - Render
+
+    private func render() {
+        let (cols, rows) = termSize()
+        let leftW = min(max(26, cols / 4), 34)
+        let rightW = max(20, cols - leftW - 3)
+        let bodyH = max(6, rows - 4)
+        let pRows = projectRows()
+        let iRows = itemRows()
+        let proj = selectedProject
+
+        var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[?7l"
+        // Top header bar
+        let rightMeta = proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName
+        let topLeft = " ◆ relaybox"
+        let padTop = max(1, cols - topLeft.count - rightMeta.count - 1)
+        out += "\u{1B}[1;1H\(Pal.barBG)\(Pal.acc)\(Pal.bold)\(topLeft)\(Pal.reset)\(Pal.barBG)" + String(repeating: " ", count: padTop) + "\(Pal.muted)\(rightMeta) \(Pal.reset)"
+
+        // Top border
+        out += "\u{1B}[2;1H\(Pal.bg)\(Pal.border)╭" + String(repeating: "─", count: leftW) + "┬" + String(repeating: "─", count: rightW) + "╮\(Pal.reset)"
+
+        let previewH = 4
+        let listH = max(2, bodyH - previewH)
+
+        for r in 0..<bodyH {
+            let rowNum = 3 + r
+            let leftStr: String = {
+                if r == 0 {
+                    let h = activePane == .projects ? "\(Pal.acc)\(Pal.bold)› PROJEKTE (\(ctx.projects.count))" : "\(Pal.muted)  PROJEKTE (\(ctx.projects.count))"
+                    return fit(h, visibleWidth: leftW, plain: "  PROJEKTE (\(ctx.projects.count))")
+                }
+                let idx = r - 1
+                guard idx < pRows.count else { return String(repeating: " ", count: leftW) }
+                let sel = (activePane == .projects && idx == selectedRowIdx)
+                switch pRows[idx] {
+                case .header(let name, let c, let col):
+                    let txt = " \(col ? "▸" : "▾") \(name.uppercased()) (\(c))"
+                    return "\(sel ? Pal.selBG : Pal.bg)\(Pal.muted)\(Pal.bold)\(padPlain(txt, leftW))\(Pal.reset)"
+                case .project(let p):
+                    let cnt = itemCounts[p.name] ?? 0
+                    let mark = (dirtyCache[p.name] ?? 0) > 0 ? "●" : "○"
+                    let line = "  \(mark) \(padPlain(p.name, max(4, leftW - 8))) \(cnt > 0 ? "\(cnt)" : ".")"
+                    let col = sel ? "\(Pal.selBG)\(Pal.acc)\(Pal.bold)" : "\(Pal.bg)\(Pal.text)"
+                    return "\(col)\(padPlain(line, leftW))\(Pal.reset)"
+                }
+            }()
+
+            let rightStr: String = {
+                if r == 0 {
+                    let title = proj.map { "BACKLOG · \($0.name)" } ?? "BACKLOG"
+                    let h = activePane == .items ? "\(Pal.acc)\(Pal.bold)› \(title)" : "\(Pal.muted)  \(title)"
+                    return fit(h, visibleWidth: rightW, plain: "  \(title)")
+                }
+                if r == listH {
+                    let pTitle = selectedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
+                    return "\(Pal.bg)\(Pal.border)\(padPlain(pTitle, rightW, fill: "─"))\(Pal.reset)"
+                }
+                if r > listH {
+                    let pIdx = r - listH - 1
+                    guard let it = selectedItem else {
+                        return pIdx == 0 ? "\(Pal.bg)\(Pal.muted)\(padPlain("  Markiere ein Vorhaben für Details & Kriterien.", rightW))\(Pal.reset)" : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                    }
+                    let lines = previewLines(it, width: rightW)
+                    return pIdx < lines.count ? lines[pIdx] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                }
+                let idx = r - 1
+                guard idx < iRows.count else { return "\(Pal.bg)" + String(repeating: " ", count: rightW) }
+                let sel = (activePane == .items && idx == selectedItemRowIdx)
+                switch iRows[idx] {
+                case .header(_, let t, let c, let col, let color):
+                    let txt = " \(col ? "▸" : "▾") \(t) (\(c))"
+                    return "\(sel ? Pal.selBG : Pal.bg)\(color)\(Pal.bold)\(padPlain(txt, rightW))\(Pal.reset)"
+                case .item(let it):
+                    let marked = markedItemIDs.contains(it.id)
+                    let badge: String = {
+                        switch it.reviewBadge {
+                        case .passed(let rev, _): " [✓ \(rev)]"
+                        case .rejected(let rev, _): " [✗ \(rev)]"
+                        case .unreviewed: " [? ungeprüft]"
+                        case .none: ""
+                        }
+                    }()
+                    let prefix = marked ? " * " : "   "
+                    let txt = "\(prefix)\(it.tag) \(it.title)\(badge)"
+                    let fg = it.isBug ? Pal.err : (it.stage == .build ? Pal.warn : (it.stage == .done ? Pal.ok : Pal.text))
+                    return "\(sel ? Pal.selBG : Pal.bg)\(fg)\(sel ? Pal.bold : "")\(padPlain(txt, rightW))\(Pal.reset)"
+                }
+            }()
+
+            out += "\u{1B}[\(rowNum);1H\(Pal.bg)\(Pal.border)│\(Pal.reset)\(leftStr)\(Pal.bg)\(Pal.border)│\(Pal.reset)\(rightStr)\(Pal.bg)\(Pal.border)│\(Pal.reset)"
+        }
+
+        // Bottom border
+        let botRow = 3 + bodyH
+        out += "\u{1B}[\(botRow);1H\(Pal.bg)\(Pal.border)╰" + String(repeating: "─", count: leftW) + "┴" + String(repeating: "─", count: rightW) + "╯\(Pal.reset)"
+
+        // Key bar / input bar
+        let barRow = botRow + 1
+        if inputMode == .filter {
+            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.cyan) /\(filterText)_\(Pal.reset)\u{1B}[K"
+        } else if inputMode == .command {
+            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.acc) :\(commandBuffer)_\(Pal.reset)\u{1B}[K"
+        } else if !statusMessage.isEmpty {
+            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.ok) \(padPlain(statusMessage, cols - 1))\(Pal.reset)"
+        } else {
+            let keys = " [↑↓] Wählen  [Tab] Spalte  [Enter] KI  [o] Details  [n] Neu  [Space] Mark.  [p] Prüfen  [R] Release  [s] Sync  [u] Park  [?] Hilfe  [q] Ende"
+            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.text)\(padPlain(keys, cols))\(Pal.reset)"
+        }
+
+        if overlay != .none { out += renderOverlay(cols: cols, rows: rows) }
+        out += "\u{1B}[?2026l"
+        let data = Data(out.utf8)
+        _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+    }
+
+    private func previewLines(_ it: WorkItem, width: Int) -> [String] {
+        var out: [String] = ["\(Pal.bg)\(Pal.text)\(Pal.bold)\(padPlain(" \(it.title)", width))\(Pal.reset)"]
+        switch it.reviewBadge {
+        case .passed(let r, let s): out.append("\(Pal.bg)\(Pal.ok)\(padPlain(" ✓ Geprüft (\(r)): \(s)", width))\(Pal.reset)")
+        case .rejected(let r, let s): out.append("\(Pal.bg)\(Pal.err)\(padPlain(" ✗ Zurückgegeben (\(r)): \(s)", width))\(Pal.reset)")
+        case .unreviewed: out.append("\(Pal.bg)\(Pal.warn)\(padPlain(" ? Fertig gebaut – wartet auf Zweit-KI-Prüfung ([p])", width))\(Pal.reset)")
+        case .none: break
+        }
+        if !it.details.isEmpty {
+            out.append("\(Pal.bg)\(Pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(Pal.reset)")
+        }
+        return out
+    }
+
+    private func renderOverlay(cols: Int, rows: Int) -> String {
+        var boxLines: [String] = []
+        let w = min(cols - 4, 62)
+        let iw = w - 2
+        switch overlay {
+        case .aiPicker:
+            let title = aiPickerForRelease ? " Neue Fassung veröffentlichen " : " KI starten · \(selectedProject?.name ?? "") "
+            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(title, iw, fill: "─"))╮\(Pal.reset)")
+            for (i, d) in aiPickerDrives.enumerated() {
+                let sel = i == aiPickerIdx
+                let line = " \(sel ? "❯" : " ") [\(i + 1)] \(d.label) (\(d.cliSlug))"
+                boxLines.append("\(Pal.acc)│\(sel ? Pal.selBG : Pal.barBG)\(Pal.text)\(padPlain(line, iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            }
+            boxLines.append("\(Pal.acc)╰\(padPlain("─ [1-4/Enter] Start · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+        case .createType:
+            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Neu anlegen ", iw, fill: "─"))╮\(Pal.reset)")
+            for (i, k) in CreateKind.allCases.enumerated() {
+                let sel = i == createKindIdx
+                boxLines.append("\(Pal.acc)│\(sel ? Pal.selBG : Pal.barBG)\(Pal.text)\(padPlain(" \(sel ? "❯" : " ") [\(i + 1)] \(k.label)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            }
+            boxLines.append("\(Pal.acc)╰\(padPlain("─ [1-3/Enter] Weiter · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+        case .createForm, .editForm:
+            let isEdit = overlay == .editForm
+            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(isEdit ? " Bearbeiten " : " Neu anlegen ", iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.cyan)\(padPlain(" Titel: \(formTitle)\(formActiveField == 0 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(" Story: \(formDetails)\(formActiveField == 1 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            if !isEdit && createKindIdx == 2 {
+                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.acc2)\(padPlain(" [\(formSplitFeature ? "x" : " ")] Direkt mit KI splitten (Leertaste)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            }
+            boxLines.append("\(Pal.acc)╰\(padPlain("─ [Tab] Feld · [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+        case .itemDetail:
+            if let it = selectedItem {
+                boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" \(it.tag) · \(it.stage.label) ", iw, fill: "─"))╮\(Pal.reset)")
+                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(Pal.bold)\(padPlain(" \(it.title)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                if !it.details.isEmpty {
+                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                }
+                for c in it.criteria.prefix(5) {
+                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.ok)\(padPlain(" \(c.checked ? "✓" : "○") \(c.text)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                }
+                if !it.attachments.isEmpty {
+                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.cyan)\(padPlain(" Anhänge: \(it.attachments.joined(separator: ", "))", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                }
+                boxLines.append("\(Pal.acc)╰\(padPlain("─ [e] Edit [c] Krit. [g] Screenshot [f] Fertig [x] Lösch ", iw, fill: "─"))╯\(Pal.reset)")
+            }
+        case .addCriterion:
+            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Abnahmekriterium hinzufügen ", iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(" \(criterionInput)_", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            boxLines.append("\(Pal.acc)╰\(padPlain("─ [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+        case .confirmDelete:
+            boxLines.append("\(Pal.err)\(Pal.bold)╭\(padPlain(" Löschen bestätigen ", iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(Pal.err)│\(Pal.barBG)\(Pal.text)\(padPlain(" \(pendingDelete.count) Vorhaben wirklich löschen?", iw))\(Pal.reset)\(Pal.err)│\(Pal.reset)")
+            boxLines.append("\(Pal.err)╰\(padPlain("─ [j] Löschen · [n/Esc] Abbrechen ", iw, fill: "─"))╯\(Pal.reset)")
+        case .help:
+            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Relaybox Kurztasten ", iw, fill: "─"))╮\(Pal.reset)")
+            for h in [
+                " ↑/↓ (j/k)  Navigieren        Tab/←/→   Spalte/Aufklappen",
+                " Enter      KI starten        o         Details & Edit",
+                " n / Space  Neu / Markieren   x / f     Löschen / Fertig",
+                " v / a      Vorschl. / Split  p / d     Prüfen / Design",
+                " R          Release (KI)      s / u     Sync / Park",
+                " / / :      Filter / Befehl   r / q     Refresh / Ende"
+            ] {
+                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(h, iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            }
+            boxLines.append("\(Pal.acc)╰\(padPlain("─ Beliebige Taste zum Schließen ", iw, fill: "─"))╯\(Pal.reset)")
+        case .none: break
+        }
+        let sr = max(2, (rows - boxLines.count) / 2)
+        let sc = max(2, (cols - w) / 2)
+        return boxLines.enumerated().map { "\u{1B}[\(sr + $0.offset);\(sc)H\($0.element)" }.joined()
+    }
+
+    // MARK: - Raw TTY & Key Reading
+
+    private enum Key: Equatable { case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character) }
+
+    private func enterTUI() {
+        guard !inRawMode else { return }
+        tcgetattr(STDIN_FILENO, &origTermios)
+        var raw = origTermios
+        raw.c_lflag &= ~tcflag_t(ECHO | ICANON | ISIG)
+        raw.c_iflag &= ~tcflag_t(IXON | ICRNL)
+        withUnsafeMutablePointer(to: &raw.c_cc) { ptr in
+            ptr.withMemoryRebound(to: cc_t.self, capacity: Int(NCCS)) { cc in
+                cc[Int(VMIN)] = 1; cc[Int(VTIME)] = 0
+            }
+        }
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw)
+        inRawMode = true
+        let s = "\u{1B}[?1049h\u{1B}[?25l"
+        _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
+    }
+
+    private func leaveTUI() {
+        guard inRawMode else { return }
+        let s = "\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m"
+        _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &origTermios)
+        inRawMode = false
+    }
+
+    private func readKey() -> Key? {
+        var b: UInt8 = 0
+        guard read(STDIN_FILENO, &b, 1) == 1 else { return nil }
+        switch b {
+        case 3: return .ctrlC
+        case 9: return .tab
+        case 10, 13: return .enter
+        case 127, 8: return .backspace
+        case 27:
+            var seq: [UInt8] = [0, 0]
+            var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            if poll(&fds, 1, 25) > 0, read(STDIN_FILENO, &seq[0], 1) == 1, seq[0] == 91,
+               poll(&fds, 1, 25) > 0, read(STDIN_FILENO, &seq[1], 1) == 1 {
+                switch seq[1] {
+                case 65: return .up
+                case 66: return .down
+                case 67: return .right
+                case 68: return .left
+                default: return .escape
+                }
+            }
+            return .escape
+        default:
+            var bytes = [b]
+            if b >= 0xC0 {
+                let extra = (b & 0xE0) == 0xC0 ? 1 : ((b & 0xF0) == 0xE0 ? 2 : 3)
+                for _ in 0..<extra {
+                    var nb: UInt8 = 0
+                    if read(STDIN_FILENO, &nb, 1) == 1 { bytes.append(nb) }
+                }
+            }
+            if let str = String(bytes: bytes, encoding: .utf8), let ch = str.first { return .char(ch) }
+            return nil
+        }
+    }
+
+    private func termSize() -> (Int, Int) {
+        var ws = winsize()
+        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0, ws.ws_col > 20, ws.ws_row > 10 {
+            return (Int(ws.ws_col), Int(ws.ws_row))
+        }
+        return (100, 30)
+    }
+
+    private func padPlain(_ s: String, _ width: Int, fill: String = " ") -> String {
+        let clean = String(s.unicodeScalars.filter { $0.value >= 32 && $0.value < 0x1F000 })
+        if clean.count >= width { return String(clean.prefix(width)) }
+        return clean + String(repeating: fill, count: width - clean.count)
+    }
+
+    private func fit(_ styled: String, visibleWidth: Int, plain: String) -> String {
+        let pad = max(0, visibleWidth - plain.count)
+        return "\(Pal.bg)\(styled)" + String(repeating: " ", count: pad) + Pal.reset
+    }
+}

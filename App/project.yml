@@ -1,0 +1,73 @@
+name: Relaybox
+options:
+  bundleIdPrefix: dev.relaybox
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "18.0"
+  xcodeVersion: "16.0"
+
+packages:
+  Relaybox:
+    path: ..
+
+targets:
+  rb:
+    type: tool
+    platform: macOS
+    sources:
+      - path: ../Sources/rb
+    dependencies:
+      - package: Relaybox
+        product: RelayboxCore
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_NAME: rb
+
+  Relaybox:
+    type: application
+    platform: macOS
+    sources:
+      - path: Mac
+    dependencies:
+      - package: Relaybox
+        product: RelayboxCore
+      - target: rb
+    postCompileScripts:
+      - name: Embed rb CLI
+        script: |
+          if [ -f "$BUILT_PRODUCTS_DIR/rb" ]; then
+            cp -f "$BUILT_PRODUCTS_DIR/rb" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/rb"
+            chmod +x "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/rb"
+          fi
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_NAME: Relaybox
+        PRODUCT_BUNDLE_IDENTIFIER: dev.relaybox.mac
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Relaybox
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        ENABLE_HARDENED_RUNTIME: YES
+
+  RelayboxMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: iOS
+    dependencies:
+      - package: Relaybox
+        product: RelayboxCore
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_NAME: Relaybox
+        PRODUCT_BUNDLE_IDENTIFIER: dev.relaybox.ios
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Relaybox
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES

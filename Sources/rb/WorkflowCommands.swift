@@ -1,0 +1,524 @@
+import Foundation
+import RelayboxCore
+
+struct CLIContext {
+    let config: RelayboxConfig
+    let pool: TaskPool
+    var projects: [ProjectEntry]
+
+    static func load() -> CLIContext? {
+        guard let cfg = RelayboxConfig.load() else { return nil }
+        let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
+        return CLIContext(config: cfg, pool: pool, projects: pool.loadProjects())
+    }
+
+    func resolveProject(explicit: String?) -> ProjectEntry? {
+        if let explicit, !explicit.isEmpty {
+            let low = explicit.lowercased()
+            if let exact = projects.first(where: { $0.name.lowercased() == low }) { return exact }
+            if let partial = projects.first(where: { $0.name.lowercased().contains(low) }) { return partial }
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
+        for p in projects {
+            let pPath = URL(fileURLWithPath: p.localPath(projectsDir: config.projectsDir)).standardizedFileURL.path
+            if cwd == pPath || cwd.hasPrefix(pPath + "/") {
+                return p
+            }
+        }
+        return nil
+    }
+}
+
+enum WorkflowCommands {
+    // MARK: - Sync / Park / Status
+
+    static func sync(ctx: CLIContext, project: String?) -> Int32 {
+        let targets = project.flatMap { name in ctx.projects.filter { $0.name.lowercased() == name.lowercased() } } ?? ctx.projects
+        guard !targets.isEmpty else {
+            UI.warn("Noch keine Projekte im Pool.")
+            return 0
+        }
+        UI.header("Stand holen (Git-Sync)", subtitle: "Rechner: \(ctx.config.machineName)")
+        var failures = 0
+        for p in targets {
+            let res = GitSync.sync(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
+            if res.ok { UI.ok(res.message) } else { UI.warn(res.message); failures += 1 }
+            ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir)
+        }
+        print()
+        return failures == 0 ? 0 : 1
+    }
+
+    static func park(ctx: CLIContext, project: String?) -> Int32 {
+        let targets = project.flatMap { name in ctx.projects.filter { $0.name.lowercased() == name.lowercased() } } ?? ctx.projects
+        guard !targets.isEmpty else {
+            UI.warn("Noch keine Projekte im Pool.")
+            return 0
+        }
+        UI.header("Stand sichern (Park)", subtitle: "Rechner: \(ctx.config.machineName)")
+        var failures = 0
+        for p in targets {
+            let path = p.localPath(projectsDir: ctx.config.projectsDir)
+            guard FileManager.default.fileExists(atPath: path) else { continue }
+            let res = GitSync.park(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
+            if res.ok { UI.ok(res.message) } else { UI.warn(res.message); failures += 1 }
+        }
+        print()
+        return failures == 0 ? 0 : 1
+    }
+
+    static func status(ctx: CLIContext) -> Int32 {
+        UI.header("Relaybox Status", subtitle: "Rechner: \(ctx.config.machineName) · Pool: \(ctx.config.poolPath)")
+        if ctx.projects.isEmpty {
+            UI.warn("Noch keine Projekte eingerichtet. `rb projekt add <Pfad>` oder in der Mac-App hinzufügen.")
+            print()
+            return 0
+        }
+        for p in ctx.projects {
+            let st = GitSync.status(of: p, projectsDir: ctx.config.projectsDir)
+            let open = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
+            let stateStr = !st.existsLocally
+                ? UI.dim("nicht lokal")
+                : (st.dirtyCount > 0 ? UI.yellow("\(st.dirtyCount) offen") : UI.green("sauber"))
+            print("  \(UI.bold(UI.pad(p.name, to: 24))) \(UI.dim(UI.pad("[\(st.branch)]", to: 20))) \(UI.pad(stateStr, to: 18)) \(UI.cyan("\(open) Vorhaben"))")
+        }
+        print()
+        return 0
+    }
+
+    // MARK: - Backlog
+
+    static func listIdeas(ctx: CLIContext, project: ProjectEntry?, all: Bool) -> Int32 {
+        if all || project == nil {
+            let items = ctx.pool.loadAllItems().filter { !$0.isDiscarded && $0.stage != .done }
+            UI.header("Backlog · Alle Projekte", subtitle: "\(items.count) offen")
+            let grouped = Dictionary(grouping: items) { $0.project ?? "Eingang" }
+            for proj in grouped.keys.sorted() {
+                let list = grouped[proj] ?? []
+                UI.section(proj, count: list.count)
+                for item in list { printRow(item) }
+            }
+            print()
+            return 0
+        }
+        guard let project else { return 1 }
+        let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
+        let path = project.localPath(projectsDir: ctx.config.projectsDir)
+        UI.header("Backlog · \(project.name)", subtitle: "Branch: \(GitSync.gitBranch(in: path))")
+        let building = items.filter { $0.stage == .build }
+        let ideas = items.filter { $0.stage == .ideas }
+        if !building.isEmpty {
+            UI.section("Bauen", count: building.count)
+            for i in building { printRow(i) }
+        }
+        UI.section("Ideen", count: ideas.count)
+        if ideas.isEmpty { print("  \(UI.dim("Keine offenen Ideen – starte mit `rb neu \"Titel\"` oder `rb vorschlagen`."))") }
+        for i in ideas { printRow(i) }
+        print()
+        return 0
+    }
+
+    static func printRow(_ item: WorkItem) {
+        let tag = item.isBug ? UI.red(UI.pad(item.tag, to: 7)) : UI.cyan(UI.pad(item.tag, to: 7))
+        let badge: String = {
+            switch item.reviewBadge {
+            case .passed(let r, _): " " + UI.green("[✓ \(r)]")
+            case .rejected(let r, _): " " + UI.red("[✗ \(r)]")
+            case .unreviewed: " " + UI.yellow("[? ungeprüft]")
+            case .none: ""
+            }
+        }()
+        print("  \(tag) \(item.title)\(badge)")
+    }
+
+    static func createIdea(ctx: CLIContext, project: ProjectEntry?, title: String, details: String, isBug: Bool) -> Int32 {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            UI.err("Bitte einen Titel angeben, z. B.: rb neu \"Dark Mode verbessern\"")
+            return 2
+        }
+        do {
+            let item = try ctx.pool.createItem(project: project?.name, title: clean, details: details, stage: .ideas, isBug: isBug)
+            if let project { ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir) }
+            UI.ok("\(item.tag) angelegt in \(UI.bold(project?.name ?? "Eingang")): \(item.title)")
+            return 0
+        } catch {
+            UI.err(error.localizedDescription)
+            return 1
+        }
+    }
+
+    static func showItem(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
+        let items = project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()
+        guard let item = ctx.pool.findItem(ref, in: items) else {
+            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
+            return 1
+        }
+        UI.header("\(item.tag) · \(item.title)", subtitle: "\(item.project ?? "Eingang") · \(item.stage.label)")
+        switch item.reviewBadge {
+        case .passed(let r, let s): UI.ok("Zweitprüfung bestanden (\(r))\(s.isEmpty ? "" : ": \(s)")")
+        case .rejected(let r, let s): UI.err("Zweitprüfung zurückgegeben (\(r))\(s.isEmpty ? "" : ": \(s)")")
+        case .unreviewed: UI.warn("Fertig gebaut – wartet auf Zweit-KI-Prüfung")
+        case .none: break
+        }
+        if !item.details.isEmpty {
+            print()
+            for l in item.details.components(separatedBy: .newlines) { print("  \(l)") }
+        }
+        if !item.criteria.isEmpty {
+            UI.section("Abnahmekriterien", count: item.criteria.count)
+            for c in item.criteria {
+                print("  \(c.checked ? UI.green("✓") : UI.dim("○")) \(c.text)")
+            }
+        }
+        if !item.attachments.isEmpty {
+            UI.section("Anhänge", count: item.attachments.count)
+            for a in item.attachments { print("  \(UI.cyan("•")) \(a)") }
+        }
+        print()
+        return 0
+    }
+
+    static func markDone(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
+        let items = project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()
+        guard var item = ctx.pool.findItem(ref, in: items) else {
+            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
+            return 1
+        }
+        item.stage = .done
+        do {
+            try ctx.pool.saveItem(item)
+            if let project { ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir) }
+            UI.ok("\(item.tag) als Fertig markiert.")
+            return 0
+        } catch {
+            UI.err(error.localizedDescription)
+            return 1
+        }
+    }
+
+    // MARK: - Launch AI directly in project folder
+
+    static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil, askForItem: Bool = true) -> Int32 {
+        let org = ctx.pool.loadOrganization()
+        let installed = AIRunner.installedDrives()
+        guard !installed.isEmpty else {
+            UI.err("Keine KI-CLI (claude, codex, agy, copilot) gefunden.")
+            return 1
+        }
+
+        let chosenKind: DriveKind
+        if let explicitDrive {
+            chosenKind = explicitDrive
+        } else {
+            UI.section("Mit welcher KI möchtest du in \(project.name) arbeiten?")
+            for (i, k) in installed.enumerated() {
+                let mark = k == org.cli.develop ? UI.dim(" (Standard)") : ""
+                print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))\(mark)")
+            }
+            let raw = UI.ask("Auswahl", defaultValue: "1")
+            if raw == "0" || raw.lowercased() == "q" { return 0 }
+            if let idx = Int(raw), idx >= 1, idx <= installed.count {
+                chosenKind = installed[idx - 1]
+            } else if let parsed = DriveKind.fromCLI(raw), installed.contains(parsed) {
+                chosenKind = parsed
+            } else {
+                UI.err("Ungültige Auswahl.")
+                return 2
+            }
+        }
+
+        let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
+        var selectedItem: WorkItem?
+        var freePrompt: String?
+        if let itemRef {
+            selectedItem = ctx.pool.findItem(itemRef, in: items)
+        } else if askForItem {
+            let open = items.filter { $0.stage != .done }
+            if !open.isEmpty {
+                let pick = UI.ask("Vorhaben oder Auftrag (z. B. \(open[0].tag), Enter für frei)")
+                if !pick.isEmpty {
+                    if let hit = ctx.pool.findItem(pick, in: open) { selectedItem = hit }
+                    else { freePrompt = pick }
+                }
+            }
+        }
+
+        ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+
+        var prompt: String? = freePrompt
+        let backlogHint = "Das vollständige Projekt-Backlog findest du in `.relaybox/backlog.md` (oder per `rb ideen`)."
+        if var item = selectedItem {
+            item.stage = .build
+            item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[entwickelt-mit:\(chosenKind.cliSlug)] Sitzung gestartet"))
+            try? ctx.pool.saveItem(item)
+            selectedItem = item
+
+            var lines = ["Bearbeite Vorhaben \(item.tag): \(item.title)"]
+            if !item.details.isEmpty { lines.append("\nBeschreibung:\n\(item.details)") }
+            if !item.criteria.isEmpty {
+                lines.append("\nAbnahmekriterien:\n" + item.criteria.map { "- \($0.text)" }.joined(separator: "\n"))
+            }
+            lines.append("\nArbeitsweise:\n- Committe deine fertige Umsetzung lokal (z. B. `\(item.tag): \(item.title)`), ohne zu pushen und ohne nach PR/Merge zu fragen – Prüfung und Übernahme steuert Relaybox danach.")
+            lines.append("\n\(backlogHint)")
+            prompt = lines.joined(separator: "\n")
+        } else if let fp = freePrompt, !fp.isEmpty {
+            prompt = "\(fp)\n\n\(backlogHint)"
+        }
+
+        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        UI.header("Starte \(chosenKind.label)", subtitle: "\(project.name) · \(cwd)")
+        if let item = selectedItem { UI.info("Vorhaben: \(item.tag) – \(item.title)") }
+        print("  \(UI.dim("Nach dem Beenden landest du automatisch wieder in rb."))")
+        print()
+
+        let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt)
+        print()
+
+        if var item = selectedItem {
+            let dirty = GitSync.gitDirtyCount(in: cwd)
+            if dirty > 0 {
+                UI.warn("Im Arbeitsordner liegen noch \(dirty) uncommittete Dateien.")
+                if UI.confirm("Änderungen jetzt lokal committen (`\(item.tag): \(item.title)`)?", defaultYes: true) {
+                    _ = GitSync.runGit(["add", "-A"], cwd: cwd)
+                    let cm = GitSync.runGit(["commit", "-m", "\(item.tag): \(item.title)"], cwd: cwd)
+                    if cm.ok { UI.ok("Lokal committet.") }
+                    else { UI.warn("Commit fehlgeschlagen: \(cm.stderr.trimmingCharacters(in: .whitespacesAndNewlines))") }
+                }
+            }
+            print()
+            print("  \(UI.bold("\(item.tag) (\(item.title)) – wie weiter?"))")
+            print("  \(UI.cyan("[1]")) Fertig gebaut – \(UI.yellow("noch ungeprüft")) \(UI.dim("(Standard · Enter)"))")
+            print("  \(UI.cyan("[2]")) Jetzt mit Zweit-KI prüfen & übernehmen")
+            print("  \(UI.cyan("[3]")) Noch in Arbeit lassen")
+            let next = UI.ask("Auswahl", defaultValue: "1").lowercased()
+            if next == "2" {
+                return reviewAndMerge(ctx: ctx, project: project, itemRef: item.tag, autoMergeFlag: false, reviewerOverride: nil, developedWithOverride: chosenKind)
+            } else if next != "3" {
+                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[ungeprueft] Fertig gebaut mit \(chosenKind.label) – wartet auf Zweit-KI-Prüfung"))
+                try? ctx.pool.saveItem(item)
+                ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+                UI.ok("\(item.tag) als fertig (ungeprüft) markiert.")
+            }
+        }
+        return code
+    }
+
+    // MARK: - Release (Pure AI-Session Handoff)
+
+    static func releaseWithAI(ctx: CLIContext, project: ProjectEntry, versionHint: String? = nil, explicitDrive: DriveKind? = nil) -> Int32 {
+        let org = ctx.pool.loadOrganization()
+        let installed = AIRunner.installedDrives()
+        guard !installed.isEmpty else {
+            UI.err("Keine KI-CLI gefunden.")
+            return 1
+        }
+        let chosen: DriveKind
+        if let explicitDrive {
+            chosen = explicitDrive
+        } else {
+            UI.section("Mit welcher KI möchtest du eine neue Fassung von \(project.name) veröffentlichen?")
+            for (i, k) in installed.enumerated() {
+                print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))")
+            }
+            let raw = UI.ask("Auswahl", defaultValue: "1")
+            if raw == "0" || raw.lowercased() == "q" { return 0 }
+            if let idx = Int(raw), idx >= 1, idx <= installed.count { chosen = installed[idx - 1] }
+            else { chosen = org.cli.develop }
+        }
+
+        ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+        let ver = versionHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let verText = ver.isEmpty ? "" : " (Zielversion: \(ver))"
+        let prompt = """
+        Veröffentliche eine neue Fassung von \(project.name)\(verText).
+        Prüfe zuerst den Git-Stand, die Tests, die Änderungsliste und die Projekt-Dokumentation (z. B. Release-Skripte, GitHub Releases, App Store / TestFlight / Webseite) und führe den gesamten Release-Prozess in dieser Sitzung mit mir durch.
+        Relaybox führt keine eigenen Release-Schritte aus – du übernimmst alles.
+        Das aktuelle Projekt-Backlog findest du in `.relaybox/backlog.md`.
+        """
+        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        UI.header("Neue Fassung veröffentlichen · \(chosen.label)", subtitle: "\(project.name) · \(cwd)")
+        print("  \(UI.dim("Die KI übernimmt den gesamten Release-Prozess. Danach landest du wieder in rb."))")
+        print()
+        return AIRunner.launchInteractive(drive: chosen, cwd: cwd, initialPrompt: prompt)
+    }
+
+    // MARK: - Propose Ideas / Elaborate / Cross-AI Review / Design & Assets
+
+    static func proposeIdeas(ctx: CLIContext, project: ProjectEntry, driveOverride: DriveKind? = nil) -> Int32 {
+        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
+        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+        UI.header("Ideen vorschlagen · \(drive.label)", subtitle: project.name)
+        let prompt = """
+        Sieh dir dieses Projekt und das offene Backlog in `.relaybox/backlog.md` an.
+        Schlage 4 konkrete, sinnvolle Ideen oder Verbesserungen für das Backlog vor (auf Deutsch, Alltagssprache) und besprich mit mir, welche wir anlegen wollen.
+        Für jede bestätigte Idee lege sie direkt per `rb neu "<Titel>" -d "<Beschreibung>"` an.
+        """
+        return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
+    }
+
+    static func elaborateItem(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind? = nil) -> Int32 {
+        let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
+        guard let item = ctx.pool.findItem(ref, in: items) else {
+            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
+            return 1
+        }
+        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
+        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+        UI.header("Ausarbeiten & Splitten · \(item.tag)", subtitle: "\(project.name) · \(drive.label)")
+        let prompt = """
+        Arbeite Vorhaben \(item.tag) („\(item.title)“) gemeinsam mit mir aus.
+        Bisherige Beschreibung: \(item.details.isEmpty ? "(leer)" : item.details)
+
+        1. Prüfe kurz den relevanten Code im Projekt.
+        2. Schlage klare Abnahmekriterien vor.
+        3. Wenn das Vorhaben größer ist, schlage vor, es in ein Feature mit kleinen Einzelvorhaben aufzusplitten (und lege bestätigte Teilvorhaben per `rb neu` an).
+        """
+        return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
+    }
+
+    static func reviewAndMerge(
+        ctx: CLIContext,
+        project: ProjectEntry,
+        itemRef: String?,
+        autoMergeFlag: Bool,
+        reviewerOverride: DriveKind?,
+        developedWithOverride: DriveKind?
+    ) -> Int32 {
+        let org = ctx.pool.loadOrganization()
+        let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
+        var targetItem = itemRef.flatMap { ctx.pool.findItem($0, in: items) }
+        let devDrive = developedWithOverride ?? targetItem?.lastDeveloperDrive ?? org.cli.develop
+
+        let reviewer: DriveKind
+        if let explicit = reviewerOverride {
+            guard DriveRules.canReview(reviewer: explicit, developedWith: devDrive) else {
+                let allowed = DriveRules.allowedReviewDrives(developedWith: devDrive).map(\.cliSlug).joined(separator: ", ")
+                UI.err("Kreuz-Prüfung verletzt: \(explicit.label) gehört zum selben Hersteller wie \(devDrive.label). Erlaubt: \(allowed)")
+                return 2
+            }
+            reviewer = explicit
+        } else {
+            reviewer = org.cli.effectiveReview(developedWith: devDrive)
+        }
+
+        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
+        UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(project.name) · entwickelt mit \(devDrive.cliSlug)")
+
+        let prompt = """
+        Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devDrive.label)).
+        Prüfe die aktuellen Änderungen (Diff / letzten Commit) in diesem Projekt gründlich und führe die vorhandenen Tests aus.
+        \(targetItem.map { "Vorhaben: \($0.tag) – \($0.title)\nBeschreibung: \($0.details)" } ?? "")
+
+        Antworte am Ende klar mit einer Zeile:
+        ERGEBNIS: OK <kurze Zusammenfassung>
+        oder
+        ERGEBNIS: ZURUECK <konkreter Grund>
+        """
+
+        let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt)
+        let output = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        print()
+        print(output)
+        print()
+
+        let passed = res.ok && output.uppercased().contains("ERGEBNIS: OK")
+        let summaryLine = output.components(separatedBy: .newlines).last { $0.uppercased().contains("ERGEBNIS:") } ?? (passed ? "Bestanden" : "Nachbesserung nötig")
+        let cleanSummary = summaryLine.replacingOccurrences(of: "ERGEBNIS: OK", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "ERGEBNIS: ZURUECK", with: "", options: .caseInsensitive)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if var item = targetItem {
+            if passed {
+                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung & Tests bestanden" : cleanSummary)"))
+                let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true)
+                if shouldFinish { item.stage = .done }
+                try? ctx.pool.saveItem(item)
+                ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+                UI.ok("\(item.tag): Zweitprüfung bestanden (\(reviewer.cliSlug)).")
+            } else {
+                item.stage = .build
+                item.notes.append(ItemNote(machine: ctx.config.machineName, text: "[pruefung:zurueck:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary)"))
+                try? ctx.pool.saveItem(item)
+                ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+                UI.err("\(item.tag): Zurückgegeben von \(reviewer.cliSlug).")
+            }
+            targetItem = item
+        }
+        return passed ? 0 : 1
+    }
+
+    static func runDesign(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind?) -> Int32 {
+        if let d = driveOverride, !DriveRules.isAllowedForDesign(d) {
+            UI.err("Design-Regel: \(d.label) ist für Design/Assets gesperrt. Erlaubt sind nur GPT (codex) oder Gemini (agy).")
+            return 2
+        }
+        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
+        let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
+        let item = ctx.pool.findItem(ref, in: items)
+        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
+        let prompt = "Erstelle einen klaren, modernen UI-Entwurf für \(item.map { "\($0.tag): \($0.title) (\($0.details))" } ?? ref) im Stil dieses Projekts."
+        return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
+    }
+
+    static func runAsset(ctx: CLIContext, project: ProjectEntry, description: String, driveOverride: DriveKind?) -> Int32 {
+        if let d = driveOverride, !DriveRules.isAllowedForDesign(d) {
+            UI.err("Asset-Regel: \(d.label) ist für Bilder/Assets gesperrt. Erlaubt sind nur GPT (codex) oder Gemini (agy).")
+            return 2
+        }
+        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
+        let cwd = project.localPath(projectsDir: ctx.config.projectsDir)
+        UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
+        let prompt = "Erstelle das folgende Bild/Asset und lege es sauber im Projekt ab: \(description)"
+        return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
+    }
+
+    static func drivesCommand(ctx: CLIContext, args: [String]) -> Int32 {
+        var org = ctx.pool.loadOrganization()
+        if args.count >= 2, args[0].lowercased() == "setzen" || args[0].lowercased() == "set" {
+            let role = args[1].lowercased()
+            let val = args.count >= 3 ? args[2] : ""
+            if role == "auto-merge" {
+                org.cli.autoMergeAfterGreenReview = ["1", "an", "on", "true", "ja"].contains(val.lowercased())
+            } else if let kind = DriveKind.fromCLI(val) {
+                switch role {
+                case "bauen", "develop": org.cli.develop = kind
+                case "planen", "plan": org.cli.plan = kind
+                case "pruefen", "prüfen", "review":
+                    guard DriveRules.canReview(reviewer: kind, developedWith: org.cli.develop) else {
+                        UI.err("Prüfer darf nicht vom selben Hersteller wie der Bau-Antrieb (\(org.cli.develop.label)) sein.")
+                        return 2
+                    }
+                    org.cli.review = kind
+                case "design", "asset":
+                    guard DriveRules.isAllowedForDesign(kind) else {
+                        UI.err("Für Design & Assets sind nur GPT (codex) oder Gemini (agy) erlaubt – niemals Claude.")
+                        return 2
+                    }
+                    org.cli.design = kind
+                default:
+                    UI.err("Unbekannte Rolle „\(role)“ (bauen, planen, pruefen, design, auto-merge).")
+                    return 2
+                }
+            }
+            try? ctx.pool.saveOrganization(org)
+            UI.ok("Antriebe gespeichert.")
+            return 0
+        }
+
+        UI.header("KI-Antriebe & Regeln", subtitle: "Kreuz-Prüfung aktiv · Design nur GPT/Gemini")
+        print("  \(UI.pad("Entwickeln", to: 22)) \(UI.bold(org.cli.develop.label)) (\(org.cli.develop.cliSlug))")
+        print("  \(UI.pad("Planen / Split", to: 22)) \(UI.bold(org.cli.plan.label)) (\(org.cli.plan.cliSlug))")
+        print("  \(UI.pad("Zweit-KI-Prüfung", to: 22)) \(UI.bold(org.cli.effectiveReview(developedWith: org.cli.develop).label))")
+        print("  \(UI.pad("Design & Assets", to: 22)) \(UI.bold(org.cli.effectiveDesign.label)) \(UI.dim("(nur GPT/Gemini)"))")
+        print("  \(UI.pad("Auto-Merge bei Grün", to: 22)) \(org.cli.autoMergeAfterGreenReview ? UI.green("an") : UI.dim("aus"))")
+        print()
+        print("  \(UI.dim("Ändern: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>"))")
+        print()
+        return 0
+    }
+}

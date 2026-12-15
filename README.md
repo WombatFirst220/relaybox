@@ -1,0 +1,78 @@
+# Relaybox
+
+**Dein ruhiges Cockpit für KI-Terminals, Projekt-Backlogs und Multi-Rechner-Git-Sync (macOS, Linux & iOS).**
+
+Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer schlanken Mac-App (1:1 Spiegel der CLI) und einer minimalen iOS-Begleit-App zum Festhalten von Ideen unterwegs.
+
+- **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
+- **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
+- **Harte Qualitäts- & Antriebsregeln:**
+  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen).
+  - **Design & Assets:** UI-Entwürfe und Bilder laufen ausschließlich über GPT (Codex) oder Gemini (Antigravity) – niemals über Claude.
+- **Veröffentlichen per KI-Übergabe:** `rb release [Version]` (oder `R` im Cockpit / Knopf in der Mac-App) übergibt den gesamten Release-Prozess direkt an deine gewählte KI-Sitzung im Projektordner.
+
+---
+
+## Schnellstart
+
+### macOS (App + `rb` CLI)
+1. Lade die aktuelle `Relaybox-x.y.z.zip` von den [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases) herunter und ziehe `Relaybox.app` nach `/Programme`.
+2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & CLI (rb)** auf **`rb` installieren**.
+
+### Linux (Terminal-Cockpit `rb`)
+Voraussetzung: Swift 6 Toolchain + `git`.
+```bash
+git clone https://github.com/WombatFirst220/relaybox.git
+cd relaybox
+./scripts/install-linux.sh
+rb pool setzen ~/kDrive/Relaybox-Pool
+rb
+```
+
+---
+
+## Wichtigste Befehle (`rb`)
+
+```text
+rb                              Interaktives Zwei-Spalten-Cockpit starten
+rb <Projekt>                    Direkt ins Cockpit eines Projekts springen
+
+rb sync [Projekt]               Neuesten Git-Stand (inkl. refs/relaybox/*) holen
+rb park [Projekt]               Offene Arbeit für andere Rechner sichern
+rb status                       Übersicht aller Projekte, Branches & offenen Vorhaben
+
+rb ideen [--alle]               Offene Ideen und Vorhaben anzeigen
+rb neu "Titel" [-d "Text"]      Neue Idee anlegen (auch: rb bug "Titel")
+rb show <V-Nr>                  Details, Kriterien, Anhänge & Prüfergebnis anzeigen
+rb fertig <V-Nr>                Vorhaben als Fertig markieren
+
+rb claude|codex|agy|copilot     KI direkt im Projektordner starten (danach zurück in rb)
+rb vorschlagen                  KI schlägt neue Ideen aus dem Code vor
+rb ausarbeiten <V-Nr>           Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
+rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft Diff & Tests
+rb design <V-Nr>                UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
+rb bild "Beschreibung"          Bild/Asset erstellen (nur GPT/Codex oder Gemini/agy)
+rb release [Version]            Neue Fassung veröffentlichen (reine KI-Übergabe)
+
+rb projekt add [Pfad]           Lokales Git-Projekt aufnehmen
+rb pool                         Pool-Ordner anzeigen
+rb pool setzen <Pfad>           Rechner mit bestehendem Pool verbinden
+rb pool umziehen <Zielpfad>     Pool verlustfrei in neuen Sync-Ordner umziehen
+rb antriebe                     KI-Rollen & Regeln anzeigen/ändern
+```
+
+## Aus dem Quellcode bauen
+
+```bash
+# CLI & Core-Tests (macOS & Linux)
+swift test
+swift build -c release
+
+# Mac-App & iOS-App (macOS mit Xcode & XcodeGen)
+cd App && xcodegen generate
+xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release build
+```
+
+## Lizenz
+
+[MIT](LICENSE)

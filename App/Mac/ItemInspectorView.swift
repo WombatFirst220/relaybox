@@ -1,0 +1,263 @@
+import AppKit
+import RelayboxCore
+import SwiftUI
+
+struct ItemInspectorView: View {
+    @Environment(RelayboxStore.self) private var store
+    let item: WorkItem
+    var close: () -> Void
+
+    @State private var title = ""
+    @State private var details = ""
+    @State private var newCriterion = ""
+    @State private var newNote = ""
+
+    private var projectEntry: ProjectEntry? {
+        store.projects.first { $0.name == item.project }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(item.tag)
+                        .font(.caption.monospacedDigit().weight(.bold))
+                        .foregroundStyle(item.isBug ? .red : .accentColor)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Capsule().fill((item.isBug ? Color.red : Color.accentColor).opacity(0.14)))
+                    TextField("Titel", text: $title, axis: .vertical)
+                        .font(.headline)
+                        .textFieldStyle(.plain)
+                        .onSubmit(saveText)
+                    Button(action: close) {
+                        Image(systemName: "xmark").font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                HStack {
+                    Picker("Stufe", selection: Binding(
+                        get: { item.stage },
+                        set: { newStage in
+                            var updated = item; updated.stage = newStage
+                            store.updateItem(updated)
+                        }
+                    )) {
+                        Text("Ideen").tag(Stage.ideas)
+                        Text("Bauen").tag(Stage.build)
+                        Text("Fertig").tag(Stage.done)
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        store.discardItems([item])
+                        close()
+                    } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless)
+                    .help("Vorhaben löschen")
+                }
+            }
+            .padding(14)
+            .background(.bar)
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    reviewBanner
+
+                    if let proj = projectEntry {
+                        let drives = AIRunner.installedDrives()
+                        let active = drives.isEmpty ? DriveKind.allCases : drives
+                        let def = store.organization.cli.develop
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Menu {
+                                    ForEach(active) { k in
+                                        Button(k.label) { store.runRB(project: proj, args: [k.cliSlug, item.tag]) }
+                                    }
+                                } label: {
+                                    Label("Mit KI bearbeiten", systemImage: "terminal")
+                                } primaryAction: {
+                                    let pick = active.contains(def) ? def : (active.first ?? .claude)
+                                    store.runRB(project: proj, args: [pick.cliSlug, item.tag])
+                                }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+
+                                Button {
+                                    store.runRB(project: proj, args: ["pruefen", item.tag])
+                                } label: { Label("Zweit-KI prüfen", systemImage: "checkmark.shield") }
+                                .controlSize(.small)
+                            }
+                            HStack(spacing: 8) {
+                                Button {
+                                    store.runRB(project: proj, args: ["ausarbeiten", item.tag])
+                                } label: { Label("Ausarbeiten & Splitten", systemImage: "list.bullet.indent") }
+                                .controlSize(.small)
+                                Button {
+                                    store.runRB(project: proj, args: ["design", item.tag])
+                                } label: { Label("Design (GPT/Gemini)", systemImage: "paintbrush") }
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+                    }
+
+                    // Description
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("BESCHREIBUNG").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Spacer()
+                            if title != item.title || details != item.details {
+                                Button("Sichern", action: saveText).controlSize(.small)
+                            }
+                        }
+                        TextEditor(text: $details)
+                            .font(.body)
+                            .frame(minHeight: 90)
+                            .padding(6)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+                    }
+
+                    // Criteria
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("ABNAHMEKRITERIEN").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(item.criteria) { c in
+                            HStack(spacing: 6) {
+                                Button {
+                                    var u = item
+                                    if let idx = u.criteria.firstIndex(where: { $0.id == c.id }) {
+                                        u.criteria[idx].checked.toggle()
+                                        store.updateItem(u)
+                                    }
+                                } label: {
+                                    Image(systemName: c.checked ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(c.checked ? .green : .secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                Text(c.text).font(.callout)
+                                    .strikethrough(c.checked)
+                                Spacer()
+                                Button {
+                                    var u = item
+                                    u.criteria.removeAll { $0.id == c.id }
+                                    store.updateItem(u)
+                                } label: { Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary) }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            TextField("Kriterium hinzufügen …", text: $newCriterion)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(addCriterion)
+                            Button("+", action: addCriterion)
+                                .disabled(newCriterion.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }
+
+                    // Attachments (Clipboard Screenshot)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("ANHÄNGE").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                store.attachClipboardScreenshot(to: item)
+                            } label: {
+                                Label("Screenshot aus Zwischenablage", systemImage: "camera.viewfinder")
+                            }
+                            .controlSize(.small)
+                        }
+                        if item.attachments.isEmpty {
+                            Text("Noch keine Anhänge.").font(.caption).foregroundStyle(.tertiary)
+                        } else {
+                            ForEach(item.attachments, id: \.self) { file in
+                                HStack {
+                                    Image(systemName: "photo").foregroundStyle(.secondary)
+                                    Text(file).font(.caption).lineLimit(1)
+                                    Spacer()
+                                    if let url = store.pool?.attachmentURL(filename: file, of: item) {
+                                        Button("Öffnen") { NSWorkspace.shared.open(url) }.controlSize(.mini)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Notes
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("NOTIZEN").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            TextField("Notiz …", text: $newNote).textFieldStyle(.roundedBorder).onSubmit(addNote)
+                            Button("+", action: addNote).disabled(newNote.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                        ForEach(item.notes.reversed()) { n in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(n.text).font(.caption)
+                                Text(n.machine).font(.caption2).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .onAppear(perform: load)
+        .onChange(of: item.id) { load() }
+        .onDisappear(perform: saveText)
+    }
+
+    @ViewBuilder private var reviewBanner: some View {
+        switch item.reviewBadge {
+        case .passed(let rev, let sum):
+            Label("Geprüft ✓ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill")
+                .font(.caption.weight(.semibold)).foregroundStyle(.green)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.green.opacity(0.10)))
+        case .rejected(let rev, let sum):
+            Label("Zurückgegeben ✗ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill")
+                .font(.caption.weight(.semibold)).foregroundStyle(.red)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.10)))
+        case .unreviewed:
+            Label("Fertig gebaut – wartet auf Zweit-KI-Prüfung", systemImage: "questionmark.circle.fill")
+                .font(.caption.weight(.medium)).foregroundStyle(.orange)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.10)))
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func load() {
+        title = item.title
+        details = item.details
+    }
+
+    private func saveText() {
+        guard title != item.title || details != item.details else { return }
+        var u = item; u.title = title; u.details = details
+        store.updateItem(u)
+    }
+
+    private func addCriterion() {
+        let t = newCriterion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        var u = item; u.criteria.append(Criterion(text: t))
+        store.updateItem(u)
+        newCriterion = ""
+    }
+
+    private func addNote() {
+        let t = newNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        var u = item; u.notes.append(ItemNote(machine: store.config?.machineName ?? "Mac", text: t))
+        store.updateItem(u)
+        newNote = ""
+    }
+}

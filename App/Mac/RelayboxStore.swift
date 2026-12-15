@@ -1,0 +1,300 @@
+import AppKit
+import Foundation
+import Observation
+import RelayboxCore
+import SwiftUI
+
+@Observable
+@MainActor
+final class RelayboxStore {
+    static let appVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+
+    var config: RelayboxConfig?
+    var projects: [ProjectEntry] = []
+    var organization: Organization = Organization()
+    var selectedProjectName: String?
+    var inspectedItemID: String?
+    var itemsByProject: [String: [WorkItem]] = [:]
+    var inboxItems: [WorkItem] = []
+    var gitStatuses: [String: GitSync.ProjectGitStatus] = [:]
+    var busyMessage: String?
+    var toastMessage: String?
+    var availableUpdate: GitHubUpdater.ReleaseInfo?
+
+    var pool: TaskPool? {
+        config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
+    }
+
+    var selectedProject: ProjectEntry? {
+        guard let name = selectedProjectName else { return projects.first }
+        return projects.first { $0.name == name } ?? projects.first
+    }
+
+    var inspectedItem: WorkItem? {
+        guard let id = inspectedItemID else { return nil }
+        if let hit = inboxItems.first(where: { $0.id == id }) { return hit }
+        for list in itemsByProject.values {
+            if let hit = list.first(where: { $0.id == id }) { return hit }
+        }
+        return nil
+    }
+
+    init() {
+        reload()
+        Task { await checkForUpdates() }
+    }
+
+    func reload() {
+        config = RelayboxConfig.load()
+        guard let pool, let cfg = config else {
+            projects = []
+            itemsByProject = [:]
+            inboxItems = []
+            return
+        }
+        projects = pool.loadProjects()
+        organization = pool.loadOrganization()
+        inboxItems = pool.loadItems(project: nil).filter { !$0.isDiscarded }
+        var map: [String: [WorkItem]] = [:]
+        var gmap: [String: GitSync.ProjectGitStatus] = [:]
+        for p in projects {
+            map[p.name] = pool.loadItems(project: p.name).filter { !$0.isDiscarded }
+            gmap[p.name] = GitSync.status(of: p, projectsDir: cfg.projectsDir)
+        }
+        itemsByProject = map
+        gitStatuses = gmap
+        if selectedProjectName == nil, let first = projects.first {
+            selectedProjectName = first.name
+        }
+    }
+
+    func items(of project: String) -> [WorkItem] {
+        itemsByProject[project] ?? []
+    }
+
+    func openCount(of project: String) -> Int {
+        items(of: project).filter { $0.stage != .done }.count
+    }
+
+    // MARK: - Pool & Projects
+
+    func setPool(path: String) {
+        do {
+            try PoolMigration.setPool(path: path)
+            reload()
+            showToast("Pool verbunden: \(path)")
+        } catch {
+            showToast("Fehler: \(error.localizedDescription)")
+        }
+    }
+
+    func movePool(to target: String) {
+        guard let from = config?.poolPath else { return }
+        do {
+            let report = try PoolMigration.movePool(from: from, to: target)
+            reload()
+            showToast("\(report.copiedFiles) Dateien umgezogen nach \(report.to)")
+        } catch {
+            showToast("Fehler: \(error.localizedDescription)")
+        }
+    }
+
+    func addProject(folder: URL) {
+        guard let pool, let cfg = config else { return }
+        let path = folder.standardizedFileURL.path
+        let name = folder.lastPathComponent
+        let remote = GitSync.remoteURL(in: path)
+        let entry = ProjectEntry(name: name, remote: remote, relativePath: path)
+        do {
+            try pool.addProject(entry)
+            pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir)
+            selectedProjectName = name
+            reload()
+            showToast("Projekt „\(name)“ hinzugefügt.")
+        } catch {
+            showToast("Fehler: \(error.localizedDescription)")
+        }
+    }
+
+    func removeProject(_ name: String) {
+        guard let pool else { return }
+        try? pool.removeProject(named: name)
+        if selectedProjectName == name { selectedProjectName = nil }
+        reload()
+    }
+
+    func addCategory(name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let pool else { return }
+        guard !organization.categories.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { return }
+        organization.categories.append(ProjectCategory(name: clean))
+        try? pool.saveOrganization(organization)
+        reload()
+    }
+
+    func assignProject(_ project: String, toCategory categoryName: String?) {
+        guard let pool else { return }
+        for i in organization.categories.indices {
+            organization.categories[i].projects.removeAll { $0 == project }
+        }
+        if let cat = categoryName, let idx = organization.categories.firstIndex(where: { $0.name == cat }) {
+            organization.categories[idx].projects.append(project)
+        }
+        try? pool.saveOrganization(organization)
+        reload()
+    }
+
+    func saveOrganization() {
+        guard let pool else { return }
+        try? pool.saveOrganization(organization)
+        reload()
+    }
+
+    // MARK: - WorkItem CRUD
+
+    @discardableResult
+    func createItem(project: String?, title: String, details: String, isBug: Bool, isFeature: Bool = false) -> WorkItem? {
+        guard let pool, let cfg = config else { return nil }
+        if isFeature, let proj = project {
+            _ = try? pool.createFeature(project: proj, title: title, details: details)
+        }
+        let item = try? pool.createItem(project: project, title: title, details: details, stage: .ideas, isBug: isBug)
+        if let p = projects.first(where: { $0.name == project }) {
+            pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+        }
+        reload()
+        return item
+    }
+
+    func updateItem(_ item: WorkItem) {
+        guard let pool, let cfg = config else { return }
+        try? pool.saveItem(item)
+        if let p = projects.first(where: { $0.name == item.project }) {
+            pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+        }
+        reload()
+    }
+
+    func discardItems(_ targets: [WorkItem]) {
+        guard let pool, let cfg = config else { return }
+        for var it in targets {
+            it.isDiscarded = true
+            try? pool.saveItem(it)
+            if inspectedItemID == it.id { inspectedItemID = nil }
+        }
+        if let pName = targets.first?.project, let p = projects.first(where: { $0.name == pName }) {
+            pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+        }
+        reload()
+    }
+
+    func attachClipboardScreenshot(to item: WorkItem) {
+        guard let pool else { return }
+        let pb = NSPasteboard.general
+        let png: Data? = {
+            if let d = pb.data(forType: .png) { return d }
+            if let tiff = pb.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff) {
+                return rep.representation(using: .png, properties: [:])
+            }
+            return nil
+        }()
+        guard let data = png, !data.isEmpty else {
+            showToast("Kein Bild in der Zwischenablage.")
+            return
+        }
+        let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "screenshot-\(df.string(from: Date())).png"
+        _ = try? pool.saveAttachment(data: data, filename: name, to: item)
+        reload()
+        showToast("Screenshot angehängt: \(name)")
+    }
+
+    // MARK: - Git Sync
+
+    func syncProjects(projectName: String? = nil) async {
+        guard let cfg = config else { return }
+        let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
+        busyMessage = "Hole Stand …"
+        defer { busyMessage = nil }
+        let results = await Task.detached {
+            targets.map { GitSync.sync(project: $0, projectsDir: cfg.projectsDir, machine: cfg.machineName) }
+        }.value
+        reload()
+        let okCount = results.filter(\.ok).count
+        showToast("Stand geholt: \(okCount)/\(results.count) Projekte aktuell.")
+    }
+
+    func parkProjects(projectName: String? = nil) async {
+        guard let cfg = config else { return }
+        let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
+        busyMessage = "Sichere Stand …"
+        defer { busyMessage = nil }
+        let results = await Task.detached {
+            targets.map { GitSync.park(project: $0, projectsDir: cfg.projectsDir, machine: cfg.machineName) }
+        }.value
+        reload()
+        let okCount = results.filter(\.ok).count
+        showToast("Stand gesichert: \(okCount)/\(results.count) Projekte.")
+    }
+
+    // MARK: - Terminal / `rb` Launcher (1:1 CLI Parity)
+
+    func rbBinaryPath() -> String {
+        if let bundled = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("rb").path,
+           FileManager.default.isExecutableFile(atPath: bundled) {
+            return bundled
+        }
+        let localBin = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/rb").path
+        if FileManager.default.isExecutableFile(atPath: localBin) { return localBin }
+        return "rb"
+    }
+
+    func runRB(project: ProjectEntry, args: [String]) {
+        guard let cfg = config else { return }
+        let folder = project.localPath(projectsDir: cfg.projectsDir)
+        let rb = shellQuote(rbBinaryPath())
+        let fullArgs = ["-p", project.name] + args
+        let cmd = "cd \(shellQuote(folder)) && " + ([rb] + fullArgs.map(shellQuote)).joined(separator: " ")
+        let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script = """
+        tell application "Terminal"
+            activate
+            do script "\(escaped)"
+        end tell
+        """
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-e", script]
+        try? p.run()
+    }
+
+    func installCLISymlink() {
+        let exe = rbBinaryPath()
+        let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
+        let target = binDir.appendingPathComponent("rb")
+        do {
+            try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
+            showToast("Befehl `rb` in ~/.local/bin eingerichtet.")
+        } catch {
+            showToast("Fehler: \(error.localizedDescription)")
+        }
+    }
+
+    func checkForUpdates() async {
+        availableUpdate = await GitHubUpdater.checkLatest(currentVersion: Self.appVersion)
+    }
+
+    private func showToast(_ msg: String) {
+        toastMessage = msg
+        Task {
+            try? await Task.sleep(for: .seconds(3.5))
+            if toastMessage == msg { toastMessage = nil }
+        }
+    }
+
+    private func shellQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
