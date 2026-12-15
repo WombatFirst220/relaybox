@@ -2,6 +2,8 @@
 
 **Dein ruhiges Cockpit für KI-Terminals, Projekt-Backlogs und Multi-Rechner-Git-Sync (macOS & Linux).**
 
+Webseite: [relaybox.elchkram.de](https://relaybox.elchkram.de) · Releases: [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases)
+
 Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer schlanken Mac-App (1:1 Spiegel der CLI).
 
 - **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
