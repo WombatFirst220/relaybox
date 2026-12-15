@@ -2,14 +2,30 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$HOME/.local/bin"
 echo "Baue Relaybox CLI (rb) …"
 cd "$ROOT"
-swift build -c release
+# Swift-Laufzeit und Foundation fest einbauen: rb läuft dann weiter, auch wenn die Toolchain
+# später aktualisiert oder entfernt wird.
+swift build -c release --static-swift-stdlib
 
-mkdir -p "$HOME/.local/bin"
-cp -f "$ROOT/.build/release/rb" "$HOME/.local/bin/rb"
-chmod +x "$HOME/.local/bin/rb"
+mkdir -p "$BIN"
+cp -f "$ROOT/.build/release/rb" "$BIN/rb"
+chmod +x "$BIN/rb"
 
-echo "✓ rb installiert unter $HOME/.local/bin/rb"
-echo "  Einrichten: rb pool setzen ~/kDrive/Relaybox-Pool"
-echo "  Starten:    rb"
+echo "✓ rb installiert unter $BIN/rb"
+case ":$PATH:" in
+  *":$BIN:"*)
+    echo "  Einrichten: rb pool setzen ~/kDrive/Relaybox-Pool"
+    echo "  Starten:    rb"
+    ;;
+  *)
+    echo
+    echo "! $BIN ist noch nicht im Suchpfad (PATH) – \`rb\` wird so nicht gefunden."
+    echo "  Einmalig eintragen (gilt für jedes neue Terminal):"
+    echo "    echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile"
+    echo "  Für dieses Terminal sofort:"
+    echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
+    echo "  Bis dahin geht es auch mit vollem Pfad: $BIN/rb pool setzen ~/kDrive/Relaybox-Pool"
+    ;;
+esac
