@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 public enum Stage: String, Codable, CaseIterable, Identifiable, Sendable {
     case ideas
@@ -265,9 +270,12 @@ public struct RelayboxConfig: Equatable, Sendable {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config")
     }
 
+    /// The machine's own host name (as `hostname` prints it). Unlike `ProcessInfo.hostName`, which may answer
+    /// with a reverse-DNS name that changes with the network, this stays the same – parked refs keep their name.
     public static func defaultMachineName() -> String {
-        let host = ProcessInfo.processInfo.hostName
-            .replacingOccurrences(of: ".local", with: "")
+        var buf = [CChar](repeating: 0, count: 256)
+        let raw = gethostname(&buf, buf.count) == 0 ? String(cString: buf) : ProcessInfo.processInfo.hostName
+        let host = (raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
         let clean = String(host.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
