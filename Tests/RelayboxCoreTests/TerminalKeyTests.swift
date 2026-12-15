@@ -51,3 +51,15 @@ final class ScrollWindowTests: XCTestCase {
         XCTAssertEqual(ScrollWindow.offset(current: 30, selected: 39, count: 25, visible: 20), 5, "list shrank")
     }
 }
+
+final class ShellWordsTests: XCTestCase {
+    func testQuotesGroupWordsAndAreDropped() {
+        XCTAssertEqual(ShellWords.split(#"neu "Login kaputt" -d "Beim Start""#), ["neu", "Login kaputt", "-d", "Beim Start"])
+        XCTAssertEqual(ShellWords.split("neu 'Dark Mode'  bug"), ["neu", "Dark Mode", "bug"])
+        XCTAssertEqual(ShellWords.split(#"neu Kunde\ A "sagt \"hallo\"""#), ["neu", "Kunde A", #"sagt "hallo""#])
+        XCTAssertEqual(ShellWords.split(#"neu "" x"#), ["neu", "", "x"])
+        XCTAssertEqual(ShellWords.split("  sync   "), ["sync"])
+        XCTAssertEqual(ShellWords.split(#"neu "offen"#), ["neu", "offen"], "unterminated quote takes the rest")
+        XCTAssertEqual(ShellWords.split(#"a "C:\pfad""#), ["a", #"C:\pfad"#])
+    }
+}

@@ -80,3 +80,41 @@ public enum ScrollWindow {
         return off
     }
 }
+
+/// Splits a command line like a shell would: whitespace separates words, '…' and "…" group them (quotes are not
+/// part of the word), a backslash escapes the next character (inside "…" only \" and \\).
+public enum ShellWords {
+    public static func split(_ line: String) -> [String] {
+        var words: [String] = []
+        var current = ""
+        var inWord = false
+        var quote: Character?
+        var escaped = false
+        for ch in line {
+            if escaped {
+                if quote == "\"", ch != "\"", ch != "\\" { current.append("\\") }
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            switch (quote, ch) {
+            case (nil, "\\"), ("\"", "\\"):
+                escaped = true
+                inWord = true
+            case (nil, "'"), (nil, "\""):
+                quote = ch
+                inWord = true
+            case ("'", "'"), ("\"", "\""):
+                quote = nil
+            case (nil, _) where ch.isWhitespace:
+                if inWord { words.append(current); current = ""; inWord = false }
+            default:
+                current.append(ch)
+                inWord = true
+            }
+        }
+        if escaped { current.append("\\") }
+        if inWord { words.append(current) }
+        return words
+    }
+}
