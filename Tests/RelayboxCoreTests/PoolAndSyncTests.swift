@@ -254,3 +254,28 @@ final class PoolUpdateTests: XCTestCase {
         XCTAssertEqual(withFile.attachments, ["a.png"])
     }
 }
+
+final class ItemLookupTests: XCTestCase {
+    func testLookupIsStrictAndReportsAmbiguity() {
+        let pool = TaskPool(poolPath: NSTemporaryDirectory(), machineName: "m")
+        let demo1 = WorkItem(id: "aaaaaaaa-1111", number: 1, project: "Demo", title: "Login kaputt")
+        let other1 = WorkItem(id: "bbbbbbbb-2222", number: 1, project: "Other", title: "iOS 12 Support")
+        let bug3 = WorkItem(id: "cccccccc-3333", number: 3, project: "Demo", title: "Absturz", isBug: true)
+        let all = [demo1, other1, bug3]
+
+        XCTAssertEqual(pool.lookupItem("V-1", in: all), .ambiguous([demo1, other1]))
+        XCTAssertEqual(pool.lookupItem("V-1", in: [demo1, bug3]), .found(demo1))
+        XCTAssertEqual(pool.lookupItem("b-3", in: all), .found(bug3))
+        XCTAssertEqual(pool.lookupItem("V-3", in: all), .found(bug3), "number fallback: V-3 finds B-3")
+        XCTAssertEqual(pool.lookupItem("3", in: all), .found(bug3))
+        XCTAssertEqual(pool.lookupItem("bbbbbbbb", in: all), .found(other1))
+        // an unknown number never falls through to a title match
+        XCTAssertEqual(pool.lookupItem("12", in: all), .notFound)
+        XCTAssertEqual(pool.lookupItem("login", in: all), .notFound)
+        XCTAssertNil(pool.findItem("V-1", in: all))
+
+        XCTAssertTrue(TaskPool.looksLikeItemRef("V-12"))
+        XCTAssertTrue(TaskPool.looksLikeItemRef(" 7 "))
+        XCTAssertFalse(TaskPool.looksLikeItemRef("login reparieren"))
+    }
+}

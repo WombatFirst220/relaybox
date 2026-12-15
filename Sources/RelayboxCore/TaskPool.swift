@@ -231,17 +231,46 @@ public final class TaskPool: Sendable {
         return item
     }
 
-    public func findItem(_ ref: String, in items: [WorkItem]) -> WorkItem? {
+    public enum ItemLookup: Equatable, Sendable {
+        case found(WorkItem)
+        case notFound
+        /// Several items fit (the same V-number in several projects, or a number given twice): never guess.
+        case ambiguous([WorkItem])
+    }
+
+    /// Resolves `V-3`, `B-3`, `3` or an item id (or its first 8+ characters). Titles are never searched, and an
+    /// unknown number is "not found" – a destructive command must not silently pick some other item.
+    public func lookupItem(_ ref: String, in items: [WorkItem]) -> ItemLookup {
         let q = ref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return nil }
-        if let exact = items.first(where: { $0.tag.lowercased() == q || $0.id.lowercased() == q }) {
-            return exact
+        guard !q.isEmpty else { return .notFound }
+        func verdict(_ hits: [WorkItem]) -> ItemLookup? {
+            switch hits.count {
+            case 0: nil
+            case 1: .found(hits[0])
+            default: .ambiguous(hits)
+            }
         }
-        if let n = Int(q.replacingOccurrences(of: "v-", with: "").replacingOccurrences(of: "b-", with: "")),
-           let byNum = items.first(where: { $0.number == n }) {
-            return byNum
+        let exact = items.filter {
+            $0.tag.lowercased() == q || $0.id.lowercased() == q || (q.count >= 8 && $0.id.lowercased().hasPrefix(q))
         }
-        return items.first(where: { $0.title.lowercased().contains(q) })
+        if let v = verdict(exact) { return v }
+        var digits = Substring(q)
+        if digits.hasPrefix("v-") || digits.hasPrefix("b-") { digits = digits.dropFirst(2) }
+        if let n = Int(digits), let v = verdict(items.filter { $0.number == n }) { return v }
+        return .notFound
+    }
+
+    /// True for input shaped like an item reference (`V-12`, `b-3`, `12`) rather than free text.
+    public static func looksLikeItemRef(_ ref: String) -> Bool {
+        var q = Substring(ref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        if q.hasPrefix("v-") || q.hasPrefix("b-") { q = q.dropFirst(2) }
+        return !q.isEmpty && q.allSatisfy(\.isNumber)
+    }
+
+    /// The single item `ref` refers to, or nil when there is none or more than one (see `lookupItem`).
+    public func findItem(_ ref: String, in items: [WorkItem]) -> WorkItem? {
+        if case .found(let item) = lookupItem(ref, in: items) { return item }
+        return nil
     }
 
     // MARK: - Features
