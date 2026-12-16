@@ -896,6 +896,47 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try git(["status", "--porcelain"], in: a), "")
     }
 
+    func testBrokenIndexIsNeverTakenForACleanWorkingCopy() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try "neu".write(to: a.appendingPathComponent("neu.txt"), atomically: true, encoding: .utf8)
+        let index = URL(fileURLWithPath: try git(["rev-parse", "--absolute-git-dir"], in: a)).appendingPathComponent("index")
+        try "kein Index".write(to: index, atomically: true, encoding: .utf8)
+        if case .success = GitSync.dirtyState(in: a.path) { XCTFail("git status must fail on a broken index") }
+
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertFalse(parked.ok, parked.message)
+        XCTAssertTrue(parked.message.contains("ließ sich nicht prüfen"), parked.message)
+        XCTAssertTrue(parked.message.hasSuffix("– nichts gesichert."), parked.message)
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", GitSync.parkRef(machine: "A", branch: "main")],
+                                      cwd: remote.path).ok, "nothing pushed")
+
+        let synced = GitSync.sync(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertFalse(synced.ok, synced.message)
+        XCTAssertEqual(synced.issue, .other)
+        XCTAssertTrue(synced.message.contains("ließ sich nicht prüfen"), synced.message)
+        XCTAssertTrue(synced.message.hasSuffix("– nichts geholt."), synced.message)
+    }
+
+    func testUnreadableNewFileStopsParkWithGitsReason() throws {
+        try XCTSkipIf(getuid() == 0, "root reads every file")
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let head = try git(["rev-parse", "HEAD"], in: a)
+        let secret = a.appendingPathComponent("geheim.txt")
+        try "geheim".write(to: secret, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: secret.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: secret.path) }
+
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertFalse(parked.ok, parked.message)
+        XCTAssertTrue(parked.message.hasPrefix("Demo: Konnte Stand nicht sichern – "), parked.message)
+        XCTAssertTrue(parked.message.contains("geheim.txt"), parked.message)
+        XCTAssertTrue(parked.message.contains("Permission denied"), parked.message)
+        XCTAssertTrue(parked.message.hasSuffix("Es wurde nichts gesichert."), parked.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: a), head, "no commit")
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", GitSync.parkRef(machine: "A", branch: "main")],
+                                      cwd: remote.path).ok, "nothing pushed")
+    }
+
     // MARK: Backlog mirror (`.relaybox/backlog.md`)
 
     private func makeRepo(_ dir: URL) throws {

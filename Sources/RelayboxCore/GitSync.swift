@@ -83,11 +83,23 @@ public enum GitSync {
     /// Pathspec for "everything in this working copy except the backlog mirror" (run from the project folder).
     public static let pathspecWithoutBacklog = ["--", ".", ":(exclude)\(backlogMirror)"]
 
-    public static func gitDirtyCount(in dir: String) -> Int {
-        guard FileManager.default.fileExists(atPath: dir) else { return 0 }
+    /// Why the state of a working copy couldn't be told (git's own reason).
+    public struct StateError: Error, Equatable, Sendable {
+        public let reason: String
+    }
+
+    /// The number of changed files (without the backlog mirror) – or why git couldn't tell. `park` and `sync` must
+    /// never take a failing `git status` (broken index, no access) for a clean working copy.
+    public static func dirtyState(in dir: String) -> Result<Int, StateError> {
+        guard FileManager.default.fileExists(atPath: dir) else { return .failure(StateError(reason: "Ordner fehlt")) }
         let r = runGit(["status", "--porcelain"] + pathspecWithoutBacklog, cwd: dir)
-        guard r.ok else { return 0 }
-        return r.stdout.split(separator: "\n").filter { !$0.isEmpty }.count
+        guard r.ok else { return .failure(StateError(reason: errorReason(r.stderr, exitCode: r.exitCode))) }
+        return .success(r.stdout.split(separator: "\n").filter { !$0.isEmpty }.count)
+    }
+
+    /// For display only (lists, cockpit): 0 when the state can't be told. Anything that acts on it uses `dirtyState`.
+    public static func gitDirtyCount(in dir: String) -> Int {
+        (try? dirtyState(in: dir).get()) ?? 0
     }
 
     public static func remoteURL(in dir: String) -> String {
@@ -190,12 +202,23 @@ public enum GitSync {
             return failed("\(project.name): Hier läuft gerade ein Zusammenführen mit ungelösten Konflikten – bitte erst "
                 + "abschließen oder abbrechen, dann nochmal sichern. Es wurde nichts geändert.")
         }
-        let dirty = gitDirtyCount(in: path)
+        let dirty: Int
+        switch dirtyState(in: path) {
+        case .success(let count): dirty = count
+        case .failure(let error):
+            return failed("\(project.name): Der Zustand des Ordners ließ sich nicht prüfen (\(error.reason)) – nichts gesichert.")
+        }
         if dirty > 0 {
-            _ = runGit(["add", "-A"] + pathspecWithoutBacklog, cwd: path)
+            let add = runGit(["add", "-A"] + pathspecWithoutBacklog, cwd: path)
+            if !add.ok {
+                return failed("\(project.name): Konnte Stand nicht sichern – \(errorReason(add.stderr, exitCode: add.exitCode)). "
+                    + "Es wurde nichts gesichert.")
+            }
             let commit = runGit(["commit", "-m", "relaybox: Stand gesichert (\(machine))"], cwd: path)
             if !commit.ok {
-                return failed("\(project.name): Konnte Stand nicht sichern (\(firstLine(commit.stderr + commit.stdout))).")
+                let stderr = commit.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                let reason = stderr.isEmpty ? firstLine(commit.stderr + commit.stdout) : errorReason(commit.stderr, exitCode: commit.exitCode)
+                return failed("\(project.name): Konnte Stand nicht sichern (\(reason)).")
             }
         }
         // Relaybox 1.0.0 parked on the flat ref refs/relaybox/<machine>; it would block refs/relaybox/<machine>/<branch>.
@@ -279,8 +302,13 @@ public enum GitSync {
             }
         }
 
-        if gitDirtyCount(in: path) > 0 {
+        switch dirtyState(in: path) {
+        case .success(let count) where count > 0:
             return result(false, "\(project.name): Offene lokale Änderungen – bitte erst mit `rb park` sichern.", .dirty)
+        case .success:
+            break
+        case .failure(let error):
+            return result(false, "\(project.name): Der Zustand des Ordners ließ sich nicht prüfen (\(error.reason)) – nichts geholt.", .other)
         }
 
         let fetch = runGit(["fetch", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"], cwd: path)
@@ -351,7 +379,7 @@ public enum GitSync {
               !runGit(["merge-base", "--is-ancestor", ref, "HEAD"], cwd: dir).ok else { return false }
         let unpushed = runGit(["rev-list", "--count", "@{u}..HEAD"], cwd: dir)
         guard unpushed.ok, unpushed.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "0" else { return false }
-        return gitDirtyCount(in: dir) == 0
+        return (try? dirtyState(in: dir).get()) == 0
     }
 
     /// A parked ref as `sync` reads it: newest first, with its commit time.
