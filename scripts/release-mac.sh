@@ -95,5 +95,6 @@ fi
 
 # 8. Abschluss – veröffentlichen macht der Eigentümer selbst
 echo "✓ Fertig: $zip"
-echo "Jetzt selbst ausführen: git tag v$version && git push origin v$version"
+echo "Jetzt selbst ausführen, beide direkt nacheinander (rb update sieht den Tag sofort):"
+echo "git tag v$version && git push origin v$version"
 echo "gh release create v$version build/Relaybox-$version.zip --title \"Relaybox $version\" --notes-file <Änderungen>"
