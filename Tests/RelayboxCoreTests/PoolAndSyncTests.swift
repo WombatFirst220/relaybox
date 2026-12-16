@@ -605,14 +605,21 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(RelayboxConfig.load()?.projectsDir, "/p/projekte")
         XCTAssertEqual(realConfigModificationDate(), realBefore)
 
-        // empty or relative: the usual file
+        XCTAssertNil(RelayboxConfig.configVariableProblem)
+
+        // set but empty or relative (a typo in a script): never the real file – nothing can be read or written
         let usual = RelayboxPaths.configDir.appendingPathComponent("config").path
-        env.set("RELAYBOX_CONFIG", "")
-        XCTAssertEqual(RelayboxConfig.configURL.path, usual)
-        env.set("RELAYBOX_CONFIG", "relativ/config")
-        XCTAssertEqual(RelayboxConfig.configURL.path, usual)
+        for value in ["", "  ", "relativ/config", "config"] {
+            env.set("RELAYBOX_CONFIG", value)
+            XCTAssertNotEqual(RelayboxConfig.configURL.path, usual, "„\(value)“")
+            XCTAssertNotNil(RelayboxConfig.configVariableProblem, "„\(value)“")
+            XCTAssertNil(RelayboxConfig.load())
+            XCTAssertThrowsError(try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save())
+        }
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
         env.set("RELAYBOX_CONFIG", nil)
         XCTAssertEqual(RelayboxConfig.configURL.path, usual)
+        XCTAssertNil(RelayboxConfig.configVariableProblem)
     }
 
     func testHomeAndConfigFolderFollowTheEnvironment() {

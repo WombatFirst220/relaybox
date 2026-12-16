@@ -446,13 +446,26 @@ public struct RelayboxConfig: Equatable, Sendable {
     }
 
     /// `~/.config/relaybox/config` – or the file named by `RELAYBOX_CONFIG` (an absolute path), so tests and scripts
-    /// can read and write a configuration of their own without touching the real one.
+    /// can read and write a configuration of their own without touching the real one. A value that is set but no
+    /// absolute path (empty, relative – a typo in a script) never falls back to the real file: it gives
+    /// `unusableConfigURL`, which can be neither read nor written (`rb` stops before with `configVariableProblem`).
     public static var configURL: URL {
         if let raw = ProcessInfo.processInfo.environment["RELAYBOX_CONFIG"] {
             let path = expandTilde(raw.trimmingCharacters(in: .whitespaces))
-            if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+            return path.hasPrefix("/") ? URL(fileURLWithPath: path) : unusableConfigURL
         }
         return RelayboxPaths.configDir.appendingPathComponent("config")
+    }
+
+    /// Below `/dev/null` (a device, no folder) nothing can be read or created – on macOS and Linux.
+    static let unusableConfigURL = URL(fileURLWithPath: "/dev/null/relaybox-config")
+
+    /// Why `RELAYBOX_CONFIG` can't be used (set, but no absolute path), or nil.
+    public static var configVariableProblem: String? {
+        guard let raw = ProcessInfo.processInfo.environment["RELAYBOX_CONFIG"] else { return nil }
+        let path = expandTilde(raw.trimmingCharacters(in: .whitespaces))
+        guard !path.hasPrefix("/") else { return nil }
+        return "RELAYBOX_CONFIG muss ein absoluter Pfad sein (gesetzt: „\(raw)“) – sonst ohne die Variable starten."
     }
 
     /// The machine's own host name (as `hostname` prints it). Unlike `ProcessInfo.hostName`, which may answer

@@ -30,6 +30,11 @@ struct RBMain {
             print("relaybox \(version)")
             return 0
         }
+        // a typo in a script must never make rb read or write the real configuration
+        if let problem = RelayboxConfig.configVariableProblem {
+            UI.err(problem)
+            return 2
+        }
         if args.first == "install" {
             return installSymlink()
         }
