@@ -612,8 +612,8 @@ struct BoardView: View {
     private func cardLabel(_ item: WorkItem) -> String {
         var parts = [item.tag, item.title, item.stage.label]
         switch item.reviewBadge {
-        case .passed(let reviewer, _): parts.append("Geprüft von \(reviewer)")
-        case .rejected(let reviewer, _): parts.append("Zurückgegeben von \(reviewer)")
+        case .passed(let reviewer, _): parts.append("Geprüft von \(DriveKind.displayName(reviewer))")
+        case .rejected(let reviewer, _): parts.append("Zurückgegeben von \(DriveKind.displayName(reviewer))")
         case .unreviewed: parts.append("Ungeprüft")
         case .none: break
         }
@@ -698,9 +698,11 @@ struct BoardView: View {
     @ViewBuilder private func reviewBadgePill(_ badge: ReviewBadge) -> some View {
         switch badge {
         case .passed(let rev, _):
-            TintedPill(text: "Geprüft (\(rev))", color: .green, systemImage: "checkmark.seal.fill")
+            TintedPill(text: "Geprüft", color: .green, systemImage: "checkmark.seal.fill")
+                .help("Geprüft von \(DriveKind.displayName(rev))")
         case .rejected(let rev, _):
-            TintedPill(text: "Zurückgegeben (\(rev))", color: .red, systemImage: "xmark.octagon.fill")
+            TintedPill(text: "Zurückgegeben", color: .red, systemImage: "xmark.octagon.fill")
+                .help("Zurückgegeben von \(DriveKind.displayName(rev))")
         case .unreviewed:
             TintedPill(text: "Ungeprüft", color: .orange, systemImage: "questionmark.circle")
         case .none:

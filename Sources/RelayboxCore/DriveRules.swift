@@ -38,6 +38,12 @@ public enum DriveKind: String, Codable, CaseIterable, Identifiable, Sendable {
         default: nil
         }
     }
+
+    /// An AI's name as written in a marker (`[pruefung:ok:codex]`) in everyday words: its label („ChatGPT (Codex)“);
+    /// a name Relaybox doesn't know stays as written. The one rule for the history, the review pills and banners.
+    public static func displayName(_ raw: String) -> String {
+        fromCLI(raw)?.label ?? raw
+    }
 }
 
 /// Hard quality & vendor rules enforced everywhere in Relaybox (CLI + Mac app):

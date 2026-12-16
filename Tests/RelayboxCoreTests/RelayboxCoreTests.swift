@@ -189,6 +189,10 @@ final class RelayboxCoreTests: XCTestCase {
         let rejected = note("[pruefung:zurueck:codex] Test fehlt")
         XCTAssertEqual(rejected.kind, .reviewRejected(reviewer: "codex"))
         XCTAssertEqual(rejected.displayText, "Prüfung: zurückgegeben (ChatGPT (Codex)): Test fehlt")
+        // the same names as the app's review pills and banners
+        XCTAssertEqual(DriveKind.displayName("codex"), "ChatGPT (Codex)")
+        XCTAssertEqual(DriveKind.displayName("Gemini"), "Antigravity (Gemini)")
+        XCTAssertEqual(DriveKind.displayName("eigene-ki"), "eigene-ki")
         let free = note("Erst die Achsen prüfen.")
         XCTAssertEqual(free.kind, .plain)
         XCTAssertEqual(free.displayText, "Erst die Achsen prüfen.")

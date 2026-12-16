@@ -129,7 +129,7 @@ public extension ItemNote {
     /// geprüft“, „Prüfung bestanden (ChatGPT (Codex)): …“ and „Prüfung: zurückgegeben (…): …“; free text stays.
     var displayText: String {
         let (kind, rest) = marker
-        func name(_ raw: String) -> String { DriveKind.fromCLI(raw)?.label ?? raw }
+        func name(_ raw: String) -> String { DriveKind.displayName(raw) }
         func withRest(_ head: String) -> String { rest.isEmpty ? head : "\(head): \(rest)" }
         switch kind {
         case .plain: return text

@@ -244,9 +244,9 @@ struct ItemInspectorView: View {
     @ViewBuilder private var reviewBanner: some View {
         switch item.reviewBadge {
         case .passed(let rev, let sum):
-            banner("Geprüft ✓ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill", color: .green)
+            banner("Geprüft von \(DriveKind.displayName(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill", color: .green)
         case .rejected(let rev, let sum):
-            banner("Zurückgegeben ✗ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill", color: .red)
+            banner("Zurückgegeben von \(DriveKind.displayName(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill", color: .red)
         case .unreviewed:
             banner("Fertig gebaut – wartet auf Zweit-KI-Prüfung", systemImage: "questionmark.circle.fill", color: .orange,
                    weight: .medium)
