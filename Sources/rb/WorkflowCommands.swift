@@ -802,6 +802,30 @@ enum WorkflowCommands {
         return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
     }
 
+    /// The overview of `rb antriebe`: one row per role word of `rb antriebe setzen`, the AI's name with its
+    /// short name and a dimmed explanation (same words as the app's settings). The review row shows the
+    /// reviewer that really runs.
+    static func printDrives(_ org: Organization) {
+        func drive(_ kind: DriveKind) -> String {
+            UI.pad("\(UI.bold(kind.label)) [\(kind.cliSlug)]", to: 31)
+        }
+        func toggle(_ on: Bool) -> String { UI.pad(on ? UI.green("an") : UI.dim("aus"), to: 31) }
+        let rows: [(String, String, String)] = [
+            ("bauen", drive(org.cli.develop), "Standard-KI zum Entwickeln"),
+            ("planen", drive(org.cli.plan), "Planen & Aufteilen"),
+            ("pruefen", drive(org.cli.effectiveReview(developedWith: org.cli.develop)),
+             "Zweit-KI, immer anderer Hersteller als „bauen“"),
+            ("design", drive(org.cli.effectiveDesign), "Design & Bilder, nur codex oder agy"),
+            ("auto-merge", toggle(org.cli.autoMergeAfterGreenReview),
+             "Nach bestandener Prüfung automatisch als Fertig markieren"),
+            ("pruef-befehle", toggle(org.cli.reviewMayRunCommands),
+             "Prüf-KI darf im Projektordner Befehle ausführen (für Tests)"),
+        ]
+        for (role, value, explanation) in rows {
+            print("  \(UI.pad(role, to: 14)) \(value) \(UI.dim(explanation))")
+        }
+    }
+
     static func drivesCommand(ctx: CLIContext, args: [String]) -> Int32 {
         let org = ctx.pool.loadOrganization()
         if let first = args.first {
@@ -819,8 +843,6 @@ enum WorkflowCommands {
             let change: (inout Organization) -> Void
             // a reviewer the new builder rules out is switched in the same step: (old, new, builder)
             var switched: (DriveKind, DriveKind, DriveKind)?
-            var autoMerge: Bool?
-            var reviewCommands: Bool?
             if role == "auto-merge" || role == "pruef-befehle" || role == "prüf-befehle" {
                 let on: Bool
                 switch val.lowercased() {
@@ -831,10 +853,8 @@ enum WorkflowCommands {
                     return 2
                 }
                 if role == "auto-merge" {
-                    autoMerge = on
                     change = { $0.cli.autoMergeAfterGreenReview = on }
                 } else {
-                    reviewCommands = on
                     change = { $0.cli.reviewMayRunCommands = on }
                 }
             } else if DriveKind.fromCLI(val) == nil {
@@ -880,33 +900,21 @@ enum WorkflowCommands {
                 UI.err(UI.t("Konnte Antriebe nicht speichern: \(error.localizedDescription)"))
                 return 1
             }
-            if let on = autoMerge {
-                UI.ok("Auto-Merge bei Grün: \(on ? "an" : "aus").")
-                return 0
-            }
-            if let on = reviewCommands {
-                UI.ok(on ? "Die Prüf-KI darf im Projektordner Befehle ausführen (für Tests)."
-                         : "Die Prüf-KI liest nur – Tests führt sie nicht aus.")
-                return 0
-            }
-            UI.ok("Antriebe gespeichert.")
+            UI.ok("Gespeichert.")
             if let (old, new, builder) = switched {
                 UI.warn(CLIDriveConfig.reviewerSwitchedMessage(from: old, to: new, developer: builder))
                 if AIRunner.findBinary(new.binaryName) == nil {
                     UI.warn("\(new.label) ist auf diesem Rechner nicht installiert.")
                 }
             }
+            print()
+            printDrives(ctx.pool.loadOrganization())
+            print()
             return 0
         }
 
         UI.header("KI-Antriebe & Regeln", subtitle: "Kreuz-Prüfung aktiv · Design nur GPT/Gemini")
-        print("  \(UI.pad("Entwickeln", to: 22)) \(UI.bold(org.cli.develop.label)) (\(org.cli.develop.cliSlug))")
-        print("  \(UI.pad("Planen / Split", to: 22)) \(UI.bold(org.cli.plan.label)) (\(org.cli.plan.cliSlug))")
-        print("  \(UI.pad("Zweit-KI-Prüfung", to: 22)) \(UI.bold(org.cli.effectiveReview(developedWith: org.cli.develop).label))")
-        print("  \(UI.pad("Design & Assets", to: 22)) \(UI.bold(org.cli.effectiveDesign.label)) \(UI.dim("(nur GPT/Gemini)"))")
-        print("  \(UI.pad("Auto-Merge bei Grün", to: 22)) \(org.cli.autoMergeAfterGreenReview ? UI.green("an") : UI.dim("aus"))")
-        print("  \(UI.pad("pruef-befehle", to: 22)) \(org.cli.reviewMayRunCommands ? UI.green("an") : UI.dim("aus"))   "
-            + UI.dim("Die Prüf-KI darf im Projektordner Befehle ausführen (nötig für Tests)"))
+        printDrives(org)
         print()
         print("  \(UI.dim("Ändern: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>"))")
         print("  \(UI.dim("        rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>"))")
