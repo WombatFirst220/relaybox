@@ -516,6 +516,12 @@ final class RelayboxStore {
 
     var syncReport: SyncReport?
 
+    /// A project's line in the sync/park report: the core's sentence, for a missing git login with the app's advice
+    /// instead of the terminal's git command.
+    nonisolated static func reportLine(_ res: GitSync.SyncResult) -> String {
+        res.issue == .needsLogin ? res.message + " " + GitSync.loginAppHint : res.message
+    }
+
     /// Like `rb sync`: fetches every project (or one), fast-forwards it and refreshes its `.relaybox/backlog.md`.
     func syncProjects(projectName: String? = nil) async {
         guard let cfg = config, let pool, busyMessage == nil else { return }
@@ -545,7 +551,7 @@ final class RelayboxStore {
             showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.\(mergedLine)")
         } else {
             showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.\(mergedLine)")
-            syncReport = SyncReport(title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich", lines: problems.map(\.message))
+            syncReport = SyncReport(title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich", lines: problems.map(Self.reportLine))
         }
     }
 
@@ -565,7 +571,7 @@ final class RelayboxStore {
         let notHere = skipped > 0 ? " (\(skipped) liegen auf diesem Mac nicht vor)" : ""
         showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
         if !failed.isEmpty {
-            syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(\.message))
+            syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(Self.reportLine))
         }
     }
 

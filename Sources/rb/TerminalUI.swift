@@ -15,6 +15,17 @@ enum UI {
         return isatty(STDOUT_FILENO) != 0
     }()
 
+    /// stdout is a terminal (git may ask for a login there).
+    static var isTerminal: Bool { isatty(STDOUT_FILENO) != 0 }
+
+    /// Before a call that talks to the git server: names the project, so a question git asks in the terminal stands
+    /// under it (only in a terminal).
+    static func announce(_ project: String) {
+        guard isTerminal else { return }
+        print("  \(dim("• \(t(project)) …"))")
+        Console.flush()
+    }
+
     static func ansi(_ code: String, _ text: String) -> String {
         useColor ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text
     }

@@ -1317,6 +1317,67 @@ final class PoolAndSyncTests: XCTestCase {
                        "repository 'https://github.com/a/b.git/' not found")
         XCTAssertEqual(GitSync.errorReason("Cloning into 'x'...\nsomething odd\n"), "something odd")
         XCTAssertEqual(GitSync.errorReason("", exitCode: 128), "Fehler 128")
+        // a missing login, in all of git's wordings
+        XCTAssertEqual(GitSync.errorReason("fatal: could not read Username for 'https://x': terminal prompts disabled"),
+                       "Anmeldung beim Git-Server nötig")
+        XCTAssertEqual(GitSync.errorReason("fatal: could not read Password for 'https://u@x': Device not configured"),
+                       "Anmeldung beim Git-Server nötig")
+        XCTAssertEqual(GitSync.errorReason("remote: Invalid username or token.\nfatal: Authentication failed for 'https://x/'"),
+                       "Anmeldung beim Git-Server nötig")
+        XCTAssertEqual(GitSync.errorReason("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."),
+                       "Anmeldung beim Git-Server nötig")
+    }
+
+    /// A project whose server wants a login: `sync` and `park` say so in plain words, give the terminal line and
+    /// `needsLogin` for the app. The „server“ is a stand-in for ssh that refuses like GitHub does (no network).
+    func testMissingLoginIsReportedInPlainWords() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        try git(["remote", "add", "origin", "ssh://git@example.invalid/demo.git"], in: repo)
+        try git(["config", "core.sshCommand", "sh -c 'echo \"git@example.invalid: Permission denied (publickey).\" >&2; exit 255'"], in: repo)
+        let project = ProjectEntry(name: "Demo", remote: "ssh://git@example.invalid/demo.git")
+
+        let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertFalse(sync.ok)
+        XCTAssertEqual(sync.message, "Demo: Abholen fehlgeschlagen (Anmeldung beim Git-Server nötig).")
+        XCTAssertEqual(sync.issue, .needsLogin)
+        XCTAssertEqual(sync.techHint, GitSync.loginTechHint)
+
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertFalse(park.ok)
+        XCTAssertTrue(park.message.contains("(Anmeldung beim Git-Server nötig)"), park.message)
+        XCTAssertEqual(park.issue, .needsLogin)
+        XCTAssertEqual(park.techHint, GitSync.loginTechHint)
+    }
+
+    /// A server that takes the connection and never answers: the call is ended after the limit and `sync`/`park`
+    /// say so (the limit shortened through the internal test switch).
+    func testServerThatNeverAnswersIsCutOff() throws {
+        let env = TestEnvironment()
+        defer { env.restore() }
+        env.set("RELAYBOX_TEST_GIT_TIMEOUT", "1")
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        try git(["remote", "add", "origin", "ssh://git@example.invalid/demo.git"], in: repo)
+        // `exec`: the stand-in is the process git started, so it goes when git is ended
+        try git(["config", "core.sshCommand", "sh -c 'exec sleep 30'"], in: repo)
+        let project = ProjectEntry(name: "Demo", remote: "ssh://git@example.invalid/demo.git")
+
+        var start = Date()
+        let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        XCTAssertFalse(sync.ok)
+        XCTAssertEqual(sync.message, "Demo: Abholen abgebrochen – der Git-Server hat 1 Sekunde lang nicht fertig geantwortet. "
+            + "Netz prüfen und nochmal versuchen.")
+        XCTAssertEqual(sync.issue, .other)
+
+        start = Date()
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        XCTAssertFalse(park.ok)
+        XCTAssertTrue(park.message.hasPrefix("Demo: Sichern abgebrochen – der Git-Server hat 1 Sekunde lang"), park.message)
     }
 
     // MARK: Project folders from the pool

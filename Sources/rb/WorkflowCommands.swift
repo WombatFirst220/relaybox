@@ -96,6 +96,7 @@ enum WorkflowCommands {
         }
         var failures = 0
         for p in targets {
+            UI.announce(p.name)
             let res = GitSync.sync(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
             if res.ok { UI.ok(UI.t(res.message)) } else { UI.warn(UI.t(res.message)); failures += 1 }
             if let hint = res.techHint { UI.info(UI.t(hint)) }
@@ -131,6 +132,7 @@ enum WorkflowCommands {
                 skipped += 1
                 continue
             }
+            UI.announce(p.name)
             let res = GitSync.park(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
             if res.ok { UI.ok(UI.t(res.message)) } else { UI.warn(UI.t(res.message)); failures += 1 }
             if let hint = res.techHint { UI.info(UI.t(hint)) }

@@ -764,7 +764,7 @@ public struct ProjectArchive: Sendable {
         if fetch {
             let f = GitSync.runGit(["fetch", "--quiet", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"], cwd: folder)
             guard f.ok else {
-                return ArchiveError("Der Stand von „\(name)“ ließ sich nicht mit GitHub abgleichen (\(GitSync.errorReason(f.stderr, exitCode: f.exitCode))) – es wurde nichts geändert.", hint: "Netz prüfen, dann nochmal.")
+                return ArchiveError("Der Stand von „\(name)“ ließ sich nicht mit GitHub abgleichen (\(f.timedOut ? "GitHub hat nicht rechtzeitig geantwortet" : GitSync.errorReason(f.stderr, exitCode: f.exitCode))) – es wurde nichts geändert.", hint: "Netz prüfen, dann nochmal.")
             }
         }
         return Inspection(folder: folder, name: name, repoIsArchived: repoIsArchived).problem()

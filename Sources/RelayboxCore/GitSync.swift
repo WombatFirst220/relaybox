@@ -7,6 +7,8 @@ public enum GitSync {
         public let exitCode: Int32
         public let stdout: String
         public let stderr: String
+        /// The child ran longer than the time limit it was given and was ended (`Shell.run(…timeout:)`).
+        public var timedOut = false
         public var ok: Bool { exitCode == 0 }
 
         public init(exitCode: Int32, stdout: String, stderr: String) {
@@ -26,6 +28,8 @@ public enum GitSync {
         case diverged
         /// parked work of `machine` on the same branch can't be fast-forwarded (reported, not taken over)
         case parkDiffers(machine: String)
+        /// the git server wants a login that git couldn't ask for (no terminal) or that it refused
+        case needsLogin
         case other
     }
 
@@ -59,7 +63,70 @@ public enum GitSync {
 
     #if !os(iOS)
     public static func runGit(_ args: [String], cwd: String) -> ShellResult {
-        Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd)
+        Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd, timeout: networkTimeout(for: args))
+    }
+
+    /// How long a git call that talks to the server may take before it is ended: a server that accepts the
+    /// connection and never answers would otherwise keep `rb sync` (and the app's „Hole Stand …“) waiting forever.
+    /// Generous on purpose – a slow but running fetch must not be cut off.
+    public static let fetchTimeout: TimeInterval = 5 * 60
+    public static let cloneTimeout: TimeInterval = 60 * 60
+
+    /// Internal switch for tests and acceptance runs only (not a user setting): seconds that replace both limits.
+    static let testTimeoutVariable = "RELAYBOX_TEST_GIT_TIMEOUT"
+
+    /// The time limit for a git call: `fetch`, `push`, `ls-remote` → `fetchTimeout`; `clone` → `cloneTimeout`;
+    /// everything else (local) none. Leading global options (`-c x=y`, `-C dir`) are skipped.
+    static func networkTimeout(for args: [String]) -> TimeInterval? {
+        var i = 0
+        while i < args.count, args[i].hasPrefix("-") {
+            i += ["-c", "-C"].contains(args[i]) ? 2 : 1
+        }
+        guard i < args.count else { return nil }
+        let limit: TimeInterval
+        switch args[i] {
+        case "fetch", "push", "ls-remote": limit = fetchTimeout
+        case "clone": limit = cloneTimeout
+        default: return nil
+        }
+        if let raw = ProcessInfo.processInfo.environment[testTimeoutVariable], let test = TimeInterval(raw), test > 0 {
+            return test
+        }
+        return limit
+    }
+
+    /// „5 Minuten“, „60 Minuten“ – or seconds for the short limits of a test run.
+    static func durationText(_ seconds: TimeInterval) -> String {
+        if seconds >= 60, seconds.truncatingRemainder(dividingBy: 60) == 0 {
+            let m = Int(seconds / 60)
+            return m == 1 ? "1 Minute" : "\(m) Minuten"
+        }
+        let s = Int(seconds.rounded())
+        return s == 1 ? "1 Sekunde" : "\(s) Sekunden"
+    }
+
+    /// The sentence for a git call that was ended after its time limit, e.g. „demo: Abholen abgebrochen – …“.
+    static func timeoutMessage(_ project: String, _ what: String, args: [String]) -> String {
+        let limit = durationText(networkTimeout(for: args) ?? fetchTimeout)
+        return "\(project): \(what) abgebrochen – der Git-Server hat \(limit) lang nicht fertig geantwortet. "
+            + "Netz prüfen und nochmal versuchen."
+    }
+
+    /// The reason `errorReason` gives when the git server wants a login.
+    public static let loginReason = "Anmeldung beim Git-Server nötig"
+    /// Extra line for the terminal when a login is missing.
+    public static let loginTechHint = "Einmal im Projektordner `git fetch` ausführen und anmelden; git merkt sich die Anmeldung danach."
+    /// The terminal line when the first clone of a project needs a login (there is no project folder yet).
+    static let loginCloneTechHint = "Einmal selbst im Terminal klonen (git clone <Adresse> in den Projekte-Ordner) und anmelden; "
+        + "git merkt sich die Anmeldung danach."
+    /// The same advice for the app (no git commands).
+    public static let loginAppHint = "Öffne das Projekt einmal im Terminal und hole dort den Stand – dabei fragt git nach der Anmeldung."
+
+    /// True when git's error output says the server wants a login it didn't get (no terminal to ask, or refused).
+    public static func isLoginProblem(_ stderr: String) -> Bool {
+        let text = stderr.lowercased()
+        return ["could not read username", "could not read password", "terminal prompts disabled",
+                "authentication failed", "permission denied (publickey"].contains { text.contains($0) }
     }
 
     /// A folder Relaybox may take in as a project: a directory with `.git` (folder, or file for worktrees).
@@ -162,6 +229,7 @@ public enum GitSync {
     /// and advice („Please make sure you have the correct access rights …“), so neither the first nor the last line
     /// will do: GitHub's own `ERROR:` line first, then the first `fatal:`/`error:` line, then the last `remote:` line.
     public static func errorReason(_ stderr: String, exitCode: Int32? = nil) -> String {
+        if isLoginProblem(stderr) { return loginReason }
         let lines = stderr.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -192,8 +260,11 @@ public enum GitSync {
 
     /// Parks current open work on `refs/relaybox/<machine>/<branch>` so any other machine can pick it up.
     public static func park(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
-        func failed(_ message: String) -> SyncResult {
-            SyncResult(ok: false, message: message, issue: .other, project: project.name)
+        func failed(_ message: String, _ issue: SyncIssue = .other, techHint: String? = nil) -> SyncResult {
+            SyncResult(ok: false, message: message, issue: issue, techHint: techHint, project: project.name)
+        }
+        func timedOut(_ args: [String]) -> SyncResult {
+            failed(timeoutMessage(project.name, "Sichern", args: args))
         }
         if project.hasUnsafePath { return failed(invalidFolderMessage(project)) }
         let path = project.localPath(projectsDir: projectsDir)
@@ -230,20 +301,29 @@ public enum GitSync {
         }
         // Relaybox 1.0.0 parked on the flat ref refs/relaybox/<machine>; it would block refs/relaybox/<machine>/<branch>.
         let legacy = "refs/relaybox/\(machine)"
-        if runGit(["ls-remote", "--exit-code", "origin", legacy], cwd: path).ok {
-            _ = runGit(["push", "origin", ":\(legacy)"], cwd: path)
+        let legacyArgs = ["ls-remote", "--exit-code", "origin", legacy]
+        let legacyProbe = runGit(legacyArgs, cwd: path)
+        if legacyProbe.timedOut { return timedOut(legacyArgs) }
+        if legacyProbe.ok {
+            let dropArgs = ["push", "origin", ":\(legacy)"]
+            if runGit(dropArgs, cwd: path).timedOut { return timedOut(dropArgs) }
             _ = runGit(["update-ref", "-d", legacy], cwd: path)
         }
         let ref = parkRef(machine: machine, branch: branch)
-        if foreignParkedCommit(ref: ref, branch: branch, in: path) != nil {
+        let foreign = foreignParkedCommit(ref: ref, branch: branch, in: path)
+        if foreign.timedOut { return timedOut(["ls-remote", "origin", ref]) }
+        if foreign.id != nil {
             return failed("\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
                 + "den dieser Rechner nicht kennt – heißen zwei Rechner gleich? Bitte einem der beiden einen eigenen Namen geben "
                 + "(MACHINE= in \(ProjectArchive.displayPath(RelayboxConfig.configURL.path))), dann nochmal. Es wurde nichts überschrieben. "
                 + "War es dieser Rechner selbst (Ordner neu geholt)? Dann erst „Stand holen“.")
         }
-        let push = runGit(["push", "--force", "origin", "HEAD:\(ref)"], cwd: path)
+        let pushArgs = ["push", "--force", "origin", "HEAD:\(ref)"]
+        let push = runGit(pushArgs, cwd: path)
+        if push.timedOut { return timedOut(pushArgs) }
         if !push.ok {
-            return failed("\(project.name): Push fehlgeschlagen (\(firstLine(push.stderr))).")
+            let message = "\(project.name): Push fehlgeschlagen (\(errorReason(push.stderr, exitCode: push.exitCode)))."
+            return isLoginProblem(push.stderr) ? failed(message, .needsLogin, techHint: loginTechHint) : failed(message)
         }
         if let pushed = commitID("HEAD", in: path) {
             _ = runGit(["config", "--local", parkedConfigKey(branch: branch), pushed], cwd: path)
@@ -275,19 +355,19 @@ public enum GitSync {
     /// The commit on the server's park ref that this working copy didn't park itself and doesn't contain – a second
     /// machine with the same name parked there, and a force push would throw its work away. nil when the ref is empty,
     /// holds what this working copy parked last, is contained in HEAD, or the server can't be asked (the push then
-    /// reports that).
-    static func foreignParkedCommit(ref: String, branch: String, in dir: String) -> String? {
+    /// reports that). `timedOut` when the server didn't answer in time (then `id` is nil and parking must stop).
+    static func foreignParkedCommit(ref: String, branch: String, in dir: String) -> (id: String?, timedOut: Bool) {
         let remote = runGit(["ls-remote", "origin", ref], cwd: dir)
-        guard remote.ok else { return nil }
+        guard remote.ok else { return (nil, remote.timedOut) }
         let hit = remote.stdout.split(separator: "\n").lazy
             .map { $0.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) } }
             .first { $0.count == 2 && $0[1] == ref }
-        guard let id = hit?[0], !id.isEmpty else { return nil }
+        guard let id = hit?[0], !id.isEmpty else { return (nil, false) }
         let remembered = runGit(["config", "--local", "--get", parkedConfigKey(branch: branch)], cwd: dir)
-        if remembered.ok, remembered.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == id { return nil }
+        if remembered.ok, remembered.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == id { return (nil, false) }
         // fails as well when the object isn't known here at all
-        if runGit(["merge-base", "--is-ancestor", id, "HEAD"], cwd: dir).ok { return nil }
-        return id
+        if runGit(["merge-base", "--is-ancestor", id, "HEAD"], cwd: dir).ok { return (nil, false) }
+        return (id, false)
     }
 
     /// Pulls latest `origin` + parked work of the *same branch* from other machines into the local checkout.
@@ -314,9 +394,16 @@ public enum GitSync {
             }
             let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
-            let clone = runGit(["-c", "protocol.ext.allow=never", "clone", "--", project.remote, path], cwd: parent)
+            let cloneArgs = ["-c", "protocol.ext.allow=never", "clone", "--", project.remote, path]
+            let clone = runGit(cloneArgs, cwd: parent)
+            if clone.timedOut {
+                // git clone removes its half-written folder itself when it is ended (SIGTERM)
+                return result(false, timeoutMessage(project.name, "Holen", args: cloneArgs), .other)
+            }
             if !clone.ok {
-                return result(false, "\(project.name): Klonen fehlgeschlagen (\(errorReason(clone.stderr))).", .other)
+                let message = "\(project.name): Klonen fehlgeschlagen (\(errorReason(clone.stderr))).",
+                    login = isLoginProblem(clone.stderr)
+                return result(false, message, login ? .needsLogin : .other, techHint: login ? loginCloneTechHint : nil)
             }
         }
 
@@ -329,9 +416,15 @@ public enum GitSync {
             return result(false, "\(project.name): Der Zustand des Ordners ließ sich nicht prüfen (\(error.reason)) – nichts geholt.", .other)
         }
 
-        let fetch = runGit(["fetch", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"], cwd: path)
+        let fetchArgs = ["fetch", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"]
+        let fetch = runGit(fetchArgs, cwd: path)
+        if fetch.timedOut {
+            return result(false, timeoutMessage(project.name, "Abholen", args: fetchArgs), .other)
+        }
         if !fetch.ok {
-            return result(false, "\(project.name): Abholen fehlgeschlagen (\(firstLine(fetch.stderr))).", .other)
+            let message = "\(project.name): Abholen fehlgeschlagen (\(errorReason(fetch.stderr, exitCode: fetch.exitCode))).",
+                login = isLoginProblem(fetch.stderr)
+            return result(false, message, login ? .needsLogin : .other, techHint: login ? loginTechHint : nil)
         }
 
         let branch = gitBranch(in: path)
