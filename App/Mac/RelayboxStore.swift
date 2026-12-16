@@ -217,6 +217,79 @@ final class RelayboxStore {
         }
     }
 
+    /// Like `rb pool setzen <neu> && rb pool importieren <alt>`: connects this Mac with `newPath` and takes the
+    /// older-format pool over into it. The old pool is never written; when anything fails, the old one stays set.
+    /// The result (or why it failed) comes as the alert `syncReport`.
+    func importLegacyPool(into newPath: String) async {
+        guard let cfg = config, busyMessage == nil else { return }
+        let old = cfg.poolPath
+        let target = URL(fileURLWithPath: RelayboxConfig.expandTilde(newPath)).standardizedFileURL
+        func samePlace(_ a: String, _ b: URL) -> Bool {
+            URL(fileURLWithPath: a).resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().path
+        }
+        // the old pool itself, or another pool in the older layout, can't take anything over
+        guard !samePlace(old, target), !LegacyPoolImport.isLegacyPool(target.path) else {
+            syncReport = SyncReport(title: "Übernehmen hat nicht geklappt",
+                                    lines: ["Bitte einen anderen Ordner wählen – dieser ist selbst ein Pool im älteren Format."])
+            return
+        }
+        // like „Pool wählen“: a folder marked as moved away is only used again after asking
+        if let marker = PoolMigration.movedMarker(in: target.path) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = marker.reuseQuestion
+            alert.addButton(withTitle: "Abbrechen")
+            alert.addButton(withTitle: "Wieder benutzen")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            do {
+                try PoolMigration.clearMovedMarker(in: target.path)
+            } catch {
+                syncReport = SyncReport(title: "Übernehmen hat nicht geklappt", lines: [error.localizedDescription])
+                return
+            }
+        }
+        busyMessage = "Übernehme älteren Pool …"
+        defer { busyMessage = nil }
+        let machine = cfg.machineName
+        let path = target.path
+        let result: Result<LegacyPoolImport.Report, Error> = await Task.detached {
+            do {
+                try PoolMigration.setPool(path: path)
+                return .success(try LegacyPoolImport.run(from: old, into: TaskPool(poolPath: path, machineName: machine)))
+            } catch {
+                // the old pool stays set: nothing of this Mac points to a half-filled new folder
+                try? PoolMigration.setPool(path: old)
+                return .failure(error)
+            }
+        }.value
+        inspectedItemID = nil
+        selectedProjectName = nil
+        reload()
+        switch result {
+        case .success(let report):
+            syncReport = SyncReport(title: "Älterer Pool übernommen", lines: Self.legacyImportLines(report, oldPath: old))
+        case .failure(let error):
+            syncReport = SyncReport(title: "Übernehmen hat nicht geklappt", lines: [error.localizedDescription])
+        }
+    }
+
+    /// The lines of „Älterer Pool übernommen“: counts, that the old folder is untouched, what to do on other
+    /// machines, and (at most 10) entries that weren't taken over.
+    nonisolated static func legacyImportLines(_ report: LegacyPoolImport.Report, oldPath: String) -> [String] {
+        func count(_ n: Int, _ one: String, _ many: String) -> String { "\(n) \(n == 1 ? one : many)" }
+        var lines = [count(report.projects, "Projekt", "Projekte") + ", " + count(report.items, "Vorhaben", "Vorhaben") + ", "
+            + count(report.features, "Feature", "Features") + ", " + count(report.categories, "Kategorie", "Kategorien")
+            + " übernommen, \(report.unchanged) schon vorhanden – unverändert. "
+            + "Der alte Ordner \(oldPath) ist unverändert. "
+            + "Auf deinen anderen Rechnern wählst du in den Einstellungen unter „Pool & Ablage“ den neuen Ordner."]
+        let shown = 10
+        lines += report.skipped.prefix(shown).map { "Nicht übernommen: \($0)" }
+        if report.skipped.count > shown {
+            lines.append("… und \(report.skipped.count - shown) weitere nicht übernommen.")
+        }
+        return lines
+    }
+
     /// Copies the pool to `target` and connects this Mac with it. Nil: there is no pool yet.
     @discardableResult
     func movePool(to target: String) -> ActionResult? {

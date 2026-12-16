@@ -25,6 +25,9 @@ import RelayboxCore
 ///   - `widerrufen` – „Widerrufen“ in the toast, 2 s after the step before
 ///   - `idee-anlegen:<Titel>` – „Anlegen“ in „Neue Idee · Eingang“ with this title
 ///   - `entfernen:<Projekt>` – „Entfernen“ in the question „… aus Relaybox entfernen?“ (takes it off the test pool)
+///   - `uebernehmen:<Ordner>` – „In neuen Pool übernehmen …“ with this folder picked, 2 s after the step before
+///     (writes the configuration: only with `RELAYBOX_CONFIG` set and without `RELAYBOX_POOL`, which would hide the
+///     new pool – otherwise nothing is clicked)
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -153,10 +156,17 @@ enum DebugStart {
                     // what „Anlegen“ in „Neue Idee · Eingang“ does
                     let title = String(click.dropFirst("idee-anlegen:".count))
                     steps.append { store.createItem(project: nil, title: title, details: "", isBug: false) }
+                } else if lower.hasPrefix("uebernehmen:") {
+                    let folder = String(click.dropFirst("uebernehmen:".count))
+                    guard env["RELAYBOX_CONFIG"] != nil, env["RELAYBOX_POOL"] == nil else {
+                        report("RELAYBOX_DEBUG_KLICK=uebernehmen nur mit RELAYBOX_CONFIG und ohne RELAYBOX_POOL – nichts geklickt")
+                        continue
+                    }
+                    steps.append { Task { await store.importLegacyPool(into: folder) } }
                 } else if lower == "widerrufen" {
                     steps.append { store.undoDiscard() }
                 } else {
-                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>], widerrufen, idee-anlegen:<Titel> oder entfernen:<Projekt>")
+                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>], widerrufen, idee-anlegen:<Titel>, entfernen:<Projekt> oder uebernehmen:<Ordner>")
                 }
             }
             if !steps.isEmpty {

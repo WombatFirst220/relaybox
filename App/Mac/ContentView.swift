@@ -46,17 +46,15 @@ struct ContentView: View {
                     Divider()
                 }
 
-                if store.isLegacyPool, let cfg = store.config {
+                if store.isLegacyPool, store.config != nil {
                     HStack(alignment: .firstTextBaseline) {
                         Label("Dieser Pool ist im älteren Format – seine Vorhaben werden hier nicht angezeigt.", systemImage: "exclamationmark.triangle.fill")
                             .font(.callout)
                         Spacer()
-                        Button("Befehl kopieren") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString("rb pool setzen <neuer Ordner> && rb pool importieren '\(cfg.poolPath)'", forType: .string)
-                        }
-                        .controlSize(.small)
-                        .help("Neuen Pool-Ordner setzen und den alten einmalig übernehmen (der alte bleibt unverändert).")
+                        Button("In neuen Pool übernehmen …") { pickLegacyImportTarget() }
+                            .controlSize(.small)
+                            .disabled(store.busyMessage != nil)
+                            .help("Einen neuen Pool-Ordner wählen und diesen Pool einmalig dorthin übernehmen – der alte bleibt unverändert.")
                     }
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(Color.orange.opacity(0.12))
@@ -410,6 +408,20 @@ struct ContentView: View {
         panel.prompt = "Projekt hinzufügen"
         if panel.runModal() == .OK, let url = panel.url {
             store.addProject(folder: url)
+        }
+    }
+
+    /// „In neuen Pool übernehmen …“: picks the new pool folder; the store checks it and takes the old pool over.
+    private func pickLegacyImportTarget() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.title = "Neuen Pool-Ordner wählen"
+        panel.message = "Neuen Pool-Ordner wählen – leer oder ein Relaybox-Pool. Der alte Ordner bleibt unverändert."
+        panel.prompt = "Hierhin übernehmen"
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await store.importLegacyPool(into: url.path) }
         }
     }
 
