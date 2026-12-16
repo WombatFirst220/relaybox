@@ -541,16 +541,14 @@ enum DebugStart {
     /// What VoiceOver gets from the main window, as text: one line per element with role, name, value and tooltip,
     /// indented by depth. Groups without a name of their own are left out (their children move up). A control (button,
     /// menu, check box, segment, link …) without a name gets `OHNE NAMEN`. Read through the accessibility interface
-    /// from the app itself, like VoiceOver or Accessibility Inspector would (its own process needs no permission);
-    /// off the main thread, which answers the questions.
+    /// from the app itself, like VoiceOver or Accessibility Inspector would (its own process needs no permission). On
+    /// the main thread: a question to its own process is answered right in the asking thread, and AppKit builds the
+    /// rows of lists and outlines only on the main thread (from another thread it warns about the autolayout engine).
     static func dumpAccessibility() {
-        let pid = getpid()
-        Task { @MainActor in
-            let lines = await Task.detached { accessibilityLines(pid: pid) }.value
-            report("Bedienhilfen: — Hauptfenster —")
-            for line in lines { report("Bedienhilfen: " + line) }
-            report("Bedienhilfen: — Ende —")
-        }
+        let lines = accessibilityLines(pid: getpid())
+        report("Bedienhilfen: — Hauptfenster —")
+        for line in lines { report("Bedienhilfen: " + line) }
+        report("Bedienhilfen: — Ende —")
     }
 
     /// Writes every announcement for VoiceOver (`AccessibilityNotification.Announcement`) as `Ansage: <Text>` –
@@ -575,7 +573,7 @@ enum DebugStart {
         }
     }
 
-    nonisolated private static func accessibilityLines(pid: pid_t) -> [String] {
+    private static func accessibilityLines(pid: pid_t) -> [String] {
         func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
             var value: CFTypeRef?
             return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
