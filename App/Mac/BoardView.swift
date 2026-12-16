@@ -41,6 +41,12 @@ struct BoardView: View {
         }
     }
 
+    /// The marked items of this project that still exist – exactly the ones „Fertig“ and „Löschen“ act on, filtered
+    /// out or not.
+    private var markedItems: [WorkItem] {
+        store.items(of: project.name).filter { selectedIDs.contains($0.id) }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Project Header — mirrors `rb` 1:1. Too narrow (e.g. with the inspector open): first the name gets
@@ -66,7 +72,7 @@ struct BoardView: View {
                 HStack(spacing: 10) {
                     searchField
                     onlyBugsToggle
-                    if !selectedIDs.isEmpty {
+                    if !markedItems.isEmpty {
                         Divider().frame(height: 16)
                         markActions
                     }
@@ -80,7 +86,7 @@ struct BoardView: View {
                         Spacer()
                         layoutPicker
                     }
-                    if !selectedIDs.isEmpty {
+                    if !markedItems.isEmpty {
                         HStack(spacing: 10) {
                             markActions
                             Spacer()
@@ -105,6 +111,13 @@ struct BoardView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
+        // the list has no mark boxes: marks from the columns would act unseen there
+        .onChange(of: layout.wrappedValue) { selectedIDs.removeAll() }
+        // an item deleted or moved meanwhile (here or by `rb`) is no longer marked
+        .onChange(of: store.items(of: project.name).map(\.id)) { _, ids in selectedIDs.formIntersection(ids) }
+        #if DEBUG
+        .onAppear { applyDebugStart() }
+        #endif
         .sheet(item: $creatingKind) { kind in
             VStack(alignment: .leading, spacing: 12) {
                 Text("\(kind.title) · \(project.name)").font(.headline)
@@ -347,15 +360,18 @@ struct BoardView: View {
     }
 
     @ViewBuilder private var markActions: some View {
-        Text("\(selectedIDs.count) markiert").font(.caption).foregroundStyle(.secondary)
+        let marked = markedItems
+        // marked cards the filter hides right now: still marked, still acted on – so say it
+        let hidden = marked.count - filteredItems.filter { selectedIDs.contains($0.id) }.count
+        Text(hidden > 0 ? "\(marked.count) markiert (\(hidden) ausgeblendet)" : "\(marked.count) markiert")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize()
         Button("Fertig") {
-            let targets = filteredItems.filter { selectedIDs.contains($0.id) }
-            store.mutateItems(targets) { $0.stage = .done }
+            store.mutateItems(markedItems) { $0.stage = .done }
             selectedIDs.removeAll()
         }.controlSize(.small)
         Button("Löschen", role: .destructive) {
-            let targets = filteredItems.filter { selectedIDs.contains($0.id) }
-            store.discardItems(targets)
+            store.discardItems(markedItems)
             selectedIDs.removeAll()
         }.controlSize(.small)
         Button("Auswahl aufheben") { selectedIDs.removeAll() }.controlSize(.small)
@@ -510,6 +526,21 @@ struct BoardView: View {
             EmptyView()
         }
     }
+
+    #if DEBUG
+    /// Marks and filter from Debug start values (`DebugStart`), taken once by the first board that appears.
+    private func applyDebugStart() {
+        if let tags = store.debugMarks {
+            store.debugMarks = nil
+            let wanted = Set(tags.map { $0.lowercased() })
+            selectedIDs = Set(store.items(of: project.name).filter { wanted.contains($0.tag.lowercased()) }.map(\.id))
+        }
+        if let filter = store.debugFilter {
+            store.debugFilter = nil
+            search = filter
+        }
+    }
+    #endif
 
     private func openCreate(_ kind: CreateKind) {
         newTitle = ""; newDetails = ""; splitFeatureWithAI = true; creatingKind = kind

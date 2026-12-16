@@ -7,7 +7,12 @@ import RelayboxCore
 /// Read once at start from the environment:
 /// - `RELAYBOX_DEBUG_AUSWAHL` = `eingang` | `archiv` | `<Projektname>` – what the sidebar selects
 /// - `RELAYBOX_DEBUG_VORHABEN` = `V-3` / `B-2` – the inspector for this item of the selected project (or the inbox)
-/// - `RELAYBOX_DEBUG_ANSICHT` = `spalten` | `liste` – the board's layout (not saved)
+/// - `RELAYBOX_DEBUG_ANSICHT` = `spalten` | `liste` – the board's layout (not saved); `spalten,liste` switches to the
+///   list 2 s after the start, as if clicked
+/// - `RELAYBOX_DEBUG_MARKIERT` = `V-1,V-3` – these cards are marked on the first board shown
+/// - `RELAYBOX_DEBUG_FILTER` = text in the filter field of the first board shown
+/// - `RELAYBOX_DEBUG_WECHSEL` = `<Projekt>,<Projekt>` (or `eingang`) – every 2 s after the start the sidebar switches
+///   to the next one (shows what stays and what is reset when the user picks another project)
 /// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
 /// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
 ///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
@@ -42,11 +47,50 @@ enum DebugStart {
             }
         }
 
-        if let layout = value("RELAYBOX_DEBUG_ANSICHT") {
-            switch layout.lowercased() {
-            case "spalten": store.debugLayout = "columns"
-            case "liste": store.debugLayout = "list"
-            default: report("RELAYBOX_DEBUG_ANSICHT: „\(layout)“ – erwartet spalten oder liste")
+        if let layouts = value("RELAYBOX_DEBUG_ANSICHT") {
+            var steps: [String] = []
+            for layout in layouts.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) {
+                switch layout {
+                case "spalten": steps.append("columns")
+                case "liste": steps.append("list")
+                default: report("RELAYBOX_DEBUG_ANSICHT: „\(layout)“ – erwartet spalten oder liste")
+                }
+            }
+            if let first = steps.first {
+                store.debugLayout = first
+                Task { @MainActor in
+                    for next in steps.dropFirst() {
+                        try? await Task.sleep(for: .seconds(2))
+                        store.debugLayout = next
+                    }
+                }
+            }
+        }
+
+        if let marks = value("RELAYBOX_DEBUG_MARKIERT") {
+            store.debugMarks = marks.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+
+        if let filter = value("RELAYBOX_DEBUG_FILTER") {
+            store.debugFilter = filter
+        }
+
+        if let targets = value("RELAYBOX_DEBUG_WECHSEL") {
+            var names: [String] = []
+            for target in targets.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+                if target.lowercased() == "eingang" {
+                    names.append(RelayboxStore.inboxSelection)
+                } else if let hit = store.projects.first(where: { $0.name.lowercased() == target.lowercased() }) {
+                    names.append(hit.name)
+                } else {
+                    report("RELAYBOX_DEBUG_WECHSEL: kein Projekt „\(target)“")
+                }
+            }
+            Task { @MainActor in
+                for name in names {
+                    try? await Task.sleep(for: .seconds(2))
+                    store.selectedProjectName = name
+                }
             }
         }
 

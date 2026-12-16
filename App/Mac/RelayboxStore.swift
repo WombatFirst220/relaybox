@@ -47,6 +47,10 @@ final class RelayboxStore {
     var debugSettingsTab: String?
     /// Settings button a Debug start value clicks once the settings appear (`DebugStart`). Always nil in a Release build.
     var debugSettingsClick: String?
+    /// Items (`V-1`, `B-2`) a Debug start value marks on the first board shown (`DebugStart`). Always nil in Release.
+    var debugMarks: [String]?
+    /// Filter text a Debug start value puts into the first board shown (`DebugStart`). Always nil in Release.
+    var debugFilter: String?
     /// Why the last change of the AI roles wasn't saved (shown in the settings next to them); nil after a save.
     var settingsError: String?
 

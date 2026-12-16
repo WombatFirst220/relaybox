@@ -93,7 +93,9 @@ struct ContentView: View {
                     }
                 } else if let project = store.selectedProject {
                     HStack(spacing: 0) {
+                        // one board per project: filter, „Nur Bugs“ and marks don't carry over to another project
                         BoardView(project: project)
+                            .id(project.name)
                             .frame(minWidth: Self.boardMinWidth)
                         if let item = store.inspectedItem {
                             Divider()
