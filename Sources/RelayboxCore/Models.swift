@@ -379,6 +379,13 @@ public struct RelayboxConfig: Equatable, Sendable {
         self.machineName = machineName
     }
 
+    /// True when the pool path is an existing folder. A sync folder that isn't set up (or a drive that isn't
+    /// mounted) on this machine must not be taken for an empty pool – nor silently created as a local one.
+    public var poolFolderExists: Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: Self.expandTilde(poolPath), isDirectory: &isDir) && isDir.boolValue
+    }
+
     public static var configURL: URL {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config")
     }

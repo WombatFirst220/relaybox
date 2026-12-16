@@ -53,6 +53,13 @@ struct RBMain {
             print()
             return 1
         }
+        // A sync folder that isn't there (not set up on this machine, drive not mounted) is no empty pool:
+        // stop before anything is read or a local shadow pool is created.
+        guard ctx.config.poolFolderExists else {
+            UI.err("Pool-Ordner nicht gefunden: \(ctx.config.poolPath)")
+            UI.errHint("Ist der Sync-Ordner auf diesem Rechner eingerichtet und verbunden? Anderen Ordner wählen: rb pool setzen <Pfad>")
+            return 1
+        }
 
         var explicitProject: String?
         var rest: [String] = []
@@ -291,7 +298,8 @@ struct RBMain {
         }
 
         UI.header("Relaybox Pool", subtitle: "Sync-Ordner für alle Macs & Linux-Rechner")
-        print("  \(UI.pad("Aktueller Pool", to: 20)) \(current.map(UI.bold) ?? UI.dim("nicht eingerichtet"))")
+        let missing = RelayboxConfig.load().map { !$0.poolFolderExists } ?? false
+        print("  \(UI.pad("Aktueller Pool", to: 20)) \(current.map(UI.bold) ?? UI.dim("nicht eingerichtet"))\(missing ? " " + UI.yellow("(Ordner fehlt)") : "")")
         let detected = PoolMigration.detectSyncFolders()
         if !detected.isEmpty {
             UI.section("Erkannte Sync-Ordner", count: detected.count)

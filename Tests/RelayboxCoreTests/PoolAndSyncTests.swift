@@ -79,6 +79,16 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects().map(\.name), ["Erstes"])
     }
 
+    func testPoolFolderExistsOnlyForAnExistingFolder() throws {
+        let cfg = { RelayboxConfig(poolPath: $0, projectsDir: self.tmp.path, machineName: "m") }
+        XCTAssertTrue(cfg(tmp.path).poolFolderExists)
+        XCTAssertFalse(cfg(tmp.appendingPathComponent("fehlt").path).poolFolderExists)
+        let file = tmp.appendingPathComponent("datei")
+        try Data("x".utf8).write(to: file)
+        XCTAssertFalse(cfg(file.path).poolFolderExists, "a file is no pool folder")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("fehlt").path), "asking creates nothing")
+    }
+
     // MARK: Namen aus dem Pool als Pfadteile
 
     func testPoolPathAcceptsOnlyOnePathPart() {

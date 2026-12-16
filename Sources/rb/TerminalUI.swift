@@ -68,6 +68,8 @@ enum UI {
     static func info(_ msg: String) { print("  \(cyan("•")) \(msg)") }
     static func warn(_ msg: String) { print("  \(yellow("!")) \(msg)") }
     static func err(_ msg: String) { Console.flush(); Console.writeError("  \(red("✗")) \(msg)\n") }
+    /// A hint that belongs to an error (`err`): same look as `info`, but on stderr with it.
+    static func errHint(_ msg: String) { Console.flush(); Console.writeError("  \(cyan("•")) \(msg)\n") }
 
     /// Asks for one line. An empty answer gives `defaultValue`; end of input (no terminal, closed pipe)
     /// gives `eofValue` when set, otherwise also `defaultValue`.
