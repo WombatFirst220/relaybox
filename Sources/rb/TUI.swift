@@ -58,7 +58,7 @@ final class RelayboxTUI {
     private enum Pane { case projects, items }
     private enum InputMode { case normal, filter, command }
     private enum Overlay {
-        case none, help, aiPicker, createType, createForm, itemDetail, editForm, addCriterion, confirmDelete
+        case none, help, aiPicker, createType, createForm, itemDetail, editForm, addCriterion, confirmDelete, confirmPark
     }
     private enum CreateKind: Int, CaseIterable {
         case idea = 0, bug, feature
@@ -165,6 +165,8 @@ final class RelayboxTUI {
     private var helpScroll = 0
     private var markedItemIDs: Set<String> = []
     private var pendingDelete: [WorkItem] = []
+    /// Changed files of the project `u` asks about (`.confirmPark`).
+    private var parkDirtyCount = 0
 
     private var inputMode: InputMode = .normal
     private var filterText = ""
@@ -335,8 +337,11 @@ final class RelayboxTUI {
                 guard requireProject() != nil else { break }
                 runExternal { proj in _ = WorkflowCommands.sync(ctx: ctx, project: proj?.name) }
             case .char("u"), .char("U"):
-                guard requireProject() != nil else { break }
-                runExternal { proj in _ = WorkflowCommands.park(ctx: ctx, project: proj?.name) }
+                guard let proj = requireProject() else { break }
+                // changed files are committed and sent: ask first (counted now, not from the cache)
+                let dirty = proj.hasUnsafePath ? 0 : GitSync.gitDirtyCount(in: proj.localPath(projectsDir: ctx.config.projectsDir))
+                dirtyCache[proj.name] = dirty
+                if dirty > 0 { parkDirtyCount = dirty; overlay = .confirmPark } else { park() }
             case .char("v"), .char("V"):
                 guard requireProject() != nil else { break }
                 runExternal { proj in if let proj { _ = WorkflowCommands.proposeIdeas(ctx: ctx, project: proj) } }
@@ -399,8 +404,9 @@ final class RelayboxTUI {
     private static let pasteOutsideField = "Einfügen geht nur in einem Eingabefeld."
 
     private func handleOverlay(_ key: Key) {
-        // (in the delete dialog a paste cancels like any other key)
-        if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion, overlay != .confirmDelete {
+        // (in the delete and save dialogs a paste cancels like any other key)
+        if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion, overlay != .confirmDelete,
+           overlay != .confirmPark {
             confirmRemoveCriterion = false  // a question is never answered by pasted text
             say(.hint, Self.pasteOutsideField)
             return
@@ -541,7 +547,19 @@ final class RelayboxTUI {
                 pendingDelete = []; overlay = .none
                 say(.hint, "Nichts gelöscht.")
             }
+        case .confirmPark:
+            // j/y/Enter save; Esc and every other key cancel
+            overlay = .none
+            switch key {
+            case .char("j"), .char("J"), .char("y"), .char("Y"), .enter: park()
+            default: say(.hint, "Nichts gesichert.")
+            }
         }
+    }
+
+    /// „Stand sichern“ (`rb park`) for the selected project, outside the cockpit.
+    private func park() {
+        runExternal { proj in _ = WorkflowCommands.park(ctx: ctx, project: proj?.name) }
     }
 
     private func saveForm(isEdit: Bool) {
@@ -1116,7 +1134,7 @@ final class RelayboxTUI {
         "  R              Neue Fassung veröffentlichen",
         "Stand",
         "  s              Stand holen (rb sync)",
-        "  u              Stand sichern (rb park)",
+        "  u              Stand sichern (rb park), bei Änderungen mit Rückfrage",
         "  r              Anzeige neu laden",
         "Sonstiges",
         "  :              rb-Befehl für das gewählte Projekt",
@@ -1434,6 +1452,15 @@ final class RelayboxTUI {
                 boxLines.append("\(pal.err)│\(pal.barBG)\(pal.text)\(padPlain(line, iw))\(pal.reset)\(pal.err)│\(pal.reset)")
             }
             boxLines.append("\(pal.err)╰\(padPlain("─ [j] Löschen · [Enter/Esc] Abbrechen ", iw, fill: "─"))╯\(pal.reset)")
+        case .confirmPark:
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Stand sichern ", iw, fill: "─"))╮\(pal.reset)")
+            let name = selectedProject?.name ?? ""
+            let files = parkDirtyCount == 1 ? "1 geänderte Datei wird" : "\(parkDirtyCount) geänderte Dateien werden"
+            let text = "\(TerminalText.line(name)): \(files) als Zwischenstand festgehalten und für die anderen Rechner gesichert."
+            for line in TerminalText.wrap(text, width: iw - 2) {
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text) \(padPlain(line, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            }
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [j/Enter] Sichern · [Esc] Abbrechen ", iw, fill: "─"))╯\(pal.reset)")
         case .help:
             w = Self.wideOverlayWidth(cols: cols)
             let iw = w - 2
