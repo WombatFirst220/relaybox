@@ -346,6 +346,35 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertFalse(GitHubUpdater.isNewer("0.9.9", than: "1.0.0"))
     }
 
+    /// The app's update search (`GitHubUpdater.check`) reads GitHub's answer with `evaluate` – tested without network.
+    func testEvaluateGitHubAnswer() {
+        func answer(_ tag: String) -> Data {
+            Data("""
+            {"tag_name": "\(tag)", "name": "Relaybox \(tag)", "body": "Neu", "html_url": "https://github.com/beispiel/relaybox/releases/tag/\(tag)",
+             "assets": [{"name": "Relaybox-1.1.0.zip", "browser_download_url": "https://github.com/beispiel/relaybox/releases/download/x.zip"}]}
+            """.utf8)
+        }
+        XCTAssertEqual(GitHubUpdater.evaluate(status: 404, data: answer("v1.1.0"), currentVersion: "1.0.0"), .failed)
+        XCTAssertEqual(GitHubUpdater.evaluate(status: 200, data: answer("v1.0.0"), currentVersion: "1.0.0"), .upToDate)
+        XCTAssertEqual(GitHubUpdater.evaluate(status: 200, data: answer("v0.9.0"), currentVersion: "1.0.0"), .upToDate)
+        guard case .available(let info) = GitHubUpdater.evaluate(status: 200, data: answer("v1.1.0"), currentVersion: "1.0.0") else {
+            return XCTFail("1.1.0 is newer than 1.0.0")
+        }
+        XCTAssertEqual(info.version, "1.1.0")
+        XCTAssertEqual(info.pageURL.absoluteString, "https://github.com/beispiel/relaybox/releases/tag/v1.1.0")
+        XCTAssertNotNil(info.downloadURL)
+        XCTAssertEqual(GitHubUpdater.evaluate(status: 200, data: Data("{kaputt".utf8), currentVersion: "1.0.0"), .failed)
+        XCTAssertEqual(GitHubUpdater.evaluate(status: 200, data: Data(), currentVersion: "1.0.0"), .failed)
+    }
+
+    #if canImport(Darwin)
+    /// Nobody answers (a closed local port, never GitHub): the search says it failed instead of „up to date“.
+    func testCheckWithoutAnswerFails() async {
+        let result = await GitHubUpdater.check(currentVersion: "1.0.0", repo: "beispiel/relaybox", apiBase: "http://127.0.0.1:9")
+        XCTAssertEqual(result, .failed)
+    }
+    #endif
+
     func testLatestVersionFromTagList() {
         let list = "abc1\trefs/tags/v1.0.0\nabc2\trefs/tags/v1.2.0\nabc3\trefs/tags/v1.10.0\n"
             + "abc4\trefs/tags/v2.0.0-beta\nabc5\trefs/tags/sonstiges\nabc6\trefs/tags/v3.x\nabc7\trefs/tags/v\n"

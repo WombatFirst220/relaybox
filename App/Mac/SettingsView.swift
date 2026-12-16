@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var projectsResult: ActionResult?
     /// The name typed in „Dieser Rechner“ – filled with the current name when the settings appear and after a rename.
     @State private var machineDraft = ""
+    @AppStorage(RelayboxStore.checkUpdatesOnStartKey) private var checkOnStart = true
 
     var body: some View {
         @Bindable var store = store
@@ -188,12 +189,20 @@ struct SettingsView: View {
                 }
 
                 Section("Updates") {
-                    LabeledContent("Version") { Text(RelayboxStore.appVersion) }
-                    HStack {
-                        Button("Auf GitHub nach Updates suchen") { Task { await store.checkForUpdates() } }
-                        if let upd = store.availableUpdate {
-                            Link("Update \(upd.version) öffnen", destination: upd.pageURL)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Beim Start nach einer neuen Fassung suchen", isOn: $checkOnStart)
+                        Text("Fragt dafür einmal bei GitHub nach – sonst nimmt Relaybox von sich aus keine Verbindung auf.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("Version \(RelayboxStore.appVersion)")
+                            Spacer()
+                            Button("Nach neuer Fassung suchen") { Task { await store.checkForUpdates() } }
+                                .disabled(store.isCheckingUpdate)
                         }
+                        updateLine
                     }
                 }
             }
@@ -201,7 +210,7 @@ struct SettingsView: View {
             .tabItem { Label("Pool & Rechner", systemImage: "externaldrive") }
             .tag("pool")
         }
-        .frame(width: 560, height: 660)
+        .frame(width: 560, height: 720)
         .onAppear {
             machineDraft = store.currentMachineName
             // a Debug start value (`DebugStart`) chooses the tab once
@@ -218,6 +227,8 @@ struct SettingsView: View {
                     let name = String(click.dropFirst("rechner:".count))
                     machineDraft = name
                     rename(to: name)
+                } else if click.lowercased() == "update-suchen" {
+                    Task { await store.checkForUpdates() }
                 } else if click.lowercased().hasPrefix("projekte-ordner:") {
                     let folder = String(click.dropFirst("projekte-ordner:".count))
                     projectsResult = store.projectsFolderFromEnvironment
@@ -243,6 +254,32 @@ struct SettingsView: View {
             machineResult = result
             // after a rename: the name as it is used now (cleaned up); a refused name stays typed to correct it
             if result.ok { machineDraft = store.currentMachineName }
+        }
+    }
+
+    /// The line under „Nach neuer Fassung suchen“: searching, up to date, a newer release (with its page) or no answer.
+    @ViewBuilder private var updateLine: some View {
+        if store.isCheckingUpdate {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Suche …").font(.caption).foregroundStyle(.secondary)
+            }
+        } else {
+            switch store.updateCheck {
+            case .upToDate?:
+                resultLine(ActionResult(ok: true, text: "Relaybox \(RelayboxStore.appVersion) ist aktuell."))
+            case .available(let info)?:
+                HStack(spacing: 8) {
+                    Label("Neue Fassung \(info.version) verfügbar.", systemImage: "arrow.down.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                    Link("Zur Download-Seite", destination: info.pageURL).font(.caption)
+                }
+            case .failed?:
+                resultLine(ActionResult(ok: false, text: "GitHub war nicht erreichbar – später nochmal versuchen."))
+            case nil:
+                EmptyView()
+            }
         }
     }
 

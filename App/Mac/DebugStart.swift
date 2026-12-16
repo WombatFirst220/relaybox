@@ -34,6 +34,8 @@ import RelayboxCore
 ///   - `projekte-ordner:<Ordner>` – opens the settings (tab „pool“) and picks this folder with „Ändern …“ next to
 ///     „Projekte-Ordner“ (greyed out with `RELAYBOX_PROJECTS` set: then only the result line says so)
 ///     (both write the configuration: only with `RELAYBOX_CONFIG` set – otherwise nothing is clicked)
+///   - `update-suchen` – opens the settings (tab „pool“) and clicks „Nach neuer Fassung suchen“ (only with
+///     `RELAYBOX_DEBUG_UPDATE` set, so GitHub isn't asked – otherwise nothing is clicked)
 /// - `RELAYBOX_DEBUG_TASTEN` = comma list of key presses, sent inside the app (no Accessibility permission needed),
 ///   the first 3 s after the start, then 1 s apart: `text:<Zeichen>` types them; otherwise a key with optional
 ///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `space`, `hoch`/`runter`/`links`/`rechts`
@@ -55,6 +57,9 @@ import RelayboxCore
 ///   `Ansage: <Text>`.
 /// - `RELAYBOX_DEBUG_TERMINAL` = `protokoll` – nothing is started in the Terminal: the command line the app would
 ///   run there (`rb …`, `gh auth login …`) is written to stderr as `Terminal: <Befehl>` instead
+/// - `RELAYBOX_DEBUG_UPDATE` = `aktuell` | `neu:<Fassung>` | `fehler` | `suche` – answers the update search instead of
+///   GitHub (after 1.5 s; `suche` never answers, so „Suche …“ stays): „ist aktuell“, „Neue Fassung … verfügbar“,
+///   „GitHub war nicht erreichbar“. Without it a search in the Debug build asks GitHub; at the start it never asks.
 /// - `RELAYBOX_DEBUG_LESEPAUSE` = seconds – every read of the whole pool waits that long first (as a sync folder
 ///   that downloads files on demand would): shows „Lade Pool …“ at the start and „Lese Pool …“ in the toolbar
 ///   when reading again
@@ -201,10 +206,17 @@ enum DebugStart {
                     }
                     store.debugSettingsClick = click
                     if store.debugSettingsTab == nil { store.debugSettingsTab = "pool" }
+                } else if lower == "update-suchen" {
+                    guard value("RELAYBOX_DEBUG_UPDATE") != nil else {
+                        report("RELAYBOX_DEBUG_KLICK=update-suchen nur mit RELAYBOX_DEBUG_UPDATE (sonst fragte die App GitHub) – nichts geklickt")
+                        continue
+                    }
+                    store.debugSettingsClick = click
+                    if store.debugSettingsTab == nil { store.debugSettingsTab = "pool" }
                 } else if lower == "widerrufen" {
                     steps.append { store.undoDiscard() }
                 } else {
-                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>], widerrufen, idee-anlegen:<Titel>, entfernen:<Projekt>, uebernehmen:<Ordner>, rechner:<Name> oder projekte-ordner:<Ordner>")
+                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>], widerrufen, idee-anlegen:<Titel>, entfernen:<Projekt>, uebernehmen:<Ordner>, rechner:<Name>, projekte-ordner:<Ordner> oder update-suchen")
                 }
             }
             if !steps.isEmpty {
@@ -567,6 +579,32 @@ enum DebugStart {
     /// Writes the command line the Terminal would have run (instead of starting it).
     static func logTerminalCommand(_ command: String) {
         report("Terminal: \(command)")
+    }
+
+    /// The answer of `RELAYBOX_DEBUG_UPDATE` to an update search (nil: not set – then GitHub is asked).
+    static func updateAnswer() async -> GitHubUpdater.CheckResult? {
+        guard let raw = ProcessInfo.processInfo.environment["RELAYBOX_DEBUG_UPDATE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let lower = raw.lowercased()
+        if lower == "suche" {
+            try? await Task.sleep(for: .seconds(3600))
+            return .failed
+        }
+        try? await Task.sleep(for: .seconds(1.5))
+        switch lower {
+        case "aktuell": return .upToDate
+        case "fehler": return .failed
+        default:
+            guard lower.hasPrefix("neu:") else {
+                report("RELAYBOX_DEBUG_UPDATE: „\(raw)“ – erwartet aktuell, neu:<Fassung>, fehler oder suche")
+                return .failed
+            }
+            let version = String(raw.dropFirst("neu:".count))
+            let page = URL(string: "https://github.com/\(GitHubUpdater.defaultRepo)/releases/tag/v\(version)")
+                ?? URL(fileURLWithPath: "/")
+            return .available(GitHubUpdater.ReleaseInfo(version: version, title: "Relaybox \(version)", notes: "",
+                                                        pageURL: page, downloadURL: nil))
+        }
     }
 
     private static func report(_ text: String) {

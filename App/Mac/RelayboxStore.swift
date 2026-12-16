@@ -48,6 +48,22 @@ final class RelayboxStore {
         case undoDiscard
     }
     var availableUpdate: GitHubUpdater.ReleaseInfo?
+    /// What the last update search gave (nil: none yet) – the settings show it under „Nach neuer Fassung suchen“.
+    var updateCheck: GitHubUpdater.CheckResult?
+    /// An update search is running.
+    var isCheckingUpdate = false
+    /// Key of „Beim Start nach einer neuen Fassung suchen“ (`UserDefaults`, missing: on).
+    static let checkUpdatesOnStartKey = "checkUpdatesOnStart"
+
+    /// Whether the app asks GitHub at its start: switched on in the settings, never in a test run (`RELAYBOX_POOL`
+    /// set) and never in a Debug build.
+    nonisolated static func asksForUpdatesAtStart(setting: Bool?, environment: [String: String]) -> Bool {
+        #if DEBUG
+        return false
+        #else
+        return (setting ?? true) && environment["RELAYBOX_POOL"] == nil
+        #endif
+    }
     /// Sync folders found on this Mac (kDrive, OneDrive, iCloud Drive …) – looked for once at the start; offered as
     /// starting points for the pool on the welcome screen and in the settings.
     let detectedSyncFolders = PoolMigration.detectSyncFolders()
@@ -160,7 +176,10 @@ final class RelayboxStore {
         #else
         reload()
         #endif
-        Task { await checkForUpdates() }
+        if Self.asksForUpdatesAtStart(setting: UserDefaults.standard.object(forKey: Self.checkUpdatesOnStartKey) as? Bool,
+                                      environment: ProcessInfo.processInfo.environment) {
+            Task { await checkForUpdates() }
+        }
         // `rb` (in the Terminal, on another machine via the sync folder) changes the pool behind our back:
         // read it again whenever the user comes back to the app.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1230,8 +1249,30 @@ final class RelayboxStore {
         }
     }
 
+    /// Asks GitHub for the newest release (`GitHubUpdater.check`); `updateCheck` holds the answer, `availableUpdate`
+    /// the newer release for the hint in the window and the menu bar.
     func checkForUpdates() async {
-        availableUpdate = await GitHubUpdater.checkLatest(currentVersion: Self.appVersion)
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+        #if DEBUG
+        // a Debug start value answers instead of GitHub (`DebugStart`)
+        let result: GitHubUpdater.CheckResult
+        if let simulated = await DebugStart.updateAnswer() {
+            result = simulated
+        } else {
+            result = await GitHubUpdater.check(currentVersion: Self.appVersion)
+        }
+        #else
+        let result = await GitHubUpdater.check(currentVersion: Self.appVersion)
+        #endif
+        updateCheck = result
+        switch result {
+        case .available(let info): availableUpdate = info
+        case .upToDate: availableUpdate = nil
+        // GitHub didn't answer: a newer release found before stays offered
+        case .failed: break
+        }
     }
 
     private var toastGeneration = 0

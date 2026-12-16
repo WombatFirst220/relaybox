@@ -21,7 +21,8 @@
 # Konfiguration (~/.config/relaybox), der echte Pool und die Einstellungen einer installierten Relaybox bleiben
 # unberührt (RELAYBOX_CONFIG/RELAYBOX_POOL/RELAYBOX_PROJECTS zeigen auf den Test-Pool, der
 # Debug-Build hat eine eigene Bundle-ID). GitHub wird nie gefragt: „https://github.com/…“ führt per git-insteadOf auf
-# lokale Bare-Repos, und statt gh antwortet immer die Attrappe aus scripts/pruef-attrappen/ (Standard-Modus ok).
+# lokale Bare-Repos, statt gh antwortet immer die Attrappe aus scripts/pruef-attrappen/ (Standard-Modus ok), und die
+# Update-Suche beantwortet RELAYBOX_DEBUG_UPDATE (Standard aktuell).
 # Das Terminal braucht die Freigabe „Bildschirmaufnahme“.
 set -euo pipefail
 
@@ -95,6 +96,8 @@ export PATH="$ROOT/scripts/pruef-attrappen:$PATH" GH_ATTRAPPE="${GHMODE:-ok}" GH
 # Knöpfe, die das Terminal öffnen (KI starten, Bild erzeugen, Im Terminal anmelden …), starten dort nichts: Die App
 # schreibt den Befehl nur ins Protokoll (im echten Terminal liefe er sonst gegen den echten Pool).
 export RELAYBOX_DEBUG_TERMINAL="${RELAYBOX_DEBUG_TERMINAL:-protokoll}"
+# „Nach neuer Fassung suchen“ fragt nicht GitHub: die Antwort kommt aus RELAYBOX_DEBUG_UPDATE (Standard: aktuell)
+export RELAYBOX_DEBUG_UPDATE="${RELAYBOX_DEBUG_UPDATE:-aktuell}"
 printf '[user]\n\tname = Beispiel\n\temail = beispiel@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 
 # ein Git-Projekt mit „origin“ auf github.com/beispiel/<Name> (in Wahrheit ein lokales Bare-Repo)

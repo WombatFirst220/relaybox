@@ -161,6 +161,12 @@ Relaybox archivierten. `rb reaktivieren` (**Wieder aktivieren**) hebt die Archiv
 Sichtbarkeit nicht, ein privat geschaltetes Repo **bleibt privat** –, nimmt das Projekt wieder auf (mit Kategorie und
 dem alten Backlog) und holt es auf diesen Rechner, falls der Ordner fehlt.
 
+### Updates
+
+Die Mac-App fragt beim Start einmal bei GitHub (api.github.com) nach der neuesten Fassung – abschaltbar unter
+**Einstellungen › Pool & Rechner › Updates**; dort sucht auch **Nach neuer Fassung suchen** von Hand und sagt das
+Ergebnis. `rb` fragt nur auf `rb update` hin.
+
 ## Aus dem Quellcode bauen
 
 ```bash

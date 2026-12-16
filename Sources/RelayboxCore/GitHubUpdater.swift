@@ -11,12 +11,26 @@ public enum GitHubUpdater {
         public let notes: String
         public let pageURL: URL
         public let downloadURL: URL?
+
+        public init(version: String, title: String, notes: String, pageURL: URL, downloadURL: URL?) {
+            self.version = version
+            self.title = title
+            self.notes = notes
+            self.pageURL = pageURL
+            self.downloadURL = downloadURL
+        }
     }
 
-    // Die Abfrage selbst gibt es nur auf Apple-Systemen: Unter Linux braucht URLSession
-    // FoundationNetworking und damit libcurl – das statisch gebaute `rb` liefe sonst nur
-    // auf Rechnern mit installiertem libcurl4.
-    #if canImport(Darwin)
+    /// What asking GitHub for the newest release gave.
+    public enum CheckResult: Sendable, Equatable {
+        /// `currentVersion` is the newest (or newer than what GitHub offers)
+        case upToDate
+        /// a newer release is there
+        case available(ReleaseInfo)
+        /// GitHub couldn't be asked, or its answer couldn't be read
+        case failed
+    }
+
     private struct GitHubReleaseDTO: Decodable {
         struct Asset: Decodable {
             let name: String
@@ -29,35 +43,48 @@ public enum GitHubUpdater {
         let assets: [Asset]?
     }
 
-    public static func checkLatest(currentVersion: String, repo: String = defaultRepo) async -> ReleaseInfo? {
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return nil }
-        var req = URLRequest(url: url)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("Relaybox/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 10
-
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200,
-              let dto = try? JSONDecoder().decode(GitHubReleaseDTO.self, from: data) else {
-            return nil
-        }
-
+    /// Reads GitHub's answer to `releases/latest`: status ≠ 200 or an answer that can't be read → `.failed`; a release
+    /// newer than `currentVersion` (`isNewer`) → `.available`; otherwise `.upToDate`.
+    public static func evaluate(status: Int, data: Data, currentVersion: String) -> CheckResult {
+        guard status == 200, let dto = try? JSONDecoder().decode(GitHubReleaseDTO.self, from: data) else { return .failed }
         let remoteVersion = dto.tag_name.hasPrefix("v") ? String(dto.tag_name.dropFirst()) : dto.tag_name
-        guard isNewer(remoteVersion, than: currentVersion),
-              let pageURL = URL(string: dto.html_url) else {
-            return nil
-        }
-
+        guard isNewer(remoteVersion, than: currentVersion) else { return .upToDate }
+        guard let pageURL = URL(string: dto.html_url) else { return .failed }
         let zipAsset = dto.assets?.first { $0.name.hasSuffix(".zip") || $0.name.hasSuffix(".dmg") }
         let dlURL = zipAsset.flatMap { URL(string: $0.browser_download_url) }
-
-        return ReleaseInfo(
+        return .available(ReleaseInfo(
             version: remoteVersion,
             title: dto.name ?? "Relaybox \(remoteVersion)",
             notes: dto.body ?? "",
             pageURL: pageURL,
             downloadURL: dlURL
-        )
+        ))
+    }
+
+    // Die Abfrage selbst gibt es nur auf Apple-Systemen: Unter Linux braucht URLSession
+    // FoundationNetworking und damit libcurl – das statisch gebaute `rb` liefe sonst nur
+    // auf Rechnern mit installiertem libcurl4.
+    #if canImport(Darwin)
+    /// Asks GitHub's API (`<apiBase>/repos/<repo>/releases/latest`, 10 s at most) for the newest release. Network
+    /// errors, another status than 200 and an unreadable answer give `.failed`.
+    public static func check(currentVersion: String, repo: String = defaultRepo,
+                             apiBase: String = "https://api.github.com") async -> CheckResult {
+        guard let url = URL(string: "\(apiBase)/repos/\(repo)/releases/latest") else { return .failed }
+        var req = URLRequest(url: url)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Relaybox/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 10
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            return .failed
+        }
+        return evaluate(status: http.statusCode, data: data, currentVersion: currentVersion)
+    }
+
+    /// `check`, reduced to the newer release (nil: up to date, or GitHub couldn't be asked).
+    public static func checkLatest(currentVersion: String, repo: String = defaultRepo) async -> ReleaseInfo? {
+        if case .available(let info) = await check(currentVersion: currentVersion, repo: repo) { return info }
+        return nil
     }
     #endif
 
