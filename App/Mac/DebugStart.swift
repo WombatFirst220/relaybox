@@ -9,7 +9,8 @@ import RelayboxCore
 /// - `RELAYBOX_DEBUG_VORHABEN` = `V-3` / `B-2` – the inspector for this item of the selected project (or the inbox)
 /// - `RELAYBOX_DEBUG_ANSICHT` = `spalten` | `liste` – the board's layout (not saved)
 /// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
-/// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `einstellungen-ki` | `einstellungen-pool`
+/// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
+///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -69,7 +70,8 @@ enum DebugStart {
                 switch sheet.lowercased() {
                 case "einstellungen-ki": store.debugSettingsTab = "ki"
                 case "einstellungen-pool": store.debugSettingsTab = "pool"
-                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, einstellungen-ki oder einstellungen-pool")
+                case "stand-holen": Task { await store.syncProjects() }
+                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, einstellungen-ki, einstellungen-pool oder stand-holen")
                 }
             }
         }

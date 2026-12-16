@@ -164,6 +164,15 @@ struct ContentView: View {
             set: { if !$0 { store.syncReport = nil } }
         )) {
             Button("OK") { store.syncReport = nil }
+            // „Stand holen“ skipped projects with unsaved changes: save exactly those (then fetch again by hand)
+            if let targets = store.syncReport?.parkTargets, !targets.isEmpty {
+                Button("Stand sichern") {
+                    store.syncReport = nil
+                    Task {
+                        for name in targets { await store.parkProjects(projectName: name) }
+                    }
+                }
+            }
         } message: {
             Text(store.syncReport?.lines.joined(separator: "\n\n") ?? "")
         }

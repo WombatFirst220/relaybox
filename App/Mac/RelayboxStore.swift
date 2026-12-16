@@ -534,6 +534,8 @@ final class RelayboxStore {
     struct SyncReport: Equatable {
         var title: String
         var lines: [String]
+        /// Projects „Stand holen“ skipped because of unsaved changes: the alert offers „Stand sichern“ for them.
+        var parkTargets: [String] = []
     }
 
     var syncReport: SyncReport?
@@ -542,6 +544,23 @@ final class RelayboxStore {
     /// instead of the terminal's git command.
     nonisolated static func reportLine(_ res: GitSync.SyncResult) -> String {
         res.issue == .needsLogin ? res.message + " " + GitSync.loginAppHint : res.message
+    }
+
+    /// A project's line after „Stand holen“, in the app's words (the terminal keeps the core's sentences with `rb`
+    /// commands): what happened and which button helps. Anything else: the core's sentence as in `reportLine`.
+    nonisolated static func appLine(for res: GitSync.SyncResult) -> String {
+        switch res.issue {
+        case .dirty:
+            return "\(res.project): Hier liegen ungesicherte Änderungen. Erst „Stand sichern“, dann nochmal „Stand holen“."
+        case .diverged:
+            return "\(res.project): Der Stand hier und der gemeinsame Stand sind auseinandergelaufen. "
+                + "Das muss in einer KI-Sitzung zusammengeführt werden."
+        case .parkDiffers(let machine):
+            return "\(res.project): Der gesicherte Stand von \(machine) passt nicht zu diesem – er wurde nicht übernommen. "
+                + "Dort erneut „Stand sichern“, dann passt es wieder."
+        case .needsLogin, .other, .none:
+            return reportLine(res)
+        }
     }
 
     /// Like `rb sync`: fetches every project (or one), fast-forwards it and refreshes its `.relaybox/backlog.md`.
@@ -564,16 +583,17 @@ final class RelayboxStore {
         reload()
         let mergedLine = merged.isEmpty ? "" : "\n" + TaskPool.projectConflictMergedMessage(merged)
         // parked work that differs comes back as ok, but the user has to know about it
-        let problems = results.filter { res in
-            if case .parkDiffers = res.issue { return true }
-            return !res.ok
-        }
+        let problems = results.filter { !$0.ok || $0.issue != .none }
         let current = results.count - problems.count
         if problems.isEmpty {
             showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.\(mergedLine)")
         } else {
             showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.\(mergedLine)")
-            syncReport = SyncReport(title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich", lines: problems.map(Self.reportLine))
+            syncReport = SyncReport(
+                title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich",
+                lines: problems.map(Self.appLine),
+                parkTargets: problems.filter { $0.issue == .dirty }.map(\.project)
+            )
         }
     }
 
