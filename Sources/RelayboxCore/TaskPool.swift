@@ -726,7 +726,9 @@ public final class TaskPool: Sendable {
     public func syncBacklogFile(project: ProjectEntry, projectsDir: String) {
         let projectDir = project.localPath(projectsDir: projectsDir)
         let fm = FileManager.default
-        guard fm.fileExists(atPath: projectDir) else { return }
+        // only into a git project at a valid place: never create `.relaybox/` in some other folder the pool names
+        guard !project.hasUnsafePath,
+              fm.fileExists(atPath: URL(fileURLWithPath: projectDir).appendingPathComponent(".git").path) else { return }
 
         let rbDir = URL(fileURLWithPath: projectDir).appendingPathComponent(".relaybox")
         try? fm.createDirectory(at: rbDir, withIntermediateDirectories: true)

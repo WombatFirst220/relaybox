@@ -1184,7 +1184,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try excludeFile(of: worktree).components(separatedBy: .newlines).filter { $0 == ".relaybox/backlog.md" }.count, 1)
     }
 
-    func testBacklogMirrorIsExcludedInNormalRepoAndPlainFolder() throws {
+    func testBacklogMirrorIsExcludedInNormalRepoAndSkipsPlainFolder() throws {
         let dev = tmp.appendingPathComponent("dev")
         let repo = dev.appendingPathComponent("Demo")
         try makeRepo(repo)
@@ -1196,11 +1196,11 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(exclude.components(separatedBy: .newlines).contains(".relaybox/backlog.md"))
         XCTAssertEqual(try git(["status", "--porcelain"], in: repo), "")
 
-        // a folder without git: mirror written, no `.git` created
+        // a folder without git: no mirror (only git projects get one), no `.git` created
         let plain = dev.appendingPathComponent("Ohne")
         try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
         pool.syncBacklogFile(project: ProjectEntry(name: "Ohne"), projectsDir: dev.path)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".relaybox/backlog.md").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".relaybox").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".git").path))
     }
 
@@ -1271,6 +1271,91 @@ final class PoolAndSyncTests: XCTestCase {
                        "repository 'https://github.com/a/b.git/' not found")
         XCTAssertEqual(GitSync.errorReason("Cloning into 'x'...\nsomething odd\n"), "something odd")
         XCTAssertEqual(GitSync.errorReason("", exitCode: 128), "Fehler 128")
+    }
+
+    // MARK: Project folders from the pool
+
+    /// A bare remote with one commit on main.
+    private func bareRemote(_ name: String = "remote.git") throws -> URL {
+        let remote = tmp.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: remote)
+        let src = tmp.appendingPathComponent("src-\(name)")
+        try makeRepo(src)
+        try git(["remote", "add", "origin", remote.path], in: src)
+        try git(["push", "-q", "-u", "origin", "main"], in: src)
+        return remote
+    }
+
+    func testPathWithDotDotFromThePoolIsInvalid() throws {
+        let remote = try bareRemote()
+        let dev = tmp.appendingPathComponent("dev")
+        let project = ProjectEntry(name: "Fremd", remote: remote.path, relativePath: "../outside/fake")
+        XCTAssertTrue(project.hasUnsafePath)
+        XCTAssertFalse(ProjectEntry(name: "Gut", relativePath: "Kunde/..x/App").hasUnsafePath)
+        let r = GitSync.sync(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.message, "Fremd: Der Ordner im Pool ist ungültig („../outside/fake“) – bitte das Projekt mit „rb projekt add <Pfad>“ neu aufnehmen.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("outside").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dev.path), "nothing created")
+
+        // an existing folder behind `..` isn't used either
+        try makeRepo(tmp.appendingPathComponent("outside/fake"))
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertFalse(park.ok)
+        XCTAssertTrue(park.message.contains("ungültig"), park.message)
+        XCTAssertFalse(GitSync.status(of: project, projectsDir: dev.path).existsLocally)
+    }
+
+    func testCloneOnlyInsideTheProjectsFolder() throws {
+        let remote = try bareRemote()
+        let dev = tmp.appendingPathComponent("dev")
+        let outside = tmp.appendingPathComponent("outside/abs-ziel")
+        let project = ProjectEntry(name: "Abs", remote: remote.path, relativePath: outside.path)
+        XCTAssertFalse(project.isInsideProjectsDir(dev.path))
+        let r = GitSync.sync(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.message.hasPrefix("Abs: Liegt auf diesem Rechner nicht vor. Der Pool nennt dafür einen Ordner außerhalb des Projekte-Ordners ("), r.message)
+        XCTAssertTrue(r.message.contains("dorthin holt Relaybox nichts von selbst"), r.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("outside").path), "nothing cloned, no folder created")
+
+        // cloned there by hand: used as before
+        try git(["clone", "-q", remote.path, outside.path], in: tmp)
+        let again = GitSync.sync(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertTrue(again.ok, again.message)
+        XCTAssertTrue(GitSync.status(of: project, projectsDir: dev.path).existsLocally)
+
+        // inside the projects folder (relative path or name) it clones as before
+        let inside = ProjectEntry(name: "Innen", remote: remote.path, relativePath: "Kunde/Innen")
+        XCTAssertTrue(inside.isInsideProjectsDir(dev.path))
+        XCTAssertTrue(GitSync.sync(project: inside, projectsDir: dev.path, machine: "m").ok)
+        XCTAssertTrue(GitSync.isGitProject(at: dev.appendingPathComponent("Kunde/Innen").path))
+        XCTAssertTrue(ProjectEntry(name: "X").isInsideProjectsDir(dev.path))
+        // the same folder written through a symlink (macOS: /var → /private/var) still counts as inside
+        let link = tmp.appendingPathComponent("dev-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: dev)
+        XCTAssertTrue(ProjectEntry(name: "X", relativePath: dev.path + "/Neu/X").isInsideProjectsDir(link.path))
+        XCTAssertTrue(ProjectEntry(name: "X", relativePath: link.path + "/./Neu/X").isInsideProjectsDir(dev.path))
+        XCTAssertFalse(ProjectEntry(name: "X", relativePath: dev.path).isInsideProjectsDir(dev.path), "the projects folder itself isn't inside")
+    }
+
+    func testBacklogMirrorOnlyGoesIntoGitProjects() throws {
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
+        let plain = tmp.appendingPathComponent("plain")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        pool.syncBacklogFile(project: ProjectEntry(name: "Plain", relativePath: plain.path), projectsDir: tmp.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".relaybox").path))
+
+        let repo = tmp.appendingPathComponent("dev/Repo")
+        try makeRepo(repo)
+        pool.syncBacklogFile(project: ProjectEntry(name: "Repo"), projectsDir: tmp.appendingPathComponent("dev").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: repo.appendingPathComponent(".relaybox/backlog.md").path))
+
+        // behind `..`: nothing, even in a git folder
+        pool.syncBacklogFile(project: ProjectEntry(name: "Repo", relativePath: "../dev/Repo2"), projectsDir: tmp.appendingPathComponent("dev").path)
+        try makeRepo(tmp.appendingPathComponent("dev/Repo2"))
+        pool.syncBacklogFile(project: ProjectEntry(name: "Repo2", relativePath: "../dev/Repo2"), projectsDir: tmp.appendingPathComponent("dev").path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("dev/Repo2/.relaybox").path))
     }
 }
 

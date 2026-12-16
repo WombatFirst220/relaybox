@@ -677,8 +677,17 @@ public struct ProjectArchive: Sendable {
                 cli: "Erst klären, welches Repo gemeint ist (git remote -v im Ordner).",
                 app: "Erst klären, welches Repo darin liegt."
             )
+        } else if entry.hasUnsafePath {
+            report.problem("Der Ordner im Pool ist ungültig („\(entry.relativePath ?? "")“) – bitte das Projekt neu hinzufügen.", cli: "", app: "")
         } else if folderExists {
             report.lines.append("Der Ordner \(Self.displayPath(folder)) liegt schon auf diesem Rechner.")
+        } else if !entry.isInsideProjectsDir(projectsDir) {
+            // GitSync.sync would refuse too – here in words without `rb` commands, for the app as well
+            report.problem(
+                "Der Pool nennt einen Ordner außerhalb des Projekte-Ordners (\(Self.displayPath(folder))) – "
+                    + "bitte den Ordner selbst dorthin holen oder das Projekt neu hinzufügen.",
+                cli: "", app: ""
+            )
         } else {
             let res = GitSync.sync(project: entry, projectsDir: projectsDir, machine: machine)
             if res.ok {

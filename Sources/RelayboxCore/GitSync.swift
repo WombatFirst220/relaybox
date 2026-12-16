@@ -109,7 +109,7 @@ public enum GitSync {
 
     public static func status(of project: ProjectEntry, projectsDir: String) -> ProjectGitStatus {
         let path = project.localPath(projectsDir: projectsDir)
-        guard FileManager.default.fileExists(atPath: path) else {
+        guard !project.hasUnsafePath, FileManager.default.fileExists(atPath: path) else {
             return ProjectGitStatus(project: project.name, existsLocally: false, branch: "-", dirtyCount: 0, aheadCount: 0, behindCount: 0, remoteRelays: [])
         }
         let branch = gitBranch(in: path)
@@ -184,11 +184,18 @@ public enum GitSync {
         s.split(separator: "\n").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
     }
 
+    /// The folder the pool names for `project` has a `..` element (`ProjectEntry.hasUnsafePath`).
+    static func invalidFolderMessage(_ project: ProjectEntry) -> String {
+        "\(project.name): Der Ordner im Pool ist ungültig („\(project.relativePath ?? "")“) – bitte das Projekt mit "
+            + "„rb projekt add <Pfad>“ neu aufnehmen."
+    }
+
     /// Parks current open work on `refs/relaybox/<machine>/<branch>` so any other machine can pick it up.
     public static func park(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
         func failed(_ message: String) -> SyncResult {
             SyncResult(ok: false, message: message, issue: .other, project: project.name)
         }
+        if project.hasUnsafePath { return failed(invalidFolderMessage(project)) }
         let path = project.localPath(projectsDir: projectsDir)
         guard FileManager.default.fileExists(atPath: path) else {
             return failed("\(project.name): liegt nicht lokal unter \(path).")
@@ -288,11 +295,18 @@ public enum GitSync {
         func result(_ ok: Bool, _ message: String, _ issue: SyncIssue, techHint: String? = nil) -> SyncResult {
             SyncResult(ok: ok, message: message, issue: issue, techHint: techHint, project: project.name)
         }
+        if project.hasUnsafePath { return result(false, invalidFolderMessage(project), .other) }
         let path = project.localPath(projectsDir: projectsDir)
         let fm = FileManager.default
         if !fm.fileExists(atPath: path) {
             guard !project.remote.isEmpty, project.remote != "-" else {
                 return result(false, "\(project.name): Liegt nicht lokal und hat keine Git-Adresse.", .other)
+            }
+            // whoever can write the shared pool must not decide where this machine creates folders
+            guard project.isInsideProjectsDir(projectsDir) else {
+                return result(false, "\(project.name): Liegt auf diesem Rechner nicht vor. Der Pool nennt dafür einen Ordner "
+                    + "außerhalb des Projekte-Ordners (\(ProjectArchive.displayPath(path))) – dorthin holt Relaybox nichts von selbst. "
+                    + "Bitte selbst dorthin klonen oder mit „rb projekt add <Pfad>“ neu aufnehmen.", .other)
             }
             let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)

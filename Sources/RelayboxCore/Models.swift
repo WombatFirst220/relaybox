@@ -376,6 +376,50 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
         }
         return URL(fileURLWithPath: projectsDir).appendingPathComponent(name).path
     }
+
+    /// The folder from the pool has a `..` element: Relaybox doesn't use it at all (the pool is shared, and such a path
+    /// could point anywhere on this machine).
+    public var hasUnsafePath: Bool {
+        guard let rel = relativePath else { return false }
+        return rel.split(separator: "/").contains("..")
+    }
+
+    /// The local folder lies inside the projects folder – the only place Relaybox creates (clones) folders by itself.
+    /// Compared as written (`.` and `//` removed) and once more with the symlinks of the existing part resolved
+    /// (`/tmp` → `/private/tmp`). Foundation's `standardizedFileURL` isn't used: it drops `/private` only for paths that
+    /// exist, so a folder still to be cloned and its existing projects folder would never match.
+    public func isInsideProjectsDir(_ projectsDir: String) -> Bool {
+        func inside(_ path: [String], _ base: [String]) -> Bool {
+            path.count > base.count && Array(path.prefix(base.count)) == base
+        }
+        let path = localPath(projectsDir: projectsDir)
+        return inside(Self.lexicalComponents(path), Self.lexicalComponents(projectsDir))
+            || inside(Self.physicalComponents(path), Self.physicalComponents(projectsDir))
+    }
+
+    /// The elements of an absolute path without `.` and empty ones; `..` removes the element before it.
+    static func lexicalComponents(_ path: String) -> [String] {
+        var out: [String] = []
+        for part in path.split(separator: "/").map(String.init) where part != "." {
+            if part == ".." { _ = out.popLast() } else { out.append(part) }
+        }
+        return out
+    }
+
+    /// Like `lexicalComponents`, with the deepest existing folder of the path resolved by `realpath`.
+    static func physicalComponents(_ path: String) -> [String] {
+        var existing = lexicalComponents(path)
+        var rest: [String] = []
+        while true {
+            let candidate = "/" + existing.joined(separator: "/")
+            if let resolved = realpath(candidate, nil) {
+                defer { free(resolved) }
+                return lexicalComponents(String(cString: resolved)) + rest
+            }
+            guard let last = existing.popLast() else { return rest }
+            rest.insert(last, at: 0)
+        }
+    }
 }
 
 /// Local per-machine configuration stored in `~/.config/relaybox/config` (or wherever `RELAYBOX_CONFIG` points).

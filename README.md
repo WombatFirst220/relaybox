@@ -76,6 +76,9 @@ rb reaktivieren <Name|owner/repo>
                                 Archiviertes Projekt wieder aktivieren (Sichtbarkeit bleibt, wie sie ist)
 ```
 
+Projekte außerhalb des Projekte-Ordners holt `rb sync` auf einem neuen Rechner nicht von selbst: dort einmal selbst
+klonen (oder mit `rb projekt add <Pfad>` neu aufnehmen). Vorhandene Ordner benutzt Relaybox wie gewohnt.
+
 ### Backlog im Projektordner
 
 Relaybox schreibt die offenen Vorhaben jedes Projekts nach `.relaybox/backlog.md`, damit jede KI-Sitzung sie sieht.

@@ -579,6 +579,24 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects().filter { $0.name == "Demo" }.count, 1)
     }
 
+    func testReactivateDoesNotCloneOutsideTheProjectsFolder() throws {
+        let bare = githubRoot.appendingPathComponent("acme/demo.git")
+        try FileManager.default.createDirectory(at: bare, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: bare)
+        gh.add("acme/demo", visibility: "PRIVATE", archived: true)
+        let outside = tmp.appendingPathComponent("anderswo/Demo")
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo.git", slug: "acme/demo",
+                                                 relativePath: outside.path, previousVisibility: "PRIVATE", machine: "anderer"))
+        let report = try archiver().reactivate("Demo")
+        XCTAssertFalse(report.complete)
+        XCTAssertEqual(report.appProblems.count, 1)
+        XCTAssertTrue(report.appProblems[0].hasPrefix("Der Pool nennt einen Ordner außerhalb des Projekte-Ordners ("), report.appProblems[0])
+        XCTAssertTrue(report.appProblems[0].hasSuffix("bitte den Ordner selbst dorthin holen oder das Projekt neu hinzufügen."), report.appProblems[0])
+        XCTAssertFalse(report.appProblems[0].contains("rb "), "no terminal commands in the app's text")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("anderswo").path), "nothing cloned there")
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["Demo"], "the project itself is back")
+    }
+
     func testReactivateRepoArchivedOutsideRelaybox() throws {
         gh.add("acme/alt", visibility: "PUBLIC", archived: true)
         gh.add("other/alt2", visibility: "PRIVATE", archived: true)
