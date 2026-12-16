@@ -103,7 +103,8 @@ public enum AIRunner {
             return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: "Projektordner fehlt auf diesem Rechner: \(cwd)")
         }
         let args = arguments(for: drive, prompt: prompt, interactive: false, allowCommands: allowCommands)
-        return Shell.run(executable: bin, arguments: args, cwd: cwd)
+        // a review takes minutes: Ctrl-C in the terminal must end the AI as well, not only rb
+        return Shell.run(executable: bin, arguments: args, cwd: cwd, forwardInterrupt: true)
     }
 
     private static func spawnInteractive(executable: String, args: [String], cwd: String) -> Int32 {

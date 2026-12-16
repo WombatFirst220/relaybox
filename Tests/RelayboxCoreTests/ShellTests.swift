@@ -34,6 +34,36 @@ final class ShellTests: XCTestCase {
         XCTAssertFalse(Shell.run(executable: "/bin/sh", arguments: ["-c", "exit 0"]).timedOut)
     }
 
+    /// Ctrl-C while a child runs with `forwardInterrupt` ends the child (not only the caller) and says so;
+    /// afterwards the caller's own reaction to Ctrl-C is back.
+    func testInterruptIsForwardedToChild() {
+        // a stray SIGINT before Shell.run takes over must not end the test runner
+        let before = signal(SIGINT, ignoreInterruptForTest)
+        defer { signal(SIGINT, before) }
+        let finished = expectation(description: "child finished")
+        let box = ResultBox()
+        let start = Date()
+        DispatchQueue.global().async {
+            box.result = Shell.run(executable: "/bin/sh", arguments: ["-c", "sleep 30; echo nie"], forwardInterrupt: true)
+            finished.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.7)
+        kill(getpid(), SIGINT)
+        wait(for: [finished], timeout: 10)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 6)
+        XCTAssertEqual(box.result?.interrupted, true)
+        XCTAssertEqual(box.result?.ok, false)
+        XCTAssertEqual(box.result?.stdout, "")
+        let restored = signal(SIGINT, before)
+        let expected: (@convention(c) (Int32) -> Void)? = ignoreInterruptForTest
+        XCTAssertEqual(unsafeBitCast(restored, to: Int.self), unsafeBitCast(expected, to: Int.self),
+                       "Shell.run must put the previous Ctrl-C handler back")
+
+        let normal = Shell.run(executable: "/bin/sh", arguments: ["-c", "echo da"], forwardInterrupt: true)
+        XCTAssertFalse(normal.interrupted)
+        XCTAssertEqual(normal.stdout, "da\n")
+    }
+
     /// A helper the child started keeps running and holds the pipes (like ssh to a server that never answers):
     /// the result still comes shortly after the limit.
     func testTimeoutDoesNotWaitForHelpersThatKeepRunning() {
@@ -64,3 +94,5 @@ final class ShellTests: XCTestCase {
         var result: GitSync.ShellResult?
     }
 }
+
+private func ignoreInterruptForTest(_ sig: Int32) {}

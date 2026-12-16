@@ -665,8 +665,11 @@ enum WorkflowCommands {
         }
         let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
         UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(UI.t(project.name)) · entwickelt mit \(devSlugs)")
+        UI.info("\(reviewer.label) prüft jetzt die letzten Änderungen. Das kann einige Minuten dauern – der Bericht erscheint am Ende. Abbrechen: Ctrl-C")
         let mayRunCommands = org.cli.reviewMayRunCommands
         print("  \(UI.dim("• " + reviewRightsLine(reviewer: reviewer, mayRunCommands: mayRunCommands)))")
+        // the reviewer's report only comes at the end: say so now, even when the output goes into a pipe
+        Console.flush()
 
         let prompt = """
         Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devLabels)).
@@ -681,6 +684,11 @@ enum WorkflowCommands {
         """
 
         let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt, allowCommands: mayRunCommands)
+        if res.interrupted {
+            print()
+            UI.err("Prüfung abgebrochen.\(targetItem.map { " \($0.tag) bleibt unverändert." } ?? "")")
+            return 130
+        }
         let output = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         print()
         print(UI.tb(output))
@@ -754,6 +762,13 @@ enum WorkflowCommands {
                 }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.err("\(item.tag): Zurückgegeben von \(reviewer.cliSlug).")
+            }
+        } else {
+            let unrecorded = "Nichts im Backlog vermerkt – mit V-Nr aufrufen, um das Ergebnis am Vorhaben festzuhalten."
+            if passed {
+                UI.ok("Prüfung bestanden (\(reviewer.cliSlug)). \(unrecorded)")
+            } else {
+                UI.err("Prüfung: zurückgegeben (\(reviewer.cliSlug)). \(unrecorded)")
             }
         }
         return passed ? 0 : 1

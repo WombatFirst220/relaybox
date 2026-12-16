@@ -15,8 +15,13 @@ public enum Shell {
     /// With `timeout` (seconds) the child is ended once it runs longer: first politely (SIGTERM), 3 s later for good
     /// (SIGKILL); the result then says `timedOut`. Only the started process is ended – meant for git, whose helpers
     /// usually go with it; one that keeps running (and holds the pipes) no longer holds up the result.
+    ///
+    /// With `forwardInterrupt` a Ctrl-C in the terminal ends the child instead of only the caller: Foundation starts
+    /// the child in its own process group, so the terminal's SIGINT would otherwise leave it running on its own.
+    /// While the child runs, SIGINT is passed on to its group (a second Ctrl-C ends it for good); the result then
+    /// says `interrupted`. Only for the terminal (`rb`): the signal setting is the whole program's.
     public static func run(executable: String, arguments: [String], cwd: String? = nil,
-                           timeout: TimeInterval? = nil) -> GitSync.ShellResult {
+                           timeout: TimeInterval? = nil, forwardInterrupt: Bool = false) -> GitSync.ShellResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = arguments
@@ -31,6 +36,14 @@ public enum Shell {
             try p.run()
         } catch {
             return GitSync.ShellResult(exitCode: -1, stdout: "", stderr: error.localizedDescription)
+        }
+        // Set up only now that the child runs: it must keep the normal reaction to Ctrl-C itself.
+        var previousInterrupt: (@convention(c) (Int32) -> Void)?
+        if forwardInterrupt {
+            let pid = p.processIdentifier
+            InterruptForwarding.target = getpgid(pid) == pid ? -pid : pid
+            InterruptForwarding.count = 0
+            previousInterrupt = signal(SIGINT, forwardInterruptHandler)
         }
         let expired = Flag()
         var timer: DispatchSourceTimer?
@@ -77,7 +90,13 @@ public enum Shell {
             }
         }
         timer?.cancel()
-        if expired.isSet {
+        var interrupted = false
+        if forwardInterrupt {
+            signal(SIGINT, previousInterrupt)
+            interrupted = InterruptForwarding.count > 0
+            InterruptForwarding.target = 0
+        }
+        if expired.isSet || interrupted {
             _ = readers.wait(timeout: .now() + (ended ? 2 : 0))
         } else {
             readers.wait()
@@ -88,9 +107,18 @@ public enum Shell {
             stderr: String(decoding: errBox.get(), as: UTF8.self)
         )
         result.timedOut = expired.isSet
+        result.interrupted = interrupted
         return result
     }
     #endif
+
+    /// The child Ctrl-C goes to while `run(…forwardInterrupt: true)` waits for it (negative: its whole process group),
+    /// and how often Ctrl-C came. Set before the handler is installed, so the handler only reads plain values.
+    /// One such run at a time (the terminal's `rb pruefen`).
+    fileprivate enum InterruptForwarding {
+        nonisolated(unsafe) static var target: pid_t = 0
+        nonisolated(unsafe) static var count: Int32 = 0
+    }
 
     /// Filled by a reader queue; read under the lock (after a time limit the reader may still be running).
     private final class DataBox: @unchecked Sendable {
@@ -108,4 +136,13 @@ public enum Shell {
         var since: Date? { lock.lock(); defer { lock.unlock() }; return value }
         var isSet: Bool { since != nil }
     }
+}
+
+/// SIGINT while a child runs under `Shell.run(…forwardInterrupt: true)`: the first Ctrl-C asks it to stop (SIGINT),
+/// another one ends it for good (SIGKILL). Only async-signal-safe calls here.
+private func forwardInterruptHandler(_ sig: Int32) {
+    let target = Shell.InterruptForwarding.target
+    guard target != 0 else { return }
+    Shell.InterruptForwarding.count += 1
+    kill(target, Shell.InterruptForwarding.count > 1 ? SIGKILL : SIGINT)
 }

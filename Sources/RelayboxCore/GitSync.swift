@@ -9,6 +9,8 @@ public enum GitSync {
         public let stderr: String
         /// The child ran longer than the time limit it was given and was ended (`Shell.run(…timeout:)`).
         public var timedOut = false
+        /// Ctrl-C was pressed while the child ran and was passed on to it (`Shell.run(…forwardInterrupt:)`).
+        public var interrupted = false
         public var ok: Bool { exitCode == 0 }
 
         public init(exitCode: Int32, stdout: String, stderr: String) {
