@@ -466,6 +466,45 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try git(["config", "--local", "--get", "relaybox.main.parked"], in: a), try git(["rev-parse", "HEAD"], in: a))
     }
 
+    func testParkRefusesAnUnfinishedMerge() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try commit("f.txt", "basis", in: a)
+        try git(["switch", "-q", "-c", "seite"], in: a)
+        try commit("f.txt", "seite", in: a)
+        try git(["switch", "-q", "main"], in: a)
+        try commit("f.txt", "haupt", in: a)
+        XCTAssertFalse(GitSync.runGit(["merge", "seite"], cwd: a.path).ok, "precondition: the merge stops with a conflict")
+        XCTAssertTrue(GitSync.hasUnmergedPaths(in: a.path))
+
+        let head = try git(["rev-parse", "HEAD"], in: a)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertFalse(parked.ok)
+        XCTAssertTrue(parked.message.contains("Zusammenführen"), parked.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: a), head, "nothing committed")
+        XCTAssertTrue(try git(["status", "--porcelain"], in: a).contains("UU f.txt"), "the conflict is still open")
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", GitSync.parkRef(machine: "A", branch: "main")], cwd: remote.path).ok,
+                       "nothing pushed")
+
+        // conflicts solved: the merge may be parked (and is closed by it)
+        try "gelöst".write(to: a.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
+        try git(["add", "f.txt"], in: a)
+        XCTAssertFalse(GitSync.hasUnmergedPaths(in: a.path))
+        let solved = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(solved.ok, solved.message)
+        XCTAssertEqual(try git(["rev-list", "--parents", "-n", "1", "HEAD"], in: a).split(separator: " ").count, 3, "a merge commit")
+    }
+
+    func testParkCommitsAnOrdinaryDirtyWorkingCopy() throws {
+        let (project, devA, a, _, _, _) = try twoClones()
+        let head = try git(["rev-parse", "HEAD"], in: a)
+        try "neu".write(to: a.appendingPathComponent("neu.txt"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(GitSync.hasUnmergedPaths(in: a.path))
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertNotEqual(try git(["rev-parse", "HEAD"], in: a), head)
+        XCTAssertEqual(try git(["status", "--porcelain"], in: a), "")
+    }
+
     // MARK: Backlog mirror (`.relaybox/backlog.md`)
 
     private func makeRepo(_ dir: URL) throws {

@@ -151,6 +151,11 @@ public enum GitSync {
         guard branch != "-", branch != "HEAD" else {
             return (false, "\(project.name): Kein Branch ausgecheckt (losgelöster Stand) – bitte erst einen Branch wählen.")
         }
+        // `git add -A` would mark every conflict as solved and the commit would close the merge with conflict markers
+        if hasUnmergedPaths(in: path) {
+            return (false, "\(project.name): Hier läuft gerade ein Zusammenführen mit ungelösten Konflikten – bitte erst "
+                + "abschließen oder abbrechen, dann nochmal sichern. Es wurde nichts geändert.")
+        }
         let dirty = gitDirtyCount(in: path)
         if dirty > 0 {
             _ = runGit(["add", "-A"] + pathspecWithoutBacklog, cwd: path)
@@ -180,6 +185,12 @@ public enum GitSync {
             _ = runGit(["config", "--local", parkedConfigKey(branch: branch), pushed], cwd: path)
         }
         return (true, "\(project.name): Stand gesichert (\(dirty > 0 ? "\(dirty) Dateien" : "aktueller Commit")) → \(branch) auf \(machine)")
+    }
+
+    /// True while files with unsolved conflicts (a merge, cherry-pick or revert that stopped) are in the working copy.
+    public static func hasUnmergedPaths(in dir: String) -> Bool {
+        let r = runGit(["ls-files", "--unmerged"], cwd: dir)
+        return r.ok && !r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Where a working copy remembers the commit it last parked for a branch. It lies outside `refs/relaybox/`, so no
