@@ -70,8 +70,8 @@ final class StatusRowTests: XCTestCase {
     }
 
     func testFit() {
-        XCTAssertEqual(TerminalText.fit("abc", to: 3), "abc")
-        XCTAssertEqual(TerminalText.fit("abcd", to: 3), "ab…")
-        XCTAssertEqual(TerminalText.fit("abc", to: 0), "")
+        XCTAssertEqual(TerminalText.fit("abc", width: 3, fill: nil), "abc")
+        XCTAssertEqual(TerminalText.fit("abcd", width: 3, fill: nil), "ab…")
+        XCTAssertEqual(TerminalText.fit("abc", width: 0, fill: nil), "")
     }
 }

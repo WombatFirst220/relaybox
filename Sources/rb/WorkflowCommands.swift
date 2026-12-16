@@ -71,7 +71,7 @@ enum WorkflowCommands {
             UI.err("„\(UI.t(ref))“ gibt es mehrfach:")
             for row in ambiguity.rows {
                 Console.writeError("    \(UI.ToErr.cyan(UI.pad(UI.t(row.tag), to: 5))) \(UI.pad(UI.t(row.place), to: 16)) "
-                    + "\(UI.pad(UI.fit(UI.t(row.title), to: 40), to: 40)) \(UI.ToErr.dim(UI.t(row.addition)))\n")
+                    + "\(TerminalText.fit(UI.t(row.title), width: 40)) \(UI.ToErr.dim(UI.t(row.addition)))\n")
             }
             UI.errHint(UI.t(ambiguity.hint))
         }

@@ -192,8 +192,9 @@ final class TerminalWidthTests: XCTestCase {
         XCTAssertEqual(TerminalText.suffix("a天b", width: 2), "b")
         XCTAssertEqual(TerminalText.suffix("a天b", width: 3), "天b")
         // the „at most“ form used by `rb status`
-        XCTAssertEqual(TerminalText.fit("天気予報", to: 5), "天気…")
-        XCTAssertEqual(TerminalText.fit("abc", to: 5), "abc")
+        XCTAssertEqual(TerminalText.fit("天気予報", width: 5, fill: nil), "天気…")
+        XCTAssertEqual(TerminalText.fit("天気予報", width: 4, fill: nil), "天…")
+        XCTAssertEqual(TerminalText.fit("abc", width: 5, fill: nil), "abc")
     }
 
     func testWrapBreaksAtSpacesKeepsLineBreaksAndCutsLongWords() {

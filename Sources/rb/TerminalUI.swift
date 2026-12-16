@@ -63,9 +63,6 @@ enum UI {
         return s + String(repeating: " ", count: width - visible)
     }
 
-    /// Cuts plain text (no colour codes) to `width` columns, ending with „…“ when longer.
-    static func fit(_ s: String, to width: Int) -> String { TerminalText.fit(s, to: width) }
-
     /// Columns of `s` without its colour codes.
     static func visibleWidth(_ s: String) -> Int {
         var plain = ""

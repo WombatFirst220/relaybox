@@ -24,12 +24,12 @@ public struct StatusRow: Equatable, Sendable {
 
     public init(project: String, existsLocally: Bool, branch: String, dirtyCount: Int, aheadCount: Int, behindCount: Int,
                 hasUpstream: Bool, openItems: Int) {
-        self.project = TerminalText.fit(project, to: Self.projectWidth)
+        self.project = TerminalText.fit(project, width: Self.projectWidth, fill: nil)
         self.existsLocally = existsLocally
-        self.branch = existsLocally ? TerminalText.fit(branch, to: Self.branchWidth) : "–"
+        self.branch = existsLocally ? TerminalText.fit(branch, width: Self.branchWidth, fill: nil) : "–"
         self.files = dirtyCount > 0 ? "\(dirtyCount) geändert" : "unverändert"
         self.filesChanged = existsLocally && dirtyCount > 0
-        self.state = TerminalText.fit(Self.stateText(ahead: aheadCount, behind: behindCount, hasUpstream: hasUpstream), to: Self.stateWidth)
+        self.state = TerminalText.fit(Self.stateText(ahead: aheadCount, behind: behindCount, hasUpstream: hasUpstream), width: Self.stateWidth, fill: nil)
         self.stateNeedsAttention = existsLocally && hasUpstream && (aheadCount > 0 || behindCount > 0)
         self.items = "\(openItems) offen"
     }
@@ -47,13 +47,4 @@ public struct StatusRow: Equatable, Sendable {
 
     /// The column titles, padded like the rows.
     public static let headerCells = ["Projekt", "Branch", "Dateien", "Stand", "Vorhaben"]
-}
-
-extension TerminalText {
-    /// Cuts plain text (no colour codes) to at most `width` columns: longer text ends with „…“.
-    public static func fit(_ s: String, to width: Int) -> String {
-        guard width > 0 else { return "" }
-        guard self.width(s) > width else { return s }
-        return prefix(s, width: width - 1) + "…"
-    }
 }

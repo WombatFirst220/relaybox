@@ -228,15 +228,20 @@ extension TerminalText {
         return String(out.reversed())
     }
 
-    /// Plain text in exactly `width` columns: shorter text is filled up with `fill`, longer text is cut – with
-    /// `ellipsis` it ends with „…“. Where a wide character doesn't fit any more, `fill` takes its place.
-    public static func fit(_ s: String, width: Int, fill: Character = " ", ellipsis: Bool = true) -> String {
+    /// Plain text (no colour codes) cut to `width` columns – with `ellipsis` cut text ends with „…“. With a `fill`
+    /// the result is exactly `width` columns: shorter text is filled up with it, and where a wide character doesn't fit
+    /// any more, `fill` takes its place. Without one (`fill: nil`) it is at most `width` columns.
+    public static func fit(_ s: String, width: Int, fill: Character? = " ", ellipsis: Bool = true) -> String {
         guard width > 0 else { return "" }
         let full = self.width(s)
-        if full <= width { return s + String(repeating: fill, count: width - full) }
+        func filled(_ text: String, used: Int) -> String {
+            guard let fill else { return text }
+            return text + String(repeating: fill, count: max(0, width - used))
+        }
+        if full <= width { return filled(s, used: full) }
         let head = prefix(s, width: ellipsis ? width - 1 : width)
         let body = ellipsis ? head + "…" : head
-        return body + String(repeating: fill, count: max(0, width - self.width(body)))
+        return filled(body, used: self.width(body))
     }
 
     /// `s` broken into lines of at most `width` columns: at spaces (runs of spaces and tabs count as one), a word
