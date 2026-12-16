@@ -373,7 +373,8 @@ struct BoardView: View {
 
     private var searchField: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption)
+            // decoration („Search“ for VoiceOver otherwise); the field says „Filtern“
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption).accessibilityHidden(true)
             TextField("Filtern …", text: $search).textFieldStyle(.plain).frame(width: 170)
                 .focused($filterFocused)
             if !search.isEmpty {

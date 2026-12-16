@@ -325,6 +325,10 @@ struct ContentView: View {
                         }
                     }
                     .tag(RelayboxStore.inboxSelection)
+                    // one element, like the project rows: not „Inbox“ (the symbol's system name), „Eingang“, „3“
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(store.inboxItems.isEmpty ? "Eingang"
+                        : "Eingang, \(store.inboxItems.count == 1 ? "1 Idee" : "\(store.inboxItems.count) Ideen")")
                     .help("Ideen, die noch zu keinem Projekt gehören")
                 }
             }
@@ -368,6 +372,11 @@ struct ContentView: View {
                         }
                     }
                     .tag(RelayboxStore.archiveSelection)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(store.archiveLeftoverCount == 0 ? "Archiv"
+                        : "Archiv, " + (store.archiveLeftoverCount == 1
+                            ? "1 archiviertes Projekt mit Ordner auf diesem Mac"
+                            : "\(store.archiveLeftoverCount) archivierte Projekte mit Ordner auf diesem Mac"))
                     .help("Archivierte Projekte auf GitHub – hier lassen sie sich wieder aktivieren")
                 }
             }

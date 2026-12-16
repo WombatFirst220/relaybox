@@ -261,7 +261,8 @@ struct ItemInspectorView: View {
         Label {
             Text(text).foregroundStyle(.primary)
         } icon: {
-            Image(systemName: systemImage).foregroundStyle(color)
+            // decoration: the text says it (VoiceOver would read the symbol's English name)
+            Image(systemName: systemImage).foregroundStyle(color).accessibilityHidden(true)
         }
         .font(.caption.weight(weight))
         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
