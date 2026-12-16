@@ -8,6 +8,7 @@ struct InboxView: View {
     @State private var creating = false
 
     var body: some View {
+        @Bindable var store = store
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "tray").foregroundStyle(.secondary)
@@ -33,7 +34,8 @@ struct InboxView: View {
                 // fill the rest, or the header slides down to the middle of the window
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(store.inboxItems) { item in
+                // the standard selection: click or arrow up/down picks the idea the details show
+                List(store.inboxItems, selection: $store.inspectedItemID) { item in
                     row(item)
                 }
             }
@@ -62,9 +64,7 @@ struct InboxView: View {
 
     private func row(_ item: WorkItem) -> some View {
         HStack(spacing: 10) {
-            Text(item.tag)
-                .font(.caption.monospacedDigit().weight(.bold))
-                .foregroundStyle(item.isBug ? .red : .accentColor)
+            ItemTagText(item: item)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).fontWeight(.medium)
                 if !item.details.isEmpty {
@@ -87,7 +87,5 @@ struct InboxView: View {
             .buttonStyle(.borderless)
             .help("Idee löschen")
         }
-        .contentShape(Rectangle())
-        .onTapGesture { store.inspectedItemID = item.id }
     }
 }

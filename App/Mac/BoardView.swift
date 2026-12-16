@@ -46,6 +46,7 @@ struct BoardView: View {
     }
 
     var body: some View {
+        @Bindable var store = store
         VStack(spacing: 0) {
             // Project Header — mirrors `rb` 1:1. Too narrow (e.g. with the inspector open): first the name gets
             // a minimum and an „…“, then the three menus turn into symbol buttons – nothing is cut off.
@@ -96,7 +97,8 @@ struct BoardView: View {
 
             // 3 Calm Columns: Ideen | Bauen | Fertig (or List)
             if layout.wrappedValue == "list" {
-                List(filteredItems) { item in
+                // the standard selection: click or arrow up/down picks the item the details show
+                List(filteredItems, selection: $store.inspectedItemID) { item in
                     itemRow(item)
                 }
             } else {
@@ -522,14 +524,12 @@ struct BoardView: View {
 
     private func itemRow(_ item: WorkItem) -> some View {
         HStack(spacing: 10) {
-            Text(item.tag).font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(item.isBug ? .red : .accentColor)
+            ItemTagText(item: item)
             Text(item.title).fontWeight(.medium)
             Spacer()
             reviewBadgePill(item.reviewBadge)
             Text(item.stage.label).font(.caption).foregroundStyle(.secondary)
         }
-        .contentShape(Rectangle())
-        .onTapGesture { store.inspectedItemID = item.id }
     }
 
     @ViewBuilder private func reviewBadgePill(_ badge: ReviewBadge) -> some View {
@@ -575,6 +575,19 @@ struct BoardView: View {
 
     private func openCreate(_ kind: CreateKind) {
         creatingKind = kind
+    }
+}
+
+/// The V-/B-Nr in a list row: red for bugs, otherwise the accent colour – in a selected row (blue background) in the
+/// row's own text colour, so it stays readable.
+struct ItemTagText: View {
+    let item: WorkItem
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        Text(item.tag)
+            .font(.caption.monospacedDigit().weight(.bold))
+            .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(item.isBug ? Color.red : Color.accentColor))
     }
 }
 

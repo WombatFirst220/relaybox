@@ -31,7 +31,8 @@ import RelayboxCore
 ///     new pool – otherwise nothing is clicked)
 /// - `RELAYBOX_DEBUG_TASTEN` = comma list of key presses, sent inside the app (no Accessibility permission needed),
 ///   the first 3 s after the start, then 1 s apart: `text:<Zeichen>` types them; otherwise a key with optional
-///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `cmd-return`, `cmd-n`, `shift-cmd-n`,
+///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `space`, `hoch`/`runter`/`links`/`rechts`
+///   (arrow keys), `cmd-return`, `cmd-n`, `shift-cmd-n`,
 ///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second; `klick:<x>x<y>` clicks into the main window at that point
 ///   (points from its top left, as in its window picture); `menue:<Titel>` chooses that menu item as if clicked
 ///   (greyed out: nothing happens). Each step is logged on stderr. Shortcuts with Shift don't arrive as made here
@@ -295,6 +296,11 @@ enum DebugStart {
         }
         let named: [String: (String, UInt16)] = ["return": ("\r", 36), "esc": ("\u{1b}", 53), "tab": ("\t", 48), "space": (" ", 49)]
         if let hit = named[rest] { return (hit.0, hit.1, mods) }
+        // arrow keys carry the function and number-pad flags, like the real keys
+        let arrows: [String: (String, UInt16)] = [
+            "hoch": ("\u{F700}", 126), "runter": ("\u{F701}", 125), "links": ("\u{F702}", 123), "rechts": ("\u{F703}", 124),
+        ]
+        if let hit = arrows[rest] { return (hit.0, hit.1, mods.union([.function, .numericPad])) }
         let codes: [Character: UInt16] = [
             "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
             "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,

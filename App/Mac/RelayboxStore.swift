@@ -22,7 +22,14 @@ final class RelayboxStore {
     var config: RelayboxConfig?
     var projects: [ProjectEntry] = []
     var organization: Organization = Organization()
-    var selectedProjectName: String?
+    var selectedProjectName: String? {
+        didSet {
+            // the details belong to what is selected: an item of another project (or of the „Eingang“) closes them
+            guard selectedProjectName != oldValue, let id = inspectedItemID else { return }
+            let shown = isInboxSelected ? inboxItems : selectedProject.map { items(of: $0.name) } ?? []
+            if !shown.contains(where: { $0.id == id }) { inspectedItemID = nil }
+        }
+    }
     var inspectedItemID: String?
     var itemsByProject: [String: [WorkItem]] = [:]
     var inboxItems: [WorkItem] = []
