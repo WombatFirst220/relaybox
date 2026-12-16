@@ -289,7 +289,7 @@ final class RelayboxTUI {
                     if markedItemIDs.contains(item.id) { markedItemIDs.remove(item.id) } else { markedItemIDs.insert(item.id) }
                     moveSelection(1)
                 } else if activePane == .projects {
-                    say(.hint, Self.chooseItemFirst)
+                    sayChooseItemFirst()
                 }
             case .enter:
                 if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
@@ -302,8 +302,9 @@ final class RelayboxTUI {
                 }
             case .char("o"), .char("O"), .char("i"), .char("I"):
                 if focusedItem != nil { openDetail() }
-                else { say(.hint, Self.chooseItemFirst) }
+                else { sayChooseItemFirst() }
             case .char("n"), .char("N"):
+                guard requireProject() != nil else { break }
                 createKindIdx = 0; formTitle = ""; formDetails = ""; formActiveField = 0; formSplitFeature = true
                 overlay = .createType
             case .char("x"), .char("X"):
@@ -311,12 +312,12 @@ final class RelayboxTUI {
                     let targets = bulkOrCurrent()
                     if !targets.isEmpty { pendingDelete = targets; overlay = .confirmDelete }
                 } else {
-                    say(.hint, Self.chooseItemFirst)
+                    sayChooseItemFirst()
                 }
             case .char("f"), .char("F"):
                 // never on the item last chosen while the project pane is active: no row is highlighted there
                 if activePane == .projects {
-                    say(.hint, Self.chooseItemFirst)
+                    sayChooseItemFirst()
                 } else if let proj = selectedProject {
                     let targets = bulkOrCurrent().filter { $0.stage != .done }
                     let saved = poolWrite(targets) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
@@ -331,24 +332,30 @@ final class RelayboxTUI {
             case .char(":"): inputMode = .command; commandBuffer = ""
             case .char("?"): helpScroll = 0; overlay = .help
             case .char("s"), .char("S"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in _ = WorkflowCommands.sync(ctx: ctx, project: proj?.name) }
             case .char("u"), .char("U"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in _ = WorkflowCommands.park(ctx: ctx, project: proj?.name) }
             case .char("v"), .char("V"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in if let proj { _ = WorkflowCommands.proposeIdeas(ctx: ctx, project: proj) } }
             case .char("a"), .char("A"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
                     let ref = focusedItem?.tag ?? UI.ask("Vorhaben-Nr")
                     if !ref.isEmpty { _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref) }
                 }
             case .char("p"), .char("P"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
                     let auto = UI.confirm("Bei grünem Ergebnis direkt als Fertig übernehmen?", defaultYes: false)
                     _ = WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: focusedItem?.tag, autoMergeFlag: auto, reviewerOverride: nil, developedWithOverride: nil)
                 }
             case .char("d"), .char("D"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
                     let mode = UI.ask("[1] UI-Entwurf (GPT/Gemini)  [2] Bild/Asset (GPT/Gemini)", defaultValue: "1")
@@ -372,7 +379,7 @@ final class RelayboxTUI {
     // MARK: - Overlays
 
     private func openAIPicker(forRelease: Bool) {
-        guard selectedProject != nil else { say(.error, "Kein Projekt gewählt."); return }
+        guard requireProject() != nil else { return }
         aiPickerDrives = AIRunner.installedDrives()
         guard !aiPickerDrives.isEmpty else { say(.error, "Keine KI-CLI gefunden."); return }
         aiPickerIdx = aiPickerDrives.firstIndex(of: ctx.pool.loadOrganization().cli.develop) ?? 0
@@ -549,7 +556,7 @@ final class RelayboxTUI {
             reloadItems(); overlay = .itemDetail; say(.ok, "\(item.tag) gespeichert.")
             return
         }
-        guard let proj = selectedProject else { overlay = .none; return }
+        guard let proj = requireProject() else { overlay = .none; return }
         let kind = CreateKind(rawValue: createKindIdx) ?? .idea
         if kind == .feature {
             if let created = poolCreate({
@@ -595,6 +602,21 @@ final class RelayboxTUI {
             say(.error, error.localizedDescription)
             return nil
         }
+    }
+
+    /// The selected project; without one the status line says what to do and nil comes back (no overlay opens, the
+    /// screen stays). An empty pool gets the way to the first project.
+    private func requireProject() -> ProjectEntry? {
+        if let p = selectedProject { return p }
+        say(.hint, ctx.projects.isEmpty ? Self.addProjectFirst : "Erst links ein Projekt auswählen.")
+        return nil
+    }
+
+    private static let addProjectFirst = "Erst ein Projekt hinzufügen: :projekt add <Ordner>"
+
+    /// An item key without a focused item: „Erst mit [Tab] …“ – in an empty pool the way to the first project instead.
+    private func sayChooseItemFirst() {
+        say(.hint, ctx.projects.isEmpty ? Self.addProjectFirst : Self.chooseItemFirst)
     }
 
     /// Shows `text` in the bottom line until the next key press.
@@ -797,6 +819,13 @@ final class RelayboxTUI {
 
     private static let chooseItemFirst = "Erst mit [Tab] ein Vorhaben auswählen."
 
+    /// The right pane of an empty pool.
+    private static let noProjectLines = [
+        "  So kommt das erste Projekt dazu:",
+        "  im Projektordner  rb projekt add  ausführen",
+        "  oder hier  :projekt add <Ordner>  eingeben."
+    ]
+
     /// Key bar of the project pane, most important first (the bar shows as many as fit).
     private static let projectKeys = [
         "[↑↓] Wählen", "[Tab] Vorhaben", "[Enter] KI starten", "[n] Neu", "[s] Holen", "[u] Sichern",
@@ -887,6 +916,9 @@ final class RelayboxTUI {
                     let lines = noMatchLines(width: leftW)
                     return r - 1 < lines.count ? lines[r - 1] : String(repeating: " ", count: leftW)
                 }
+                if ctx.projects.isEmpty {
+                    return r == 1 ? "\(pal.bg)\(pal.muted)\(padPlain("  Noch kein Projekt.", leftW))\(pal.reset)" : String(repeating: " ", count: leftW)
+                }
                 let idx = projectScroll + r - 1
                 guard idx < pRows.count else { return String(repeating: " ", count: leftW) }
                 let sel = (activePane == .projects && idx == selectedRowIdx)
@@ -917,11 +949,11 @@ final class RelayboxTUI {
                     }
                     return paneHeader(title + iMarks, active: active, width: rightW)
                 }
-                if r == listH {
-                    let pTitle = focusedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
-                    return "\(pal.bg)\(pal.border)\(padPlain(pTitle, rightW, fill: "─"))\(pal.reset)"
-                }
-                if r > listH {
+                if r >= listH, !ctx.projects.isEmpty {
+                    if r == listH {
+                            let pTitle = focusedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
+                        return "\(pal.bg)\(pal.border)\(padPlain(pTitle, rightW, fill: "─"))\(pal.reset)"
+                    }
                     let pIdx = r - listH - 1
                     guard let it = focusedItem else {
                         let hint = activePane == .items ? (iRows.isEmpty ? "" : "  Mit ↑/↓ ein Vorhaben auswählen.")
@@ -934,6 +966,12 @@ final class RelayboxTUI {
                 if activePane == .items, !filterText.isEmpty, iRows.isEmpty {
                     let lines = noMatchLines(width: rightW)
                     return r - 1 < lines.count ? lines[r - 1] : "\(pal.bg)" + String(repeating: " ", count: rightW)
+                }
+                // empty states say what comes next (an empty pool has no preview: its lines may use the whole pane)
+                let empty = emptyLines(ctx.projects.isEmpty ? Self.noProjectLines
+                    : (proj != nil && items.isEmpty ? ["  Noch keine Vorhaben. [n] legt das erste an."] : []), width: rightW)
+                if !empty.isEmpty {
+                    return r - 1 < empty.count ? "\(pal.bg)\(pal.muted)\(padPlain(empty[r - 1], rightW))\(pal.reset)" : "\(pal.bg)" + String(repeating: " ", count: rightW)
                 }
                 let idx = itemScroll + r - 1
                 guard idx < iRows.count else { return "\(pal.bg)" + String(repeating: " ", count: rightW) }
@@ -1556,6 +1594,14 @@ final class RelayboxTUI {
     /// The first row of a pane, cut to `width` (a long project name must not run over the frame).
     private func paneHeader(_ text: String, active: Bool, width: Int) -> String {
         "\(pal.bg)\(active ? "\(pal.acc)\(pal.bold)" : pal.muted)\(padPlain(text, width))\(pal.reset)"
+    }
+
+    /// Lines of an empty state for a pane `width` wide: a line that doesn't fit is wrapped (indented by two).
+    private func emptyLines(_ lines: [String], width: Int) -> [String] {
+        lines.flatMap { line -> [String] in
+            guard TerminalText.width(line) > width else { return [line] }
+            return TerminalText.wrap(line.trimmingCharacters(in: .whitespaces), width: width - 2).map { "  " + $0 }
+        }
     }
 
     /// „Keine Treffer für „…“. [Esc] hebt den Filter auf.“, wrapped at word boundaries to the pane width.
