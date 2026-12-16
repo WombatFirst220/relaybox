@@ -181,6 +181,19 @@ final class TerminalWidthTests: XCTestCase {
         XCTAssertEqual(TerminalText.fit("天気予報", to: 5), "天気…")
         XCTAssertEqual(TerminalText.fit("abc", to: 5), "abc")
     }
+
+    func testWrapBreaksAtSpacesKeepsLineBreaksAndCutsLongWords() {
+        XCTAssertEqual(TerminalText.wrap("eins zwei drei vier", width: 9), ["eins zwei", "drei vier"])
+        XCTAssertEqual(TerminalText.wrap("eins   zwei\tdrei", width: 20), ["eins zwei drei"], "runs of spaces and tabs count as one")
+        XCTAssertEqual(TerminalText.wrap("a\n\nb", width: 10), ["a", "", "b"], "line breaks stay, an empty line too")
+        XCTAssertEqual(TerminalText.wrap("ab Donaudampfschiff", width: 6), ["ab", "Donaud", "ampfsc", "hiff"])
+        XCTAssertEqual(TerminalText.wrap("天気予報", width: 5), ["天気", "予報"], "a wide character is never halved")
+        XCTAssertEqual(TerminalText.wrap("", width: 10), [])
+        XCTAssertEqual(TerminalText.wrap("genau", width: 5), ["genau"])
+        for line in TerminalText.wrap("Emoji 🌧️ im ziemlich langen Titel mit Überlänge", width: 8) {
+            XCTAssertLessThanOrEqual(TerminalText.width(line), 8, line)
+        }
+    }
 }
 
 final class TerminalColorTests: XCTestCase {

@@ -217,6 +217,40 @@ extension TerminalText {
         let body = ellipsis ? head + "…" : head
         return body + String(repeating: fill, count: max(0, width - self.width(body)))
     }
+
+    /// `s` broken into lines of at most `width` columns: at spaces (runs of spaces and tabs count as one), a word
+    /// longer than a line is cut hard (a wide character is never halved), every `\n` starts a new line (an empty line
+    /// stays empty). Empty input gives no lines.
+    public static func wrap(_ s: String, width: Int) -> [String] {
+        guard !s.isEmpty else { return [] }
+        let width = max(1, width)
+        var out: [String] = []
+        for paragraph in s.split(separator: "\n", omittingEmptySubsequences: false) {
+            var line = ""
+            var used = 0
+            for word in paragraph.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
+                var rest = String(word)
+                var w = self.width(rest)
+                if used > 0, used + 1 + w <= width {
+                    line += " " + rest
+                    used += 1 + w
+                    continue
+                }
+                if used > 0 { out.append(line); line = ""; used = 0 }
+                while w > width {
+                    var head = prefix(rest, width: width)
+                    if head.isEmpty { head = String(rest.first!) }  // a wide character in a one-column line
+                    out.append(head)
+                    rest.removeFirst(head.count)
+                    w = self.width(rest)
+                }
+                line = rest
+                used = w
+            }
+            out.append(line)
+        }
+        return out
+    }
 }
 
 /// Scrolling of a list that is taller than its pane.

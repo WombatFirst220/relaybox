@@ -155,6 +155,8 @@ final class RelayboxTUI {
     private var formActiveField = 0
     private var formSplitFeature = true
     private var criterionInput = ""
+    /// First visible line of the scrollable part of the detail view (`o`).
+    private var detailScroll = 0
     private var markedItemIDs: Set<String> = []
     private var pendingDelete: [WorkItem] = []
 
@@ -293,7 +295,7 @@ final class RelayboxTUI {
                     openAIPicker(forRelease: false)
                 }
             case .char("o"), .char("O"), .char("i"), .char("I"):
-                if focusedItem != nil { overlay = .itemDetail }
+                if focusedItem != nil { detailScroll = 0; overlay = .itemDetail }
                 else { say(.hint, Self.chooseItemFirst) }
             case .char("n"), .char("N"):
                 createKindIdx = 0; formTitle = ""; formDetails = ""; formActiveField = 0; formSplitFeature = true
@@ -449,7 +451,11 @@ final class RelayboxTUI {
         case .itemDetail:
             guard let item = selectedItem else { overlay = .none; return }
             switch key {
-            case .escape, .char("q"), .char("o"), .char("O"): overlay = .none
+            case .escape, .char("q"), .char("o"), .char("O"), .char("i"), .char("I"): overlay = .none
+            case .up, .char("k"): detailScroll = max(0, detailScroll - 1)
+            case .down, .char("j"):
+                let layout = detailLayout(item, cols: termSize().0, rows: termSize().1)
+                detailScroll = min(max(0, layout.lines.count - layout.viewH), detailScroll + 1)
             case .char("e"), .char("E"):
                 formTitle = item.title; formDetails = item.details; formActiveField = 0; overlay = .editForm
             case .char("c"), .char("C"):
@@ -1007,12 +1013,130 @@ final class RelayboxTUI {
         if !it.details.isEmpty {
             out.append("\(pal.bg)\(pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(pal.reset)")
         }
+        if !it.criteria.isEmpty {
+            // the third line: visible even when the preview has only three rows
+            let done = it.criteria.filter(\.checked).count
+            out.insert("\(pal.bg)\(pal.muted)\(padPlain(" Abnahmekriterien: \(done) von \(it.criteria.count) erfüllt", width))\(pal.reset)", at: min(2, out.count))
+        }
         return out
+    }
+
+    // MARK: - Detail view
+
+    /// One line of the detail view: its colour codes and plain text.
+    private struct DetailLine {
+        var style: String
+        var text: String
+    }
+
+    /// The fixed key lines under the scrollable part of the detail view.
+    private static let detailKeys = [
+        "e Bearbeiten · c Kriterium · g Bild anhängen",
+        "f Fertig · x Löschen"
+    ]
+
+    /// Width of the detail view and the help: up to 76 columns.
+    private static func wideOverlayWidth(cols: Int) -> Int { min(cols - 4, 76) }
+
+    /// The lines of the detail view for this window and how many of them show at once (the frame, the two key lines
+    /// and the bottom line take four rows more; the whole box is at most `rows - 4` high).
+    private func detailLayout(_ it: WorkItem, cols: Int, rows: Int) -> (lines: [DetailLine], viewH: Int) {
+        let textWidth = Self.wideOverlayWidth(cols: cols) - 4  // frame and one space on each side
+        let lines = detailLines(it, width: textWidth)
+        return (lines, max(1, min(lines.count, rows - 8)))
+    }
+
+    /// Everything about an item, wrapped to `width`: title, review state, description, acceptance criteria,
+    /// attachments and notes (newest first).
+    private func detailLines(_ it: WorkItem, width: Int) -> [DetailLine] {
+        var out: [DetailLine] = []
+        /// `text` wrapped; the first line starts with `lead`, the following ones are indented as far.
+        func add(_ text: String, _ style: String, lead: String = "") {
+            let indent = TerminalText.width(lead)
+            let body = TerminalText.wrap(TerminalText.block(text), width: width - indent)
+            for (i, line) in (body.isEmpty ? [""] : body).enumerated() {
+                out.append(DetailLine(style: style, text: (i == 0 ? lead : String(repeating: " ", count: indent)) + line))
+            }
+        }
+        func blank() { out.append(DetailLine(style: "", text: "")) }
+
+        add(it.title, "\(pal.text)\(pal.bold)")
+        switch it.reviewBadge {
+        case .passed(let r, let s): add("Geprüft (\(r)): \(s)", pal.ok, lead: "✓ ")
+        case .rejected(let r, let s): add("Zurückgegeben (\(r)): \(s)", pal.err, lead: "✗ ")
+        case .unreviewed: add("Fertig gebaut – wartet auf Zweit-KI-Prüfung", pal.warn, lead: "? ")
+        case .none: break
+        }
+        blank()
+        let details = it.details.trimmingCharacters(in: .whitespacesAndNewlines)
+        if details.isEmpty { add("Keine Beschreibung.", pal.muted) } else { add(details, pal.text) }
+        if !it.criteria.isEmpty {
+            blank()
+            let done = it.criteria.filter(\.checked).count
+            add("Abnahmekriterien (\(done) von \(it.criteria.count) erfüllt)", "\(pal.acc)\(pal.bold)")
+            for c in it.criteria {
+                add(c.text, c.checked ? pal.ok : pal.text, lead: c.checked ? "✓ " : "○ ")
+            }
+        }
+        if !it.attachments.isEmpty {
+            blank()
+            add("Anhänge: \(it.attachments.joined(separator: ", "))", pal.cyan)
+        }
+        // the verdict shown at the top isn't repeated here
+        let shownVerdict = Self.badgeNoteID(it)
+        let notes = it.notes.enumerated()
+            .filter { $0.element.id != shownVerdict && !$0.element.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            .sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset > $1.offset }
+            .map(\.element)
+        if !notes.isEmpty {
+            blank()
+            add("Notizen", "\(pal.acc)\(pal.bold)")
+            for n in notes {
+                let day = Calendar.current.dateComponents([.day, .month], from: n.date)
+                let date = String(format: "%02d.%02d.", day.day ?? 0, day.month ?? 0)
+                let who = n.machine.isEmpty ? date : "\(date) \(n.machine)"
+                // the first line carries date and machine, the rest is indented
+                let wrapped = TerminalText.wrap(TerminalText.block("\(who): \(Self.noteText(n.text))"), width: width - 2)
+                for (i, line) in wrapped.enumerated() {
+                    out.append(DetailLine(style: i == 0 ? pal.muted : pal.text, text: (i == 0 ? "" : "  ") + line))
+                }
+            }
+        }
+        return out
+    }
+
+    /// The note that the review state at the top of the detail view comes from (see `WorkItem.reviewBadge`); nil if
+    /// a build session came after it (the state is then „wartet auf Prüfung“, the old verdict shows as a note).
+    private static func badgeNoteID(_ it: WorkItem) -> String? {
+        for n in it.notes.reversed() {
+            if n.text.hasPrefix("[entwickelt-mit:") { return nil }
+            if n.text.hasPrefix("[pruefung:ok:") || n.text.hasPrefix("[pruefung:zurueck:") || n.text.hasPrefix("[ungeprueft]") {
+                return n.id
+            }
+        }
+        return nil
+    }
+
+    /// A note in everyday words: the markers Relaybox writes become „Gebaut mit claude“, „Geprüft (codex): …“ and so on.
+    private static func noteText(_ text: String) -> String {
+        func tagged(_ prefix: String) -> (value: String, rest: String)? {
+            guard text.hasPrefix(prefix), let end = text.firstIndex(of: "]") else { return nil }
+            let value = String(text[text.index(text.startIndex, offsetBy: prefix.count)..<end])
+            return (value, String(text[text.index(after: end)...]).trimmingCharacters(in: .whitespaces))
+        }
+        if let t = tagged("[entwickelt-mit:") { return "Gebaut mit \(t.value)" }
+        if let t = tagged("[pruefung:ok:") { return "Geprüft (\(t.value))" + (t.rest.isEmpty ? "" : ": \(t.rest)") }
+        if let t = tagged("[pruefung:zurueck:") { return "Zurückgegeben (\(t.value))" + (t.rest.isEmpty ? "" : ": \(t.rest)") }
+        if text.hasPrefix("[ungeprueft]") {
+            let rest = text.dropFirst("[ungeprueft]".count).trimmingCharacters(in: .whitespaces)
+            return rest.isEmpty ? "Fertig gebaut – wartet auf Zweit-KI-Prüfung" : rest
+        }
+        return text
     }
 
     private func renderOverlay(cols: Int, rows: Int) -> String {
         var boxLines: [String] = []
-        let w = min(cols - 4, 62)
+        var w = min(cols - 4, 62)
         let iw = w - 2
         switch overlay {
         case .aiPicker:
@@ -1042,18 +1166,20 @@ final class RelayboxTUI {
             boxLines.append("\(pal.acc)╰\(padPlain("─ [Tab] Feld · [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .itemDetail:
             if let it = selectedItem {
-                boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" \(it.tag) · \(it.stage.label) ", iw, fill: "─"))╮\(pal.reset)")
-                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(pal.bold)\(padPlain(" \(it.title)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
-                if !it.details.isEmpty {
-                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                w = Self.wideOverlayWidth(cols: cols)
+                let iw = w - 2
+                let layout = detailLayout(it, cols: cols, rows: rows)
+                detailScroll = min(max(0, detailScroll), max(0, layout.lines.count - layout.viewH))
+                let marks = (detailScroll > 0 ? " ▲" : "") + (detailScroll + layout.viewH < layout.lines.count ? " ▼" : "")
+                boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" \(it.tag) · \(it.stage.label)\(marks) ", iw, fill: "─"))╮\(pal.reset)")
+                for i in detailScroll..<(detailScroll + layout.viewH) {
+                    let line = i < layout.lines.count ? layout.lines[i] : DetailLine(style: "", text: "")
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(line.style) \(padPlain(line.text, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
-                for c in it.criteria.prefix(5) {
-                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.ok)\(padPlain(" \(c.checked ? "✓" : "○") \(c.text)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                for keys in Self.detailKeys {
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.muted) \(padPlain(keys, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
-                if !it.attachments.isEmpty {
-                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan)\(padPlain(" Anhänge: \(it.attachments.joined(separator: ", "))", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
-                }
-                boxLines.append("\(pal.acc)╰\(padPlain("─ [e] Edit [c] Krit. [g] Screenshot [f] Fertig [x] Lösch ", iw, fill: "─"))╯\(pal.reset)")
+                boxLines.append("\(pal.acc)╰\(padPlain("─ [↑↓] Blättern · [Esc] Zurück ", iw, fill: "─"))╯\(pal.reset)")
             }
         case .addCriterion:
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Abnahmekriterium hinzufügen ", iw, fill: "─"))╮\(pal.reset)")
