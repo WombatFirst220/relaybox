@@ -701,18 +701,35 @@ enum WorkflowCommands {
 
     static func drivesCommand(ctx: CLIContext, args: [String]) -> Int32 {
         let org = ctx.pool.loadOrganization()
-        if args.count >= 2, args[0].lowercased() == "setzen" || args[0].lowercased() == "set" {
+        if let first = args.first {
+            guard ["setzen", "set"].contains(first.lowercased()) else {
+                UI.err("Unbekannt: „rb antriebe \(UI.t(args.joined(separator: " ")))“. Möglich: rb antriebe · rb antriebe setzen <Rolle> <KI>")
+                return 2
+            }
+            guard args.count >= 3 else {
+                UI.err("Nutzung: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>  oder  rb antriebe setzen auto-merge <an|aus>")
+                return 2
+            }
             let role = args[1].lowercased()
-            let val = args.count >= 3 ? args[2] : ""
+            let val = args[2]
             // only the one role is written (read fresh right before), so other roles and unknown values stay
             let change: (inout Organization) -> Void
             // a reviewer the new builder rules out is switched in the same step: (old, new, builder)
             var switched: (DriveKind, DriveKind, DriveKind)?
+            var autoMerge: Bool?
             if role == "auto-merge" {
-                let on = ["1", "an", "on", "true", "ja"].contains(val.lowercased())
+                let on: Bool
+                switch val.lowercased() {
+                case "an", "on", "1", "true", "ja": on = true
+                case "aus", "off", "0", "false", "nein": on = false
+                default:
+                    UI.err("Für auto-merge bitte „an“ oder „aus“ angeben.")
+                    return 2
+                }
+                autoMerge = on
                 change = { $0.cli.autoMergeAfterGreenReview = on }
             } else if DriveKind.fromCLI(val) == nil {
-                UI.err("Unbekannte KI „\(val)“. Erlaubt: claude, codex, agy, copilot.")
+                UI.err("Unbekannte KI „\(UI.t(val))“. Erlaubt: claude, codex, agy, copilot.")
                 return 2
             } else if let kind = DriveKind.fromCLI(val) {
                 switch role {
@@ -742,7 +759,7 @@ enum WorkflowCommands {
                     }
                     change = { $0.cli.design = kind }
                 default:
-                    UI.err("Unbekannte Rolle „\(role)“ (bauen, planen, pruefen, design, auto-merge).")
+                    UI.err("Unbekannte Rolle „\(UI.t(role))“ (bauen, planen, pruefen, design, auto-merge).")
                     return 2
                 }
             } else {
@@ -753,6 +770,10 @@ enum WorkflowCommands {
             } catch {
                 UI.err(UI.t("Konnte Antriebe nicht speichern: \(error.localizedDescription)"))
                 return 1
+            }
+            if let on = autoMerge {
+                UI.ok("Auto-Merge bei Grün: \(on ? "an" : "aus").")
+                return 0
             }
             UI.ok("Antriebe gespeichert.")
             if let (old, new, builder) = switched {
@@ -772,6 +793,7 @@ enum WorkflowCommands {
         print("  \(UI.pad("Auto-Merge bei Grün", to: 22)) \(org.cli.autoMergeAfterGreenReview ? UI.green("an") : UI.dim("aus"))")
         print()
         print("  \(UI.dim("Ändern: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>"))")
+        print("  \(UI.dim("        rb antriebe setzen auto-merge <an|aus>"))")
         print()
         return 0
     }
