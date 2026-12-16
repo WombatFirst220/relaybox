@@ -56,6 +56,8 @@ rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Ä
                                 (--auto: bei bestandener Prüfung gleich als Fertig markieren; ohne Terminal
                                 wird nie ungefragt abgeschlossen)
                                 (Tests nur, wenn die KI dort Befehle ausführen darf – sonst sagt sie es)
+                                Die Prüf-KI muss den Ordner nennen, in dem sie gearbeitet hat; passt er nicht
+                                zum Projekt, zählt die Prüfung nicht.
 rb design <V-Nr>                UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
 rb bild "Beschreibung"          Bild/Asset erstellen (nur GPT/Codex oder Gemini/agy)
 rb release [Version]            Neue Fassung veröffentlichen (reine KI-Übergabe)

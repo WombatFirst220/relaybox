@@ -382,6 +382,44 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(ReviewVerdict.parse("ERGEBNIS: vielleicht").passed)
     }
 
+    func testReviewVerdictNamesTheReviewersWorkFolder() {
+        let v = ReviewVerdict.parse("ORDNER: /a/b\nERGEBNIS: OK passt")
+        XCTAssertEqual(v.workFolder, "/a/b")
+        XCTAssertEqual(v.outcome, .passed)
+        XCTAssertEqual(v.summary, "passt")
+        XCTAssertEqual(ReviewVerdict.parse("ORDNER: `/a/b`\nERGEBNIS: OK").workFolder, "/a/b")
+        XCTAssertEqual(ReviewVerdict.parse("**ORDNER:** /a/b c\nERGEBNIS: OK").workFolder, "/a/b c")
+        XCTAssertEqual(ReviewVerdict.parse("**ORDNER: `/a/b`**").workFolder, "/a/b")
+        XCTAssertEqual(ReviewVerdict.parse("- ORDNER: \"/a/b/\"").workFolder, "/a/b/")
+        XCTAssertNil(ReviewVerdict.parse("ERGEBNIS: OK passt").workFolder)
+        XCTAssertNil(ReviewVerdict.parse("ORDNER:\nERGEBNIS: OK").workFolder)
+        XCTAssertEqual(ReviewVerdict.parse("ORDNER: /erst\nText\nORDNER: /dann\nERGEBNIS: OK").workFolder, "/dann")
+    }
+
+    func testSameFolderComparesResolvedPaths() throws {
+        XCTAssertTrue(ReviewVerdict.sameFolder("/a/B", "/a/b"))
+        XCTAssertTrue(ReviewVerdict.sameFolder("/a/b/", "/a/b"))
+        XCTAssertTrue(ReviewVerdict.sameFolder("/a/./c/../b", "/a/b"))
+        XCTAssertFalse(ReviewVerdict.sameFolder("/a/c", "/a/b"))
+        XCTAssertFalse(ReviewVerdict.sameFolder("b", "/a/b"), "a relative path says nothing")
+        XCTAssertFalse(ReviewVerdict.sameFolder("", "/a/b"))
+        XCTAssertTrue(ReviewVerdict.sameFolder("~/x", NSHomeDirectory() + "/x"))
+        // a symlinked folder is the folder it points to
+        let real = tmp.appendingPathComponent("echt")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let link = tmp.appendingPathComponent("verweis")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        XCTAssertTrue(ReviewVerdict.sameFolder(link.path, real.path))
+        #if os(macOS)
+        let x = "/tmp/relaybox-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: x, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: x) }
+        XCTAssertTrue(ReviewVerdict.sameFolder(x + "/", "/private" + x))
+        XCTAssertTrue(ReviewVerdict.sameFolder("/private" + x, x))
+        XCTAssertTrue(ReviewVerdict.sameFolder("/tmp/x/", "/private/tmp/x"), "also when the folder doesn't exist")
+        #endif
+    }
+
     // MARK: legacy pool import
 
     func testLegacyPoolImport() throws {

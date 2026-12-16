@@ -158,12 +158,17 @@ public struct ReviewVerdict: Equatable, Sendable {
 
     public let outcome: Outcome
     public let summary: String
+    /// The folder the reviewer says it worked in (last line `ORDNER: <Pfad>`), nil when it didn't say. A reviewer
+    /// may silently work in some other project (`agy -p` in a folder it hasn't been allowed into yet): its verdict
+    /// only counts when this folder is the project's (`sameFolder`).
+    public var workFolder: String?
 
     public var passed: Bool { outcome == .passed }
 
-    public init(outcome: Outcome, summary: String) {
+    public init(outcome: Outcome, summary: String, workFolder: String? = nil) {
         self.outcome = outcome
         self.summary = summary
+        self.workFolder = workFolder
     }
 
     public init(passed: Bool, summary: String) {
@@ -171,6 +176,54 @@ public struct ReviewVerdict: Equatable, Sendable {
     }
 
     public static func parse(_ output: String) -> ReviewVerdict {
+        var verdict = parseResult(output)
+        verdict.workFolder = parseWorkFolder(output)
+        return verdict
+    }
+
+    /// The rest of the last line starting with `ORDNER:` (after Markdown marks at its start), without enclosing
+    /// backticks or quotes; nil when there is none or it is empty.
+    static func parseWorkFolder(_ output: String) -> String? {
+        let marks = CharacterSet(charactersIn: "*`_#>- \t")
+        let line = output.components(separatedBy: .newlines)
+            .map { String($0.unicodeScalars.drop { marks.contains($0) }) }
+            .last { $0.uppercased().hasPrefix("ORDNER:") }
+        guard let line else { return nil }
+        var rest = line.dropFirst("ORDNER:".count).trimmingCharacters(in: CharacterSet(charactersIn: "* \t"))
+        let pairs: [(Character, Character)] = [("`", "`"), ("\"", "\""), ("'", "'"), ("„", "“"), ("“", "”"), ("‚", "‘")]
+        var changed = true
+        while changed {
+            changed = false
+            for (open, close) in pairs where rest.count >= 2 && rest.first == open && rest.last == close {
+                rest = String(rest.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                changed = true
+            }
+        }
+        return rest.isEmpty ? nil : rest
+    }
+
+    /// True when the folder a reviewer named is `expected`: both resolved (symlinks, `~`, `.`/`..`, so `/tmp/x` and
+    /// `/private/tmp/x` are the same), without a closing `/`, case ignored. A relative path never matches – it
+    /// says nothing about where the reviewer was.
+    public static func sameFolder(_ reported: String, _ expected: String) -> Bool {
+        func normalized(_ path: String) -> String? {
+            let full = RelayboxConfig.expandTilde(path.trimmingCharacters(in: .whitespaces))
+            guard full.hasPrefix("/") else { return nil }
+            var p = URL(fileURLWithPath: full).resolvingSymlinksInPath().standardizedFileURL.path
+            while p.count > 1, p.hasSuffix("/") { p.removeLast() }
+            #if os(macOS)
+            // symlinks are only resolved for paths that exist: `/tmp`, `/var`, `/etc` are `/private/…` either way
+            for top in ["/tmp", "/var", "/etc"] where p == "/private" + top || p.hasPrefix("/private" + top + "/") {
+                p.removeFirst("/private".count)
+            }
+            #endif
+            return p.lowercased()
+        }
+        guard let a = normalized(reported), let b = normalized(expected) else { return false }
+        return a == b
+    }
+
+    static func parseResult(_ output: String) -> ReviewVerdict {
         let line = output.components(separatedBy: .newlines)
             .map {
                 $0.replacingOccurrences(of: "*", with: "").replacingOccurrences(of: "`", with: "")

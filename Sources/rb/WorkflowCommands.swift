@@ -549,10 +549,10 @@ enum WorkflowCommands {
         Führe die vorhandenen Tests aus, falls du hier Befehle ausführen darfst. Darfst du das nicht oder liefen sie nicht, schreibe in deine Zusammenfassung ausdrücklich „Tests nicht ausgeführt“ – behaupte nie, Tests seien grün, die du nicht laufen gesehen hast.
         \(targetItem.map { "Vorhaben: \($0.tag) – \($0.title)\nBeschreibung: \($0.details)" } ?? "")
 
-        Antworte am Ende klar mit einer Zeile:
+        Antworte am Ende mit genau diesen zwei Zeilen:
+        ORDNER: <absoluter Pfad des Ordners, in dem du gearbeitet hast>
         ERGEBNIS: OK <kurze Zusammenfassung>
-        oder
-        ERGEBNIS: ZURUECK <konkreter Grund>
+        (oder statt der zweiten Zeile: ERGEBNIS: ZURUECK <konkreter Grund>)
         """
 
         let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt)
@@ -571,8 +571,19 @@ enum WorkflowCommands {
             UI.err("Prüfung nicht durchgeführt: \(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)).\(firstError)")
             return 1
         }
+        let unchanged = targetItem.map { " \($0.tag) bleibt unverändert." } ?? ""
+        // A reviewer may silently work in another project (agy in a folder it hasn't been allowed into yet):
+        // its verdict would then be about that project. It only counts when it names this project's folder.
+        guard let workFolder = verdict.workFolder else {
+            UI.err("Prüfung ohne Ergebnis: \(reviewer.label) hat seinen Arbeitsordner nicht genannt (Zeile „ORDNER: …“ fehlt).\(unchanged)")
+            return 1
+        }
+        guard ReviewVerdict.sameFolder(workFolder, cwd) else {
+            UI.err("Prüfung nicht durchgeführt: \(reviewer.label) hat nicht in diesem Projekt gearbeitet, sondern in \(workFolder).\(unchanged)")
+            UI.errHint("\(reviewer.label) kennt diesen Ordner noch nicht: einmal `rb \(reviewer.cliSlug)` in diesem Projekt starten, den Ordner dort freigeben, die Sitzung beenden – dann nochmal prüfen.")
+            return 1
+        }
         if verdict.outcome == .unclear {
-            let unchanged = targetItem.map { " \($0.tag) bleibt unverändert." } ?? ""
             UI.err("Prüfung ohne Ergebnis: \(reviewer.label) hat keine Zeile „ERGEBNIS: OK“ oder „ERGEBNIS: ZURUECK“ geliefert.\(unchanged)")
             return 1
         }
