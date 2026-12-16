@@ -47,8 +47,9 @@ jobs:
           fi
 
   test-macos:
-    # fixed image matching App/project.yml (macOS 15, Xcode 16) – raise together with the minimum system
-    runs-on: macos-15
+    # macos-latest: a fixed older image (macos-15) got no runner any more; the app still targets the minimum
+    # system from App/project.yml, which the current Xcode builds for
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
