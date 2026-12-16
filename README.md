@@ -68,6 +68,7 @@ rb pool setzen <Pfad>           Rechner mit bestehendem Pool verbinden
 rb pool umziehen <Zielpfad>     Pool verlustfrei in neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
 rb antriebe                     KI-Rollen & Regeln anzeigen/ändern
+                                (rb antriebe setzen pruef-befehle an|aus: darf die Prüf-KI Tests ausführen?)
 
 rb archivieren <Projekt> [--ja]
                                 Projekt archivieren (fragt vorher nach, außer mit --ja)
@@ -78,6 +79,20 @@ rb reaktivieren <Name|owner/repo>
 
 Projekte außerhalb des Projekte-Ordners holt `rb sync` auf einem neuen Rechner nicht von selbst: dort einmal selbst
 klonen (oder mit `rb projekt add <Pfad>` neu aufnehmen). Vorhandene Ordner benutzt Relaybox wie gewohnt.
+
+### Prüf-KI: Tests ausführen
+
+`rb pruefen` bittet die Prüf-KI, die vorhandenen Tests auszuführen. Ob sie dafür im Projektordner Befehle ausführen
+darf, legt `rb antriebe setzen pruef-befehle an|aus` fest (Mac-App: **Einstellungen › Prüf-KI darf Befehle ausführen
+(für Tests)**); Standard ist **an**. `rb pruefen` sagt unter der Kopfzeile, was gilt. Darf sie es nicht, schreibt die
+Prüf-KI „Tests nicht ausgeführt“ in ihr Ergebnis.
+
+| Prüf-KI | darf Befehle ausführen (`an`) | nur lesen (`aus`) |
+|---|---|---|
+| Claude Code (`claude`) | `claude -p <Auftrag> --allowedTools Bash` | `claude -p <Auftrag>` |
+| Antigravity (Gemini, `agy`) | `agy -p <Auftrag>` | `agy --mode plan -p <Auftrag>` |
+| ChatGPT (Codex, `codex`) | nicht belegt – es gilt die Einstellung der CLI | nicht belegt – es gilt die Einstellung der CLI |
+| GitHub Copilot (`copilot`) | prüft nie (siehe Kreuz-Prüfung) | – |
 
 ### Backlog im Projektordner
 

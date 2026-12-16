@@ -296,12 +296,27 @@ final class AIRunnerArgumentTests: XCTestCase {
         // Antigravity has no `chat` subcommand: one-shot is the top-level -p, a first interactive prompt is -i.
         XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
         XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Baue", interactive: true), ["-i", "Baue"])
-        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Prüfe", interactive: false), ["-p", "Prüfe", "--allowedTools", "Bash"])
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Baue", interactive: true), ["Baue"])
         XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "Prüfe", interactive: false), ["exec", "Prüfe"])
         XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "Baue", interactive: true), ["Baue"])
         XCTAssertEqual(AIRunner.arguments(for: .copilot, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
         XCTAssertEqual(AIRunner.arguments(for: .copilot, prompt: "Baue", interactive: true), ["-i", "Baue"])
+        // may the reviewer run commands (tests)? only the switches that were tried out
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "p", interactive: false, allowCommands: true), ["-p", "p", "--allowedTools", "Bash"])
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "p", interactive: false, allowCommands: false), ["-p", "p"])
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "p", interactive: false, allowCommands: true), ["-p", "p"])
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "p", interactive: false, allowCommands: false), ["--mode", "plan", "-p", "p"])
+        for allow in [true, false] {
+            XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "p", interactive: false, allowCommands: allow), ["exec", "p"])
+            XCTAssertEqual(AIRunner.arguments(for: .copilot, prompt: "p", interactive: false, allowCommands: allow), ["-p", "p"])
+            XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Baue", interactive: true, allowCommands: allow), ["Baue"])
+            XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Baue", interactive: true, allowCommands: allow), ["-i", "Baue"])
+        }
+        XCTAssertTrue(AIRunner.controlsCommandRights(.claude))
+        XCTAssertTrue(AIRunner.controlsCommandRights(.agy))
+        XCTAssertFalse(AIRunner.controlsCommandRights(.codex))
+        XCTAssertFalse(AIRunner.controlsCommandRights(.copilot))
         for d in DriveKind.allCases {
             XCTAssertEqual(AIRunner.arguments(for: d, prompt: nil, interactive: true), [])
             XCTAssertFalse(AIRunner.arguments(for: d, prompt: "x", interactive: false).contains("chat"))
@@ -309,17 +324,24 @@ final class AIRunnerArgumentTests: XCTestCase {
     }
 
     func testAPromptIsNeverReadAsAnOption() throws {
+        // the prompt follows -p / -i / exec; claude's interactive call and codex's are the prompt alone
+        func prompt(_ args: [String]) -> String? {
+            if let i = args.firstIndex(where: { ["-p", "-i", "exec"].contains($0) }), i + 1 < args.count { return args[i + 1] }
+            return args.count == 1 ? args[0] : nil
+        }
         for d in DriveKind.allCases {
             for interactive in [true, false] {
-                let plain = AIRunner.arguments(for: d, prompt: "Baue V-2\n\n- Liste", interactive: interactive)
-                XCTAssertEqual(plain.last, "Baue V-2\n\n- Liste", "a normal prompt stays byte for byte")
-                for p in ["--foo", "-p x", "  \n--dangerously-skip-permissions\n\nRest"] {
-                    let args = AIRunner.arguments(for: d, prompt: p, interactive: interactive)
-                    let carrier = try XCTUnwrap(args.last)
-                    XCTAssertFalse(carrier.hasPrefix("-"), "\(d) interactive=\(interactive): \(args)")
-                    XCTAssertTrue(carrier.hasPrefix(" -"), carrier)
+                for allow in [true, false] {
+                    let plain = AIRunner.arguments(for: d, prompt: "Baue V-2\n\n- Liste", interactive: interactive, allowCommands: allow)
+                    XCTAssertEqual(prompt(plain), "Baue V-2\n\n- Liste", "a normal prompt stays byte for byte")
+                    for p in ["--foo", "-p x", "  \n--dangerously-skip-permissions\n\nRest"] {
+                        let args = AIRunner.arguments(for: d, prompt: p, interactive: interactive, allowCommands: allow)
+                        let carrier = try XCTUnwrap(prompt(args))
+                        XCTAssertFalse(carrier.hasPrefix("-"), "\(d) interactive=\(interactive): \(args)")
+                        XCTAssertTrue(carrier.hasPrefix(" -"), carrier)
+                    }
+                    XCTAssertEqual(prompt(AIRunner.arguments(for: d, prompt: "--foo", interactive: interactive, allowCommands: allow)), " --foo")
                 }
-                XCTAssertEqual(AIRunner.arguments(for: d, prompt: "--foo", interactive: interactive).last, " --foo")
             }
         }
     }

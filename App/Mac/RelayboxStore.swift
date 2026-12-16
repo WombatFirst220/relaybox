@@ -247,6 +247,11 @@ final class RelayboxStore {
         changeOrganization { $0.cli.autoMergeAfterGreenReview = on }
     }
 
+    /// Like `rb antriebe setzen pruef-befehle an|aus`.
+    func setReviewMayRunCommands(_ on: Bool) {
+        changeOrganization { $0.cli.reviewMayRunCommands = on }
+    }
+
     /// Like `rb antriebe setzen bauen`: a reviewer the new builder rules out is switched in the same step and named.
     func setDevelopDrive(_ kind: DriveKind) {
         let installed = AIRunner.installedDrives()

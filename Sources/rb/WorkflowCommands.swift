@@ -615,6 +615,8 @@ enum WorkflowCommands {
         }
         let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
         UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(UI.t(project.name)) · entwickelt mit \(devSlugs)")
+        let mayRunCommands = org.cli.reviewMayRunCommands
+        print("  \(UI.dim("• " + reviewRightsLine(reviewer: reviewer, mayRunCommands: mayRunCommands)))")
 
         let prompt = """
         Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devLabels)).
@@ -628,7 +630,7 @@ enum WorkflowCommands {
         (oder statt der zweiten Zeile: ERGEBNIS: ZURUECK <konkreter Grund>)
         """
 
-        let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt)
+        let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt, allowCommands: mayRunCommands)
         let output = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         print()
         print(UI.tb(output))
@@ -696,6 +698,16 @@ enum WorkflowCommands {
         return passed ? 0 : 1
     }
 
+    /// What the reviewer may do in the project folder, as `rb pruefen` says it under its header.
+    static func reviewRightsLine(reviewer: DriveKind, mayRunCommands: Bool) -> String {
+        guard AIRunner.controlsCommandRights(reviewer) else {
+            return "Ob \(reviewer.label) hier Tests ausführen darf, bestimmt dessen eigene Einstellung."
+        }
+        return mayRunCommands
+            ? "Die Prüf-KI darf im Projektordner Befehle ausführen (für Tests). Abschalten: rb antriebe setzen pruef-befehle aus"
+            : "Die Prüf-KI liest nur – Tests führt sie nicht aus. Einschalten: rb antriebe setzen pruef-befehle an"
+    }
+
     static let copilotCannotReview = "GitHub Copilot kann nicht prüfen: Die Copilot-CLI kann mit Modellen mehrerer Hersteller laufen, und Relaybox sieht nicht, mit welchem. Erlaubt: claude, codex, agy (anderer Hersteller als gebaut)."
 
     static func runDesign(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind?) -> Int32 {
@@ -737,7 +749,7 @@ enum WorkflowCommands {
                 return 2
             }
             guard args.count >= 3 else {
-                UI.err("Nutzung: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>  oder  rb antriebe setzen auto-merge <an|aus>")
+                UI.err("Nutzung: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>  oder  rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>")
                 return 2
             }
             let role = args[1].lowercased()
@@ -747,17 +759,23 @@ enum WorkflowCommands {
             // a reviewer the new builder rules out is switched in the same step: (old, new, builder)
             var switched: (DriveKind, DriveKind, DriveKind)?
             var autoMerge: Bool?
-            if role == "auto-merge" {
+            var reviewCommands: Bool?
+            if role == "auto-merge" || role == "pruef-befehle" || role == "prüf-befehle" {
                 let on: Bool
                 switch val.lowercased() {
                 case "an", "on", "1", "true", "ja": on = true
                 case "aus", "off", "0", "false", "nein": on = false
                 default:
-                    UI.err("Für auto-merge bitte „an“ oder „aus“ angeben.")
+                    UI.err("Für \(role) bitte „an“ oder „aus“ angeben.")
                     return 2
                 }
-                autoMerge = on
-                change = { $0.cli.autoMergeAfterGreenReview = on }
+                if role == "auto-merge" {
+                    autoMerge = on
+                    change = { $0.cli.autoMergeAfterGreenReview = on }
+                } else {
+                    reviewCommands = on
+                    change = { $0.cli.reviewMayRunCommands = on }
+                }
             } else if DriveKind.fromCLI(val) == nil {
                 UI.err("Unbekannte KI „\(UI.t(val))“. Erlaubt: claude, codex, agy, copilot.")
                 return 2
@@ -789,7 +807,7 @@ enum WorkflowCommands {
                     }
                     change = { $0.cli.design = kind }
                 default:
-                    UI.err("Unbekannte Rolle „\(UI.t(role))“ (bauen, planen, pruefen, design, auto-merge).")
+                    UI.err("Unbekannte Rolle „\(UI.t(role))“ (bauen, planen, pruefen, design, auto-merge, pruef-befehle).")
                     return 2
                 }
             } else {
@@ -803,6 +821,11 @@ enum WorkflowCommands {
             }
             if let on = autoMerge {
                 UI.ok("Auto-Merge bei Grün: \(on ? "an" : "aus").")
+                return 0
+            }
+            if let on = reviewCommands {
+                UI.ok(on ? "Die Prüf-KI darf im Projektordner Befehle ausführen (für Tests)."
+                         : "Die Prüf-KI liest nur – Tests führt sie nicht aus.")
                 return 0
             }
             UI.ok("Antriebe gespeichert.")
@@ -821,9 +844,11 @@ enum WorkflowCommands {
         print("  \(UI.pad("Zweit-KI-Prüfung", to: 22)) \(UI.bold(org.cli.effectiveReview(developedWith: org.cli.develop).label))")
         print("  \(UI.pad("Design & Assets", to: 22)) \(UI.bold(org.cli.effectiveDesign.label)) \(UI.dim("(nur GPT/Gemini)"))")
         print("  \(UI.pad("Auto-Merge bei Grün", to: 22)) \(org.cli.autoMergeAfterGreenReview ? UI.green("an") : UI.dim("aus"))")
+        print("  \(UI.pad("pruef-befehle", to: 22)) \(org.cli.reviewMayRunCommands ? UI.green("an") : UI.dim("aus"))   "
+            + UI.dim("Die Prüf-KI darf im Projektordner Befehle ausführen (nötig für Tests)"))
         print()
         print("  \(UI.dim("Ändern: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>"))")
-        print("  \(UI.dim("        rb antriebe setzen auto-merge <an|aus>"))")
+        print("  \(UI.dim("        rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>"))")
         print()
         return 0
     }

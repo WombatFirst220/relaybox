@@ -128,13 +128,17 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     public var review: DriveKind
     public var design: DriveKind
     public var autoMergeAfterGreenReview: Bool
+    /// The reviewer may run commands in the project folder (needed for tests) – passed to the AI CLIs where their
+    /// switches are confirmed (`AIRunner.arguments`). On by default: a verdict without tests is worth little.
+    public var reviewMayRunCommands: Bool
 
     public init(
         develop: DriveKind = .claude,
         plan: DriveKind = .claude,
         review: DriveKind = .codex,
         design: DriveKind = .codex,
-        autoMergeAfterGreenReview: Bool = false
+        autoMergeAfterGreenReview: Bool = false,
+        reviewMayRunCommands: Bool = true
     ) {
         self.develop = develop
         self.plan = plan
@@ -142,9 +146,10 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         self.review = DriveRules.defaultReviewer(forDevelopedWith: develop, configured: review)
         self.design = DriveRules.sanitizedDesignDrive(design)
         self.autoMergeAfterGreenReview = autoMergeAfterGreenReview
+        self.reviewMayRunCommands = reviewMayRunCommands
     }
 
-    private enum CodingKeys: String, CodingKey { case develop, plan, review, design, autoMergeAfterGreenReview }
+    private enum CodingKeys: String, CodingKey { case develop, plan, review, design, autoMergeAfterGreenReview, reviewMayRunCommands }
 
     /// Field by field: an unknown AI name (a newer version on another machine) or a missing key falls back to the
     /// default for that one field only – the others keep their values. The rules (cross review, design) apply as in
@@ -159,7 +164,9 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
             review: drive(.review) ?? fallback.review,
             design: drive(.design) ?? fallback.design,
             autoMergeAfterGreenReview: ((try? c.decodeIfPresent(Bool.self, forKey: .autoMergeAfterGreenReview)) ?? nil)
-                ?? fallback.autoMergeAfterGreenReview
+                ?? fallback.autoMergeAfterGreenReview,
+            reviewMayRunCommands: ((try? c.decodeIfPresent(Bool.self, forKey: .reviewMayRunCommands)) ?? nil)
+                ?? fallback.reviewMayRunCommands
         )
     }
 

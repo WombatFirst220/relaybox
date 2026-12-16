@@ -321,6 +321,9 @@ public final class TaskPool: Sendable {
             if after.cli.autoMergeAfterGreenReview != before.cli.autoMergeAfterGreenReview {
                 cli["autoMergeAfterGreenReview"] = after.cli.autoMergeAfterGreenReview
             }
+            if after.cli.reviewMayRunCommands != before.cli.reviewMayRunCommands {
+                cli["reviewMayRunCommands"] = after.cli.reviewMayRunCommands
+            }
             raw["cli"] = cli
         }
         try writeOrganizationRaw(raw)

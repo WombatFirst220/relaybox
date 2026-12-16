@@ -41,6 +41,10 @@ struct SettingsView: View {
                     )) {
                         ForEach(allowedReviewers) { Text($0.label).tag($0) }
                     }
+                    Toggle("Prüf-KI darf Befehle ausführen (für Tests)", isOn: Binding(
+                        get: { store.organization.cli.reviewMayRunCommands },
+                        set: { store.setReviewMayRunCommands($0) }
+                    ))
                     if store.organization.cli.develop == .copilot {
                         Text("Copilot kann mit Modellen mehrerer Hersteller laufen – beim Prüfen fragt Relaybox nach dem Hersteller.")
                             .font(.caption)

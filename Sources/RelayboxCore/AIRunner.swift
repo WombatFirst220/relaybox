@@ -54,7 +54,12 @@ public enum AIRunner {
     /// Antigravity (`agy`) has no `chat` subcommand: `-i` starts with a first prompt, `-p` prints one answer.
     /// A prompt that starts with `-` (after leading spaces/line breaks) gets one space in front, so no CLI can read
     /// a free task like `rb claude "--dangerously-skip-permissions"` as one of its options.
-    public static func arguments(for drive: DriveKind, prompt: String?, interactive: Bool) -> [String] {
+    /// `allowCommands` (one-shot only) says whether the AI may run commands in the folder (tests). Only switches that
+    /// were tried out are passed: `claude` runs nothing in print mode unless `--allowedTools Bash` follows the prompt
+    /// (in front of it the prompt would be taken as its value); `agy` runs commands without asking unless
+    /// `--mode plan` comes before `-p`. `codex` and `copilot` stay as they are – their own settings decide.
+    public static func arguments(for drive: DriveKind, prompt: String?, interactive: Bool,
+                                 allowCommands: Bool = true) -> [String] {
         let raw = prompt ?? ""
         let trimmed = String(raw.drop(while: { $0.isWhitespace }))
         let prompt = trimmed.hasPrefix("-") ? " " + trimmed : raw
@@ -66,11 +71,16 @@ public enum AIRunner {
             }
         }
         switch drive {
-        case .claude: return ["-p", prompt]
+        case .claude: return allowCommands ? ["-p", prompt, "--allowedTools", "Bash"] : ["-p", prompt]
         case .codex: return ["exec", prompt]
-        case .agy: return ["-p", prompt]
+        case .agy: return allowCommands ? ["-p", prompt] : ["--mode", "plan", "-p", prompt]
         case .copilot: return ["-p", prompt]
         }
+    }
+
+    /// True when Relaybox passes a confirmed switch for `allowCommands` to this AI CLI (see `arguments`).
+    public static func controlsCommandRights(_ drive: DriveKind) -> Bool {
+        drive == .claude || drive == .agy
     }
 
     /// Launches the AI CLI interactively attached to the current TTY, blocking until exit.
@@ -84,7 +94,7 @@ public enum AIRunner {
     }
 
     /// Runs a one-shot non-interactive prompt and captures stdout/stderr.
-    public static func runPrompt(drive: DriveKind, cwd: String, prompt: String) -> GitSync.ShellResult {
+    public static func runPrompt(drive: DriveKind, cwd: String, prompt: String, allowCommands: Bool = true) -> GitSync.ShellResult {
         guard let bin = findBinary(drive.binaryName) else {
             return GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "`\(drive.binaryName)` nicht gefunden.")
         }
@@ -92,7 +102,7 @@ public enum AIRunner {
         guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
             return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: "Projektordner fehlt auf diesem Rechner: \(cwd)")
         }
-        let args = arguments(for: drive, prompt: prompt, interactive: false)
+        let args = arguments(for: drive, prompt: prompt, interactive: false, allowCommands: allowCommands)
         return Shell.run(executable: bin, arguments: args, cwd: cwd)
     }
 

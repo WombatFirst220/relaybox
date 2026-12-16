@@ -375,6 +375,37 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["review"] as? String, "agy")
     }
 
+    /// An organize.json from before the setting existed: the reviewer may run commands, the other values stay; the
+    /// switch is written as its own key only when it changes.
+    func testReviewMayRunCommandsDefaultsToOnAndKeepsTheRest() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        try #"{"cli":{"develop":"codex","plan":"agy","review":"claude","design":"agy","autoMergeAfterGreenReview":true}}"#
+            .write(to: url, atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let cli = pool.loadOrganization().cli
+        XCTAssertTrue(cli.reviewMayRunCommands)
+        XCTAssertEqual(cli.develop, .codex)
+        XCTAssertEqual(cli.plan, .agy)
+        XCTAssertEqual(cli.review, .claude)
+        XCTAssertEqual(cli.design, .agy)
+        XCTAssertTrue(cli.autoMergeAfterGreenReview)
+
+        try pool.updateOrganization { $0.cli.plan = .claude }
+        XCTAssertNil((try organizeJSON()["cli"] as? [String: Any])?["reviewMayRunCommands"])
+
+        try pool.updateOrganization { $0.cli.reviewMayRunCommands = false }
+        let raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["reviewMayRunCommands"] as? Bool, false)
+        XCTAssertEqual(raw["review"] as? String, "claude")
+        XCTAssertFalse(pool.loadOrganization().cli.reviewMayRunCommands)
+        XCTAssertEqual(pool.loadOrganization().cli.develop, .codex)
+
+        // a value of the wrong type only resets this one field
+        try #"{"cli":{"develop":"codex","reviewMayRunCommands":"vielleicht"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertTrue(pool.loadOrganization().cli.reviewMayRunCommands)
+        XCTAssertEqual(pool.loadOrganization().cli.develop, .codex)
+    }
+
     func testChangingTheBuilderKeepsTheCrossReviewRule() throws {
         let url = tmp.appendingPathComponent("organize.json")
         try #"{"cli":{"develop":"claude","review":"gemini3"}}"#.write(to: url, atomically: true, encoding: .utf8)
