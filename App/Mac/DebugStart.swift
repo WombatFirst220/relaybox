@@ -51,6 +51,9 @@ import RelayboxCore
 ///   `Ansage: <Text>`.
 /// - `RELAYBOX_DEBUG_TERMINAL` = `protokoll` – nothing is started in the Terminal: the command line the app would
 ///   run there (`rb …`, `gh auth login …`) is written to stderr as `Terminal: <Befehl>` instead
+/// - `RELAYBOX_DEBUG_LESEPAUSE` = seconds – every read of the whole pool waits that long first (as a sync folder
+///   that downloads files on demand would): shows „Lade Pool …“ at the start and „Lese Pool …“ in the toolbar
+///   when reading again
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -400,6 +403,8 @@ enum DebugStart {
         guard let bar = NSApp.mainMenu else { return }
         for top in bar.items {
             guard let menu = top.submenu else { continue }
+            // as when the user opens it
+            menu.delegate?.menuNeedsUpdate?(menu)
             menu.update()
             if let index = menu.items.firstIndex(where: { $0.title == title }) {
                 let item = menu.items[index]
@@ -416,6 +421,7 @@ enum DebugStart {
         guard let menu = NSApp.mainMenu else { return report("Menü: keine Menüleiste") }
         // validate first, so greyed-out items show as they would when the user opens the menu
         func walk(_ menu: NSMenu, depth: Int) {
+            menu.delegate?.menuNeedsUpdate?(menu)
             menu.update()
             for item in menu.items {
                 if item.isSeparatorItem {
@@ -535,6 +541,12 @@ enum DebugStart {
     }
 
     /// A start value that doesn't fit: said on stderr of the Debug build (the script shows it), nothing else happens.
+    /// `RELAYBOX_DEBUG_LESEPAUSE`: called at the start of every read of the whole pool (off the main thread).
+    nonisolated static func slowPoolRead() {
+        guard let raw = ProcessInfo.processInfo.environment["RELAYBOX_DEBUG_LESEPAUSE"], let seconds = Double(raw), seconds > 0 else { return }
+        Thread.sleep(forTimeInterval: seconds)
+    }
+
     /// `RELAYBOX_DEBUG_TERMINAL=protokoll`: the Terminal launcher only logs its command line.
     static var logsTerminalCommands: Bool {
         ProcessInfo.processInfo.environment["RELAYBOX_DEBUG_TERMINAL"]?.lowercased() == "protokoll"

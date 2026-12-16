@@ -80,6 +80,8 @@ struct ContentView: View {
 
                 if store.config == nil {
                     setupView
+                } else if !store.poolLoadedOnce {
+                    PoolLoadingView()
                 } else if store.isArchiveSelected {
                     ArchiveView()
                 } else if store.isInboxSelected {
@@ -147,12 +149,26 @@ struct ContentView: View {
         // the window may not get narrower than its content: with an item open (inspector 340 pt) it needs more room;
         // a window that is narrower when the item opens grows by itself (checked in the real window)
         .frame(minWidth: showsInspector ? Self.minWidthWithInspector : Self.minWidth, minHeight: 560)
+        // the shortcuts (⌘N …) follow what the menus may offer right now – also after the pool was read in the
+        // background (see `MainMenuState`)
+        .onChange(of: MainMenuState(store: store)) {
+            Task { @MainActor in
+                await Task.yield()
+                MainMenuState.writeIntoMenus()
+            }
+        }
         .toolbar {
             ToolbarItem {
                 if let busy = store.busyMessage {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text(busy).font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if store.showsSlowPoolRead {
+                    // read again in the background, taking longer than 1 s: the data on screen stays meanwhile
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Lese Pool …").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -233,8 +249,9 @@ struct ContentView: View {
             NewCategorySheet(name: $newCategoryName, onCancel: { showNewCategory = false }, onCreate: createCategory)
         }
         #if DEBUG
-        // a Debug start value (`DebugStart`) opens the settings once, without a click
-        .task {
+        // a Debug start value (`DebugStart`) opens the settings once, without a click – the values are there once
+        // the pool is read
+        .task(id: store.poolLoadedOnce) {
             if store.debugSettingsTab != nil { openSettings() }
             if store.debugOpenNewCategory {
                 store.debugOpenNewCategory = false
@@ -512,5 +529,61 @@ private struct NewCategorySheet: View {
         .padding(20)
         .frame(width: 320)
         .onAppear { nameFocused = true }
+    }
+}
+
+/// The detail area while the pool is read for the first time; after 3 s a line on why it may take long.
+private struct PoolLoadingView: View {
+    @State private var showHint = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView("Lade Pool …")
+            // always laid out, only shown after 3 s: a view appearing here made the split view drop the sidebar's
+            // content until the next redraw (seen in the window)
+            Text("Der Sync-Ordner lädt Dateien vielleicht erst herunter (z. B. iCloud Drive auf einem frisch verbundenen Mac).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(width: 360, height: 40)
+                .opacity(showHint ? 1 : 0)
+                .accessibilityHidden(!showHint)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            try? await Task.sleep(for: .seconds(3))
+            showHint = true
+        }
+    }
+}
+
+/// What enables or greys out the items of the main menu (`RelayboxApp.commands`). SwiftUI writes a changed state into
+/// a menu only when that menu is about to open, and a shortcut is checked against what was written last: after the
+/// pool was read in the background, ⌘N stayed greyed out (and did nothing) until the user had opened „Ablage“ once.
+/// So whenever this changes, the menus are brought up to date as if opened.
+struct MainMenuState: Equatable {
+    var canCreate: Bool
+    var canCreateBug: Bool
+    var showsBoard: Bool
+    var hasDetails: Bool
+    var canUndoDiscard: Bool
+    var canSync: Bool
+
+    @MainActor init(store: RelayboxStore) {
+        canCreate = store.canCreate
+        canCreateBug = store.canCreateBug
+        showsBoard = store.showsBoard
+        hasDetails = store.inspectedItemID != nil
+        canUndoDiscard = !store.lastDiscarded.isEmpty
+        canSync = store.config != nil && store.busyMessage == nil
+    }
+
+    /// Lets every menu of the menu bar update itself, as AppKit does right before it opens one.
+    @MainActor static func writeIntoMenus() {
+        guard let bar = NSApp.mainMenu else { return }
+        for item in bar.items {
+            if let menu = item.submenu { menu.delegate?.menuNeedsUpdate?(menu) }
+        }
     }
 }

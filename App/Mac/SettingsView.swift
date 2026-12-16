@@ -86,14 +86,21 @@ struct SettingsView: View {
                     }
                     HStack(spacing: 10) {
                         Button("Pool umziehen …") {
-                            pickFolder(title: "Neuen Pool-Ordner wählen") { if let r = store.movePool(to: $0) { poolResult = r } }
+                            pickFolder(title: "Neuen Pool-Ordner wählen") { movePool(to: $0) }
                         }
-                        .disabled(store.config == nil)
+                        .disabled(store.config == nil || store.busyMessage != nil)
                         Button("Bestehenden Pool wählen …") {
                             pickFolder(title: "Pool-Ordner wählen") { if let r = store.setPool(path: $0) { poolResult = r } }
                         }
                     }
-                    if let poolResult { resultLine(poolResult) }
+                    if let moving = store.busyMessage, moving == RelayboxStore.movingPoolMessage {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(moving).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if let poolResult {
+                        resultLine(poolResult)
+                    }
                 }
 
                 if !store.detectedSyncFolders.isEmpty {
@@ -102,13 +109,13 @@ struct SettingsView: View {
                             ForEach(store.detectedSyncFolders) { folder in
                                 Button("\(store.label(for: folder)) …") {
                                     pickFolder(title: "Neuen Pool-Ordner wählen", startingAt: folder.path) {
-                                        if let r = store.movePool(to: $0) { poolResult = r }
+                                        movePool(to: $0)
                                     }
                                 }
                                 .help("„Pool umziehen …“ in \(folder.path) beginnen")
                             }
                         }
-                        .disabled(store.config == nil)
+                        .disabled(store.config == nil || store.busyMessage != nil)
                     } header: {
                         Text("Erkannte Sync-Ordner")
                     } footer: {
@@ -158,6 +165,14 @@ struct SettingsView: View {
     }
 
     /// `startingAt`: the folder the picker opens in (a detected sync folder); nil: where it opened last time.
+    /// „Pool umziehen …“: copies in the background; the line under the buttons says so meanwhile, then the result.
+    private func movePool(to target: String) {
+        poolResult = nil
+        Task {
+            if let r = await store.movePool(to: target) { poolResult = r }
+        }
+    }
+
     private func pickFolder(title: String, startingAt start: String? = nil, completion: (String) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false

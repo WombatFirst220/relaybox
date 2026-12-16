@@ -155,23 +155,45 @@ final class RelayboxStore {
     }
 
     init() {
+        #if DEBUG
+        let firstLoad = reload()
+        #else
         reload()
+        #endif
         Task { await checkForUpdates() }
         // `rb` (in the Terminal, on another machine via the sync folder) changes the pool behind our back:
         // read it again whenever the user comes back to the app.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reload() }
+            // at launch the app becomes active while the first read still runs: that one is fresh enough
+            MainActor.assumeIsolated { _ = self?.reload(unlessReading: true) }
         }
         #if DEBUG
-        DebugStart.apply(to: self)
+        // the start values pick projects and items: only once the first state of the pool is there (`reloadPool`
+        // applies them in the same step as that state); without a pool right away
+        if firstLoad == nil { applyDebugStartOnce() }
         #endif
     }
 
-    /// Pool and Git status. The Git part runs in the background; nothing here blocks the window.
-    func reload() {
-        reloadPool()
-        refreshGitStatus()
+    #if DEBUG
+    private var debugStartPending = true
+
+    private func applyDebugStartOnce() {
+        guard debugStartPending else { return }
+        debugStartPending = false
+        DebugStart.apply(to: self)
+    }
+    #endif
+
+    /// Pool, Git status and AI CLIs – all read in the background; nothing here blocks the window. Returns the
+    /// pool's read (nil without a pool, or – `unlessReading` – when a read of the same pool is running already).
+    @discardableResult
+    func reload(unlessReading: Bool = false) -> Task<Void, Never>? {
+        if unlessReading, isLoadingPool, pendingPoolPath != nil, RelayboxConfig.load()?.poolPath == pendingPoolPath {
+            return nil
+        }
         refreshInstalledDrives()
+        // the Git status needs the project list: it follows the pool's read
+        return reloadPool()
     }
 
     /// The AI CLIs found on this Mac (`AIRunner.installedDrives()` – a file search; looked up at the start and with
@@ -204,43 +226,182 @@ final class RelayboxStore {
         }
     }
 
-    /// Re-reads only the pool (projects, organization, items) – cheap, used after every edit.
-    func reloadPool() {
-        config = RelayboxConfig.load()
-        guard let pool, let cfg = config else {
-            projects = []
-            itemsByProject = [:]
-            inboxItems = []
-            movedMarker = nil
-            return
-        }
-        isLegacyPool = LegacyPoolImport.isLegacyPool(cfg.poolPath)
-        movedMarker = PoolMigration.movedMarker(in: cfg.poolPath)
-        // reloadPool runs after every edit: tell about an unreadable project list once, not every time
-        let problem = pool.projectsProblem()
-        if let problem, problem != projectsProblem { showToast(problem) }
-        projectsProblem = problem
-        projects = pool.loadProjects()
-        organization = pool.loadOrganization()
+    /// Everything the app shows from the pool, read in one go off the main thread (`readPool`).
+    struct PoolSnapshot: Sendable {
+        var projects: [ProjectEntry]
+        var organization: Organization
+        var inboxItems: [WorkItem]
+        var itemsByProject: [String: [WorkItem]]
+        var isLegacyPool: Bool
+        var movedMarker: PoolMigration.MovedMarker?
+        var projectsProblem: String?
+        /// Unreadable item files per list (key `""`: the inbox).
+        var unreadable: [String: Int]
+    }
+
+    /// Reads the whole pool – every item of every project, file by file. Slow on a big pool or a sync folder that
+    /// downloads files only on demand: never call it on the main thread.
+    nonisolated static func readPool(_ cfg: RelayboxConfig) -> PoolSnapshot {
+        #if DEBUG
+        DebugStart.slowPoolRead()
+        #endif
+        let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
+        let projects = pool.loadProjects()
         let inbox = pool.scanItems(project: nil)
-        inboxItems = inbox.items.filter { !$0.isDiscarded }
-        var unreadable = inbox.unreadable.count
+        var unreadable: [String: Int] = ["": inbox.unreadable.count]
         var map: [String: [WorkItem]] = [:]
         for p in projects {
             let scan = pool.scanItems(project: p.name)
             map[p.name] = scan.items.filter { !$0.isDiscarded }
-            unreadable += scan.unreadable.count
+            unreadable[p.name] = scan.unreadable.count
         }
-        itemsByProject = map
+        return PoolSnapshot(
+            projects: projects,
+            organization: pool.loadOrganization(),
+            inboxItems: inbox.items.filter { !$0.isDiscarded },
+            itemsByProject: map,
+            isLegacyPool: LegacyPoolImport.isLegacyPool(cfg.poolPath),
+            movedMarker: PoolMigration.movedMarker(in: cfg.poolPath),
+            projectsProblem: pool.projectsProblem(),
+            unreadable: unreadable
+        )
+    }
+
+    /// A read of the whole pool is running (the window shows „Lade Pool …“ the first time, later „Lese Pool …“).
+    private(set) var isLoadingPool = false
+    /// A read after the first one has taken longer than 1 s: the toolbar says „Lese Pool …“.
+    private(set) var showsSlowPoolRead = false
+    /// The pool set now has been read once: until then the detail area shows „Lade Pool …“.
+    private(set) var poolLoadedOnce = false
+    /// Counts the reads: only the newest one is applied, an older one finishing later is dropped.
+    private var poolGeneration = 0
+    /// The pool folder the data on screen comes from (another one: nothing of it is shown while the new one loads).
+    private var loadedPoolPath: String?
+    /// The pool folder the running read is for (nil: none running).
+    private var pendingPoolPath: String?
+    /// Unreadable item files per list (key `""`: the inbox) – `unreadableItemCount` is their sum.
+    private var unreadableCounts: [String: Int] = [:]
+
+    /// Reads the configuration and then the whole pool in the background; the data on screen stays until the new
+    /// state is there. Returns the read (nil without a pool), which also refreshes the Git status when done.
+    @discardableResult
+    func reloadPool() -> Task<Void, Never>? {
+        config = RelayboxConfig.load()
+        poolGeneration += 1
+        let generation = poolGeneration
+        guard let cfg = config else {
+            projects = []
+            itemsByProject = [:]
+            inboxItems = []
+            organization = Organization()
+            isLegacyPool = false
+            movedMarker = nil
+            unreadableCounts = [:]
+            unreadableItemCount = 0
+            isLoadingPool = false
+            showsSlowPoolRead = false
+            pendingPoolPath = nil
+            poolLoadedOnce = false
+            loadedPoolPath = nil
+            refreshGitStatus()
+            return nil
+        }
+        if loadedPoolPath != cfg.poolPath {
+            // another pool: nothing of the old one stays on screen while the new one loads
+            poolLoadedOnce = false
+            projects = []
+            itemsByProject = [:]
+            inboxItems = []
+            organization = Organization()
+            isLegacyPool = false
+            movedMarker = nil
+        }
+        isLoadingPool = true
+        pendingPoolPath = cfg.poolPath
+        if poolLoadedOnce {
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                if generation == poolGeneration, isLoadingPool { showsSlowPoolRead = true }
+            }
+        }
+        return Task {
+            let snapshot = await Task.detached { Self.readPool(cfg) }.value
+            // a newer read started meanwhile (another reload, or an edit during this one): its result wins
+            guard generation == poolGeneration else { return }
+            apply(snapshot, poolPath: cfg.poolPath)
+            #if DEBUG
+            applyDebugStartOnce()
+            #endif
+            isLoadingPool = false
+            showsSlowPoolRead = false
+            pendingPoolPath = nil
+            poolLoadedOnce = true
+            refreshGitStatus()
+        }
+    }
+
+    private func apply(_ snap: PoolSnapshot, poolPath: String) {
+        loadedPoolPath = poolPath
+        isLegacyPool = snap.isLegacyPool
+        movedMarker = snap.movedMarker
+        // tell about an unreadable project list once, not with every read
+        if let problem = snap.projectsProblem, problem != projectsProblem { showToast(problem) }
+        projectsProblem = snap.projectsProblem
+        projects = snap.projects
+        organization = snap.organization
+        inboxItems = snap.inboxItems
+        itemsByProject = snap.itemsByProject
+        unreadableCounts = snap.unreadable
+        updateUnreadableCount()
+        if selectedProjectName == nil, let first = projects.first {
+            selectedProjectName = first.name
+        }
+    }
+
+    /// Sums `unreadableCounts`; a new, non-zero total is told once.
+    private func updateUnreadableCount() {
+        let unreadable = unreadableCounts.values.reduce(0, +)
         if unreadable > 0, unreadable != unreadableItemCount {
             showToast(unreadable == 1
                 ? "1 Vorhaben im Pool ist gerade nicht lesbar (noch nicht fertig synchronisiert?)."
                 : "\(unreadable) Vorhaben im Pool sind gerade nicht lesbar (noch nicht fertig synchronisiert?).")
         }
         unreadableItemCount = unreadable
-        if selectedProjectName == nil, let first = projects.first {
-            selectedProjectName = first.name
+    }
+
+    /// After an edit of its own: reads again only what it touched – the items of these projects (`nil`: the
+    /// „Eingang“), with `organization` also `organize.json`, with `projectList` also the project list. Synchronous
+    /// (one project's files). A full read running meanwhile may have read the state before the edit: it is replaced
+    /// by a new one.
+    func reloadItems(of projects: Set<String?>, organization reloadOrganization: Bool = false, projectList: Bool = false) {
+        guard let pool else { return }
+        if projectList {
+            self.projects = pool.loadProjects()
+            let names = Set(self.projects.map(\.name))
+            itemsByProject = itemsByProject.filter { names.contains($0.key) }
+            unreadableCounts = unreadableCounts.filter { $0.key.isEmpty || names.contains($0.key) }
         }
+        if reloadOrganization {
+            organization = pool.loadOrganization()
+        }
+        for project in projects {
+            let scan = pool.scanItems(project: project)
+            let items = scan.items.filter { !$0.isDiscarded }
+            if let project {
+                guard self.projects.contains(where: { $0.name == project }) else { continue }
+                itemsByProject[project] = items
+            } else {
+                inboxItems = items
+            }
+            unreadableCounts[project ?? ""] = scan.unreadable.count
+        }
+        updateUnreadableCount()
+        if isLoadingPool { reloadPool() }
+    }
+
+    /// `reloadItems` for a single list.
+    func reloadItems(of project: String?) {
+        reloadItems(of: [project])
     }
 
     private var gitRefreshGeneration = 0
@@ -377,12 +538,23 @@ final class RelayboxStore {
         return lines
     }
 
-    /// Copies the pool to `target` and connects this Mac with it. Nil: there is no pool yet.
+    static let movingPoolMessage = "Ziehe Pool um …"
+
+    /// Copies the pool to `target` (in the background – the window stays usable, the toolbar says „Ziehe Pool um …“)
+    /// and connects this Mac with it. Nil: there is no pool yet, or something else is running.
     @discardableResult
-    func movePool(to target: String) -> ActionResult? {
+    func movePool(to target: String) async -> ActionResult? {
         guard let from = config?.poolPath else { return nil }
+        guard busyMessage == nil else {
+            return ActionResult(ok: false, text: "Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+        }
+        busyMessage = Self.movingPoolMessage
+        defer { busyMessage = nil }
+        let outcome: Result<PoolMigration.MoveReport, Error> = await Task.detached {
+            Result { try PoolMigration.movePool(from: from, to: target) }
+        }.value
         do {
-            let report = try PoolMigration.movePool(from: from, to: target)
+            let report = try outcome.get()
             reload()
             let files = report.copiedFiles == 1 ? "1 Datei" : "\(report.copiedFiles) Dateien"
             return ActionResult(ok: true, text: "\(files) umgezogen nach \(report.to). " + (report.markerWritten
@@ -413,7 +585,8 @@ final class RelayboxStore {
             try pool.addProject(entry)
             pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir)
             selectedProjectName = name
-            reload()
+            reloadItems(of: [name], organization: true, projectList: true)
+            refreshGitStatus()
             showToast("Projekt „\(name)“ hinzugefügt.")
         } catch {
             showToast("Fehler: \(error.localizedDescription)")
@@ -432,7 +605,8 @@ final class RelayboxStore {
             return
         }
         if selectedProjectName == name { selectedProjectName = nil }
-        reloadPool()
+        reloadItems(of: [], organization: true, projectList: true)
+        refreshGitStatus()
         // gone already (e.g. removed on another machine meanwhile): nothing was written
         showToast(removed ? "„\(name)“ ist aus Relaybox entfernt." : "„\(name)“ stand schon nicht mehr in der Projektliste.")
     }
@@ -504,7 +678,7 @@ final class RelayboxStore {
             settingsError = text
             showToast(text)
         }
-        reloadPool()
+        reloadItems(of: [], organization: true)
         return saved
     }
 
@@ -648,7 +822,7 @@ final class RelayboxStore {
         if let p = projects.first(where: { $0.name == project }) {
             pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
         }
-        reloadPool()
+        reloadItems(of: project)
         return item
     }
 
@@ -687,7 +861,7 @@ final class RelayboxStore {
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
             }
         }
-        reloadPool()
+        reloadItems(of: Set(targets.map(\.project)))
         return failedIDs
     }
 
@@ -697,7 +871,7 @@ final class RelayboxStore {
         do {
             guard let moved = try pool.moveItem(id: item.id, from: nil, to: projectName) else {
                 showToast("\(item.tag) liegt nicht mehr im Eingang.")
-                reloadPool()
+                reloadItems(of: [nil, projectName])
                 return
             }
             if let p = projects.first(where: { $0.name == projectName }) {
@@ -707,7 +881,7 @@ final class RelayboxStore {
         } catch {
             showToast("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)")
         }
-        reloadPool()
+        reloadItems(of: [nil, projectName])
     }
 
     /// Deletes without asking (only `isDiscarded` is set) and offers „Widerrufen“ for 8 seconds; the menu keeps
@@ -769,7 +943,7 @@ final class RelayboxStore {
         } catch {
             showToast("Screenshot konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
-        reloadPool()
+        reloadItems(of: item.project)
     }
 
     // MARK: - Git Sync
