@@ -114,6 +114,20 @@ public enum DriveRules {
         return reviewerPreference.first { canReview(reviewer: $0, developedWith: devs) }
     }
 
+    /// Whose work a review checks. `override` (`--entwickelt-mit`) replaces the list. Otherwise every AI that built
+    /// since the last passed review (`recorded`, from the item's notes) counts, plus the AI of the session that has just
+    /// ended (`session` – it counts even if its note couldn't be written); with neither, the configured builder.
+    public static func reviewedBuilders(recorded: [DriveKind], session: DriveKind?, override: DriveKind?,
+                                        configured: DriveKind) -> [DriveKind] {
+        if let override { return [override] }
+        var builders = recorded
+        if let session {
+            builders.removeAll { $0 == session }
+            builders.append(session)
+        }
+        return builders.isEmpty ? [configured] : builders
+    }
+
     /// Normalizes a design/asset drive: replaces Claude or Copilot with Codex (GPT).
     public static func sanitizedDesignDrive(_ kind: DriveKind?) -> DriveKind {
         if let kind, isAllowedForDesign(kind) { return kind }

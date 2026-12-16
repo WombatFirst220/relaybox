@@ -466,7 +466,8 @@ enum WorkflowCommands {
             // No answer possible (end of input): leave the item in progress rather than marking it built.
             let next = UI.ask("Auswahl", defaultValue: "1", eofValue: "3").lowercased()
             if next == "2" {
-                return reviewAndMerge(ctx: ctx, project: project, itemRef: item.tag, autoMergeFlag: false, reviewerOverride: nil, developedWithOverride: chosenKind)
+                return reviewAndMerge(ctx: ctx, project: project, itemRef: item.tag, autoMergeFlag: false, reviewerOverride: nil, developedWithOverride: nil,
+                                      sessionDrive: chosenKind)
             } else if next != "3" {
                 // The session may have run for hours: re-read the item so changes made meanwhile aren't lost.
                 let note = ItemNote(machine: ctx.config.machineName, text: "[ungeprueft] Fertig gebaut mit \(chosenKind.label) – wartet auf Zweit-KI-Prüfung")
@@ -554,7 +555,8 @@ enum WorkflowCommands {
         itemRef: String?,
         autoMergeFlag: Bool,
         reviewerOverride: DriveKind?,
-        developedWithOverride: DriveKind?
+        developedWithOverride: DriveKind?,
+        sessionDrive: DriveKind? = nil
     ) -> Int32 {
         let org = ctx.pool.loadOrganization()
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
@@ -568,8 +570,8 @@ enum WorkflowCommands {
             return 2
         }
         // every AI that built since the last passed review counts – `--entwickelt-mit` replaces the list by one AI
-        let builtWith = targetItem?.developerDrives ?? []
-        let devDrives = developedWithOverride.map { [$0] } ?? (builtWith.isEmpty ? [org.cli.develop] : builtWith)
+        let devDrives = DriveRules.reviewedBuilders(recorded: targetItem?.developerDrives ?? [], session: sessionDrive,
+                                                    override: developedWithOverride, configured: org.cli.develop)
         // Copilot may have run any vendor's model: only the user can say whose work a reviewer would check
         if devDrives.contains(.copilot) {
             let subject = targetItem.map { "\($0.tag) wurde" } ?? "Die letzten Änderungen wurden"

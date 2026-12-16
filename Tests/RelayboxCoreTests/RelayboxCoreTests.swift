@@ -10,6 +10,23 @@ final class RelayboxCoreTests: XCTestCase {
         super.tearDown()
     }
 
+    /// `rb codex V-1` (left in progress), then `rb claude V-1` and „[2] prüfen“: both built, so agy must review.
+    func testReviewAfterASessionCountsEveryBuilder() {
+        var item = WorkItem(number: 1, project: "P", title: "T")
+        item.notes.append(ItemNote(machine: "m", text: "[entwickelt-mit:codex] Sitzung gestartet"))
+        item.notes.append(ItemNote(machine: "m", text: "[entwickelt-mit:claude] Sitzung gestartet"))
+        let builders = DriveRules.reviewedBuilders(recorded: item.developerDrives, session: .claude, override: nil, configured: .claude)
+        XCTAssertEqual(builders, [.codex, .claude])
+        XCTAssertEqual(CLIDriveConfig().effectiveReview(developedWith: builders), .agy)
+        // the session counts even when its note is missing
+        let withoutNote = DriveRules.reviewedBuilders(recorded: [.codex], session: .claude, override: nil, configured: .codex)
+        XCTAssertEqual(withoutNote, [.codex, .claude])
+        // `--entwickelt-mit` replaces the list; nothing known: the configured builder
+        XCTAssertEqual(DriveRules.reviewedBuilders(recorded: [.codex, .claude], session: nil, override: .agy, configured: .claude), [.agy])
+        XCTAssertEqual(DriveRules.reviewedBuilders(recorded: [], session: nil, override: nil, configured: .codex), [.codex])
+        XCTAssertEqual(DriveRules.reviewedBuilders(recorded: [.claude], session: .claude, override: nil, configured: .codex), [.claude])
+    }
+
     func testCrossReviewForbidsSameProviderFamily() {
         XCTAssertFalse(DriveRules.canReview(reviewer: .claude, developedWith: .claude))
         XCTAssertTrue(DriveRules.canReview(reviewer: .codex, developedWith: .claude))
