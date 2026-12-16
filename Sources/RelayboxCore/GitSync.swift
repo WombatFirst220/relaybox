@@ -44,9 +44,17 @@ public enum GitSync {
         return r.ok ? r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : "-"
     }
 
+    /// The backlog mirror Relaybox writes into every project (`TaskPool.syncBacklogFile`). It never counts as a
+    /// change, is never committed by `park` and never blocks `sync` – even where an older version (worktrees,
+    /// submodules) already let it slip into the repository.
+    public static let backlogMirror = ".relaybox/backlog.md"
+
+    /// Pathspec for "everything in this working copy except the backlog mirror" (run from the project folder).
+    public static let pathspecWithoutBacklog = ["--", ".", ":(exclude)\(backlogMirror)"]
+
     public static func gitDirtyCount(in dir: String) -> Int {
         guard FileManager.default.fileExists(atPath: dir) else { return 0 }
-        let r = runGit(["status", "--porcelain"], cwd: dir)
+        let r = runGit(["status", "--porcelain"] + pathspecWithoutBacklog, cwd: dir)
         guard r.ok else { return 0 }
         return r.stdout.split(separator: "\n").filter { !$0.isEmpty }.count
     }
@@ -145,7 +153,7 @@ public enum GitSync {
         }
         let dirty = gitDirtyCount(in: path)
         if dirty > 0 {
-            _ = runGit(["add", "-A"], cwd: path)
+            _ = runGit(["add", "-A"] + pathspecWithoutBacklog, cwd: path)
             let commit = runGit(["commit", "-m", "relaybox: Stand gesichert (\(machine))"], cwd: path)
             if !commit.ok {
                 return (false, "\(project.name): Konnte Stand nicht sichern (\(firstLine(commit.stderr + commit.stdout))).")
@@ -193,6 +201,12 @@ public enum GitSync {
         let branch = gitBranch(in: path)
         guard branch != "-", branch != "HEAD" else {
             return (true, "\(project.name): Losgelöster Stand – nur abgeholt, nichts vorgespult.")
+        }
+
+        // A mirror that an older version let into the repository doesn't count as a change (see gitDirtyCount), but a
+        // local edit of it would stop the fast-forward: put it back, it is written fresh after every sync anyway.
+        if runGit(["ls-files", "--error-unmatch", backlogMirror], cwd: path).ok {
+            _ = runGit(["checkout", "--", backlogMirror], cwd: path)
         }
 
         var notes: [String] = []

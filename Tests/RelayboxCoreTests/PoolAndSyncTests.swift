@@ -237,6 +237,111 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
     }
 
+    // MARK: Backlog mirror (`.relaybox/backlog.md`)
+
+    private func makeRepo(_ dir: URL) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try git(["init", "-q", "-b", "main"], in: dir)
+        try git(["config", "user.name", "Test"], in: dir)
+        try git(["config", "user.email", "test@example.invalid"], in: dir)
+        try commit("readme", "1", in: dir)
+    }
+
+    private func excludeFile(of dir: URL) throws -> String {
+        let path = try git(["rev-parse", "--git-path", "info/exclude"], in: dir)
+        let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : dir.appendingPathComponent(path)
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+
+    func testBacklogMirrorIsExcludedInWorktree() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let main = dev.appendingPathComponent("Demo")
+        try makeRepo(main)
+        try git(["worktree", "add", "-q", "-b", "zweig", dev.appendingPathComponent("Zweig").path], in: main)
+        let worktree = dev.appendingPathComponent("Zweig")
+        XCTAssertTrue(GitSync.isGitProject(at: worktree.path))
+
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
+        let project = ProjectEntry(name: "Zweig")
+        try pool.createItem(project: "Zweig", title: "Erstes Vorhaben")
+        pool.syncBacklogFile(project: project, projectsDir: dev.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: worktree.appendingPathComponent(".relaybox/backlog.md").path))
+        XCTAssertTrue(try excludeFile(of: worktree).components(separatedBy: .newlines).contains(".relaybox/backlog.md"))
+        XCTAssertEqual(try git(["status", "--porcelain"], in: worktree), "", "git itself must ignore the mirror")
+        XCTAssertEqual(GitSync.gitDirtyCount(in: worktree.path), 0)
+
+        // twice: the line is not added again
+        pool.syncBacklogFile(project: project, projectsDir: dev.path)
+        XCTAssertEqual(try excludeFile(of: worktree).components(separatedBy: .newlines).filter { $0 == ".relaybox/backlog.md" }.count, 1)
+    }
+
+    func testBacklogMirrorIsExcludedInNormalRepoAndPlainFolder() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        // a repository without `.git/info` (some tools don't create it): it is created
+        try FileManager.default.removeItem(at: repo.appendingPathComponent(".git/info"))
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
+        pool.syncBacklogFile(project: ProjectEntry(name: "Demo"), projectsDir: dev.path)
+        let exclude = try String(contentsOf: repo.appendingPathComponent(".git/info/exclude"), encoding: .utf8)
+        XCTAssertTrue(exclude.components(separatedBy: .newlines).contains(".relaybox/backlog.md"))
+        XCTAssertEqual(try git(["status", "--porcelain"], in: repo), "")
+
+        // a folder without git: mirror written, no `.git` created
+        let plain = dev.appendingPathComponent("Ohne")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        pool.syncBacklogFile(project: ProjectEntry(name: "Ohne"), projectsDir: dev.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".relaybox/backlog.md").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".git").path))
+    }
+
+    func testCommittedBacklogMirrorNeverCountsAsChange() throws {
+        let remote = tmp.appendingPathComponent("remote.git")
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: remote)
+        let devA = tmp.appendingPathComponent("A"), devB = tmp.appendingPathComponent("B")
+        let a = devA.appendingPathComponent("Demo")
+        try makeRepo(a)
+        // an older version let the mirror slip into the repository
+        try FileManager.default.createDirectory(at: a.appendingPathComponent(".relaybox"), withIntermediateDirectories: true)
+        try commit(".relaybox/backlog.md", "alt", in: a)
+        try git(["remote", "add", "origin", remote.path], in: a)
+        try git(["push", "-q", "-u", "origin", "main"], in: a)
+
+        let project = ProjectEntry(name: "Demo", remote: remote.path)
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
+        let b = devB.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: b)
+        try git(["config", "user.email", "test@example.invalid"], in: b)
+
+        // the mirror is rewritten locally: no change, no commit when parking
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "B")
+        try pool.createItem(project: "Demo", title: "Neu")
+        pool.syncBacklogFile(project: project, projectsDir: devB.path)
+        XCTAssertNotEqual(try git(["status", "--porcelain"], in: b), "", "precondition: git sees the tracked mirror as modified")
+        XCTAssertEqual(GitSync.gitDirtyCount(in: b.path), 0)
+        let headBefore = try git(["rev-parse", "HEAD"], in: b)
+        let parked = GitSync.park(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), headBefore, "park must not commit the mirror")
+
+        // a real change next to it is committed without the mirror
+        try "neu".write(to: b.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(GitSync.gitDirtyCount(in: b.path), 1)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devB.path, machine: "B").ok)
+        XCTAssertEqual(try git(["show", "--name-only", "--format=", "HEAD"], in: b), "datei")
+        try git(["reset", "-q", "--hard", headBefore], in: b)
+        pool.syncBacklogFile(project: project, projectsDir: devB.path)
+
+        // sync fast-forwards in spite of the locally rewritten mirror – even when the incoming commit changes it too
+        try commit(".relaybox/backlog.md", "von A", in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+        let synced = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(synced.ok, synced.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), try git(["rev-parse", "HEAD"], in: a))
+    }
+
     func testFailedCloneNamesTheCauseNotGitsAdvice() throws {
         let missing = ProjectEntry(name: "Weg", remote: tmp.appendingPathComponent("gibtsnicht.git").path)
         let r = GitSync.sync(project: missing, projectsDir: tmp.appendingPathComponent("C").path, machine: "C")

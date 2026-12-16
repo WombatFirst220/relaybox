@@ -74,6 +74,14 @@ rb reaktivieren <Name|owner/repo>
                                 Archiviertes Projekt wieder aktivieren (Sichtbarkeit bleibt, wie sie ist)
 ```
 
+### Backlog im Projektordner
+
+Relaybox schreibt die offenen Vorhaben jedes Projekts nach `.relaybox/backlog.md`, damit jede KI-Sitzung sie sieht.
+Die Datei gehört nicht ins Repo: Relaybox trägt sie in die Ausschlussliste von git ein (auch in weiteren
+Arbeitskopien per `git worktree` und in Submodulen) und zählt sie nie als Änderung – `rb park` nimmt sie nicht mit,
+`rb sync` lässt sich von ihr nicht aufhalten. Ist sie durch eine ältere Fassung doch ins Repo geraten, einmal
+`git rm --cached .relaybox/backlog.md` ausführen und das committen.
+
 ### Projekte archivieren
 
 `rb archivieren <Projekt>` (in der Mac-App: Rechtsklick auf das Projekt › **Archivieren …**) räumt ein fertiges

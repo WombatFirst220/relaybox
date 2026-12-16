@@ -450,15 +450,44 @@ public final class TaskPool: Sendable {
 
         try? md.write(to: rbDir.appendingPathComponent("backlog.md"), atomically: true, encoding: .utf8)
 
-        let excludeURL = URL(fileURLWithPath: projectDir).appendingPathComponent(".git/info/exclude")
-        if fm.fileExists(atPath: excludeURL.deletingLastPathComponent().path) {
-            let entry = ".relaybox/backlog.md"
-            let current = (try? String(contentsOf: excludeURL, encoding: .utf8)) ?? ""
-            if !current.components(separatedBy: .newlines).contains(entry) {
-                let sep = current.isEmpty || current.hasSuffix("\n") ? "" : "\n"
-                try? (current + sep + entry + "\n").write(to: excludeURL, atomically: true, encoding: .utf8)
+        Self.excludeBacklogMirror(in: projectDir)
+    }
+
+    /// Adds `.relaybox/backlog.md` to the exclude file git reads for this working copy. In a further working copy
+    /// (`git worktree`) or a submodule `.git` is a file, and the exclude file lies elsewhere – git names it.
+    static func excludeBacklogMirror(in projectDir: String) {
+        let fm = FileManager.default
+        let entry = GitSync.backlogMirror
+        func contains(_ url: URL) -> Bool {
+            let current = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            return current.components(separatedBy: .newlines).contains(entry)
+        }
+        func append(to url: URL) {
+            let current = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            guard !current.components(separatedBy: .newlines).contains(entry) else { return }
+            let sep = current.isEmpty || current.hasSuffix("\n") ? "" : "\n"
+            try? (current + sep + entry + "\n").write(to: url, atomically: true, encoding: .utf8)
+        }
+        let project = URL(fileURLWithPath: projectDir)
+        let localExclude = project.appendingPathComponent(".git/info/exclude")
+        if contains(localExclude) { return }
+        #if !os(iOS)
+        // Only ask git inside a project of its own: in a plain folder below some other repository git would name
+        // that repository's exclude file.
+        if fm.fileExists(atPath: project.appendingPathComponent(".git").path) {
+            let r = GitSync.runGit(["rev-parse", "--git-path", "info/exclude"], cwd: projectDir)
+            let reported = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            if r.ok, !reported.isEmpty {
+                let url = reported.hasPrefix("/") ? URL(fileURLWithPath: reported) : project.appendingPathComponent(reported)
+                if (try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil {
+                    append(to: url)
+                    return
+                }
             }
         }
+        #endif
+        // no git (or no repository): as before, only where a `.git/info` folder already exists – never create one
+        if fm.fileExists(atPath: localExclude.deletingLastPathComponent().path) { append(to: localExclude) }
     }
 
     private func formatItemLine(_ item: WorkItem) -> String {

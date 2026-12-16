@@ -720,7 +720,7 @@ public struct ProjectArchive: Sendable {
         }
 
         private func dirtyCount(in dir: String? = nil) throws -> Int {
-            try git(["status", "--porcelain"], in: dir).split(separator: "\n").filter { !$0.isEmpty }.count
+            try git(["status", "--porcelain"] + GitSync.pathspecWithoutBacklog, in: dir).split(separator: "\n").filter { !$0.isEmpty }.count
         }
 
         private static func changes(_ n: Int) -> String { n == 1 ? "1 Änderung" : "\(n) Änderungen" }
