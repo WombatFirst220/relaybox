@@ -18,19 +18,23 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 ## Schnellstart
 
 ### macOS (App + `rb` CLI)
+Voraussetzung: macOS 15 oder neuer, `git` und mindestens eine KI-CLI (`claude`, `codex`, `agy` oder `copilot`). Für das Archivieren zusätzlich `gh` (GitHub CLI).
+
 1. Lade die aktuelle `Relaybox-x.y.z.zip` von den [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases) herunter und ziehe `Relaybox.app` nach `/Programme`.
-2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & Terminal** auf **`rb` installieren**.
+2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & Terminal** auf **`rb` in ~/.local/bin installieren**. Liegt `~/.local/bin` noch nicht in deinem `PATH`, ergänze in `~/.zshrc`: `export PATH="$HOME/.local/bin:$PATH"`.
 3. KI-Sitzungen öffnet die App in Terminal; ein anderes Terminal-Programm (z. B. iTerm2) wählst du unter **Einstellungen › KI & Terminal › Sitzungen öffnen in**.
 
 ### Linux (Terminal-Cockpit `rb`)
-Voraussetzung: Swift 6 Toolchain + `git`.
+Voraussetzung: Swift-6-Toolchain ([swift.org/install/linux](https://www.swift.org/install/linux/)), `git` und mindestens eine KI-CLI. Optional: `gh` (GitHub CLI) für `rb archivieren`/`rb archiv`, `wl-clipboard` (Wayland) oder `xclip` (X11) für Bilder aus der Zwischenablage.
 ```bash
 git clone https://github.com/WombatFirst220/relaybox.git
 cd relaybox
 ./scripts/install-linux.sh
-rb pool setzen ~/kDrive/Relaybox-Pool
+rb pool                 # zeigt erkannte Sync-Ordner und den passenden Befehl
+rb pool setzen <dein Sync-Ordner>/Relaybox-Pool
 rb
 ```
+Meldet das Skript, dass `~/.local/bin` nicht im Suchpfad liegt, erst die dort gezeigten Zeilen ausführen (dauerhaft und für dieses Terminal). Projekte erwartet `rb` unter `~/Developer` (dorthin klont `rb sync`); ändern mit `rb pool projekte <Ordner>`. **Aktualisieren:** im Klon `git pull`, dann `./scripts/install-linux.sh` erneut.
 
 ---
 
@@ -40,6 +44,7 @@ rb
 rb                              Cockpit mit Projekten & Backlog; ? zeigt dort alle Tasten
 rb <Projekt>                    Cockpit direkt in einem Projekt öffnen
 rb -p <Projekt> <Befehl>        Befehl für ein Projekt ausführen (sonst gilt der aktuelle Ordner)
+rb hilfe                        Alle Befehle und Optionen
 rb <Befehl> --help              Kurzhilfe zu einem Befehl
 
 rb sync [Projekt|--alle]        Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
@@ -98,6 +103,8 @@ Optionen:
 --entwickelt-mit <KI>           Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
 rb --version                    Fassung anzeigen
 ```
+
+Außerhalb eines Projektordners wählt `-p <Projekt>` das Projekt, z. B. `rb -p wetterstation ideen`.
 
 Projekte außerhalb des Projekte-Ordners holt `rb sync` auf einem neuen Rechner nicht von selbst: dort einmal selbst
 klonen (oder mit `rb projekt add <Pfad>` neu aufnehmen). Vorhandene Ordner benutzt Relaybox wie gewohnt.
