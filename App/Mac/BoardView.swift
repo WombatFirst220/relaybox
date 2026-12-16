@@ -52,12 +52,10 @@ struct BoardView: View {
         VStack(spacing: 0) {
             // Project Header — mirrors `rb` 1:1. Too narrow (e.g. with the inspector open): first the name gets
             // a minimum and an „…“, then the three menus turn into symbol buttons – nothing is cut off.
-            // looked up once per update, not in each of the three variants (≈ 40 file lookups each)
-            let drives = AIRunner.installedDrives()
             ViewThatFits(in: .horizontal) {
-                header(compact: false, nameIdealCap: nil, drives: drives)
-                header(compact: false, nameIdealCap: 140, drives: drives)
-                header(compact: true, nameIdealCap: nil, drives: drives)
+                header(compact: false, nameIdealCap: nil)
+                header(compact: false, nameIdealCap: 140)
+                header(compact: true, nameIdealCap: nil)
             }
             .padding(.horizontal, 18).padding(.vertical, 10)
             .background(.bar)
@@ -163,8 +161,7 @@ struct BoardView: View {
 
     /// The project header. `nameIdealCap`: the name counts with at most this width when `ViewThatFits` measures
     /// (so a long name doesn't force symbol buttons), `compact`: the three menus show only their symbols.
-    /// `drives`: the installed AI CLIs (`AIRunner.installedDrives()`).
-    private func header(compact: Bool, nameIdealCap: CGFloat?, drives: [DriveKind]) -> some View {
+    private func header(compact: Bool, nameIdealCap: CGFloat?) -> some View {
         let git = store.gitStatuses[project.name]
         let state = projectState(git)
         return HStack(spacing: 12) {
@@ -233,30 +230,28 @@ struct BoardView: View {
 
             Spacer(minLength: 8)
 
-            actionButtons(compact: compact, drives: drives)
+            actionButtons(compact: compact)
         }
     }
 
     /// „KI starten“, „Aktionen“, „Neu“ and the „…“ menu. Compact: symbols only, the text as tooltip and for VoiceOver.
-    private func actionButtons(compact: Bool, drives: [DriveKind]) -> some View {
-        let activeDrives = drives.isEmpty ? DriveKind.allCases : drives
-        let defaultDrive = store.organization.cli.develop
+    private func actionButtons(compact: Bool) -> some View {
         let local = store.isLocal(project)
         return HStack(spacing: 8) {
             Menu {
-                ForEach(activeDrives) { kind in
+                ForEach(store.offeredDrives) { kind in
                     Button(kind.label) { store.runRB(project: project, args: [kind.cliSlug]) }
                 }
+                noDriveFoundNote
             } label: {
                 headerLabel("KI starten", systemImage: "terminal", compact: compact)
             } primaryAction: {
-                let pick = activeDrives.contains(defaultDrive) ? defaultDrive : (activeDrives.first ?? .claude)
-                store.runRB(project: project, args: [pick.cliSlug])
+                store.runRB(project: project, args: [store.preferredDrive.cliSlug])
             }
             .buttonStyle(.borderedProminent)
             .fixedSize()
             .disabled(!local)
-            .help(local ? "KI starten" : RelayboxStore.notLocalHelp)
+            .help(local ? "\(store.preferredDrive.label) starten" : RelayboxStore.notLocalHelp)
             .accessibilityLabel("KI starten")
 
             Menu {
@@ -338,6 +333,15 @@ struct BoardView: View {
         .padding(.horizontal, 18).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.secondary.opacity(0.10))
+    }
+
+    /// Under the AI list of „KI starten“ when the app found none of them (the buttons stay usable: see
+    /// `RelayboxStore.preferredDrive`).
+    @ViewBuilder private var noDriveFoundNote: some View {
+        if store.drivesChecked && store.installedDrives.isEmpty {
+            Divider()
+            Text(RelayboxStore.noDriveFoundNote)
+        }
     }
 
     /// The symbol carries the title as its name too: a menu shows it through AppKit, where the symbol alone (compact,
@@ -598,13 +602,14 @@ struct BoardView: View {
     @ViewBuilder private func itemActions(_ item: WorkItem) -> some View {
         if item.stage != .done {
             let local = store.isLocal(project)
+            let drive = store.preferredDrive
             Button {
-                store.runRB(project: project, args: [store.organization.cli.develop.cliSlug, item.tag])
+                store.runRB(project: project, args: [drive.cliSlug, item.tag])
             } label: { RowSymbol(systemName: "terminal", color: .secondary) }
                 .buttonStyle(.borderless).font(.callout)
                 .disabled(!local)
-                .help(local ? "Mit KI bearbeiten (\(item.tag))" : RelayboxStore.notLocalHelp)
-                .accessibilityLabel("Mit KI bearbeiten (\(item.tag))")
+                .help(local ? "Mit \(drive.label) bearbeiten (\(item.tag))" : RelayboxStore.notLocalHelp)
+                .accessibilityLabel("Mit \(drive.label) bearbeiten (\(item.tag))")
             Button {
                 store.runRB(project: project, args: ["pruefen", item.tag])
             } label: { RowSymbol(systemName: "checkmark.shield", color: .secondary) }

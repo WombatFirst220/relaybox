@@ -74,26 +74,27 @@ struct ItemInspectorView: View {
                     reviewBanner
 
                     if let proj = projectEntry {
-                        let drives = AIRunner.installedDrives()
-                        let active = drives.isEmpty ? DriveKind.allCases : drives
-                        let def = store.organization.cli.develop
                         let local = store.isLocal(proj)
 
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 Menu {
-                                    ForEach(active) { k in
+                                    ForEach(store.offeredDrives) { k in
                                         Button(k.label) { store.runRB(project: proj, args: [k.cliSlug, item.tag]) }
+                                    }
+                                    if store.drivesChecked && store.installedDrives.isEmpty {
+                                        Divider()
+                                        Text(RelayboxStore.noDriveFoundNote)
                                     }
                                 } label: {
                                     Label("Mit KI bearbeiten", systemImage: "terminal")
                                 } primaryAction: {
-                                    let pick = active.contains(def) ? def : (active.first ?? .claude)
-                                    store.runRB(project: proj, args: [pick.cliSlug, item.tag])
+                                    store.runRB(project: proj, args: [store.preferredDrive.cliSlug, item.tag])
                                 }
                                 .buttonStyle(.borderedProminent).controlSize(.small)
                                 .accessibilityLabel("Mit KI bearbeiten")
-                                .help(local ? "" : RelayboxStore.notLocalHelp)
+                                .help(local ? "Mit \(store.preferredDrive.label) bearbeiten (\(item.tag))"
+                                            : RelayboxStore.notLocalHelp)
 
                                 Button {
                                     store.runRB(project: proj, args: ["pruefen", item.tag])

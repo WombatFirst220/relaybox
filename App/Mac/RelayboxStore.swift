@@ -169,6 +169,37 @@ final class RelayboxStore {
     func reload() {
         reloadPool()
         refreshGitStatus()
+        refreshInstalledDrives()
+    }
+
+    /// The AI CLIs found on this Mac (`AIRunner.installedDrives()` – a file search; looked up at the start and with
+    /// every „Neu einlesen“, not with every redraw). Empty until the first search is done (`drivesChecked`).
+    private(set) var installedDrives: [DriveKind] = []
+    /// The first search for the AI CLIs is done: only then does an empty `installedDrives` mean „none found“.
+    private(set) var drivesChecked = false
+
+    /// The AI every „Mit KI bearbeiten“/„KI starten“ button starts: the one set for building when it is installed,
+    /// otherwise the first installed one; with none found the one set – `rb` in the Terminal may still find it (the
+    /// app sees fewer search paths) and says so if not.
+    var preferredDrive: DriveKind {
+        let set = organization.cli.develop
+        return installedDrives.contains(set) ? set : (installedDrives.first ?? set)
+    }
+
+    /// The AIs the „Mit KI bearbeiten“ menus offer: the installed ones – or, with none found, all of them.
+    var offeredDrives: [DriveKind] {
+        installedDrives.isEmpty ? DriveKind.allCases : installedDrives
+    }
+
+    /// The grey line under the AI menus when the app found none of them.
+    static let noDriveFoundNote = "Auf diesem Mac nicht gefunden – das Terminal meldet es, falls sie fehlt"
+
+    private func refreshInstalledDrives() {
+        Task {
+            let found = await Task.detached { AIRunner.installedDrives() }.value
+            if found != installedDrives { installedDrives = found }
+            drivesChecked = true
+        }
     }
 
     /// Re-reads only the pool (projects, organization, items) – cheap, used after every edit.

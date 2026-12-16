@@ -22,12 +22,14 @@ public enum Console {
 /// with clean TTY handoff (`posix_spawn` + `waitpid`), and runs non-interactive prompts.
 public enum AIRunner {
     #if !os(iOS)
-    public static func findBinary(_ name: String) -> String? {
+    /// Where the AI CLIs are looked for: `$PATH`, then the usual install folders (an app started by launchd sees a
+    /// short `$PATH` only).
+    public static var searchPaths: [String] {
         let home = RelayboxPaths.home
-        var dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+        let dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
             .split(separator: ":")
             .map(String.init)
-        dirs += [
+        return dirs + [
             "\(home)/.local/bin",
             "\(home)/.npm-global/bin",
             "\(home)/.nvm/current/bin",
@@ -35,7 +37,11 @@ public enum AIRunner {
             "/usr/local/bin",
             "/usr/bin"
         ]
-        for dir in dirs where !dir.isEmpty {
+    }
+
+    /// The first executable `name` in `searchPaths` (default: `AIRunner.searchPaths`), or nil.
+    public static func findBinary(_ name: String, searchPaths dirs: [String]? = nil) -> String? {
+        for dir in dirs ?? searchPaths where !dir.isEmpty {
             let full = "\(dir)/\(name)"
             if FileManager.default.isExecutableFile(atPath: full) {
                 return full
@@ -44,8 +50,10 @@ public enum AIRunner {
         return nil
     }
 
-    public static func installedDrives() -> [DriveKind] {
-        DriveKind.allCases.filter { findBinary($0.binaryName) != nil }
+    /// The AI CLIs found in `searchPaths` (default: `AIRunner.searchPaths`), in the order of `DriveKind.allCases`.
+    public static func installedDrives(searchPaths dirs: [String]? = nil) -> [DriveKind] {
+        let dirs = dirs ?? searchPaths
+        return DriveKind.allCases.filter { findBinary($0.binaryName, searchPaths: dirs) != nil }
     }
 
     /// Command-line arguments for each AI CLI.

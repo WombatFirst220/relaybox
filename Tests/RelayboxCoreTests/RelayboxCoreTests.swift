@@ -406,6 +406,26 @@ final class RelayboxCoreTests: XCTestCase {
 }
 
 final class AIRunnerArgumentTests: XCTestCase {
+    /// The app's „Mit KI bearbeiten“ buttons pick from `installedDrives`: only executables in the given folders count.
+    func testInstalledDrivesLooksOnlyInTheGivenFolders() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-drives-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertEqual(AIRunner.installedDrives(searchPaths: [dir.path]), [])
+
+        // not executable: not installed
+        let claude = dir.appendingPathComponent("claude")
+        try Data("#!/bin/sh\n".utf8).write(to: claude)
+        XCTAssertEqual(AIRunner.installedDrives(searchPaths: [dir.path]), [])
+
+        let codex = dir.appendingPathComponent("codex")
+        try Data("#!/bin/sh\n".utf8).write(to: codex)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codex.path)
+        XCTAssertEqual(AIRunner.installedDrives(searchPaths: [dir.path]), [.codex])
+        XCTAssertEqual(AIRunner.findBinary("codex", searchPaths: ["", dir.path]), codex.path)
+        XCTAssertNil(AIRunner.findBinary("agy", searchPaths: [dir.path]))
+    }
+
     func testArgumentsPerDrive() {
         // Antigravity has no `chat` subcommand: one-shot is the top-level -p, a first interactive prompt is -i.
         XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
