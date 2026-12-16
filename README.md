@@ -175,6 +175,30 @@ Die Mac-App fragt beim Start einmal bei GitHub (api.github.com) nach der neueste
 **Einstellungen › Pool & Rechner › Updates**; dort sucht auch **Nach neuer Fassung suchen** von Hand und sagt das
 Ergebnis. `rb` fragt nur auf `rb update` hin.
 
+## Tasten im Cockpit
+
+`rb` ohne Befehl öffnet das Cockpit: links die Projekte, rechts das Backlog des gewählten Projekts. `?` zeigt dort
+alle Tasten.
+
+```text
+↑/↓ oder j/k   Zeile wählen             Tab, ←/→     Spalte wechseln, Gruppe auf-/zuklappen
+Bild↑/Bild↓    Seitenweise blättern     g/G          Anfang/Ende der Liste (auch Pos1/Ende)
+Enter          KI starten (Auswahl)     o oder i     Details ansehen
+n              Neu (Idee/Bug/Feature)   Leertaste    Markieren bzw. auf-/zuklappen
+f              Als Fertig markieren     x            Löschen (fragt nach)
+v              Ideen vorschlagen        a            Ausarbeiten
+p              Prüfen (Zweit-KI)        d            Design / Bild
+s              Stand holen (sync)       u            Stand sichern (park)
+R              Neue Fassung             r            Anzeige neu laden
+/              Filtern                  :            rb-Befehl eingeben (z. B. :archiv)
+?              Alle Tasten              q            Beenden
+Esc            Zurück: Filter leeren, Markierung aufheben, zur Projektspalte (beendet nie)
+In den Details: e Bearbeiten · c Kriterium · g Bild aus der Zwischenablage · f Fertig · x Löschen
+                Leertaste Abhaken · - Kriterium entfernen
+```
+
+KI-Sitzungen starten nur auf Tastendruck – Relaybox baut nie von selbst.
+
 ## Aus dem Quellcode bauen
 
 ```bash
