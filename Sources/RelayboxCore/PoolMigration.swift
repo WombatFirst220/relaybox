@@ -25,7 +25,8 @@ public enum PoolMigration {
         case sourceMissing(String)
         case targetNotEmpty(String)
         case targetInsideSource
-        case verificationFailed(expected: Int, actual: Int)
+        case verificationFailed(file: String)
+        case copyFailed(file: String, reason: String)
 
         public var errorDescription: String? {
             switch self {
@@ -37,8 +38,10 @@ public enum PoolMigration {
                 "Im Zielordner liegen bereits Dateien: \(p). Bitte einen leeren oder neuen Ordner wählen."
             case .targetInsideSource:
                 "Der Zielordner darf nicht innerhalb des bisherigen Pools liegen."
-            case .verificationFailed(let exp, let act):
-                "Prüfung fehlgeschlagen: \(act) von \(exp) Dateien im Ziel angekommen. Der alte Pool bleibt unverändert."
+            case .verificationFailed(let file):
+                "Prüfung fehlgeschlagen: \(file) ist im Ziel nicht vollständig angekommen. Der alte Pool bleibt unverändert, das Ziel wurde wieder geleert."
+            case .copyFailed(let file, let reason):
+                "Kopieren fehlgeschlagen: \(file) (\(reason)). Der alte Pool bleibt unverändert, das Ziel wurde wieder geleert."
             }
         }
     }
@@ -100,20 +103,31 @@ public enum PoolMigration {
         try cfg.save()
     }
 
+    /// Name prefix of the folder a move copies into first (inside the target). Only when every file arrived complete
+    /// do its entries move up into the target – a failed move leaves the target as empty as it was.
+    static let stagingPrefix = ".relaybox-umzug-"
+
     public static func movePool(from sourcePath: String, to targetPath: String) throws -> MoveReport {
         let fm = FileManager.default
         let srcURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(sourcePath)).standardizedFileURL
         let dstURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(targetPath)).standardizedFileURL
+        // `/tmp` and `/private/tmp` (or any linked folder) are the same place: compare where the paths really lead
+        let srcReal = resolvedPath(srcURL)
+        let dstReal = resolvedPath(dstURL)
 
-        guard srcURL.path != dstURL.path else { throw MigrationError.sameLocation }
+        guard srcReal != dstReal else { throw MigrationError.sameLocation }
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: srcURL.path, isDirectory: &isDir), isDir.boolValue else {
             throw MigrationError.sourceMissing(srcURL.path)
         }
-        if dstURL.path.hasPrefix(srcURL.path + "/") {
+        if dstReal.hasPrefix(srcReal + "/") {
             throw MigrationError.targetInsideSource
         }
         if fm.fileExists(atPath: dstURL.path) {
+            // what an earlier, broken-off move left behind is no reason to refuse – it goes
+            for leftover in ((try? fm.contentsOfDirectory(atPath: dstURL.path)) ?? []) where leftover.hasPrefix(stagingPrefix) {
+                try? fm.removeItem(at: dstURL.appendingPathComponent(leftover))
+            }
             let existing = (try? fm.contentsOfDirectory(atPath: dstURL.path))?.filter { $0 != ".DS_Store" } ?? []
             if !existing.isEmpty {
                 throw MigrationError.targetNotEmpty(dstURL.path)
@@ -123,36 +137,88 @@ public enum PoolMigration {
         }
 
         let srcFiles = listRegularFiles(in: srcURL)
+        let staging = dstURL.appendingPathComponent(stagingPrefix + UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        do {
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        } catch {
+            throw MigrationError.copyFailed(file: dstURL.path, reason: error.localizedDescription)
+        }
         for rel in srcFiles {
-            let fromFile = srcURL.appendingPathComponent(rel)
-            let toFile = dstURL.appendingPathComponent(rel)
-            try fm.createDirectory(at: toFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: toFile.path) { try fm.removeItem(at: toFile) }
-            try fm.copyItem(at: fromFile, to: toFile)
+            let toFile = staging.appendingPathComponent(rel)
+            do {
+                try fm.createDirectory(at: toFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: srcURL.appendingPathComponent(rel), to: toFile)
+            } catch {
+                throw MigrationError.copyFailed(file: rel, reason: error.localizedDescription)
+            }
         }
+        try verifyCopy(files: srcFiles, from: srcURL, to: staging)
 
-        let dstFiles = listRegularFiles(in: dstURL)
-        guard dstFiles.count >= srcFiles.count else {
-            throw MigrationError.verificationFailed(expected: srcFiles.count, actual: dstFiles.count)
+        // every file is there: move the top-level entries up into the target
+        var moved: [URL] = []
+        func undoMove() {
+            for url in moved { try? fm.removeItem(at: url) }
         }
+        do {
+            for entry in try fm.contentsOfDirectory(atPath: staging.path) {
+                let to = dstURL.appendingPathComponent(entry)
+                try fm.moveItem(at: staging.appendingPathComponent(entry), to: to)
+                moved.append(to)
+            }
+        } catch {
+            undoMove()
+            throw MigrationError.copyFailed(file: dstURL.path, reason: error.localizedDescription)
+        }
+        try? fm.removeItem(at: staging)
 
-        try setPool(path: dstURL.path)
+        do {
+            try setPool(path: dstURL.path)
+        } catch {
+            // this machine still uses the old pool: the copy would only be in the way of the next try
+            undoMove()
+            throw error
+        }
         return MoveReport(from: srcURL.path, to: dstURL.path, copiedFiles: srcFiles.count)
     }
 
-    private static func listRegularFiles(in root: URL) -> [String] {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
-            return []
+    /// Every file of `files` (relative paths) must be in `copy` with the size it has in `original`.
+    static func verifyCopy(files: [String], from original: URL, to copy: URL) throws {
+        func size(_ url: URL) -> Int64? {
+            ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value
         }
-        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        var out: [String] = []
-        for case let url as URL in enumerator {
-            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-                let p = url.standardizedFileURL.path
-                if p.hasPrefix(prefix) { out.append(String(p.dropFirst(prefix.count))) }
+        for rel in files {
+            let have = size(copy.appendingPathComponent(rel))
+            guard have != nil, have == size(original.appendingPathComponent(rel)) else {
+                throw MigrationError.verificationFailed(file: rel)
             }
         }
+    }
+
+    /// Relative paths of all regular files below `root`, hidden ones included – only `.DS_Store` stays behind.
+    static func listRegularFiles(in root: URL) -> [String] {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(atPath: root.path) else { return [] }
+        var out: [String] = []
+        while let rel = enumerator.nextObject() as? String {
+            if (rel as NSString).lastPathComponent == ".DS_Store" { continue }
+            let type = (try? fm.attributesOfItem(atPath: root.appendingPathComponent(rel).path))?[.type] as? FileAttributeType
+            if type == .typeRegular { out.append(rel) }
+        }
         return out.sorted()
+    }
+
+    /// The path with every link resolved, also for a folder that doesn't exist yet (its nearest existing parent is
+    /// resolved).
+    private static func resolvedPath(_ url: URL) -> String {
+        var existing = url
+        var rest: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path), existing.pathComponents.count > 1 {
+            rest.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        var resolved = existing.resolvingSymlinksInPath()
+        for part in rest { resolved.appendPathComponent(part) }
+        return resolved.standardizedFileURL.path
     }
 }

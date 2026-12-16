@@ -3,6 +3,13 @@ import XCTest
 @testable import RelayboxCore
 
 final class RelayboxCoreTests: XCTestCase {
+    private let env = TestEnvironment()
+
+    override func tearDown() {
+        env.restore()
+        super.tearDown()
+    }
+
     func testCrossReviewForbidsSameProviderFamily() {
         XCTAssertFalse(DriveRules.canReview(reviewer: .claude, developedWith: .claude))
         XCTAssertTrue(DriveRules.canReview(reviewer: .codex, developedWith: .claude))
@@ -151,18 +158,96 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(badge([ok, "siehe [entwickelt-mit:x]"]), .passed(reviewer: "codex", summary: "Alles gruen"))
     }
 
-    func testPoolMigrationCopiesAndVerifiesFiles() throws {
+    /// A pool with nested and hidden files in a fresh temp folder, and a configuration of its own that points at it.
+    private func migrationFixture() throws -> (base: URL, src: URL, files: [String: String]) {
         let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-mig-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: base) }
         let src = base.appendingPathComponent("src")
-        let dst = base.appendingPathComponent("dst")
-        try FileManager.default.createDirectory(at: src.appendingPathComponent("projects/Demo/tasks"), withIntermediateDirectories: true)
-        try "hello".write(to: src.appendingPathComponent("projects/Demo/tasks/1.json"), atomically: true, encoding: .utf8)
+        let files = [
+            "projects.conf": "Demo\t-\n",
+            "organize.json": "{}",
+            "projects/Demo/tasks/V-1.md": "# Eins\n",
+            "projects/Demo/attachments/V-1/bild.png": String(repeating: "x", count: 4096),
+            "inbox/.versteckt": "auch das reist mit",
+        ]
+        for (rel, text) in files {
+            let url = src.appendingPathComponent(rel)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        try "finder".write(to: src.appendingPathComponent(".DS_Store"), atomically: true, encoding: .utf8)
+        let config = base.appendingPathComponent("config")
+        env.isolateConfig(at: config)
+        try RelayboxConfig(poolPath: src.path, projectsDir: "/p/projekte", machineName: "m").save()
+        return (base, src, files)
+    }
 
-        // Note: movePool updates ~/.config/relaybox/config only if we call it; test error guards directly:
+    func testPoolMigrationCopiesAndVerifiesFiles() throws {
+        let realBefore = realConfigModificationDate()
+        let (base, src, files) = try migrationFixture()
+        defer { try? FileManager.default.removeItem(at: base) }
         XCTAssertThrowsError(try PoolMigration.movePool(from: src.path, to: src.path))
         XCTAssertThrowsError(try PoolMigration.movePool(from: src.path, to: src.appendingPathComponent("inside").path))
-        _ = dst
+
+        // the target doesn't exist yet; on macOS the temp folder is also reachable via /private – the same place
+        let dst = base.appendingPathComponent("ziel/neu")
+        let dstArg = dst.path.hasPrefix("/var/") ? "/private" + dst.path : dst.path
+        let report = try PoolMigration.movePool(from: src.path, to: dstArg)
+        XCTAssertEqual(report.copiedFiles, files.count)
+        for (rel, text) in files {
+            XCTAssertEqual(try String(contentsOf: dst.appendingPathComponent(rel), encoding: .utf8), text, rel)
+            XCTAssertEqual(try String(contentsOf: src.appendingPathComponent(rel), encoding: .utf8), text, "source kept: \(rel)")
+        }
+        let top = try FileManager.default.contentsOfDirectory(atPath: dst.path)
+        XCTAssertFalse(top.contains(".DS_Store"))
+        XCTAssertFalse(top.contains { $0.hasPrefix(".relaybox-umzug-") }, "\(top)")
+        let cfg = try XCTUnwrap(RelayboxConfig.load())
+        XCTAssertEqual(cfg.poolPath, report.to)
+        XCTAssertEqual(URL(fileURLWithPath: cfg.poolPath).resolvingSymlinksInPath().path, dst.resolvingSymlinksInPath().path)
+        XCTAssertEqual(cfg.projectsDir, "/p/projekte")
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testFailedPoolMigrationLeavesTheTargetEmptyAndCanBeRepeated() throws {
+        let (base, src, files) = try migrationFixture()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let dst = base.appendingPathComponent("ziel")
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+        let locked = src.appendingPathComponent("projects/Demo/tasks/V-1.md")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: locked.path), "root reads files without rights")
+
+        XCTAssertThrowsError(try PoolMigration.movePool(from: src.path, to: dst.path)) { error in
+            let text = error.localizedDescription
+            XCTAssertTrue(text.contains("projects/Demo/tasks/V-1.md"), text)
+            XCTAssertTrue(text.contains("das Ziel wurde wieder geleert"), text)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dst.path), [])
+        XCTAssertEqual(RelayboxConfig.load()?.poolPath, src.path)
+
+        // a folder an earlier, broken-off move left behind is cleaned up, not taken for content
+        try FileManager.default.createDirectory(at: dst.appendingPathComponent(".relaybox-umzug-alt/x"), withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path)
+        let report = try PoolMigration.movePool(from: src.path, to: dst.path)
+        XCTAssertEqual(report.copiedFiles, files.count)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dst.path).sorted(), ["inbox", "organize.json", "projects", "projects.conf"])
+        XCTAssertEqual(RelayboxConfig.load()?.poolPath, report.to)
+    }
+
+    func testPoolMigrationNamesTheFileThatArrivedIncomplete() throws {
+        let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-ver-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let a = base.appendingPathComponent("a"), b = base.appendingPathComponent("b")
+        for dir in [a, b] { try FileManager.default.createDirectory(at: dir.appendingPathComponent("sub"), withIntermediateDirectories: true) }
+        try "vollständig".write(to: a.appendingPathComponent("sub/f.md"), atomically: true, encoding: .utf8)
+        try "voll".write(to: b.appendingPathComponent("sub/f.md"), atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try PoolMigration.verifyCopy(files: ["sub/f.md"], from: a, to: b)) { error in
+            XCTAssertEqual(error.localizedDescription,
+                           "Prüfung fehlgeschlagen: sub/f.md ist im Ziel nicht vollständig angekommen. Der alte Pool bleibt unverändert, das Ziel wurde wieder geleert.")
+        }
+        try "vollständig".write(to: b.appendingPathComponent("sub/f.md"), atomically: true, encoding: .utf8)
+        XCTAssertNoThrow(try PoolMigration.verifyCopy(files: ["sub/f.md"], from: a, to: b))
+        XCTAssertThrowsError(try PoolMigration.verifyCopy(files: ["fehlt.md"], from: a, to: b))
     }
 
     func testMachineNameFromTheConfigIsCleanedUpForTheRef() {
