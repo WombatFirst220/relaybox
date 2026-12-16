@@ -9,8 +9,8 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 - **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
 - **Harte Qualitäts- & Antriebsregeln:**
-  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot läuft mit Claude- oder GPT-Modellen und zählt deshalb zu beiden Herstellern: Es prüft weder Claude- noch Codex-Arbeit, und mit Copilot Gebautes prüft nur Gemini/Antigravity.
-  - **Design & Assets:** UI-Entwürfe und Bilder laufen ausschließlich über GPT (Codex) oder Gemini (Antigravity) – niemals über Claude.
+  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot kann je nach Einstellung mit Modellen mehrerer Hersteller laufen (u. a. Anthropic, OpenAI, Google). Relaybox kann das gewählte Modell nicht sehen und behandelt Copilot deshalb vorsichtig: Copilot prüft nie fremde Arbeit, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe, mit welchem Hersteller gebaut wurde (`--entwickelt-mit claude|codex|agy`), bevor es einen Prüfer eines anderen Herstellers zulässt.
+  - **Design & Bilder:** UI-Entwürfe und Bilder laufen ausschließlich über GPT (Codex) oder Gemini (Antigravity) – niemals über Claude.
 - **Veröffentlichen per KI-Übergabe:** `rb release [Version]` (oder `R` im Cockpit / Knopf in der Mac-App) übergibt den gesamten Release-Prozess direkt an deine gewählte KI-Sitzung im Projektordner.
 
 ---
@@ -18,53 +18,218 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 ## Schnellstart
 
 ### macOS (App + `rb` CLI)
+Voraussetzung: macOS 15 oder neuer, `git` und mindestens eine KI-CLI (`claude`, `codex`, `agy` oder `copilot`). Für das Archivieren zusätzlich `gh` (GitHub CLI).
+
 1. Lade die aktuelle `Relaybox-x.y.z.zip` von den [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases) herunter und ziehe `Relaybox.app` nach `/Programme`.
-2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & CLI (rb)** auf **`rb` installieren**.
+2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & Terminal** auf **`rb` in ~/.local/bin installieren**. Liegt `~/.local/bin` noch nicht in deinem `PATH`, ergänze in `~/.zshrc`: `export PATH="$HOME/.local/bin:$PATH"`.
+3. KI-Sitzungen öffnet die App in Terminal; ein anderes Terminal-Programm (z. B. iTerm2) wählst du unter **Einstellungen › KI & Terminal › Sitzungen öffnen in**.
 
 ### Linux (Terminal-Cockpit `rb`)
-Voraussetzung: Swift 6 Toolchain + `git`.
+Voraussetzung: Swift-6-Toolchain ([swift.org/install/linux](https://www.swift.org/install/linux/)), `git` und mindestens eine KI-CLI. Optional: `gh` (GitHub CLI) für `rb archivieren`/`rb archiv`, `wl-clipboard` (Wayland) oder `xclip` (X11) für Bilder aus der Zwischenablage.
 ```bash
 git clone https://github.com/WombatFirst220/relaybox.git
 cd relaybox
 ./scripts/install-linux.sh
-rb pool setzen ~/kDrive/Relaybox-Pool
+rb pool                 # zeigt erkannte Sync-Ordner und den passenden Befehl
+rb pool setzen <dein Sync-Ordner>/Relaybox-Pool
 rb
 ```
+Meldet das Skript, dass `~/.local/bin` nicht im Suchpfad liegt, erst die dort gezeigten Zeilen ausführen (dauerhaft und für dieses Terminal). Projekte erwartet `rb` unter `~/Developer` (dorthin klont `rb sync`); ändern mit `rb pool projekte <Ordner>`. **Aktualisieren:** im Klon `git pull`, dann `./scripts/install-linux.sh` erneut.
 
 ---
 
 ## Wichtigste Befehle (`rb`)
 
 ```text
-rb                              Interaktives Zwei-Spalten-Cockpit starten
-rb <Projekt>                    Direkt ins Cockpit eines Projekts springen
+rb                              Cockpit mit Projekten & Backlog; ? zeigt dort alle Tasten
+rb <Projekt>                    Cockpit direkt in einem Projekt öffnen
+rb -p <Projekt> <Befehl>        Befehl für ein Projekt ausführen (sonst gilt der aktuelle Ordner)
+rb hilfe                        Alle Befehle und Optionen
+rb <Befehl> --help              Kurzhilfe zu einem Befehl
 
-rb sync [Projekt]               Neuesten Git-Stand holen (inkl. geparkter Arbeit desselben Branches)
-rb park [Projekt]               Offene Arbeit für andere Rechner sichern
-rb status                       Übersicht aller Projekte, Branches & offenen Vorhaben
+rb sync [Projekt|--alle]        Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
+rb park [Projekt|--alle]        Offene Arbeit für die anderen Rechner sichern
+rb status                       Alle Projekte: Branch, geänderte Dateien, Stand, offene Vorhaben
 
-rb ideen [--alle]               Offene Ideen und Vorhaben anzeigen
-rb neu "Titel" [-d "Text"]      Neue Idee anlegen (auch: rb bug "Titel")
-rb show <V-Nr>                  Details, Kriterien, Anhänge & Prüfergebnis anzeigen
+rb ideen [--alle]               Offene Vorhaben des Projekts (--alle: alle Projekte und Eingang)
+rb neu "Titel" [-d "Text"]      Neue Idee anlegen (Bug: rb bug "Titel")
+rb show <V-Nr>                  Beschreibung, Kriterien, Anhänge & Prüfergebnis anzeigen
+rb kriterium <V-Nr> […]         Abnahmekriterien zeigen, anlegen (neu), abhaken (ab), entfernen
 rb fertig <V-Nr>                Vorhaben als Fertig markieren
 rb zuordnen <V-Nr> <Projekt>    Idee aus dem Eingang einem Projekt geben
 
-rb claude|codex|agy|copilot     KI direkt im Projektordner starten (danach zurück in rb)
-rb vorschlagen                  KI schlägt neue Ideen aus dem Code vor
-rb ausarbeiten <V-Nr>           Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
+rb start [V-Nr|"Auftrag"]       KI auswählen und im Projektordner starten
+rb claude|codex|agy|copilot [V-Nr|"Auftrag"]
+                                Diese KI direkt starten (danach zurück in rb)
+rb vorschlagen                  KI schlägt Ideen fürs Backlog vor
+rb ausarbeiten <V-Nr>           Idee ausarbeiten, ggf. in Feature + Vorhaben teilen
 rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Änderungen
+                                (--auto: bei bestandener Prüfung gleich als Fertig markieren; ohne Terminal
+                                wird nie ungefragt abgeschlossen)
                                 (Tests nur, wenn die KI dort Befehle ausführen darf – sonst sagt sie es)
-rb design <V-Nr>                UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
-rb bild "Beschreibung"          Bild/Asset erstellen (nur GPT/Codex oder Gemini/agy)
-rb release [Version]            Neue Fassung veröffentlichen (reine KI-Übergabe)
+                                Die Prüf-KI muss den Ordner nennen, in dem sie gearbeitet hat; passt er nicht
+                                zum Projekt, zählt die Prüfung nicht.
+rb design <V-Nr>                UI-Entwurf erstellen (nur codex oder agy)
+rb bild "Beschreibung"          Bild/Asset erstellen (nur codex oder agy)
+rb release [Version]            Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
 
-rb projekt add [Pfad]           Lokales Git-Projekt aufnehmen
-rb pool                         Pool-Ordner anzeigen
-rb pool setzen <Pfad>           Rechner mit bestehendem Pool verbinden
-rb pool umziehen <Zielpfad>     Pool verlustfrei in neuen Sync-Ordner umziehen
+rb projekt add [Pfad]           Git-Projekt in Relaybox aufnehmen
+rb projekt entfernen <Projekt>  Projekt aus Relaybox nehmen (Ordner und Backlog bleiben)
+rb pool                         Pool-Ordner und Projekte-Ordner anzeigen
+rb pool setzen <Pfad> [--projekte <Ordner>]
+                                Diesen Rechner mit einem Pool verbinden
+rb pool projekte <Ordner>       Ordner, in dem die Projekte auf diesem Rechner liegen
+rb pool umziehen <Zielpfad>     Pool in einen neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
-rb antriebe                     KI-Rollen & Regeln anzeigen/ändern
+rb rechner [Name]               Namen dieses Rechners zeigen oder ändern (gesicherte Stände ziehen mit um)
+rb antriebe                     KI-Rollen & Regeln anzeigen
+rb antriebe setzen <Rolle> <KI> Rolle: bauen|planen|pruefen|design · KI: claude|codex|agy|copilot
+rb antriebe setzen auto-merge|pruef-befehle an|aus
+                                Nach bestandener Prüfung gleich als Fertig markieren ·
+                                Prüf-KI darf Befehle (z. B. Tests) ausführen
+rb install                      rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)
+rb update                       Nachsehen, ob es eine neuere Fassung gibt
+
+rb archivieren <Projekt> [--ja]
+                                Projekt archivieren (fragt vorher nach, außer mit --ja)
+rb archiv                       Archivierte GitHub-Repos anzeigen (Relaybox-Projekte markiert)
+rb reaktivieren <Name|owner/repo>
+                                Archiviertes Projekt wieder aktivieren (Sichtbarkeit bleibt, wie sie ist)
+
+Optionen:
+-p, --projekt <Name>            Projekt wählen, statt des Ordners, in dem du stehst
+--mit <KI>                      KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design, bild, release;
+                                design und bild: nur codex|agy)
+--entwickelt-mit <KI>           Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
+rb --version                    Fassung anzeigen
 ```
+
+Außerhalb eines Projektordners wählt `-p <Projekt>` das Projekt, z. B. `rb -p wetterstation ideen`.
+
+Projekte außerhalb des Projekte-Ordners holt `rb sync` auf einem neuen Rechner nicht von selbst: dort einmal selbst
+klonen (oder mit `rb projekt add <Pfad>` neu aufnehmen). Vorhandene Ordner benutzt Relaybox wie gewohnt.
+Rechnername und Projekte-Ordner lassen sich auch in der Mac-App ändern: **Einstellungen › Pool & Rechner › Dieser
+Rechner**.
+
+**Farben:** Das Cockpit nutzt seine vollen Farben nur, wenn das Terminal `COLORTERM=truecolor` (oder `24bit`) meldet,
+sonst die 16 Grundfarben – das ist über SSH oft der Fall, weil `COLORTERM` dort meist nicht mitkommt. Mit
+`NO_COLOR=1` oder `TERM=dumb` bleiben `rb` und das Cockpit ganz ohne Farbe; die gewählte Zeile trägt immer ein „›“.
+
+### Prüf-KI: Tests ausführen
+
+`rb pruefen` bittet die Prüf-KI, die vorhandenen Tests auszuführen. Ob sie dafür im Projektordner Befehle ausführen
+darf, legt `rb antriebe setzen pruef-befehle an|aus` fest (Mac-App: **Einstellungen › Prüf-KI darf Befehle ausführen
+(für Tests)**); Standard ist **an**. `rb pruefen` sagt unter der Kopfzeile, was gilt. Darf sie es nicht, schreibt die
+Prüf-KI „Tests nicht ausgeführt“ in ihr Ergebnis.
+
+| Prüf-KI | darf Befehle ausführen (`an`) | nur lesen (`aus`) |
+|---|---|---|
+| Claude Code (`claude`) | `claude -p <Auftrag> --allowedTools Bash` | `claude -p <Auftrag>` |
+| Antigravity (Gemini, `agy`) | `agy -p <Auftrag>` | `agy --mode plan -p <Auftrag>` |
+| ChatGPT (Codex, `codex`) | nicht belegt – es gilt die Einstellung der CLI | nicht belegt – es gilt die Einstellung der CLI |
+| GitHub Copilot (`copilot`) | prüft nie (siehe Kreuz-Prüfung) | – |
+
+### Backlog im Projektordner
+
+Relaybox schreibt die offenen Vorhaben jedes Projekts nach `.relaybox/backlog.md`, damit jede KI-Sitzung sie sieht.
+Die Datei gehört nicht ins Repo: Relaybox trägt sie in die Ausschlussliste von git ein (auch in weiteren
+Arbeitskopien per `git worktree` und in Submodulen) und zählt sie nie als Änderung – `rb park` nimmt sie nicht mit,
+`rb sync` lässt sich von ihr nicht aufhalten. Ist sie durch eine ältere Fassung doch ins Repo geraten, einmal
+`git rm --cached .relaybox/backlog.md` ausführen und das committen.
+
+### Pool umziehen
+
+`rb pool umziehen <Zielpfad>` (Mac-App: **Einstellungen › Pool umziehen …**) kopiert den Pool, prüft jede Datei und
+stellt erst dann diesen Rechner um. Im alten Ordner liegt danach `UMGEZOGEN.json`: Rechner, die noch mit ihm verbunden
+sind, bekommen einen Hinweis (`rb status`, Cockpit, Mac-App) und ändern dort nichts mehr, bis sie mit
+`rb pool setzen <neuer Ordner>` umgestellt sind.
+
+### Projekte archivieren
+
+`rb archivieren <Projekt>` (in der Mac-App: Rechtsklick auf das Projekt › **Archivieren …**) räumt ein fertiges
+Projekt weg, ohne etwas zu verlieren. Voraussetzung ist die [GitHub CLI `gh`](https://cli.github.com), angemeldet
+mit `gh auth login`.
+
+1. **Erst prüfen:** Gibt es auf diesem Rechner ungesicherte Änderungen (auch in weiteren Arbeitskopien per
+   `git worktree`), Zweige oder Änderungen, die nicht auf GitHub liegen (auch nicht per `rb park`), zeigt `origin`
+   nicht auf das GitHub-Repo oder hat das Projekt keins, bricht Relaybox ab und sagt, was zu tun ist. Dann ist
+   nichts geändert.
+2. **GitHub:** Ein öffentliches Repo wird zuerst privat geschaltet, dann archiviert (nur noch lesbar). Ein schon
+   archiviertes öffentliches Repo bleibt öffentlich – archivierte Repos lassen sich nicht mehr umschalten.
+3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog und Features bleiben im
+   Pool. Ein Archiv-Eintrag im Pool (`archive/`) merkt sich Kategorie und frühere Sichtbarkeit – für alle Rechner.
+4. **Ordner:** Nur auf dem Rechner, der archiviert, kommt der Projektordner in den Papierkorb (macOS) bzw. in den
+   freedesktop-Papierkorb (Linux, `~/.local/share/Trash`, auf anderen Laufwerken `.Trash-<uid>` im Wurzelordner
+   des Laufwerks). Gelöscht wird nie.
+
+Geht unterwegs etwas schief (z. B. Papierkorb nicht erreichbar), sagt Relaybox genau, was schon erledigt ist; derselbe
+Befehl macht dort weiter (Mac-App: **Fertig archivieren …** im Archiv). `rb archiv` (Mac-App: **Archiv** in der
+Seitenleiste) zeigt alle archivierten Repos des GitHub-Kontos und seiner Organisationen, auch die außerhalb von
+Relaybox archivierten. `rb reaktivieren` (**Wieder aktivieren**) hebt die Archivierung auf – Relaybox ändert dabei die
+Sichtbarkeit nicht, ein privat geschaltetes Repo **bleibt privat** –, nimmt das Projekt wieder auf (mit Kategorie und
+dem alten Backlog) und holt es auf diesen Rechner, falls der Ordner fehlt.
+
+### Updates
+
+Die Mac-App fragt beim Start einmal bei GitHub (api.github.com) nach der neuesten Fassung – abschaltbar unter
+**Einstellungen › Pool & Rechner › Updates**; dort sucht auch **Nach neuer Fassung suchen** von Hand und sagt das
+Ergebnis. `rb` fragt nur auf `rb update` hin.
+
+## Tasten im Cockpit
+
+`rb` ohne Befehl öffnet das Cockpit: links die Projekte, rechts das Backlog des gewählten Projekts. `?` zeigt dort
+alle Tasten.
+
+```text
+↑/↓ oder j/k   Zeile wählen             Tab, ←/→     Spalte wechseln, Gruppe auf-/zuklappen
+Bild↑/Bild↓    Seitenweise blättern     g/G          Anfang/Ende der Liste (auch Pos1/Ende)
+Enter          KI starten (Auswahl)     o oder i     Details ansehen
+n              Neu (Idee/Bug/Feature)   Leertaste    Markieren bzw. auf-/zuklappen
+f              Als Fertig markieren     x            Löschen (fragt nach)
+v              Ideen vorschlagen        a            Ausarbeiten
+p              Prüfen (Zweit-KI)        d            Design / Bild
+s              Stand holen (sync)       u            Stand sichern (park)
+R              Neue Fassung             r            Anzeige neu laden
+/              Filtern                  :            rb-Befehl eingeben (z. B. :archiv)
+?              Alle Tasten              q            Beenden
+Esc            Zurück: Filter leeren, Markierung aufheben, zur Projektspalte (beendet nie)
+In den Details: e Bearbeiten · c Kriterium · g Bild aus der Zwischenablage · f Fertig · x Löschen
+                Leertaste Abhaken · - Kriterium entfernen
+```
+
+KI-Sitzungen starten nur auf Tastendruck – Relaybox baut nie von selbst.
+
+## Wo liegt was?
+
+**Auf jedem Rechner:**
+
+- `~/.config/relaybox/config` – `POOL=` Sync-Ordner, `PROJECTS=` Ordner mit deinen Projekten (Standard `~/Developer`),
+  `MACHINE=` Name dieses Rechners (Standard: Hostname; erlaubt sind Buchstaben, Ziffern, `-`, `_`, `.`). Zwei Rechner
+  dürfen nicht denselben Namen tragen. Unter Linux liegt die Konfiguration unter `$XDG_CONFIG_HOME/relaybox`, wenn
+  `XDG_CONFIG_HOME` gesetzt ist.
+- `~/.config/relaybox/tui-state.json` – zuletzt gewähltes Projekt, zugeklappte Kategorien.
+- `<Projekt>/.relaybox/backlog.md` – Spiegel des Backlogs für die KI, wird nicht eingecheckt.
+
+Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **Einstellungen › Pool & Rechner**
+(Abschnitt **Dieser Rechner**). Den Projekte-Ordner ändert `rb pool projekte <Ordner>`.
+
+**Im Pool (für alle Rechner):** `projects.conf` (Projektliste), `organize.json` (Kategorien, KI-Rollen),
+`projects/<Name>/tasks`, `projects/<Name>/features` und `projects/<Name>/attachments`, `inbox/` (mit
+`inbox/attachments/`), `archive/`. Diese Dateien schreibt nur Relaybox. Nach einem Pool-Umzug liegt im alten Ordner
+`UMGEZOGEN.json`; die anderen Rechner bekommen dort einen Hinweis.
+
+**Für Tests und Skripte** gehen `RELAYBOX_POOL` und `RELAYBOX_PROJECTS` vor der Konfigurationsdatei;
+`RELAYBOX_CONFIG=/absoluter/Pfad/config` legt die Konfigurationsdatei selbst an einen anderen Ort – `rb` liest und
+schreibt dann nur diese Datei. Ist die Variable gesetzt, aber kein absoluter Pfad (leer, relativ), bricht `rb` ab,
+statt auf die echte Datei auszuweichen.
+
+**iCloud Drive:** Lass den Pool-Ordner im Finder dauerhaft auf den Mac laden. Sonst wartet `rb` auf einem frisch
+verbundenen Rechner beim ersten Lesen, bis iCloud alle Dateien geladen hat. Wartet `rb` länger als zwei Sekunden auf
+den Pool, sagt es das.
+
+**Aktualisieren:** macOS – neue ZIP von den Releases; Linux – `git pull && ./scripts/install-linux.sh`. Ob es eine
+neuere Fassung gibt, zeigt `rb update`. **Entfernen:** App in den Papierkorb, `~/.local/bin/rb` und
+`~/.config/relaybox` löschen; der Pool-Ordner bleibt.
 
 ## Aus dem Quellcode bauen
 
@@ -77,6 +242,10 @@ swift build -c release
 cd App && xcodegen generate
 xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release build
 ```
+
+Wie man Relaybox für Tests von der eigenen Einrichtung trennt, steht unter [Wo liegt was?](#wo-liegt-was).
+
+Eine Fassung veröffentlichen: [`docs/release.md`](docs/release.md).
 
 ## Lizenz
 

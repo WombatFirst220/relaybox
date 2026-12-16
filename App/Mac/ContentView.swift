@@ -4,9 +4,14 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(RelayboxStore.self) private var store
+    @Environment(\.openSettings) private var openSettings
     @AppStorage("collapsedCategories") private var collapsedRaw = ""
     @State private var showNewCategory = false
     @State private var newCategoryName = ""
+    /// The Esc key monitor (`handleEscape`) while the window is on screen.
+    @State private var escapeMonitor: Any?
+    /// The project „Aus Relaybox entfernen …“ asks about (nil: no question open).
+    @State private var projectToRemove: ProjectEntry?
 
     private var collapsedSet: Set<String> {
         Set(collapsedRaw.split(separator: "\n").map(String.init))
@@ -43,17 +48,30 @@ struct ContentView: View {
                     Divider()
                 }
 
-                if store.isLegacyPool, let cfg = store.config {
+                if store.isLegacyPool, store.config != nil {
                     HStack(alignment: .firstTextBaseline) {
                         Label("Dieser Pool ist im älteren Format – seine Vorhaben werden hier nicht angezeigt.", systemImage: "exclamationmark.triangle.fill")
                             .font(.callout)
                         Spacer()
-                        Button("Befehl kopieren") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString("rb pool setzen <neuer Ordner> && rb pool importieren '\(cfg.poolPath)'", forType: .string)
-                        }
-                        .controlSize(.small)
-                        .help("Neuen Pool-Ordner setzen und den alten einmalig übernehmen (der alte bleibt unverändert).")
+                        Button("In neuen Pool übernehmen …") { pickLegacyImportTarget() }
+                            .controlSize(.small)
+                            .disabled(store.busyMessage != nil)
+                            .help("Einen neuen Pool-Ordner wählen und diesen Pool einmalig dorthin übernehmen – der alte bleibt unverändert.")
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.12))
+                    Divider()
+                }
+
+                if let moved = store.movedMarker {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(moved.appNotice, systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Neuen Pool-Ordner wählen …") { pickPoolFolder() }
+                            .controlSize(.small)
+                            .help("Hier wird nichts mehr geändert, bis dieser Rechner mit dem neuen Pool-Ordner verbunden ist.")
                     }
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(Color.orange.opacity(0.12))
@@ -62,9 +80,14 @@ struct ContentView: View {
 
                 if store.config == nil {
                     setupView
+                } else if !store.poolLoadedOnce {
+                    PoolLoadingView()
+                } else if store.isArchiveSelected {
+                    ArchiveView()
                 } else if store.isInboxSelected {
                     HStack(spacing: 0) {
                         InboxView()
+                            .frame(minWidth: Self.boardMinWidth)
                         if let item = store.inspectedItem {
                             Divider()
                             ItemInspectorView(item: item) { store.inspectedItemID = nil }
@@ -74,7 +97,10 @@ struct ContentView: View {
                     }
                 } else if let project = store.selectedProject {
                     HStack(spacing: 0) {
+                        // one board per project: filter, „Nur Bugs“ and marks don't carry over to another project
                         BoardView(project: project)
+                            .id(project.name)
+                            .frame(minWidth: Self.boardMinWidth)
                         if let item = store.inspectedItem {
                             Divider()
                             // one inspector per item: switching items ends the old one (and saves its edits)
@@ -97,13 +123,38 @@ struct ContentView: View {
             }
             .overlay(alignment: .bottom) {
                 if let toast = store.toastMessage {
-                    Text(toast)
-                        .font(.callout.weight(.medium))
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .shadow(radius: 6, y: 2)
-                        .padding(.bottom, 14)
+                    HStack(spacing: 10) {
+                        // long messages wrap (up to three lines) instead of running off the window
+                        Text(toast)
+                            .font(.callout.weight(.medium))
+                            .lineLimit(3)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if store.toastAction == .undoDiscard {
+                            Button("Widerrufen") { store.undoDiscard() }
+                                .buttonStyle(.link)
+                                .font(.callout.weight(.semibold))
+                                .help("Holt die gerade gelöschten Vorhaben zurück (⌥⌘Z)")
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .shadow(radius: 6, y: 2)
+                    // at most 520 pt of text (plus the padding): the box itself stays as small as its message
+                    .frame(maxWidth: 548)
+                    .padding(.bottom, 14)
                 }
+            }
+        }
+        // the window may not get narrower than its content: with an item open (inspector 340 pt) it needs more room;
+        // a window that is narrower when the item opens grows by itself (checked in the real window)
+        .frame(minWidth: showsInspector ? Self.minWidthWithInspector : Self.minWidth, minHeight: 560)
+        // the shortcuts (⌘N …) follow what the menus may offer right now – also after the pool was read in the
+        // background (see `MainMenuState`)
+        .onChange(of: MainMenuState(store: store)) {
+            Task { @MainActor in
+                await Task.yield()
+                MainMenuState.writeIntoMenus()
             }
         }
         .toolbar {
@@ -113,27 +164,44 @@ struct ContentView: View {
                         ProgressView().controlSize(.small)
                         Text(busy).font(.caption).foregroundStyle(.secondary)
                     }
+                } else if store.showsSlowPoolRead {
+                    // read again in the background, taking longer than 1 s: the data on screen stays meanwhile
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Lese Pool …").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            // „Hole Stand …“ / „Sichere Stand …“: a server that never answers needn't hold up the app. An item of its
+            // own right behind the text – inside the text's item, every part of it would carry the button's name.
+            if store.canCancelBusy {
+                ToolbarItem {
+                    Button { store.cancelBusy() } label: {
+                        Label("Abbrechen", systemImage: "xmark.circle").labelStyle(.iconOnly)
+                    }
+                    .help("Abbrechen")
                 }
             }
             ToolbarItem {
                 Button { Task { await store.syncProjects() } } label: {
                     Label("Stand holen", systemImage: "arrow.down.circle")
                 }
-                .disabled(store.config == nil || store.busyMessage != nil)
-                .help("Holt den aktuellen Git-Stand deiner anderen Rechner (⌘R)")
+                .disabled(!store.canSync)
+                .help("Holt den aktuellen Stand deiner anderen Rechner für alle Projekte (⌘R)")
             }
             ToolbarItem {
                 Button { Task { await store.parkProjects() } } label: {
                     Label("Stand sichern", systemImage: "arrow.up.circle")
                 }
-                .disabled(store.config == nil || store.busyMessage != nil)
-                .help("Sichert offene Arbeit auf refs/relaybox/* (⇧⌘S)")
+                .disabled(!store.canSync)
+                .help("Sichert angefangene Arbeit aller Projekte, damit ein anderer Rechner weitermachen kann (⇧⌘S)")
             }
             ToolbarItem {
                 Button { store.reload() } label: {
-                    Label("Aktualisieren", systemImage: "arrow.clockwise")
+                    Label("Neu einlesen", systemImage: "arrow.clockwise")
                 }
-                .help("Liest Pool und Git-Status neu ein")
+                .disabled(store.config == nil)
+                .help(store.config == nil ? Self.noPoolHelp : "Liest Backlog und Projektstände neu ein (⌥⌘R)")
             }
         }
         .alert(store.syncReport?.title ?? "", isPresented: Binding(
@@ -141,32 +209,108 @@ struct ContentView: View {
             set: { if !$0 { store.syncReport = nil } }
         )) {
             Button("OK") { store.syncReport = nil }
+            // „Stand holen“ skipped projects with unsaved changes: save exactly those (then fetch again by hand)
+            if let targets = store.syncReport?.parkTargets, !targets.isEmpty {
+                Button("Stand sichern") {
+                    store.syncReport = nil
+                    Task {
+                        for name in targets { await store.parkProjects(projectName: name) }
+                    }
+                }
+            }
         } message: {
             Text(store.syncReport?.lines.joined(separator: "\n\n") ?? "")
         }
-        .sheet(isPresented: $showNewCategory) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Neue Kategorie").font(.headline)
-                TextField("z. B. Arbeit, Privat, Homelab", text: $newCategoryName)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(createCategory)
-                HStack {
-                    Spacer()
-                    Button("Abbrechen") { showNewCategory = false }
-                    Button("Anlegen", action: createCategory)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(newCategoryName.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
+        .sheet(isPresented: Binding(
+            get: { store.archivePlan != nil },
+            set: { if !$0 { store.archivePlan = nil } }
+        )) {
+            if let plan = store.archivePlan {
+                ArchiveConfirmSheet(plan: plan)
             }
-            .padding(20)
-            .frame(width: 320)
         }
+        .confirmationDialog(
+            "„\(projectToRemove?.name ?? "")“ aus Relaybox entfernen?",
+            isPresented: Binding(get: { projectToRemove != nil }, set: { if !$0 { projectToRemove = nil } }),
+            titleVisibility: .visible,
+            presenting: projectToRemove
+        ) { project in
+            Button("Entfernen", role: .destructive) { store.removeProject(project.name) }
+            // Return and Esc both cancel: removing needs a deliberate click
+            Button("Abbrechen", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+        } message: { _ in
+            Text("Das Projekt verschwindet auf allen deinen Rechnern aus der Projektliste. Der Ordner auf diesem Mac, das Repository und das Backlog im Pool bleiben erhalten. Fügst du den Ordner später wieder hinzu, ist das Backlog wieder da.")
+        }
+        .onAppear {
+            guard escapeMonitor == nil else { return }
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                // only plain values cross into the main actor (NSEvent isn't Sendable); monitors run on the main thread
+                let isPlainEscape = event.keyCode == 53 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty
+                let windowNumber = event.windowNumber
+                let used = isPlainEscape && MainActor.assumeIsolated { handleEscape(inWindow: windowNumber) }
+                return used ? nil : event
+            }
+        }
+        .onDisappear {
+            if let monitor = escapeMonitor { NSEvent.removeMonitor(monitor) }
+            escapeMonitor = nil
+        }
+        .sheet(isPresented: $showNewCategory) {
+            NewCategorySheet(name: $newCategoryName, onCancel: { showNewCategory = false }, onCreate: createCategory)
+        }
+        #if DEBUG
+        // a Debug start value (`DebugStart`) opens the settings once, without a click – the values are there once
+        // the pool is read
+        .task(id: store.poolLoadedOnce) {
+            if store.debugSettingsTab != nil { openSettings() }
+            if store.debugOpenNewCategory {
+                store.debugOpenNewCategory = false
+                newCategoryName = ""
+                showNewCategory = true
+            }
+            if let name = store.debugRemoveProject {
+                store.debugRemoveProject = nil
+                projectToRemove = store.projects.first { $0.name == name }
+            }
+        }
+        #endif
+    }
+
+    /// Esc in the main window while the details are open: typing in a field (filter, title, description) only
+    /// leaves the field – so Esc there never closes the details by accident; the next Esc closes them. Sheets,
+    /// alerts, popovers and menus keep their own Esc (they aren't the main window, or a sheet is attached).
+    /// A key monitor rather than `onExitCommand`: that one stays silent once no view has the focus, so the second
+    /// Esc after leaving a field would do nothing. Returns true when Esc was used here.
+    private func handleEscape(inWindow windowNumber: Int) -> Bool {
+        guard showsInspector,
+              let window = NSApp.keyWindow, window.windowNumber == windowNumber,
+              window.identifier?.rawValue == "main", window.attachedSheet == nil else { return false }
+        if window.firstResponder is NSText {
+            window.makeFirstResponder(nil)
+        } else {
+            store.inspectedItemID = nil
+        }
+        return true
+    }
+
+    static let minWidth: CGFloat = 880
+    /// Tooltip of everything that needs a pool while none is set up yet.
+    static let noPoolHelp = "Erst einen Pool-Ordner wählen"
+    static let minWidthWithInspector: CGFloat = 1040
+    static let boardMinWidth: CGFloat = 420
+
+    /// The inspector is on screen (same cases as in `body`: an item is open and the inbox or a project is shown).
+    private var showsInspector: Bool {
+        guard store.config != nil, store.inspectedItem != nil, !store.isArchiveSelected else { return false }
+        return store.isInboxSelected || store.selectedProject != nil
     }
 
     private var sidebar: some View {
         @Bindable var store = store
         return List(selection: $store.selectedProjectName) {
-            if !store.inboxItems.isEmpty || store.isInboxSelected {
+            // always there once a pool is set: ideas can be kept before any project exists
+            if store.config != nil {
                 Section {
                     HStack(spacing: 8) {
                         Image(systemName: "tray").foregroundStyle(.secondary)
@@ -181,7 +325,11 @@ struct ContentView: View {
                         }
                     }
                     .tag(RelayboxStore.inboxSelection)
-                    .help("Ideen ohne Projekt, z. B. mit `rb neu` außerhalb eines Projektordners angelegt")
+                    // one element, like the project rows: not „Inbox“ (the symbol's system name), „Eingang“, „3“
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(store.inboxItems.isEmpty ? "Eingang"
+                        : "Eingang, \(store.inboxItems.count == 1 ? "1 Idee" : "\(store.inboxItems.count) Ideen")")
+                    .help("Ideen, die noch zu keinem Projekt gehören")
                 }
             }
             if store.organization.categories.isEmpty {
@@ -206,10 +354,37 @@ struct ContentView: View {
                     }
                 }
             }
+            if store.config != nil {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "archivebox").foregroundStyle(.secondary)
+                        Text("Archiv")
+                        Spacer()
+                        if store.archiveLeftoverCount > 0 {
+                            Text("\(store.archiveLeftoverCount)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                                .help(store.archiveLeftoverCount == 1
+                                    ? "1 archiviertes Projekt mit Ordner auf diesem Mac"
+                                    : "\(store.archiveLeftoverCount) archivierte Projekte mit Ordner auf diesem Mac")
+                        }
+                    }
+                    .tag(RelayboxStore.archiveSelection)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(store.archiveLeftoverCount == 0 ? "Archiv"
+                        : "Archiv, " + (store.archiveLeftoverCount == 1
+                            ? "1 archiviertes Projekt mit Ordner auf diesem Mac"
+                            : "\(store.archiveLeftoverCount) archivierte Projekte mit Ordner auf diesem Mac"))
+                    .help("Archivierte Projekte auf GitHub – hier lassen sie sich wieder aktivieren")
+                }
+            }
         }
         .listStyle(.sidebar)
         .dropDestination(for: URL.self) { urls, _ in
-            guard let first = urls.first else { return false }
+            // without a pool there is nowhere to keep the project: don't take the folder
+            guard store.config != nil, let first = urls.first else { return false }
             store.addProject(folder: first)
             return true
         }
@@ -217,8 +392,12 @@ struct ContentView: View {
             HStack(spacing: 14) {
                 Button { pickProjectFolder() } label: { Label("Projekt", systemImage: "plus") }
                     .buttonStyle(.borderless)
+                    .disabled(store.config == nil)
+                    .help(store.config == nil ? Self.noPoolHelp : "Einen Projektordner zu Relaybox hinzufügen")
                 Button { newCategoryName = ""; showNewCategory = true } label: { Label("Kategorie", systemImage: "folder.badge.plus") }
                     .buttonStyle(.borderless)
+                    .disabled(store.config == nil)
+                    .help(store.config == nil ? Self.noPoolHelp : "Eine Kategorie anlegen, um Projekte in der Seitenleiste zu gruppieren")
                 Spacer()
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -229,21 +408,27 @@ struct ContentView: View {
 
     private func projectRow(_ project: ProjectEntry) -> some View {
         let open = store.openCount(of: project.name)
-        let dirty = store.gitStatuses[project.name]?.dirtyCount ?? 0
+        let state = projectState(store.gitStatuses[project.name])
+        let openText = openItemsText(open)
         return HStack(spacing: 8) {
-            Circle()
-                .fill(dirty > 0 ? Color.orange : Color.green.opacity(0.7))
-                .frame(width: 7, height: 7)
+            Image(systemName: state.symbol)
+                .font(.caption)
+                .foregroundStyle(state.color)
+                .help(state.text)
             Text(project.name).lineLimit(1)
             Spacer()
-            if open > 0 {
+            if let openText {
                 Text("\(open)")
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                    .help(openText)
             }
         }
+        // VoiceOver reads the whole row as one sentence: name, state, open items
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel([project.name, state.text, openText].compactMap { $0 }.joined(separator: ", "))
         .tag(project.name)
         .contextMenu {
             if !store.organization.categories.isEmpty {
@@ -255,9 +440,16 @@ struct ContentView: View {
                     }
                 }
             }
-            Button("Aus Relaybox entfernen", role: .destructive) {
-                store.removeProject(project.name)
+            Divider()
+            Button("Archivieren …") {
+                Task { await store.prepareArchive(project) }
             }
+            .disabled(store.busyMessage != nil)
+            .help("Auf GitHub privat schalten und archivieren, aus Relaybox nehmen (Backlog bleibt), Ordner in den Papierkorb")
+            Button("Aus Relaybox entfernen …", role: .destructive) {
+                projectToRemove = project
+            }
+            .help("Nimmt das Projekt auf allen Rechnern aus der Projektliste – Ordner, Repository und Backlog bleiben")
         }
     }
 
@@ -271,14 +463,29 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
-            Button("Pool-Ordner wählen …") { pickPoolFolder() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            let detected = store.detectedSyncFolders
+            if detected.isEmpty {
+                Button("Pool-Ordner wählen …") { pickPoolFolder() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+            } else {
+                VStack(spacing: 8) {
+                    Text("Gefunden auf diesem Mac:").font(.callout).foregroundStyle(.secondary)
+                    ForEach(detected) { folder in
+                        Button("\(store.label(for: folder)) …") { pickPoolFolder(startingAt: folder.path) }
+                            .controlSize(.large)
+                            .help("Ordnerauswahl in \(folder.path) öffnen – dort einen Ordner für den Pool wählen oder anlegen")
+                    }
+                }
+                Button("Anderen Ordner wählen …") { pickPoolFolder() }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// „Anlegen“ (or Return): an empty name creates nothing and keeps the sheet open (the button is grey then).
     private func createCategory() {
+        guard !newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         store.addCategory(name: newCategoryName)
         showNewCategory = false
     }
@@ -293,14 +500,117 @@ struct ContentView: View {
         }
     }
 
-    private func pickPoolFolder() {
+    /// „In neuen Pool übernehmen …“: picks the new pool folder; the store checks it and takes the old pool over.
+    private func pickLegacyImportTarget() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.title = "Neuen Pool-Ordner wählen"
+        panel.message = "Neuen Pool-Ordner wählen – leer oder ein Relaybox-Pool. Der alte Ordner bleibt unverändert."
+        panel.prompt = "Hierhin übernehmen"
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await store.importLegacyPool(into: url.path) }
+        }
+    }
+
+    /// `startingAt`: the folder the picker opens in (a detected sync folder); nil: where it opened last time.
+    private func pickPoolFolder(startingAt start: String? = nil) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "Pool wählen"
-        if panel.runModal() == .OK, let url = panel.url {
-            store.setPool(path: url.path)
+        if let start { panel.directoryURL = URL(fileURLWithPath: start, isDirectory: true) }
+        if panel.runModal() == .OK, let url = panel.url, let result = store.setPool(path: url.path) {
+            store.showToast(result.text)
+        }
+    }
+}
+
+/// „Neue Kategorie“: Return creates (highlighted default button; nothing while the name is empty), Esc cancels;
+/// the insertion point starts in the name field.
+private struct NewCategorySheet: View {
+    @Binding var name: String
+    let onCancel: () -> Void
+    let onCreate: () -> Void
+    @FocusState private var nameFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Neue Kategorie").font(.headline)
+            // no onSubmit: Return reaches the default button
+            TextField("z. B. Arbeit, Privat, Homelab", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .focused($nameFocused)
+            HStack {
+                Spacer()
+                Button("Abbrechen", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Anlegen", action: onCreate)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 320)
+        .onAppear { nameFocused = true }
+    }
+}
+
+/// The detail area while the pool is read for the first time; after 3 s a line on why it may take long.
+private struct PoolLoadingView: View {
+    @State private var showHint = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView("Lade Pool …")
+            // always laid out, only shown after 3 s: a view appearing here made the split view drop the sidebar's
+            // content until the next redraw (seen in the window)
+            Text("Der Sync-Ordner lädt Dateien vielleicht erst herunter (z. B. iCloud Drive auf einem frisch verbundenen Mac).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(width: 360, height: 40)
+                .opacity(showHint ? 1 : 0)
+                .accessibilityHidden(!showHint)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            try? await Task.sleep(for: .seconds(3))
+            showHint = true
+        }
+    }
+}
+
+/// What enables or greys out the items of the main menu (`RelayboxApp.commands`). SwiftUI writes a changed state into
+/// a menu only when that menu is about to open, and a shortcut is checked against what was written last: after the
+/// pool was read in the background, ⌘N stayed greyed out (and did nothing) until the user had opened „Ablage“ once.
+/// So whenever this changes, the menus are brought up to date as if opened.
+struct MainMenuState: Equatable {
+    var canCreate: Bool
+    var canCreateBug: Bool
+    var showsBoard: Bool
+    var hasDetails: Bool
+    var canUndoDiscard: Bool
+    var canSync: Bool
+
+    @MainActor init(store: RelayboxStore) {
+        canCreate = store.canCreate
+        canCreateBug = store.canCreateBug
+        showsBoard = store.showsBoard
+        hasDetails = store.inspectedItemID != nil
+        canUndoDiscard = !store.lastDiscarded.isEmpty
+        canSync = store.canSync
+    }
+
+    /// Lets every menu of the menu bar update itself, as AppKit does right before it opens one.
+    @MainActor static func writeIntoMenus() {
+        guard let bar = NSApp.mainMenu else { return }
+        for item in bar.items {
+            if let menu = item.submenu { menu.delegate?.menuNeedsUpdate?(menu) }
         }
     }
 }

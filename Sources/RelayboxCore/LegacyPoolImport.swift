@@ -70,9 +70,14 @@ public enum LegacyPoolImport {
 
         // Projects
         let legacyProjects = (try? String(contentsOf: src.appendingPathComponent("projects.conf"), encoding: .utf8))
-            .map(TaskPool.parseProjectsConf) ?? []
+            .map(TaskPool.parseProjectsConfLines) ?? []
         var known = Set(pool.loadProjects().map(\.name))
         for p in legacyProjects where !known.contains(p.name) {
+            // a name that can't be a folder in the pool (`..`, slashes, control characters) is never taken over
+            guard PoolPath.isSafeComponent(p.name) else {
+                report.skipped.append(p.name)
+                continue
+            }
             try pool.addProject(p)
             known.insert(p.name)
             report.projects += 1
@@ -81,24 +86,34 @@ public enum LegacyPoolImport {
         // Categories (organize.json → categories)
         if let data = try? Data(contentsOf: src.appendingPathComponent("organize.json")),
            let legacyOrg = try? JSONDecoder().decode(Organization.self, from: data), !legacyOrg.categories.isEmpty {
-            var org = pool.loadOrganization()
-            for cat in legacyOrg.categories {
-                if let i = org.categories.firstIndex(where: { $0.name == cat.name }) {
-                    for p in cat.projects where !org.categories[i].projects.contains(p) { org.categories[i].projects.append(p) }
-                } else {
-                    org.categories.append(cat)
-                    report.categories += 1
+            var added = 0
+            try pool.updateOrganization { org in
+                for cat in legacyOrg.categories {
+                    if let i = org.categories.firstIndex(where: { $0.name == cat.name }) {
+                        for p in cat.projects where !org.categories[i].projects.contains(p) { org.categories[i].projects.append(p) }
+                    } else {
+                        org.categories.append(cat)
+                        added += 1
+                    }
                 }
             }
-            try pool.saveOrganization(org)
+            report.categories += added
         }
 
         // Features and Vorhaben per project folder found in the old pool
         let projectsDir = src.appendingPathComponent("projects")
         for project in ((try? fm.contentsOfDirectory(atPath: projectsDir.path)) ?? []).sorted() where !project.hasPrefix(".") {
+            guard PoolPath.isSafeComponent(project) else {
+                report.skipped.append(project)
+                continue
+            }
             let base = projectsDir.appendingPathComponent(project)
             let haveFeatures = Set(pool.loadFeatures(project: project).map(\.id))
             for folder in subfolders(base.appendingPathComponent("features")) {
+                guard PoolPath.isSafeComponent(folder.lastPathComponent) else {
+                    report.skipped.append("\(project)/features/\(folder.lastPathComponent)")
+                    continue
+                }
                 guard let feature = readFeature(folder, project: project) else { continue }
                 if haveFeatures.contains(feature.id) { report.unchanged += 1; continue }
                 try pool.saveFeature(feature)
@@ -106,7 +121,7 @@ public enum LegacyPoolImport {
             }
             var legacy: [WorkItem] = []
             for folder in subfolders(base.appendingPathComponent("tasks")) {
-                guard let item = readItem(folder, project: project) else {
+                guard PoolPath.isSafeComponent(folder.lastPathComponent), let item = readItem(folder, project: project) else {
                     report.skipped.append("\(project)/\(folder.lastPathComponent)")
                     continue
                 }
@@ -114,7 +129,14 @@ public enum LegacyPoolImport {
             }
             try importItems(legacy, project: project, into: pool, report: &report)
         }
-        let inbox = subfolders(src.appendingPathComponent("inbox")).compactMap { readItem($0, project: nil) }
+        var inbox: [WorkItem] = []
+        for folder in subfolders(src.appendingPathComponent("inbox")) {
+            guard PoolPath.isSafeComponent(folder.lastPathComponent) else {
+                report.skipped.append("inbox/\(folder.lastPathComponent)")
+                continue
+            }
+            if let item = readItem(folder, project: nil) { inbox.append(item) }
+        }
         try importItems(inbox, project: nil, into: pool, report: &report)
         return report
     }

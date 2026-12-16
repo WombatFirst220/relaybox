@@ -47,6 +47,18 @@ public struct Criterion: Codable, Equatable, Identifiable, Sendable {
         self.text = text
         self.checked = checked
     }
+
+    private enum CodingKeys: String, CodingKey { case id, text, checked }
+
+    /// Tolerant (see `WorkItem.init(from:)`): only `text` is required.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: c.lenient(String.self, .id) ?? UUID().uuidString,
+            text: try c.decode(String.self, forKey: .text),
+            checked: c.lenient(Bool.self, .checked) ?? false
+        )
+    }
 }
 
 public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
@@ -60,6 +72,75 @@ public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
         self.date = date
         self.machine = machine
         self.text = text
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, date, machine, text }
+
+    /// Tolerant (see `WorkItem.init(from:)`): every field has a default.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: c.lenient(String.self, .id) ?? UUID().uuidString,
+            date: c.lenient(Date.self, .date) ?? decoder.fallbackDate,
+            machine: c.lenient(String.self, .machine) ?? "",
+            text: c.lenient(String.self, .text) ?? ""
+        )
+    }
+}
+
+/// What a note in an item's history is: free text, or one of the markers `rb` writes. The markers stay as they are in
+/// the pool (other machines and older versions read them); only the display translates them.
+public enum NoteKind: Equatable, Sendable {
+    /// Free text – also every marker this version doesn't know (e.g. from a newer version).
+    case plain
+    /// `[entwickelt-mit:<KI>] …` – a build session started (nil: an AI this version doesn't know).
+    case sessionStarted(DriveKind?)
+    /// `[ungeprueft] …` – built, the second AI hasn't reviewed it yet.
+    case unreviewed
+    /// `[pruefung:ok:<KI>] …` – the review passed (`reviewer` as written, e.g. `codex`).
+    case reviewPassed(reviewer: String)
+    /// `[pruefung:zurueck:<KI>] …` – the review sent it back.
+    case reviewRejected(reviewer: String)
+}
+
+public extension ItemNote {
+    /// The marker of this note and the text after it (trimmed) – the one place where markers are parsed.
+    var marker: (kind: NoteKind, rest: String) {
+        /// `prefix` ending in „:“ takes a value up to the next „]“; ending in „]“, none.
+        func tagged(_ prefix: String) -> (value: String, rest: String)? {
+            guard text.hasPrefix(prefix) else { return nil }
+            let start = text.index(text.startIndex, offsetBy: prefix.count)
+            if prefix.hasSuffix("]") {
+                return ("", String(text[start...]).trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            guard let end = text[start...].firstIndex(of: "]") else { return nil }
+            return (String(text[start..<end]), String(text[text.index(after: end)...]).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let t = tagged("[entwickelt-mit:") { return (.sessionStarted(DriveKind.fromCLI(t.value)), t.rest) }
+        if let t = tagged("[pruefung:ok:") { return (.reviewPassed(reviewer: t.value), t.rest) }
+        if let t = tagged("[pruefung:zurueck:") { return (.reviewRejected(reviewer: t.value), t.rest) }
+        if let t = tagged("[ungeprueft]") { return (.unreviewed, t.rest) }
+        return (.plain, text)
+    }
+
+    var kind: NoteKind { marker.kind }
+
+    /// The note in everyday words: markers become „Sitzung mit Claude Code gestartet“, „Fertig gebaut – noch nicht
+    /// geprüft“, „Prüfung bestanden (ChatGPT (Codex)): …“ and „Prüfung: zurückgegeben (…): …“; free text stays.
+    var displayText: String {
+        let (kind, rest) = marker
+        func name(_ raw: String) -> String { DriveKind.displayName(raw) }
+        func withRest(_ head: String) -> String { rest.isEmpty ? head : "\(head): \(rest)" }
+        switch kind {
+        case .plain: return text
+        case .sessionStarted(let drive):
+            // an unknown AI keeps the name the marker gives
+            let raw = text.dropFirst("[entwickelt-mit:".count).prefix { $0 != "]" }
+            return "Sitzung mit \(drive?.label ?? String(raw)) gestartet"
+        case .unreviewed: return "Fertig gebaut – noch nicht geprüft"
+        case .reviewPassed(let reviewer): return withRest("Prüfung bestanden (\(name(reviewer)))")
+        case .reviewRejected(let reviewer): return withRest("Prüfung: zurückgegeben (\(name(reviewer)))")
+        }
     }
 }
 
@@ -111,39 +192,98 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
         self.isDiscarded = isDiscarded
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, number, project, title, details, stage, isBug, featureID, criteria, notes, attachments, created, updated, isDiscarded
+    }
+
+    /// Tolerant: only `id` and `title` are required. A missing field or one this version doesn't understand (a newer
+    /// version on another machine, a stage like `review` from older pools) gets its default instead of making the
+    /// whole item vanish; dates fall back to the file's modification date (`CodingUserInfoKey.fallbackDate`).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = decoder.fallbackDate
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            number: c.lenient(Int.self, .number),
+            project: c.lenient(String.self, .project),
+            title: try c.decode(String.self, forKey: .title),
+            details: c.lenient(String.self, .details) ?? "",
+            stage: c.lenient(String.self, .stage).map(Stage.normalized) ?? .ideas,
+            isBug: c.lenient(Bool.self, .isBug) ?? false,
+            featureID: c.lenient(String.self, .featureID),
+            criteria: c.lenientList(Criterion.self, .criteria),
+            notes: c.lenientList(ItemNote.self, .notes),
+            attachments: c.lenientList(String.self, .attachments),
+            created: c.lenient(Date.self, .created) ?? fallback,
+            updated: c.lenient(Date.self, .updated) ?? fallback,
+            isDiscarded: c.lenient(Bool.self, .isDiscarded) ?? false
+        )
+    }
+
     public var tag: String {
         if let n = number { return isBug ? "B-\(n)" : "V-\(n)" }
         return String(id.prefix(8))
     }
 
-    public var lastDeveloperDrive: DriveKind? {
-        for n in notes.reversed() {
-            if let start = n.text.range(of: "[entwickelt-mit:"),
-               let end = n.text[start.upperBound...].firstIndex(of: "]") {
-                let slug = String(n.text[start.upperBound..<end])
-                if let kind = DriveKind.fromCLI(slug) { return kind }
+    /// Every AI that built on this item since its last passed review (notes `[entwickelt-mit:…]` after the newest
+    /// `[pruefung:ok:…]`; without a passed review: all of them) – each once, ordered by its latest session, so
+    /// `last` is the most recent builder. A cross review must come from a vendor none of them belongs to.
+    /// When nothing was built since the last passed review, the code is still what that review saw: its builders
+    /// (the sessions between the review before and it) count, so a second review can't be done by one of them.
+    public var developerDrives: [DriveKind] {
+        var rounds: [[DriveKind]] = [[]]
+        for n in notes {
+            switch n.kind {
+            case .reviewPassed:
+                rounds.append([])
+            case .sessionStarted(let kind?):
+                rounds[rounds.count - 1].removeAll { $0 == kind }
+                rounds[rounds.count - 1].append(kind)
+            default:
+                continue
             }
         }
-        return nil
+        return rounds.last { !$0.isEmpty } ?? []
     }
 
+    public var lastDeveloperDrive: DriveKind? { developerDrives.last }
+
+    /// The newest review state. A build session started after the last verdict (`[entwickelt-mit:` note)
+    /// voids it: the code has changed since, so it counts as unreviewed again.
     public var reviewBadge: ReviewBadge {
+        var sawNewerSession = false
         for n in notes.reversed() {
-            if n.text.hasPrefix("[pruefung:ok:"), let end = n.text.firstIndex(of: "]") {
-                let rev = String(n.text[n.text.index(n.text.startIndex, offsetBy: "[pruefung:ok:".count)..<end])
-                let summary = String(n.text[n.text.index(after: end)...]).trimmingCharacters(in: .whitespaces)
-                return .passed(reviewer: rev, summary: summary)
-            }
-            if n.text.hasPrefix("[pruefung:zurueck:"), let end = n.text.firstIndex(of: "]") {
-                let rev = String(n.text[n.text.index(n.text.startIndex, offsetBy: "[pruefung:zurueck:".count)..<end])
-                let summary = String(n.text[n.text.index(after: end)...]).trimmingCharacters(in: .whitespaces)
-                return .rejected(reviewer: rev, summary: summary)
-            }
-            if n.text.hasPrefix("[ungeprueft]") {
+            let (kind, rest) = n.marker
+            switch kind {
+            case .sessionStarted:
+                sawNewerSession = true
+            case .plain:
+                continue
+            case _ where sawNewerSession:
+                // a verdict older than the newest build session
+                return .unreviewed
+            case .reviewPassed(let reviewer):
+                return .passed(reviewer: reviewer, summary: rest)
+            case .reviewRejected(let reviewer):
+                return .rejected(reviewer: reviewer, summary: rest)
+            case .unreviewed:
                 return .unreviewed
             }
         }
         return .none
+    }
+
+    /// The note the review state (`reviewBadge`) comes from; nil without one, or when a build session came after it
+    /// (the state is then „wartet auf Prüfung“ and the old verdict is just history).
+    public var reviewBadgeNoteID: String? {
+        for n in notes.reversed() {
+            switch n.kind {
+            case .sessionStarted: return nil
+            case .reviewPassed, .reviewRejected, .unreviewed: return n.id
+            case .plain: continue
+            }
+        }
+        return nil
     }
 }
 
@@ -174,9 +314,60 @@ public struct Feature: Codable, Equatable, Identifiable, Sendable {
         self.isDiscarded = isDiscarded
     }
 
+    private enum CodingKeys: String, CodingKey { case id, number, project, title, details, created, isDiscarded }
+
+    /// Tolerant like `WorkItem`: only `id`, `title` and `project` are required.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            number: c.lenient(Int.self, .number),
+            project: try c.decode(String.self, forKey: .project),
+            title: try c.decode(String.self, forKey: .title),
+            details: c.lenient(String.self, .details) ?? "",
+            created: c.lenient(Date.self, .created) ?? decoder.fallbackDate,
+            isDiscarded: c.lenient(Bool.self, .isDiscarded) ?? false
+        )
+    }
+
     public var tag: String {
         number.map { "F-\($0)" } ?? String(id.prefix(8))
     }
+}
+
+extension CodingUserInfoKey {
+    /// Date for items and notes whose own date is missing or unreadable (the pool sets the file's modification date).
+    public static let fallbackDate = CodingUserInfoKey(rawValue: "relaybox.fallbackDate")!
+}
+
+extension Decoder {
+    var fallbackDate: Date { userInfo[.fallbackDate] as? Date ?? Date() }
+}
+
+extension KeyedDecodingContainer {
+    /// The value, or nil when it is missing, null or of a type/value this version doesn't understand.
+    func lenient<T: Decodable>(_ type: T.Type, _ key: Key) -> T? {
+        (try? decodeIfPresent(type, forKey: key)) ?? nil
+    }
+
+    /// The readable elements of a list; unreadable elements are left out, a missing or broken list is empty.
+    func lenientList<T: Decodable>(_ type: T.Type, _ key: Key) -> [T] {
+        guard var list = try? nestedUnkeyedContainer(forKey: key) else { return [] }
+        var out: [T] = []
+        while !list.isAtEnd {
+            if let value = try? list.decode(type) {
+                out.append(value)
+            } else if (try? list.decode(Skipped.self)) == nil {
+                break
+            }
+        }
+        return out
+    }
+}
+
+/// Consumes one element of an unkeyed container whatever it holds.
+private struct Skipped: Decodable {
+    init(from decoder: Decoder) throws {}
 }
 
 public struct ProjectCategory: Codable, Equatable, Identifiable, Sendable {
@@ -236,7 +427,7 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
             let rel = String(abs.dropFirst(base.count + 1))
             return rel == name ? nil : rel
         }
-        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
+        let home = URL(fileURLWithPath: RelayboxPaths.home).standardizedFileURL.path
         if abs.hasPrefix(home + "/") {
             return "~/" + String(abs.dropFirst(home.count + 1))
         }
@@ -246,81 +437,217 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
     public func localPath(projectsDir: String) -> String {
         if let rel = relativePath, !rel.isEmpty {
             if rel.hasPrefix("/") { return rel }
-            if rel.hasPrefix("~/") { return NSHomeDirectory() + String(rel.dropFirst()) }
+            if rel.hasPrefix("~/") { return RelayboxPaths.home + String(rel.dropFirst()) }
             return URL(fileURLWithPath: projectsDir).appendingPathComponent(rel).path
         }
         return URL(fileURLWithPath: projectsDir).appendingPathComponent(name).path
     }
+
+    /// The folder from the pool has a `..` element: Relaybox doesn't use it at all (the pool is shared, and such a path
+    /// could point anywhere on this machine).
+    public var hasUnsafePath: Bool {
+        guard let rel = relativePath else { return false }
+        return rel.split(separator: "/").contains("..")
+    }
+
+    /// The local folder lies inside the projects folder – the only place Relaybox creates (clones) folders by itself.
+    /// Compared as written (`.` and `//` removed) and once more with the symlinks of the existing part resolved
+    /// (`/tmp` → `/private/tmp`). Foundation's `standardizedFileURL` isn't used: it drops `/private` only for paths that
+    /// exist, so a folder still to be cloned and its existing projects folder would never match.
+    public func isInsideProjectsDir(_ projectsDir: String) -> Bool {
+        func inside(_ path: [String], _ base: [String]) -> Bool {
+            path.count > base.count && Array(path.prefix(base.count)) == base
+        }
+        let path = localPath(projectsDir: projectsDir)
+        return inside(Self.lexicalComponents(path), Self.lexicalComponents(projectsDir))
+            || inside(Self.physicalComponents(path), Self.physicalComponents(projectsDir))
+    }
+
+    /// The elements of an absolute path without `.` and empty ones; `..` removes the element before it.
+    static func lexicalComponents(_ path: String) -> [String] {
+        var out: [String] = []
+        for part in path.split(separator: "/").map(String.init) where part != "." {
+            if part == ".." { _ = out.popLast() } else { out.append(part) }
+        }
+        return out
+    }
+
+    /// Like `lexicalComponents`, with the deepest existing folder of the path resolved by `realpath`.
+    static func physicalComponents(_ path: String) -> [String] {
+        var existing = lexicalComponents(path)
+        var rest: [String] = []
+        while true {
+            let candidate = "/" + existing.joined(separator: "/")
+            if let resolved = realpath(candidate, nil) {
+                defer { free(resolved) }
+                return lexicalComponents(String(cString: resolved)) + rest
+            }
+            guard let last = existing.popLast() else { return rest }
+            rest.insert(last, at: 0)
+        }
+    }
 }
 
-/// Local per-machine configuration stored in `~/.config/relaybox/config`.
+/// Local per-machine configuration stored in `~/.config/relaybox/config` (or wherever `RELAYBOX_CONFIG` points).
 /// Machines are completely independent and never need to know about each other.
 public struct RelayboxConfig: Equatable, Sendable {
     public var poolPath: String
     public var projectsDir: String
     public var machineName: String
 
+    /// `machineName` is cleaned up (`sanitizedMachineName`), so `save()` writes a name that works as a ref; nothing left
+    /// of it gives the default name.
     public init(poolPath: String, projectsDir: String, machineName: String = RelayboxConfig.defaultMachineName()) {
         self.poolPath = poolPath
         self.projectsDir = projectsDir
-        self.machineName = machineName
+        let clean = Self.sanitizedMachineName(machineName)
+        self.machineName = clean.isEmpty ? Self.defaultMachineName() : clean
     }
 
+    /// True when the pool path is an existing folder. A sync folder that isn't set up (or a drive that isn't
+    /// mounted) on this machine must not be taken for an empty pool – nor silently created as a local one.
+    public var poolFolderExists: Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: Self.expandTilde(poolPath), isDirectory: &isDir) && isDir.boolValue
+    }
+
+    /// `~/.config/relaybox/config` – or the file named by `RELAYBOX_CONFIG` (an absolute path), so tests and scripts
+    /// can read and write a configuration of their own without touching the real one. A value that is set but no
+    /// absolute path (empty, relative – a typo in a script) never falls back to the real file: it gives
+    /// `unusableConfigURL`, which can be neither read nor written (`rb` stops before with `configVariableProblem`).
     public static var configURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config")
+        if let raw = ProcessInfo.processInfo.environment["RELAYBOX_CONFIG"] {
+            let path = expandTilde(raw.trimmingCharacters(in: .whitespaces))
+            return path.hasPrefix("/") ? URL(fileURLWithPath: path) : unusableConfigURL
+        }
+        return RelayboxPaths.configDir.appendingPathComponent("config")
+    }
+
+    /// Below `/dev/null` (a device, no folder) nothing can be read or created – on macOS and Linux.
+    static let unusableConfigURL = URL(fileURLWithPath: "/dev/null/relaybox-config")
+
+    /// Why `RELAYBOX_CONFIG` can't be used (set, but no absolute path), or nil.
+    public static var configVariableProblem: String? {
+        guard let raw = ProcessInfo.processInfo.environment["RELAYBOX_CONFIG"] else { return nil }
+        let path = expandTilde(raw.trimmingCharacters(in: .whitespaces))
+        guard !path.hasPrefix("/") else { return nil }
+        return "RELAYBOX_CONFIG muss ein absoluter Pfad sein (gesetzt: „\(raw)“) – sonst ohne die Variable starten."
     }
 
     /// The machine's own host name (as `hostname` prints it). Unlike `ProcessInfo.hostName`, which may answer
     /// with a reverse-DNS name that changes with the network, this stays the same – parked refs keep their name.
     public static func defaultMachineName() -> String {
         var buf = [CChar](repeating: 0, count: 256)
-        let raw = gethostname(&buf, buf.count) == 0 ? String(cString: buf) : ProcessInfo.processInfo.hostName
-        let host = (raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        let clean = String(host.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
+        let raw = gethostname(&buf, buf.count) == 0
+            ? String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            : ProcessInfo.processInfo.hostName
+        let host = raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw
+        // dots of the host name become `-` as they always did (parked refs keep their name)
+        let clean = sanitizedMachineName(host.replacingOccurrences(of: ".", with: "-"))
         return clean.isEmpty ? "machine" : clean
     }
 
-    public static func load() -> RelayboxConfig? {
-        let envPool = ProcessInfo.processInfo.environment["RELAYBOX_POOL"]
-        let envProjects = ProcessInfo.processInfo.environment["RELAYBOX_PROJECTS"]
-        var map: [String: String] = [:]
-        if let raw = try? String(contentsOf: configURL, encoding: .utf8) {
-            for line in raw.components(separatedBy: .newlines) {
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if t.isEmpty || t.hasPrefix("#") { continue }
-                guard let eq = t.firstIndex(of: "=") else { continue }
-                let k = String(t[..<eq]).trimmingCharacters(in: .whitespaces)
-                var v = String(t[t.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-                if (v.hasPrefix("\"") && v.hasSuffix("\"")) || (v.hasPrefix("'") && v.hasSuffix("'")) {
-                    v = String(v.dropFirst().dropLast())
-                }
-                map[k] = expandTilde(v)
+    /// The machine name as it goes into `refs/relaybox/<machine>/<branch>`: letters, digits, `-`, `_` and `.` stay,
+    /// everything else (spaces, `/`, …) becomes `-`; `..` becomes `-`, leading and trailing dots go, and an ending
+    /// `.lock` becomes `-lock` – all things git refuses in a ref (or, with `/`, a name no other machine could read
+    /// back). Empty when nothing is left. „Mac von Anna“ → `Mac-von-Anna`, `buero/mac` → `buero-mac`.
+    public static func sanitizedMachineName(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var name = String(String.UnicodeScalarView(trimmed.unicodeScalars.map { allowed.contains($0) ? $0 : "-" }))
+        while name.contains("..") { name = name.replacingOccurrences(of: "..", with: "-") }
+        while name.hasPrefix(".") { name.removeFirst() }
+        while name.hasSuffix(".") { name.removeLast() }
+        if name.hasSuffix(".lock") { name = String(name.dropLast(".lock".count)) + "-lock" }
+        return name
+    }
+
+    public enum ConfigError: LocalizedError, Equatable, Sendable {
+        /// A value that can't stand between `"…"` in the file (a quote or a line break) – nothing was written.
+        case invalidPath(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidPath:
+                "Der Pfad enthält ein Anführungszeichen oder einen Zeilenumbruch – bitte einen anderen Ordner wählen."
             }
         }
+    }
+
+    /// The values exactly as they stand in the file (`POOL`, `PROJECTS`, `MACHINE` …): no `~` resolved, no
+    /// environment variables laid over them. Empty when there is no file.
+    public static func loadFile(from url: URL = configURL) -> [String: String] {
+        var map: [String: String] = [:]
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return map }
+        for line in raw.components(separatedBy: .newlines) {
+            guard let (key, value) = parseLine(line) else { continue }
+            map[key] = value
+        }
+        return map
+    }
+
+    private static func parseLine(_ line: String) -> (String, String)? {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty || t.hasPrefix("#") { return nil }
+        guard let eq = t.firstIndex(of: "=") else { return nil }
+        let k = String(t[..<eq]).trimmingCharacters(in: .whitespaces)
+        var v = String(t[t.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+        if v.count >= 2, (v.hasPrefix("\"") && v.hasSuffix("\"")) || (v.hasPrefix("'") && v.hasSuffix("'")) {
+            v = String(v.dropFirst().dropLast())
+        }
+        return (k, v)
+    }
+
+    /// The configuration as Relaybox uses it: the file's values with `~` resolved, `RELAYBOX_POOL` and
+    /// `RELAYBOX_PROJECTS` laid over them. nil without a pool.
+    public static func load(from url: URL = configURL) -> RelayboxConfig? {
+        let envPool = ProcessInfo.processInfo.environment["RELAYBOX_POOL"]
+        let envProjects = ProcessInfo.processInfo.environment["RELAYBOX_PROJECTS"]
+        let map = loadFile(from: url).mapValues(expandTilde)
         let pool = envPool.map(expandTilde) ?? map["POOL"] ?? ""
         guard !pool.isEmpty else { return nil }
-        let projects = envProjects.map(expandTilde) ?? map["PROJECTS"] ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path
-        let machine = map["MACHINE"].flatMap { $0.isEmpty ? nil : $0 } ?? defaultMachineName()
+        let projects = envProjects.map(expandTilde) ?? map["PROJECTS"] ?? URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent("Developer").path
+        let machine = map["MACHINE"].map(sanitizedMachineName).flatMap { $0.isEmpty ? nil : $0 } ?? defaultMachineName()
         return RelayboxConfig(poolPath: pool, projectsDir: projects, machineName: machine)
     }
 
-    public func save() throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: Self.configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let content = """
-        # Relaybox local configuration (per machine)
-        POOL="\(poolPath)"
-        PROJECTS="\(projectsDir)"
-        MACHINE="\(machineName)"
-        """
-        try content.write(to: Self.configURL, atomically: true, encoding: .utf8)
+    /// Writes `POOL`, `PROJECTS` and `MACHINE` – each only when a value is given – into the file. Every other line of it
+    /// (comments, settings of newer versions) stays as it is. Refuses values with a quote or a line break
+    /// (`ConfigError.invalidPath`) without writing anything.
+    public static func saveFile(pool: String?, projects: String?, machine: String?, to url: URL = configURL) throws {
+        let values: [(String, String)] = [("POOL", pool), ("PROJECTS", projects), ("MACHINE", machine)].compactMap { key, value in
+            value.map { (key, $0) }
+        }
+        for (_, value) in values where value.contains("\"") || value.contains(where: \.isNewline) {
+            throw ConfigError.invalidPath(value)
+        }
+        var lines: [String] = []
+        if let raw = try? String(contentsOf: url, encoding: .utf8) {
+            lines = raw.components(separatedBy: "\n")
+            while lines.last?.isEmpty == true { lines.removeLast() }
+        }
+        if lines.isEmpty { lines = ["# Relaybox local configuration (per machine)"] }
+        for (key, value) in values {
+            let line = "\(key)=\"\(value)\""
+            if let idx = lines.firstIndex(where: { parseLine($0)?.0 == key }) {
+                lines[idx] = line
+                // a key written twice by hand: the first one now holds the value, the others would win on reading
+                lines = lines.enumerated().filter { $0.offset <= idx || parseLine($0.element)?.0 != key }.map(\.element)
+            } else {
+                lines.append(line)
+            }
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    public func save(to url: URL = RelayboxConfig.configURL) throws {
+        try Self.saveFile(pool: poolPath, projects: projectsDir, machine: machineName, to: url)
     }
 
     public static func expandTilde(_ path: String) -> String {
-        if path == "~" { return NSHomeDirectory() }
-        if path.hasPrefix("~/") { return NSHomeDirectory() + String(path.dropFirst()) }
+        if path == "~" { return RelayboxPaths.home }
+        if path.hasPrefix("~/") { return RelayboxPaths.home + String(path.dropFirst()) }
         return path
     }
 }

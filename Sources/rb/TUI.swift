@@ -13,8 +13,9 @@ private enum TerminalGuard {
     nonisolated(unsafe) static var wakeReadFD: Int32 = -1
     nonisolated(unsafe) static var wakeWriteFD: Int32 = -1
     nonisolated(unsafe) static var installed = false
-    /// Leaves the alternate screen, shows the cursor, resets colors (prepared up front: no allocation in a handler).
-    nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
+    /// Ends bracketed paste, leaves the alternate screen, shows the cursor, resets colors (prepared up front: no
+    /// allocation in a handler).
+    nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
 
     /// Puts the terminal back the way the user had it (raw mode off, normal screen).
     static func restore() {
@@ -52,12 +53,12 @@ private func tuiResizeHandler(_ sig: Int32) {
     _ = write(TerminalGuard.wakeWriteFD, &b, 1)
 }
 
-/// Norton-Commander-style two-pane TrueColor TUI for `rb` (macOS & Linux).
+/// Norton-Commander-style two-pane TUI for `rb` (macOS & Linux); 24-bit colour, 16 colours or none (`TerminalColorMode`).
 final class RelayboxTUI {
     private enum Pane { case projects, items }
     private enum InputMode { case normal, filter, command }
     private enum Overlay {
-        case none, help, aiPicker, createType, createForm, itemDetail, editForm, addCriterion, confirmDelete
+        case none, help, aiPicker, createType, createForm, itemDetail, editForm, addCriterion, confirmDelete, confirmPark
     }
     private enum CreateKind: Int, CaseIterable {
         case idea = 0, bug, feature
@@ -70,23 +71,35 @@ final class RelayboxTUI {
         }
     }
 
-    private enum Pal {
-        static let reset  = "\u{1B}[0m"
-        static let bold   = "\u{1B}[1m"
-        static let bg     = "\u{1B}[48;2;15;17;23m"
-        static let barBG  = "\u{1B}[48;2;24;28;40m"
-        static let selBG  = "\u{1B}[48;2;45;38;72m"
-        static let pillBG = "\u{1B}[48;2;167;139;250m"
-        static let border = "\u{1B}[38;2;55;62;82m"
-        static let text   = "\u{1B}[38;2;234;237;247m"
-        static let muted  = "\u{1B}[38;2;138;146;166m"
-        static let acc    = "\u{1B}[38;2;167;139;250m"
-        static let acc2   = "\u{1B}[38;2;244;114;182m"
-        static let cyan   = "\u{1B}[38;2;103;232;249m"
-        static let ok     = "\u{1B}[38;2;74;222;128m"
-        static let warn   = "\u{1B}[38;2;250;204;21m"
-        static let err    = "\u{1B}[38;2;248;113;113m"
-        static let ink    = "\u{1B}[38;2;15;17;23m"
+    /// The cockpit's colours for one `TerminalColorMode` (chosen once at start). In `basic` and `plain` there are no own
+    /// backgrounds: bars are the terminal's default, the selection is inverse video (`ESC[7m`).
+    private struct Palette {
+        var reset = "\u{1B}[0m"
+        var bold = "\u{1B}[1m"
+        var bg = "", barBG = "", selBG = "\u{1B}[7m"
+        var border = "", text = "", muted = "", acc = "", acc2 = "", cyan = "", ok = "", warn = "", err = ""
+
+        /// 24-bit colours (`COLORTERM=truecolor`).
+        static let full = Palette(
+            bg: "\u{1B}[48;2;15;17;23m", barBG: "\u{1B}[48;2;24;28;40m", selBG: "\u{1B}[48;2;45;38;72m",
+            border: "\u{1B}[38;2;55;62;82m", text: "\u{1B}[38;2;234;237;247m",
+            muted: "\u{1B}[38;2;138;146;166m", acc: "\u{1B}[38;2;167;139;250m", acc2: "\u{1B}[38;2;244;114;182m",
+            cyan: "\u{1B}[38;2;103;232;249m", ok: "\u{1B}[38;2;74;222;128m", warn: "\u{1B}[38;2;250;204;21m",
+            err: "\u{1B}[38;2;248;113;113m")
+        /// The 16 ANSI colours: text in the terminal's own colour, dimmed, magenta accent, cyan, green, yellow, red.
+        static let basic = Palette(
+            border: "\u{1B}[2m", muted: "\u{1B}[2m", acc: "\u{1B}[35m", acc2: "\u{1B}[35m", cyan: "\u{1B}[36m",
+            ok: "\u{1B}[32m", warn: "\u{1B}[33m", err: "\u{1B}[31m")
+        /// No colour at all (`NO_COLOR`, `TERM=dumb`): only bold and inverse.
+        static let plain = Palette()
+
+        static func of(_ mode: TerminalColorMode) -> Palette {
+            switch mode {
+            case .full: full
+            case .basic: basic
+            case .none: plain
+            }
+        }
     }
 
     private enum ProjectRow {
@@ -108,10 +121,12 @@ final class RelayboxTUI {
     private static let looseCategoryKey = "__none"
 
     private static var stateURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/tui-state.json")
+        RelayboxPaths.configDir.appendingPathComponent("tui-state.json")
     }
 
     private var ctx: CLIContext
+    /// Colours for this terminal (`TerminalColorMode`, decided at start).
+    private let pal = Palette.of(TerminalColorMode.detect(environment: ProcessInfo.processInfo.environment))
     private var categories: [ProjectCategory] = []
     private var collapsedCategories: Set<String> = []
     private var selectedRowIdx = 0
@@ -128,11 +143,15 @@ final class RelayboxTUI {
     private var itemCounts: [String: Int] = [:]
     private var branchCache: [String: String] = [:]
     private var dirtyCache: [String: Int] = [:]
+    /// Projects whose folder exists on this machine (read with the rest in `reloadProjects`).
+    private var localProjects: Set<String> = []
 
     private var overlay: Overlay = .none
     private var aiPickerDrives: [DriveKind] = []
     private var aiPickerIdx = 0
     private var aiPickerForRelease = false
+    /// The build AI set when the picker opened (shown as „· Standard“, preselected).
+    private var aiPickerDefault: DriveKind?
 
     private var createKindIdx = 0
     private var formTitle = ""
@@ -140,25 +159,49 @@ final class RelayboxTUI {
     private var formActiveField = 0
     private var formSplitFeature = true
     private var criterionInput = ""
+    /// First visible line of the scrollable part of the detail view (`o`).
+    private var detailScroll = 0
+    /// The acceptance criterion marked with „›“ in the detail view (space ticks it, `-` removes it).
+    private var detailCriterionIdx = 0
+    /// `-` was pressed in the detail view: the bottom line asks whether the marked criterion goes.
+    private var confirmRemoveCriterion = false
+    /// First visible line of the help (`?`).
+    private var helpScroll = 0
     private var markedItemIDs: Set<String> = []
     private var pendingDelete: [WorkItem] = []
+    /// Changed files of the project `u` asks about (`.confirmPark`).
+    private var parkDirtyCount = 0
 
     private var inputMode: InputMode = .normal
     private var filterText = ""
+    /// The filter as it was before `/`: Esc in the filter field brings it back.
+    private var filterBeforeEdit = ""
     private var commandBuffer = ""
-    private var statusMessage = ""
+    /// Kind of a status line message: success (green „✓“), hint (yellow „!“), error (red „✗“) or – while reading –
+    /// progress (dimmed, no mark).
+    private enum StatusKind { case ok, hint, error, progress }
+    /// The message in the bottom line; it lasts until the next key press (then the key bar is back).
+    private var status: (kind: StatusKind, text: String)?
+    /// The pool moved away (`UMGEZOGEN.json`): shown in the head bar instead of branch and machine.
+    private var movedNotice: String?
     private var origTermios = termios()
     private var inRawMode = false
     /// The window was resized: wipe the screen before the next frame.
     private var needsClear = false
+    /// The window is smaller than `minCols` × `minRows`: only the „too small“ note is drawn, only q/Ctrl-C work.
+    private var tooSmall = false
+    private static let minCols = 60
+    private static let minRows = 12
     /// `:q` was entered.
     private var quitRequested = false
 
+    /// The project to start in (`rb <Projekt>`, the current folder's project).
+    private let initialProject: String?
+
+    /// Reads nothing yet: the pool and git are read in `run()`, once the screen can say „Lade Projekte …“.
     init(ctx: CLIContext, initialProject: ProjectEntry?) {
         self.ctx = ctx
-        reloadMeta()  // categories first: the row of a project depends on them
-        loadState(preferredProject: initialProject?.name)
-        reloadItems()
+        self.initialProject = initialProject?.name
     }
 
     private func loadState(preferredProject: String?) {
@@ -197,13 +240,23 @@ final class RelayboxTUI {
         TerminalGuard.install()
         enterTUI()
         defer { leaveTUI(); saveState() }
+        reloadAll {
+            reloadProjects()  // categories first: the row of a project depends on them
+            loadState(preferredProject: initialProject)
+        }
 
         while true {
             syncSelection()
             render()
-            guard let key = readKey() else { continue }
+            guard let key = readKey(pasteFallback: acceptsText) else { continue }
             if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
             if key == .resize { needsClear = true; continue }
+            if tooSmall {
+                // nothing to see, so nothing to act on – except quitting
+                if key == .char("q") || key == .ctrlC { return 0 }
+                continue
+            }
+            status = nil  // a message lasts until the next key press; the key is then handled as usual
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal {
                 handleInput(key)
@@ -212,13 +265,14 @@ final class RelayboxTUI {
             }
 
             switch key {
+            case .paste: say(.hint, Self.pasteOutsideField)
             case .char("q"), .ctrlC:
                 return 0
             case .escape:
                 if !filterText.isEmpty { changeFilter { $0 = "" } }
-                else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); statusMessage = "Markierung aufgehoben." }
+                else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); say(.hint, "Markierung aufgehoben.") }
                 else if activePane == .items { switchPane(to: .projects) }
-                else { return 0 }
+                else { say(.hint, "Beenden mit [q].") }  // Esc only steps back, it never quits
             case .tab:
                 if selectedProject != nil { switchPane(to: activePane == .projects ? .items : .projects) }
             case .left:
@@ -238,6 +292,10 @@ final class RelayboxTUI {
                 }
             case .up, .char("k"): moveSelection(-1)
             case .down, .char("j"): moveSelection(1)
+            case .pageUp: moveSelection(-pageSize())
+            case .pageDown: moveSelection(pageSize())
+            case .home, .char("g"): moveSelection(to: 0)
+            case .end, .char("G"): moveSelection(to: Int.max)
             case .char(" "):
                 if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
                     if collapsedCategories.contains(n) { collapsedCategories.remove(n) } else { collapsedCategories.insert(n) }
@@ -247,7 +305,8 @@ final class RelayboxTUI {
                 } else if activePane == .items, let item = selectedItem {
                     if markedItemIDs.contains(item.id) { markedItemIDs.remove(item.id) } else { markedItemIDs.insert(item.id) }
                     moveSelection(1)
-                    statusMessage = markedItemIDs.isEmpty ? "" : "\(markedItemIDs.count) markiert ([x] Löschen · [f] Fertig · [Esc] Aufheben)"
+                } else if activePane == .projects {
+                    sayChooseItemFirst()
                 }
             case .enter:
                 if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
@@ -259,49 +318,64 @@ final class RelayboxTUI {
                     openAIPicker(forRelease: false)
                 }
             case .char("o"), .char("O"), .char("i"), .char("I"):
-                if selectedItem != nil { overlay = .itemDetail }
-                else { statusMessage = "Erst ein Vorhaben rechts markieren." }
+                if focusedItem != nil { openDetail() }
+                else { sayChooseItemFirst() }
             case .char("n"), .char("N"):
+                guard requireProject() != nil else { break }
                 createKindIdx = 0; formTitle = ""; formDetails = ""; formActiveField = 0; formSplitFeature = true
                 overlay = .createType
-            case .char("x"), .char("X"), .backspace:
+            case .char("x"), .char("X"):
                 if activePane == .items {
                     let targets = bulkOrCurrent()
                     if !targets.isEmpty { pendingDelete = targets; overlay = .confirmDelete }
+                } else {
+                    sayChooseItemFirst()
                 }
             case .char("f"), .char("F"):
-                if let proj = selectedProject {
+                // never on the item last chosen while the project pane is active: no row is highlighted there
+                if activePane == .projects {
+                    sayChooseItemFirst()
+                } else if let proj = selectedProject {
                     let targets = bulkOrCurrent().filter { $0.stage != .done }
-                    for it in targets { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
+                    let saved = poolWrite(targets) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                     if !targets.isEmpty {
                         markedItemIDs.removeAll()
                         ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
-                        reloadMeta(); reloadItems()
-                        statusMessage = "\(targets.count) Vorhaben als Fertig markiert."
+                        reloadItems()
+                        if saved { say(.ok, "\(targets.count) Vorhaben als Fertig markiert.") }
                     }
                 }
-            case .char("/"): inputMode = .filter
+            case .char("/"): filterBeforeEdit = filterText; inputMode = .filter
             case .char(":"): inputMode = .command; commandBuffer = ""
-            case .char("?"): overlay = .help
+            case .char("?"): helpScroll = 0; overlay = .help
             case .char("s"), .char("S"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in _ = WorkflowCommands.sync(ctx: ctx, project: proj?.name) }
             case .char("u"), .char("U"):
-                runExternal { proj in _ = WorkflowCommands.park(ctx: ctx, project: proj?.name) }
+                guard let proj = requireProject() else { break }
+                // changed files are committed and sent: ask first (counted now, not from the cache)
+                let dirty = proj.hasUnsafePath ? 0 : GitSync.gitDirtyCount(in: proj.localPath(projectsDir: ctx.config.projectsDir))
+                dirtyCache[proj.name] = dirty
+                if dirty > 0 { parkDirtyCount = dirty; overlay = .confirmPark } else { park() }
             case .char("v"), .char("V"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in if let proj { _ = WorkflowCommands.proposeIdeas(ctx: ctx, project: proj) } }
             case .char("a"), .char("A"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
-                    let ref = selectedItem?.tag ?? UI.ask("Vorhaben-Nr")
+                    let ref = focusedItem?.tag ?? UI.ask("Vorhaben-Nr")
                     if !ref.isEmpty { _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref) }
                 }
             case .char("p"), .char("P"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
                     let auto = UI.confirm("Bei grünem Ergebnis direkt als Fertig übernehmen?", defaultYes: false)
-                    _ = WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: selectedItem?.tag, autoMergeFlag: auto, reviewerOverride: nil, developedWithOverride: nil)
+                    _ = WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: focusedItem?.tag, autoMergeFlag: auto, reviewerOverride: nil, developedWithOverride: nil)
                 }
             case .char("d"), .char("D"):
+                guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
                     let mode = UI.ask("[1] UI-Entwurf (GPT/Gemini)  [2] Bild/Asset (GPT/Gemini)", defaultValue: "1")
@@ -309,12 +383,12 @@ final class RelayboxTUI {
                         let desc = UI.ask("Beschreibung")
                         if !desc.isEmpty { _ = WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: nil) }
                     } else {
-                        let ref = selectedItem?.tag ?? UI.ask("Vorhaben-Nr")
+                        let ref = focusedItem?.tag ?? UI.ask("Vorhaben-Nr")
                         if !ref.isEmpty { _ = WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: nil) }
                     }
                 }
             case .char("r"):
-                reloadMeta(); reloadItems(); statusMessage = "Aktualisiert."
+                reloadAll(); say(.ok, "Aktualisiert.")
             case .char("R"):
                 openAIPicker(forRelease: true)
             default: break
@@ -325,18 +399,48 @@ final class RelayboxTUI {
     // MARK: - Overlays
 
     private func openAIPicker(forRelease: Bool) {
-        guard selectedProject != nil else { statusMessage = "Kein Projekt gewählt."; return }
+        guard requireProject() != nil else { return }
         aiPickerDrives = AIRunner.installedDrives()
-        guard !aiPickerDrives.isEmpty else { statusMessage = "Keine KI-CLI gefunden."; return }
-        aiPickerIdx = aiPickerDrives.firstIndex(of: ctx.pool.loadOrganization().cli.develop) ?? 0
+        guard !aiPickerDrives.isEmpty else { say(.error, "Keine KI-CLI gefunden."); return }
+        let standard = ctx.pool.loadOrganization().cli.develop
+        aiPickerDefault = standard
+        aiPickerIdx = aiPickerDrives.firstIndex(of: standard) ?? 0
         aiPickerForRelease = forRelease
         overlay = .aiPicker
     }
 
+    /// Text input is active: a form, the criterion field, the filter or the command line.
+    private var acceptsText: Bool {
+        switch overlay {
+        case .createForm, .editForm, .addCriterion: return true
+        case .none: return inputMode != .normal
+        default: return false
+        }
+    }
+
+    private static let pasteOutsideField = "Einfügen geht nur in einem Eingabefeld."
+
     private func handleOverlay(_ key: Key) {
+        // (in the delete and save dialogs a paste cancels like any other key)
+        if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion, overlay != .confirmDelete,
+           overlay != .confirmPark {
+            confirmRemoveCriterion = false  // a question is never answered by pasted text
+            say(.hint, Self.pasteOutsideField)
+            return
+        }
         switch overlay {
         case .none: return
-        case .help: overlay = .none
+        case .help:
+            // only Esc, q and ? close; every other key does nothing here
+            switch key {
+            case .escape, .char("q"), .char("?"): overlay = .none
+            case .up, .char("k"): helpScroll = max(0, helpScroll - 1)
+            case .down, .char("j"):
+                let (cols, rows) = termSize()
+                let lines = helpView(cols: cols)
+                helpScroll = min(max(0, lines.count - helpHeight(lines, rows: rows)), helpScroll + 1)
+            default: break
+            }
         case .aiPicker:
             switch key {
             case .escape, .char("q"): overlay = .none
@@ -370,9 +474,16 @@ final class RelayboxTUI {
                 formActiveField = (key == .up) ? max(0, formActiveField - 1) : (formActiveField + 1) % (maxF + 1)
             case .char(" ") where !isEdit && createKindIdx == 2 && formActiveField == 2:
                 formSplitFeature.toggle()
+            case .paste(let text):
+                // title is one line; the story keeps its line breaks
+                if formActiveField == 0 { formTitle += TerminalKey.fieldText(text, multiline: false) }
+                else if formActiveField == 1 { formDetails += TerminalKey.fieldText(text, multiline: true) }
+                else { say(.hint, Self.pasteOutsideField) }
             case .backspace:
                 if formActiveField == 0, !formTitle.isEmpty { formTitle.removeLast() }
                 else if formActiveField == 1, !formDetails.isEmpty { formDetails.removeLast() }
+            case .clearLine:
+                if formActiveField == 0 { formTitle = "" } else if formActiveField == 1 { formDetails = "" }
             case .enter:
                 if formActiveField == 0 && !formTitle.trimmingCharacters(in: .whitespaces).isEmpty && formDetails.isEmpty {
                     formActiveField = 1
@@ -386,22 +497,39 @@ final class RelayboxTUI {
             }
         case .itemDetail:
             guard let item = selectedItem else { overlay = .none; return }
+            if confirmRemoveCriterion {
+                // only j/y remove; Enter, Esc and every other key keep the criterion
+                confirmRemoveCriterion = false
+                if key == .char("j") || key == .char("J") || key == .char("y") || key == .char("Y") {
+                    removeMarkedCriterion(of: item)
+                } else {
+                    say(.hint, "Nichts entfernt.")
+                }
+                return
+            }
             switch key {
-            case .escape, .char("q"), .char("o"), .char("O"): overlay = .none
+            case .escape, .char("q"), .char("o"), .char("O"), .char("i"), .char("I"): overlay = .none
+            case .up, .char("k"): moveInDetail(item, by: -1)
+            case .down, .char("j"): moveInDetail(item, by: 1)
+            case .char(" "):
+                if let c = markedCriterion(of: item) { toggleCriterion(c, of: item) }
+            case .char("-"):
+                if markedCriterion(of: item) != nil { confirmRemoveCriterion = true }
             case .char("e"), .char("E"):
                 formTitle = item.title; formDetails = item.details; formActiveField = 0; overlay = .editForm
             case .char("c"), .char("C"):
                 criterionInput = ""; overlay = .addCriterion
             case .char("g"), .char("G"):
                 switch ClipboardAttachment.saveScreenshot(to: item, pool: ctx.pool) {
-                case .success(let f): reloadItems(); statusMessage = "Screenshot angehängt: \(f)"
-                case .failure(let e): statusMessage = e.localizedDescription
+                case .success(let f): reloadItems(); say(.ok, "Screenshot angehängt: \(f)")
+                case .failure(let e): say(.error, e.localizedDescription)
                 }
             case .char("f"), .char("F"):
-                _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done }
+                let saved = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
-                reloadMeta(); reloadItems(); overlay = .none; statusMessage = "\(item.tag) als Fertig markiert."
-            case .char("x"), .char("X"), .backspace:
+                reloadItems(); overlay = .none
+                if saved { say(.ok, "\(item.tag) als Fertig markiert.") }
+            case .char("x"), .char("X"):
                 pendingDelete = [item]; overlay = .confirmDelete
             default: break
             }
@@ -409,10 +537,12 @@ final class RelayboxTUI {
             switch key {
             case .escape: overlay = .itemDetail
             case .backspace: if !criterionInput.isEmpty { criterionInput.removeLast() }
+            case .clearLine: criterionInput = ""
+            case .paste(let text): criterionInput += TerminalKey.fieldText(text, multiline: false)
             case .enter:
                 let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !t.isEmpty, let item = selectedItem {
-                    _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.criteria.append(Criterion(text: t)) }
+                    _ = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.criteria.append(Criterion(text: t)) } }
                     if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                     reloadItems()
                 }
@@ -421,68 +551,134 @@ final class RelayboxTUI {
             default: break
             }
         case .confirmDelete:
+            // only j/y delete (there is no way back in the cockpit); Enter, Esc and every other key cancel
             switch key {
-            case .char("j"), .char("J"), .char("y"), .char("Y"), .enter:
-                for it in pendingDelete { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
+            case .char("j"), .char("J"), .char("y"), .char("Y"):
+                let done = pendingDelete
+                let saved = poolWrite(done) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
-                reloadMeta(); reloadItems(); statusMessage = "Gelöscht."
-            case .escape, .char("n"), .char("N"), .char("q"):
+                reloadItems()
+                if saved { say(.ok, done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht.") }
+            default:
                 pendingDelete = []; overlay = .none
-            default: break
+                say(.hint, "Nichts gelöscht.")
+            }
+        case .confirmPark:
+            // j/y/Enter save; Esc and every other key cancel
+            overlay = .none
+            switch key {
+            case .char("j"), .char("J"), .char("y"), .char("Y"), .enter: park()
+            default: say(.hint, "Nichts gesichert.")
             }
         }
     }
 
+    /// „Stand sichern“ (`rb park`) for the selected project, outside the cockpit.
+    private func park() {
+        runExternal { proj in _ = WorkflowCommands.park(ctx: ctx, project: proj?.name) }
+    }
+
     private func saveForm(isEdit: Bool) {
         let t = formTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { statusMessage = "Titel darf nicht leer sein."; return }
+        guard !t.isEmpty else { say(.error, "Titel darf nicht leer sein."); return }
         if isEdit, let item = selectedItem {
             let details = formDetails.trimmingCharacters(in: .whitespacesAndNewlines)
-            _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.title = t; $0.details = details }
+            // not saved: the form stays open with the text, the reason is in the status line
+            guard poolWrite([item], { it in try ctx.pool.update(id: it.id, project: it.project) { $0.title = t; $0.details = details } })
+            else { return }
             if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
-            reloadItems(); overlay = .itemDetail; statusMessage = "\(item.tag) gespeichert."
+            reloadItems(); overlay = .itemDetail; say(.ok, "\(item.tag) gespeichert.")
             return
         }
-        guard let proj = selectedProject else { overlay = .none; return }
+        guard let proj = requireProject() else { overlay = .none; return }
         let kind = CreateKind(rawValue: createKindIdx) ?? .idea
         if kind == .feature {
-            _ = try? ctx.pool.createFeature(project: proj.name, title: t, details: formDetails)
-            if let created = try? ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: false) {
+            if let created = poolCreate({
+                _ = try ctx.pool.createFeature(project: proj.name, title: t, details: formDetails)
+                return try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: false)
+            }) {
                 ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
-                reloadMeta(); reloadItems(); overlay = .none
+                reloadItems(); overlay = .none
                 if formSplitFeature {
                     runExternal { _ in _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: created.tag) }
                 } else {
-                    statusMessage = "Feature angelegt (\(created.tag))."
+                    say(.ok, "Feature angelegt (\(created.tag)).")
                 }
             }
         } else {
-            if let created = try? ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: kind == .bug) {
+            if let created = poolCreate({
+                try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: kind == .bug)
+            }) {
                 ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
-                reloadMeta(); reloadItems(); overlay = .none
-                statusMessage = "\(created.tag) angelegt."
+                reloadItems(); overlay = .none
+                say(.ok, "\(created.tag) angelegt.")
             }
         }
+    }
+
+    /// Writes `change` for every item; at the first failure (pool moved away, file not readable) the reason goes into
+    /// the status line and false comes back – the caller then doesn't report success.
+    private func poolWrite(_ items: [WorkItem], _ change: (WorkItem) throws -> WorkItem?) -> Bool {
+        do {
+            for it in items { _ = try change(it) }
+            return true
+        } catch {
+            say(.error, error.localizedDescription)
+            return false
+        }
+    }
+
+    /// Creates something in the pool; on failure nil comes back and the reason is in the status line.
+    private func poolCreate<T>(_ create: () throws -> T) -> T? {
+        do {
+            return try create()
+        } catch {
+            say(.error, error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// The selected project; without one the status line says what to do and nil comes back (no overlay opens, the
+    /// screen stays). An empty pool gets the way to the first project.
+    private func requireProject() -> ProjectEntry? {
+        if let p = selectedProject { return p }
+        say(.hint, ctx.projects.isEmpty ? Self.addProjectFirst : "Erst links ein Projekt auswählen.")
+        return nil
+    }
+
+    private static let addProjectFirst = "Erst ein Projekt hinzufügen: :projekt add <Ordner>"
+
+    /// An item key without a focused item: „Erst mit [Tab] …“ – in an empty pool the way to the first project instead.
+    private func sayChooseItemFirst() {
+        say(.hint, ctx.projects.isEmpty ? Self.addProjectFirst : Self.chooseItemFirst)
+    }
+
+    /// Shows `text` in the bottom line until the next key press.
+    private func say(_ kind: StatusKind, _ text: String) {
+        status = (kind, text)
     }
 
     private func launchPickedAI(_ kind: DriveKind) {
         guard let proj = selectedProject else { return }
         let isRel = aiPickerForRelease; aiPickerForRelease = false
-        let ref = (activePane == .items) ? selectedItem?.tag : nil
+        let ref = focusedItem?.tag
         leaveTUI()
         if isRel { _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind) }
         else { _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false) }
-        enterTUI(); reloadMeta(); reloadItems()
-        statusMessage = isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label)."
+        enterTUI(); reloadAll()
+        say(.ok, isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label).")
     }
 
     private func handleInput(_ key: Key) {
         switch inputMode {
         case .filter:
             switch key {
-            case .escape, .enter: inputMode = .normal
+            case .enter: inputMode = .normal
+            case .escape: changeFilter { $0 = filterBeforeEdit }; inputMode = .normal
             case .backspace: if !filterText.isEmpty { changeFilter { $0.removeLast() } }
+            case .clearLine: if !filterText.isEmpty { changeFilter { $0 = "" } }
+            case .paste(let text): changeFilter { $0 += TerminalKey.fieldText(text, multiline: false) }
             case .char(let c): changeFilter { $0.append(c) }
             default: break
             }
@@ -490,6 +686,8 @@ final class RelayboxTUI {
             switch key {
             case .escape: inputMode = .normal; commandBuffer = ""
             case .backspace: if !commandBuffer.isEmpty { commandBuffer.removeLast() }
+            case .clearLine: commandBuffer = ""
+            case .paste(let text): commandBuffer += TerminalKey.fieldText(text, multiline: false)
             case .enter:
                 let line = commandBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
                 inputMode = .normal; commandBuffer = ""
@@ -497,9 +695,14 @@ final class RelayboxTUI {
                 // return through run() so its defer restores the terminal and saves the state (exit() would skip it)
                 if line == "q" || line == "quit" { quitRequested = true; return }
                 let toks = ShellWords.split(line)
+                // a typo must not leave the cockpit for a page that only says „Unbekannter Befehl“
+                guard let first = toks.first, CLICommands.runsFromCockpit(first) else {
+                    say(.error, "Unbekannter Befehl „\(TerminalText.line(toks.first ?? line))“. :hilfe zeigt alle Befehle.")
+                    return
+                }
                 runExternal { proj in
                     var full: [String] = []
-                    if let proj, !["pool", "antriebe", "status", "hilfe", "install"].contains(toks.first?.lowercased() ?? "") {
+                    if let proj, !["pool", "antriebe", "status", "hilfe", "install", "archiv", "reaktivieren", "rechner", "machine", "update", "aktualisieren"].contains(toks.first?.lowercased() ?? "") {
                         full += ["-p", proj.name]
                     }
                     _ = RBMain.run(args: full + toks)
@@ -520,21 +723,61 @@ final class RelayboxTUI {
         Console.flush()
         _ = readLine()
         enterTUI()
-        reloadMeta(); reloadItems()
+        reloadAll()
     }
 
     // MARK: - Data
 
-    private func reloadMeta() {
-        ctx.projects = ctx.pool.loadProjects()
-        categories = ctx.pool.loadOrganization().categories
-        itemCounts = [:]
+    /// Reads every project anew – list, categories, counters and git (start, `r`, back from outside the cockpit).
+    /// It can take a while with many projects, so the bottom line says „Lade Projekte …“ meanwhile. `load` is the
+    /// reading (default: `reloadProjects`); the items of the selected project follow.
+    private func reloadAll(_ load: () -> Void) {
+        say(.progress, "Lade Projekte …")
+        render()
+        status = nil
+        load()
+        reloadItems()
+    }
+
+    private func reloadAll() { reloadAll { reloadProjects() } }
+
+    /// The full read: project list, categories, open items of every project, branch and changed files (git).
+    /// Small changes to items only recount the selected project (`reloadItems`).
+    private func reloadProjects() {
+        movedNotice = PoolMigration.movedMarker(in: ctx.config.poolPath)?.terminalNotice
+        // the pool first (slow while a sync folder still downloads – the bottom line then says so), git after it
+        whilePoolLoads {
+            ctx.projects = ctx.pool.loadProjects()
+            categories = ctx.pool.loadOrganization().categories
+            itemCounts = [:]
+            for p in ctx.projects {
+                itemCounts[p.name] = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
+            }
+        }
+        localProjects = []
         for p in ctx.projects {
-            itemCounts[p.name] = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
             let path = p.localPath(projectsDir: ctx.config.projectsDir)
+            if FileManager.default.fileExists(atPath: path) { localProjects.insert(p.name) }
             branchCache[p.name] = GitSync.gitBranch(in: path)
             dirtyCache[p.name] = GitSync.gitDirtyCount(in: path)
         }
+    }
+
+    /// Reads the pool with `body`. Takes it longer than two seconds, the bottom line says why one waits
+    /// (`PoolLoadNotice`) and counts the seconds; the next frame draws the line anew. Only on the full screen.
+    private func whilePoolLoads<T>(_ body: () -> T) -> T {
+        guard inRawMode, !tooSmall else { return body() }
+        let (cols, rows) = termSize()
+        // the bottom line is the last row (see `render`); only strings go to the background queue
+        let style = "\(pal.barBG)\(pal.muted)", reset = pal.reset
+        let notice = SlowNotice { seconds in
+            let line = TerminalText.fit(TerminalText.line(PoolLoadNotice.statusLine(seconds: seconds)), width: cols - 1)
+            let frame = "\u{1B}[?2026h\u{1B}[\(rows);1H\(style) \(line)\(reset)\u{1B}[?2026l"
+            let data = Data(frame.utf8)
+            _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+        }
+        defer { notice.stop() }
+        return body()
     }
 
     /// Switches the active pane. The filter belongs to the pane it was typed in, so it is cleared – and the
@@ -551,10 +794,19 @@ final class RelayboxTUI {
     }
 
     /// Changes the filter text and keeps the project selection on the same project while it is still listed.
+    /// In the item pane the selection goes to the first matching item; once the filter is gone again it stays on the
+    /// item that was selected (the one just found).
     private func changeFilter(_ change: (inout String) -> Void) {
         let keep = selectedProject?.name
+        let keepItem = activePane == .items ? selectedItem?.id : nil
         change(&filterText)
         if activePane == .projects, let keep, !selectProject(named: keep) { selectedRowIdx = 0 }
+        if activePane == .items {
+            let rows = itemRows()
+            let same = rows.firstIndex { if case .item(let it) = $0 { return it.id == keepItem } else { return false } }
+            let first = rows.firstIndex { if case .item = $0 { return true } else { return false } }
+            if filterText.isEmpty, let same { selectedItemRowIdx = same } else if let first { selectedItemRowIdx = first }
+        }
     }
 
     /// Clamps both selections to their lists and reloads the items when the selected project changed
@@ -566,9 +818,15 @@ final class RelayboxTUI {
     }
 
     private func reloadItems() {
+        // marks belong to the project they were set in: say so when a project change drops them
+        if !markedItemIDs.isEmpty, selectedProject?.name != itemsProject {
+            say(.hint, "Markierung aufgehoben (Projekt gewechselt).")
+        }
         itemsProject = selectedProject?.name
         guard let proj = selectedProject else { items = []; return }
-        items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
+        items = whilePoolLoads { ctx.pool.loadItems(project: proj.name) }.filter { !$0.isDiscarded }
+        // the counter behind the project name follows at once (no reading of the other projects, no git)
+        itemCounts[proj.name] = items.filter { $0.stage != .done }.count
         markedItemIDs.removeAll()
         selectedItemRowIdx = min(selectedItemRowIdx, max(0, itemRows().count - 1))
     }
@@ -600,9 +858,9 @@ final class RelayboxTUI {
         let q = (activePane == .items ? filterText : "").lowercased()
         let f = q.isEmpty ? items : items.filter { "\($0.tag) \($0.title) \($0.details)".lowercased().contains(q) }
         let groups: [(String, String, [WorkItem], String)] = [
-            ("build", "BAUEN", f.filter { $0.stage == .build }, Pal.warn),
-            ("ideas", "IDEEN", f.filter { $0.stage == .ideas }, Pal.cyan),
-            ("done", "FERTIG", f.filter { $0.stage == .done }, Pal.ok)
+            ("build", "BAUEN", f.filter { $0.stage == .build }, pal.warn),
+            ("ideas", "IDEEN", f.filter { $0.stage == .ideas }, pal.cyan),
+            ("done", "FERTIG", f.filter { $0.stage == .done }, pal.ok)
         ]
         var rows: [ItemRow] = []
         for (k, title, list, col) in groups where !list.isEmpty {
@@ -637,26 +895,84 @@ final class RelayboxTUI {
         return nil
     }
 
+    /// The item the keys act on: only while the item pane is active (the project pane highlights no item).
+    private var focusedItem: WorkItem? { activePane == .items ? selectedItem : nil }
+
+    private static let chooseItemFirst = "Erst mit [Tab] ein Vorhaben auswählen."
+
+    /// The right pane of an empty pool.
+    private static let noProjectLines = [
+        "  So kommt das erste Projekt dazu:",
+        "  im Projektordner  rb projekt add  ausführen",
+        "  oder hier  :projekt add <Ordner>  eingeben."
+    ]
+
+    /// Key bar of the project pane, most important first (the bar shows as many as fit).
+    private static let projectKeys = [
+        "[↑↓] Wählen", "[Tab] Vorhaben", "[Enter] KI starten", "[n] Neu", "[s] Holen", "[u] Sichern",
+        "[/] Filter", "[v] Vorschläge", "[R] Release"
+    ]
+    /// Key bar of the item pane, most important first.
+    private static let itemKeys = [
+        "[↑↓] Wählen", "[Tab] Projekte", "[o] Details", "[n] Neu", "[f] Fertig", "[Enter] KI starten",
+        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design"
+    ]
+    /// Always at the right end of the key bar, whatever the width.
+    private static let alwaysKeys = ["[?] Hilfe", "[q] Ende"]
+
     private func bulkOrCurrent() -> [WorkItem] {
+        guard activePane == .items else { return [] }
         if !markedItemIDs.isEmpty { return items.filter { markedItemIDs.contains($0.id) } }
-        return selectedItem.map { [$0] } ?? []
+        return focusedItem.map { [$0] } ?? []
     }
 
     private func moveSelection(_ delta: Int) {
+        let current = activePane == .projects ? selectedRowIdx : selectedItemRowIdx
+        let (sum, overflow) = current.addingReportingOverflow(delta)
+        moveSelection(to: overflow ? (delta < 0 ? 0 : Int.max) : sum)
+    }
+
+    /// Puts the selection of the active pane on row `idx`, kept inside the list (0 = first row, `Int.max` = last).
+    private func moveSelection(to idx: Int) {
         if activePane == .projects {
             let r = projectRows(); guard !r.isEmpty else { return }
-            selectedRowIdx = min(max(0, selectedRowIdx + delta), r.count - 1)
+            selectedRowIdx = min(max(0, idx), r.count - 1)
             reloadItems()
         } else {
             let r = itemRows(); guard !r.isEmpty else { return }
-            selectedItemRowIdx = min(max(0, selectedItemRowIdx + delta), r.count - 1)
+            selectedItemRowIdx = min(max(0, idx), r.count - 1)
         }
     }
 
+    /// Rows of the active pane's list that show at once in this window (as `render()` lays them out).
+    private func visibleRows(for pane: Pane) -> Int {
+        let (_, rows) = termSize()
+        let bodyH = max(6, rows - 4)
+        if pane == .projects { return bodyH - 1 }
+        let previewH = rows < 16 ? 2 : 4
+        return max(2, bodyH - previewH) - 1
+    }
+
+    /// Page Up/Down move by the visible rows of the list minus one (one row stays in view).
+    private func pageSize() -> Int { max(1, visibleRows(for: activePane) - 1) }
+
     // MARK: - Render
+
+    /// The project folder in the header: branch and changed files, or why there are none.
+    /// A branch wider than `branchWidth` columns ends with „…“.
+    private func folderState(_ p: ProjectEntry, branchWidth: Int = .max) -> String {
+        guard localProjects.contains(p.name) else { return "noch nicht auf diesem Rechner" }
+        var branch = branchCache[p.name] ?? "-"
+        guard branch != "-" else { return "noch kein Stand" }
+        if TerminalText.width(branch) > branchWidth { branch = TerminalText.fit(branch, width: branchWidth) }
+        let n = dirtyCache[p.name] ?? 0
+        return "\(branch) · " + (n == 0 ? "keine Änderungen" : n == 1 ? "1 Datei geändert" : "\(n) Dateien geändert")
+    }
 
     private func render() {
         let (cols, rows) = termSize()
+        tooSmall = cols < Self.minCols || rows < Self.minRows
+        if tooSmall { renderTooSmall(cols: cols, rows: rows); return }
         let leftW = min(max(26, cols / 4), 34)
         let rightW = max(20, cols - leftW - 3)
         let bodyH = max(6, rows - 4)
@@ -667,15 +983,30 @@ final class RelayboxTUI {
         var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[?7l"
         if needsClear { out += "\u{1B}[0m\u{1B}[2J"; needsClear = false }
         // Top header bar
-        let rightMeta = proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName
         let topLeft = " ◆ relaybox"
-        let padTop = max(1, cols - topLeft.count - rightMeta.count - 1)
-        out += "\u{1B}[1;1H\(Pal.barBG)\(Pal.acc)\(Pal.bold)\(topLeft)\(Pal.reset)\(Pal.barBG)" + String(repeating: " ", count: padTop) + "\(Pal.muted)\(rightMeta) \(Pal.reset)"
+        // the header never runs over the window's edge: a long branch name is cut first („…“), then the whole text
+        let metaRoom = max(1, cols - topLeft.count - 3)
+        func meta(branchWidth: Int) -> String {
+            TerminalText.line(proj.map { "\(folderState($0, branchWidth: branchWidth)) · \(ctx.config.machineName)" } ?? ctx.config.machineName)
+        }
+        var rightMeta = meta(branchWidth: .max)
+        if TerminalText.width(rightMeta) > metaRoom, let proj {
+            let over = TerminalText.width(rightMeta) - metaRoom
+            rightMeta = meta(branchWidth: max(8, TerminalText.width(TerminalText.line(branchCache[proj.name] ?? "")) - over))
+            if TerminalText.width(rightMeta) > metaRoom { rightMeta = TerminalText.fit(rightMeta, width: metaRoom) }
+        }
+        if let movedNotice {
+            out += "\u{1B}[1;1H\(pal.barBG)\(pal.acc)\(pal.bold)\(topLeft)\(pal.reset)\(pal.barBG)\(pal.warn)"
+                + padPlain("  ! \(movedNotice)", max(0, cols - topLeft.count)) + pal.reset
+        } else {
+            let padTop = max(1, cols - topLeft.count - TerminalText.width(rightMeta) - 1)
+            out += "\u{1B}[1;1H\(pal.barBG)\(pal.acc)\(pal.bold)\(topLeft)\(pal.reset)\(pal.barBG)" + String(repeating: " ", count: padTop) + "\(pal.muted)\(rightMeta) \(pal.reset)"
+        }
 
         // Top border
-        out += "\u{1B}[2;1H\(Pal.bg)\(Pal.border)╭" + String(repeating: "─", count: leftW) + "┬" + String(repeating: "─", count: rightW) + "╮\(Pal.reset)"
+        out += "\u{1B}[2;1H\(pal.bg)\(pal.border)╭" + String(repeating: "─", count: leftW) + "┬" + String(repeating: "─", count: rightW) + "╮\(pal.reset)"
 
-        let previewH = 4
+        let previewH = rows < 16 ? 2 : 4  // a low window keeps more room for the list (`visibleRows` mirrors this)
         let listH = max(2, bodyH - previewH)
         // keep the selection on screen: row r of a pane shows entry scroll + r - 1
         projectScroll = ScrollWindow.offset(current: projectScroll, selected: selectedRowIdx, count: pRows.count, visible: bodyH - 1)
@@ -690,8 +1021,27 @@ final class RelayboxTUI {
             let rowNum = 3 + r
             let leftStr: String = {
                 if r == 0 {
-                    let h = activePane == .projects ? "\(Pal.acc)\(Pal.bold)› PROJEKTE (\(ctx.projects.count))\(pMarks)" : "\(Pal.muted)  PROJEKTE (\(ctx.projects.count))\(pMarks)"
-                    return fit(h, visibleWidth: leftW, plain: "  PROJEKTE (\(ctx.projects.count))\(pMarks)")
+                    let active = activePane == .projects
+                    let lead = active ? "› " : "  "
+                    let plain = "PROJEKTE (\(ctx.projects.count))"
+                    var title = lead + plain
+                    // what the number behind each project means, where it fits
+                    let explained = title + " · offene Vorhaben"
+                    if TerminalText.width(explained + pMarks) <= leftW { title = explained }
+                    if active, !filterText.isEmpty {
+                        let room = leftW - pMarks.count
+                        title = FilterLabel.fit(before: "\(lead)\(plain) · ", filter: filterText, after: "", width: room)
+                            ?? FilterLabel.fit(before: "\(lead)PROJEKTE · ", filter: filterText, after: "", width: room)
+                            ?? title
+                    }
+                    return paneHeader(title + pMarks, active: active, width: leftW)
+                }
+                if activePane == .projects, !filterText.isEmpty, pRows.isEmpty {
+                    let lines = noMatchLines(width: leftW)
+                    return r - 1 < lines.count ? lines[r - 1] : String(repeating: " ", count: leftW)
+                }
+                if ctx.projects.isEmpty {
+                    return r == 1 ? "\(pal.bg)\(pal.muted)\(padPlain("  Noch kein Projekt.", leftW))\(pal.reset)" : String(repeating: " ", count: leftW)
                 }
                 let idx = projectScroll + r - 1
                 guard idx < pRows.count else { return String(repeating: " ", count: leftW) }
@@ -699,42 +1049,64 @@ final class RelayboxTUI {
                 switch pRows[idx] {
                 case .header(let name, let c, let col):
                     let label = name == Self.looseCategoryKey ? "OHNE KATEGORIE" : name.uppercased()
-                    let txt = " \(col ? "▸" : "▾") \(label) (\(c))"
-                    return "\(sel ? Pal.selBG : Pal.bg)\(Pal.muted)\(Pal.bold)\(padPlain(txt, leftW))\(Pal.reset)"
+                    let txt = selectionMark(" \(col ? "▸" : "▾") \(label) (\(c))", sel)
+                    return "\(sel ? pal.selBG : pal.bg)\(pal.muted)\(pal.bold)\(padPlain(txt, leftW))\(pal.reset)"
                 case .project(let p):
                     let cnt = itemCounts[p.name] ?? 0
                     let mark = (dirtyCache[p.name] ?? 0) > 0 ? "●" : "○"
-                    let line = "  \(mark) \(padPlain(p.name, max(4, leftW - 8))) \(cnt > 0 ? "\(cnt)" : ".")"
-                    let col = sel ? "\(Pal.selBG)\(Pal.acc)\(Pal.bold)" : "\(Pal.bg)\(Pal.text)"
-                    return "\(col)\(padPlain(line, leftW))\(Pal.reset)"
+                    // the chosen project keeps its „›“ while the items are active; in the active pane the mark
+                    // follows the selection (a category row then carries it alone)
+                    let current = activePane == .projects ? sel : p.name == proj?.name
+                    let line = selectionMark("  \(mark) \(padPlain(p.name, max(4, leftW - 8))) \(cnt > 0 ? "\(cnt)" : ".")", current)
+                    let col = sel ? "\(pal.selBG)\(pal.acc)\(pal.bold)" : (current ? "\(pal.bg)\(pal.acc)" : "\(pal.bg)\(pal.text)")
+                    return "\(col)\(padPlain(line, leftW))\(pal.reset)"
                 }
             }()
 
             let rightStr: String = {
                 if r == 0 {
-                    let title = (proj.map { "BACKLOG · \($0.name)" } ?? "BACKLOG") + iMarks
-                    let h = activePane == .items ? "\(Pal.acc)\(Pal.bold)› \(title)" : "\(Pal.muted)  \(title)"
-                    return fit(h, visibleWidth: rightW, plain: "  \(title)")
+                    let active = activePane == .items
+                    var title = (active ? "› " : "  ") + (proj.map { "BACKLOG · \(TerminalText.line($0.name))" } ?? "BACKLOG")
+                    if active, !filterText.isEmpty {
+                        let hits = iRows.reduce(0) { if case .item = $1 { return $0 + 1 } else { return $0 } }
+                        let room = rightW - iMarks.count
+                        title = FilterLabel.fit(before: "\(title) · ", filter: filterText, after: " (\(hits) von \(items.count))", width: room)
+                            ?? FilterLabel.fit(before: "\(title) · ", filter: filterText, after: "", width: room)
+                            ?? title
+                    }
+                    return paneHeader(title + iMarks, active: active, width: rightW)
                 }
-                if r == listH {
-                    let pTitle = selectedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
-                    return "\(Pal.bg)\(Pal.border)\(padPlain(pTitle, rightW, fill: "─"))\(Pal.reset)"
-                }
-                if r > listH {
+                if r >= listH, !ctx.projects.isEmpty {
+                    if r == listH {
+                            let pTitle = focusedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
+                        return "\(pal.bg)\(pal.border)\(padPlain(pTitle, rightW, fill: "─"))\(pal.reset)"
+                    }
                     let pIdx = r - listH - 1
-                    guard let it = selectedItem else {
-                        return pIdx == 0 ? "\(Pal.bg)\(Pal.muted)\(padPlain("  Markiere ein Vorhaben für Details & Kriterien.", rightW))\(Pal.reset)" : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                    guard let it = focusedItem else {
+                        let hint = activePane == .items ? (iRows.isEmpty ? "" : "  Mit ↑/↓ ein Vorhaben auswählen.")
+                            : (proj != nil ? "  [Tab] wechselt zu den Vorhaben dieses Projekts." : "")
+                        return pIdx == 0 ? "\(pal.bg)\(pal.muted)\(padPlain(hint, rightW))\(pal.reset)" : "\(pal.bg)" + String(repeating: " ", count: rightW)
                     }
                     let lines = previewLines(it, width: rightW)
-                    return pIdx < lines.count ? lines[pIdx] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                    return pIdx < lines.count ? lines[pIdx] : "\(pal.bg)" + String(repeating: " ", count: rightW)
+                }
+                if activePane == .items, !filterText.isEmpty, iRows.isEmpty {
+                    let lines = noMatchLines(width: rightW)
+                    return r - 1 < lines.count ? lines[r - 1] : "\(pal.bg)" + String(repeating: " ", count: rightW)
+                }
+                // empty states say what comes next (an empty pool has no preview: its lines may use the whole pane)
+                let empty = emptyLines(ctx.projects.isEmpty ? Self.noProjectLines
+                    : (proj != nil && items.isEmpty ? ["  Noch keine Vorhaben. [n] legt das erste an."] : []), width: rightW)
+                if !empty.isEmpty {
+                    return r - 1 < empty.count ? "\(pal.bg)\(pal.muted)\(padPlain(empty[r - 1], rightW))\(pal.reset)" : "\(pal.bg)" + String(repeating: " ", count: rightW)
                 }
                 let idx = itemScroll + r - 1
-                guard idx < iRows.count else { return "\(Pal.bg)" + String(repeating: " ", count: rightW) }
+                guard idx < iRows.count else { return "\(pal.bg)" + String(repeating: " ", count: rightW) }
                 let sel = (activePane == .items && idx == selectedItemRowIdx)
                 switch iRows[idx] {
                 case .header(_, let t, let c, let col, let color):
-                    let txt = " \(col ? "▸" : "▾") \(t) (\(c))"
-                    return "\(sel ? Pal.selBG : Pal.bg)\(color)\(Pal.bold)\(padPlain(txt, rightW))\(Pal.reset)"
+                    let txt = selectionMark(" \(col ? "▸" : "▾") \(t) (\(c))", sel)
+                    return "\(sel ? pal.selBG : pal.bg)\(color)\(pal.bold)\(padPlain(txt, rightW))\(pal.reset)"
                 case .item(let it):
                     let marked = markedItemIDs.contains(it.id)
                     let badge: String = {
@@ -746,30 +1118,57 @@ final class RelayboxTUI {
                         }
                     }()
                     let prefix = marked ? " * " : "   "
-                    let txt = "\(prefix)\(it.tag) \(it.title)\(badge)"
-                    let fg = it.isBug ? Pal.err : (it.stage == .build ? Pal.warn : (it.stage == .done ? Pal.ok : Pal.text))
-                    return "\(sel ? Pal.selBG : Pal.bg)\(fg)\(sel ? Pal.bold : "")\(padPlain(txt, rightW))\(Pal.reset)"
+                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(badge)", sel)
+                    let fg = it.isBug ? pal.err : (it.stage == .build ? pal.warn : (it.stage == .done ? pal.ok : pal.text))
+                    return "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")\(padPlain(txt, rightW))\(pal.reset)"
                 }
             }()
 
-            out += "\u{1B}[\(rowNum);1H\(Pal.bg)\(Pal.border)│\(Pal.reset)\(leftStr)\(Pal.bg)\(Pal.border)│\(Pal.reset)\(rightStr)\(Pal.bg)\(Pal.border)│\(Pal.reset)"
+            out += "\u{1B}[\(rowNum);1H\(pal.bg)\(pal.border)│\(pal.reset)\(leftStr)\(pal.bg)\(pal.border)│\(pal.reset)\(rightStr)\(pal.bg)\(pal.border)│\(pal.reset)"
         }
 
         // Bottom border
         let botRow = 3 + bodyH
-        out += "\u{1B}[\(botRow);1H\(Pal.bg)\(Pal.border)╰" + String(repeating: "─", count: leftW) + "┴" + String(repeating: "─", count: rightW) + "╯\(Pal.reset)"
+        out += "\u{1B}[\(botRow);1H\(pal.bg)\(pal.border)╰" + String(repeating: "─", count: leftW) + "┴" + String(repeating: "─", count: rightW) + "╯\(pal.reset)"
 
         // Key bar / input bar
         let barRow = botRow + 1
         if inputMode == .filter {
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.cyan) /\(filterText)_\(Pal.reset)\u{1B}[K"
+            let hint = "  [Enter] übernehmen · [Esc] abbrechen "
+            if cols - hint.count >= 30 {
+                let field = fieldView(" /", filterText, active: true, width: cols - hint.count)
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(field)\(pal.muted)\(hint)\(pal.reset)"
+            } else {
+                // too narrow for the hint: the whole line is the field
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(fieldView(" /", filterText, active: true, width: cols))\(pal.reset)"
+            }
         } else if inputMode == .command {
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.acc) :\(commandBuffer)_\(Pal.reset)\u{1B}[K"
-        } else if !statusMessage.isEmpty {
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.ok) \(padPlain(statusMessage, cols - 1))\(Pal.reset)"
+            // nothing typed yet: what the line is for, as long as it fits (with the project, else without)
+            let keys = " · [Enter] ausführen · [Esc] abbrechen "
+            let forProject = proj.map { "   rb-Befehl für \(TerminalText.line($0.name))\(keys)" }
+            let hint = !commandBuffer.isEmpty ? nil
+                : [forProject, "   rb-Befehl\(keys)"].compactMap { $0 }.first { TerminalText.width(" :_" + $0) <= cols }
+            if let hint {
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc) :_\(pal.muted)\(padPlain(hint, cols - 3))\(pal.reset)"
+            } else {
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc)\(fieldView(" :", commandBuffer, active: true, width: cols))\(pal.reset)"
+            }
+        } else if let status {
+            let (color, mark) = switch status.kind {
+            case .ok: (pal.ok, "✓")
+            case .hint: (pal.warn, "!")
+            case .error: (pal.err, "✗")
+            case .progress: (pal.muted, "")
+            }
+            let line = mark.isEmpty ? status.text : "\(mark) \(status.text)"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain(line, cols - 1))\(pal.reset)"
+        } else if !markedItemIDs.isEmpty {
+            // as long as items are marked, the line says so (from the state, so it is never out of date)
+            let line = "\(markedItemIDs.count) markiert · [x] Löschen · [f] Fertig · [Esc] Aufheben"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc) \(padPlain(line, cols - 1))\(pal.reset)"
         } else {
-            let keys = " [↑↓] Wählen  [Tab] Spalte  [Enter] KI  [o] Details  [n] Neu  [Space] Mark.  [p] Prüfen  [R] Release  [s] Sync  [u] Park  [?] Hilfe  [q] Ende"
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.text)\(padPlain(keys, cols))\(Pal.reset)"
+            let keys = KeyBar.fit(left: activePane == .projects ? Self.projectKeys : Self.itemKeys, right: Self.alwaysKeys, width: cols)
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.text)\(padPlain(keys, cols))\(pal.reset)"
         }
 
         if overlay != .none { out += renderOverlay(cols: cols, rows: rows) }
@@ -778,86 +1177,409 @@ final class RelayboxTUI {
         _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
     }
 
+    /// Instead of a broken frame: „Fenster zu klein für Relaybox.“ and the size needed, centred (wrapped if even
+    /// that is too wide). The next normal frame starts on a wiped screen.
+    private func renderTooSmall(cols: Int, rows: Int) {
+        // words that stay together on one line
+        let atoms = [
+            ["Fenster", "zu", "klein", "für", "Relaybox."],
+            ["Bitte", "auf", "mindestens", "\(Self.minCols) × \(Self.minRows)", "vergrößern", "(jetzt \(cols) × \(rows))."]
+        ]
+        var lines: [(text: String, bold: Bool)] = []
+        for (n, words) in atoms.enumerated() {
+            var line = ""
+            for w in words {
+                if !line.isEmpty, TerminalText.width(line) + 1 + TerminalText.width(w) > cols { lines.append((line, n == 0)); line = "" }
+                line += line.isEmpty ? w : " \(w)"
+            }
+            if !line.isEmpty { lines.append((line, n == 0)) }
+        }
+        var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[0m\u{1B}[2J"
+        let top = max(0, (rows - lines.count) / 2)
+        for (i, line) in lines.enumerated() where top + i < rows {
+            let text = TerminalText.prefix(line.text, width: cols)
+            let left = max(0, (cols - TerminalText.width(text)) / 2)
+            out += "\u{1B}[\(top + i + 1);\(left + 1)H\(line.bold ? pal.bold : pal.muted)\(text)\(pal.reset)"
+        }
+        out += "\u{1B}[?2026l"
+        needsClear = true
+        let data = Data(out.utf8)
+        _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+    }
+
     private func previewLines(_ it: WorkItem, width: Int) -> [String] {
-        var out: [String] = ["\(Pal.bg)\(Pal.text)\(Pal.bold)\(padPlain(" \(it.title)", width))\(Pal.reset)"]
+        var out: [String] = ["\(pal.bg)\(pal.text)\(pal.bold)\(padPlain(" \(it.title)", width))\(pal.reset)"]
         switch it.reviewBadge {
-        case .passed(let r, let s): out.append("\(Pal.bg)\(Pal.ok)\(padPlain(" ✓ Geprüft (\(r)): \(s)", width))\(Pal.reset)")
-        case .rejected(let r, let s): out.append("\(Pal.bg)\(Pal.err)\(padPlain(" ✗ Zurückgegeben (\(r)): \(s)", width))\(Pal.reset)")
-        case .unreviewed: out.append("\(Pal.bg)\(Pal.warn)\(padPlain(" ? Fertig gebaut – wartet auf Zweit-KI-Prüfung ([p])", width))\(Pal.reset)")
+        case .passed(let r, let s): out.append("\(pal.bg)\(pal.ok)\(padPlain(" ✓ Geprüft (\(r)): \(s)", width))\(pal.reset)")
+        case .rejected(let r, let s): out.append("\(pal.bg)\(pal.err)\(padPlain(" ✗ Zurückgegeben (\(r)): \(s)", width))\(pal.reset)")
+        case .unreviewed: out.append("\(pal.bg)\(pal.warn)\(padPlain(" ? Fertig gebaut – wartet auf Zweit-KI-Prüfung ([p])", width))\(pal.reset)")
         case .none: break
         }
         if !it.details.isEmpty {
-            out.append("\(Pal.bg)\(Pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(Pal.reset)")
+            out.append("\(pal.bg)\(pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(pal.reset)")
+        }
+        if !it.criteria.isEmpty {
+            // the third line: visible even when the preview has only three rows
+            let done = it.criteria.filter(\.checked).count
+            out.insert("\(pal.bg)\(pal.muted)\(padPlain(" Abnahmekriterien: \(done) von \(it.criteria.count) erfüllt", width))\(pal.reset)", at: min(2, out.count))
         }
         return out
     }
 
+    // MARK: - Help
+
+    /// The cockpit's help (`?`): section titles start in the first column, keys are indented by two, their meaning
+    /// starts in column 17. No line longer than 72 characters.
+    /// Beim Ändern README › Tasten im Cockpit mitziehen.
+    private static let helpLines: [String] = [
+        "Bewegen",
+        "  ↑ ↓  (j k)     Zeile wählen",
+        "  Bild↑ Bild↓    Seitenweise blättern",
+        "  g  G           Anfang / Ende der Liste (auch Pos1 / Ende)",
+        "  Tab  ← →       Spalte wechseln, Gruppe auf-/zuklappen",
+        "  Leertaste      Gruppe auf-/zuklappen · Vorhaben markieren",
+        "  /              Liste filtern",
+        "  Esc            Zurück (Filter, Markierung, Spalte)",
+        "Vorhaben",
+        "  n              Neu: Idee, Bug oder Feature",
+        "  o  (i)         Details ansehen",
+        "                 dort: e Bearbeiten · c Kriterium · g Bild anhängen",
+        "                 Leer Abhaken · - Kriterium entfernen",
+        "  f              Als Fertig markieren",
+        "  x              Löschen (mit Rückfrage)",
+        "KI-Sitzungen (starten nur auf Tastendruck)",
+        "  Enter          KI für Projekt oder gewähltes Vorhaben starten",
+        "  v              Ideen vorschlagen lassen",
+        "  a              Vorhaben ausarbeiten lassen",
+        "  p              Von einer zweiten KI prüfen lassen",
+        "  d              Design oder Bild (nur GPT/Gemini)",
+        "  R              Neue Fassung veröffentlichen",
+        "Stand",
+        "  s              Stand holen (rb sync)",
+        "  u              Stand sichern (rb park), bei Änderungen mit Rückfrage",
+        "  r              Anzeige neu laden",
+        "Sonstiges",
+        "  :              rb-Befehl für das gewählte Projekt",
+        "                 z. B. :archivieren, :archiv, :antriebe",
+        "  Strg-U         Eingabefeld leeren",
+        "  ?              Diese Hilfe",
+        "  q              Beenden",
+        "Zeichen",
+        "  ● / ○          Projekt hat geänderte Dateien / keine",
+        "  Zahl           offene Vorhaben des Projekts",
+        "  *              markiert",
+        "  [✓ KI]         geprüft",
+        "  [✗ KI]         zurückgegeben",
+        "  [? ungeprüft]  wartet auf Prüfung"
+    ]
+
+    /// Column where the meaning of a key starts in `helpLines`.
+    private static let helpTextColumn = 17
+
+    /// `helpLines` for this window: a line that is too wide breaks inside its meaning, continued in the same column.
+    private func helpView(cols: Int) -> [(heading: Bool, text: String)] {
+        let room = Self.wideOverlayWidth(cols: cols) - 4  // frame and one space on each side
+        var out: [(heading: Bool, text: String)] = []
+        for line in Self.helpLines {
+            let heading = !line.hasPrefix(" ")
+            guard !heading, TerminalText.width(line) > room, line.count > Self.helpTextColumn else {
+                out.append((heading, line))
+                continue
+            }
+            let indent = String(repeating: " ", count: Self.helpTextColumn)
+            let parts = TerminalText.wrap(String(line.dropFirst(Self.helpTextColumn)), width: room - Self.helpTextColumn)
+            for (i, part) in parts.enumerated() {
+                out.append((false, (i == 0 ? String(line.prefix(Self.helpTextColumn)) : indent) + part))
+            }
+        }
+        return out
+    }
+
+    /// Visible lines of the help: at most `rows - 6` (the box with its frame stays clear of the top and bottom bars).
+    private func helpHeight(_ lines: [(heading: Bool, text: String)], rows: Int) -> Int {
+        max(1, min(lines.count, rows - 6))
+    }
+
+    // MARK: - Detail view
+
+    /// One line of the detail view: its colour codes, plain text and – on the lines of an acceptance criterion –
+    /// that criterion's position.
+    private struct DetailLine {
+        var style: String
+        var text: String
+        var criterion: Int? = nil
+    }
+
+    /// The fixed key lines under the scrollable part of the detail view.
+    private static let detailKeys = [
+        "e Bearbeiten · g Bild anhängen · f Fertig · x Löschen",
+        "c Kriterium · Leer Abhaken · - Kriterium entfernen"
+    ]
+
+    private func openDetail() {
+        detailScroll = 0
+        detailCriterionIdx = 0
+        confirmRemoveCriterion = false
+        overlay = .itemDetail
+    }
+
+    /// The lines (positions in `detailLayout`) of criterion `idx`.
+    private func criterionLines(_ lines: [DetailLine], _ idx: Int) -> Range<Int>? {
+        guard let first = lines.firstIndex(where: { $0.criterion == idx }) else { return nil }
+        let end = lines[first...].firstIndex { $0.criterion != idx } ?? lines.count
+        return first..<end
+    }
+
+    /// ↑/↓ in the detail view: the mark „›“ moves through the criteria; before the marked criterion has come into
+    /// view, at the first/last criterion and without criteria the view scrolls instead.
+    private func moveInDetail(_ item: WorkItem, by delta: Int) {
+        let (cols, rows) = termSize()
+        let layout = detailLayout(item, cols: cols, rows: rows)
+        let maxScroll = max(0, layout.lines.count - layout.viewH)
+        func scroll() { detailScroll = min(maxScroll, max(0, detailScroll + delta)) }
+        guard let marked = criterionLines(layout.lines, detailCriterionIdx) else { scroll(); return }
+        let visible = detailScroll..<(detailScroll + layout.viewH)
+        let outOfView = delta > 0 ? marked.lowerBound >= visible.upperBound : marked.upperBound <= visible.lowerBound
+        let next = detailCriterionIdx + delta
+        guard !outOfView, next >= 0, next < item.criteria.count, let lines = criterionLines(layout.lines, next) else {
+            scroll(); return
+        }
+        detailCriterionIdx = next
+        // the whole criterion in view, moving as little as possible
+        if lines.lowerBound < detailScroll { detailScroll = lines.lowerBound }
+        if lines.upperBound > detailScroll + layout.viewH { detailScroll = min(lines.lowerBound, lines.upperBound - layout.viewH) }
+        detailScroll = min(maxScroll, max(0, detailScroll))
+    }
+
+    /// The criterion carrying the mark – only while at least one of its lines is in view (a hidden one is never
+    /// ticked or removed by accident). Otherwise a hint says what to do.
+    private func markedCriterion(of item: WorkItem) -> Criterion? {
+        guard !item.criteria.isEmpty else { say(.hint, "Noch keine Abnahmekriterien – [c] legt eins an."); return nil }
+        let (cols, rows) = termSize()
+        let layout = detailLayout(item, cols: cols, rows: rows)
+        guard detailCriterionIdx < item.criteria.count,
+              let lines = criterionLines(layout.lines, detailCriterionIdx),
+              lines.overlaps(detailScroll..<(detailScroll + layout.viewH)) else {
+            say(.hint, "Erst mit ↑/↓ zu den Abnahmekriterien blättern.")
+            return nil
+        }
+        return item.criteria[detailCriterionIdx]
+    }
+
+    /// Space in the detail view: ticks the criterion or takes the tick away, saved at once (found by its id, so a
+    /// change made elsewhere in the meantime doesn't hit another one).
+    private func toggleCriterion(_ c: Criterion, of item: WorkItem) {
+        var now: Bool?
+        guard poolWrite([item], { it in
+            try ctx.pool.update(id: it.id, project: it.project) { w in
+                guard let i = w.criteria.firstIndex(where: { $0.id == c.id }) else { return }
+                w.criteria[i].checked.toggle()
+                now = w.criteria[i].checked
+            }
+        }) else { return }
+        if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+        reloadItems()
+        if let now { say(.ok, "Kriterium \(detailCriterionIdx + 1): \(now ? "erfüllt" : "offen").") }
+        else { say(.error, "Dieses Kriterium gibt es nicht mehr.") }
+    }
+
+    /// `-` and `j` in the detail view: removes the marked criterion.
+    private func removeMarkedCriterion(of item: WorkItem) {
+        guard detailCriterionIdx < item.criteria.count else { return }
+        let c = item.criteria[detailCriterionIdx]
+        var removed = false
+        guard poolWrite([item], { it in
+            try ctx.pool.update(id: it.id, project: it.project) { w in
+                let before = w.criteria.count
+                w.criteria.removeAll { $0.id == c.id }
+                removed = w.criteria.count < before
+            }
+        }) else { return }
+        if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+        reloadItems()
+        if removed { say(.ok, "Kriterium \(detailCriterionIdx + 1) entfernt.") }
+        else { say(.error, "Dieses Kriterium gibt es nicht mehr.") }
+        detailCriterionIdx = max(0, min(detailCriterionIdx, (selectedItem?.criteria.count ?? 1) - 1))
+    }
+
+    /// Width of the detail view and the help: up to 76 columns.
+    private static func wideOverlayWidth(cols: Int) -> Int { min(cols - 4, 76) }
+
+    /// The lines of the detail view for this window and how many of them show at once (the frame, the two key lines
+    /// and the bottom line take four rows more; the whole box is at most `rows - 4` high).
+    private func detailLayout(_ it: WorkItem, cols: Int, rows: Int) -> (lines: [DetailLine], viewH: Int) {
+        let textWidth = Self.wideOverlayWidth(cols: cols) - 4  // frame and one space on each side
+        let lines = detailLines(it, width: textWidth)
+        return (lines, max(1, min(lines.count, rows - 8)))
+    }
+
+    /// Everything about an item, wrapped to `width`: title, review state, description, acceptance criteria,
+    /// attachments and notes (newest first).
+    private func detailLines(_ it: WorkItem, width: Int) -> [DetailLine] {
+        var out: [DetailLine] = []
+        /// `text` wrapped; the first line starts with `lead`, the following ones are indented as far.
+        func add(_ text: String, _ style: String, lead: String = "") {
+            let indent = TerminalText.width(lead)
+            let body = TerminalText.wrap(TerminalText.block(text), width: width - indent)
+            for (i, line) in (body.isEmpty ? [""] : body).enumerated() {
+                out.append(DetailLine(style: style, text: (i == 0 ? lead : String(repeating: " ", count: indent)) + line))
+            }
+        }
+        func blank() { out.append(DetailLine(style: "", text: "")) }
+
+        add(it.title, "\(pal.text)\(pal.bold)")
+        switch it.reviewBadge {
+        case .passed(let r, let s): add("Geprüft (\(r)): \(s)", pal.ok, lead: "✓ ")
+        case .rejected(let r, let s): add("Zurückgegeben (\(r)): \(s)", pal.err, lead: "✗ ")
+        case .unreviewed: add("Fertig gebaut – wartet auf Zweit-KI-Prüfung", pal.warn, lead: "? ")
+        case .none: break
+        }
+        blank()
+        let details = it.details.trimmingCharacters(in: .whitespacesAndNewlines)
+        if details.isEmpty { add("Keine Beschreibung.", pal.muted) } else { add(details, pal.text) }
+        if !it.criteria.isEmpty {
+            blank()
+            let done = it.criteria.filter(\.checked).count
+            add("Abnahmekriterien (\(done) von \(it.criteria.count) erfüllt)", "\(pal.acc)\(pal.bold)")
+            for (i, c) in it.criteria.enumerated() {
+                let from = out.count
+                add(c.text, c.checked ? pal.ok : pal.text, lead: c.checked ? "✓ " : "○ ")
+                for l in from..<out.count { out[l].criterion = i }
+            }
+        }
+        if !it.attachments.isEmpty {
+            blank()
+            add("Anhänge: \(it.attachments.joined(separator: ", "))", pal.cyan)
+        }
+        // the verdict shown at the top isn't repeated here
+        let shownVerdict = it.reviewBadgeNoteID
+        let notes = it.notes.enumerated()
+            .filter { $0.element.id != shownVerdict && !$0.element.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            .sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset > $1.offset }
+            .map(\.element)
+        if !notes.isEmpty {
+            blank()
+            add("Verlauf & Notizen", "\(pal.acc)\(pal.bold)")
+            for n in notes {
+                let day = Calendar.current.dateComponents([.day, .month], from: n.date)
+                let date = String(format: "%02d.%02d.", day.day ?? 0, day.month ?? 0)
+                let who = n.machine.isEmpty ? date : "\(date) \(n.machine)"
+                // the first line carries date and machine, the rest is indented
+                let wrapped = TerminalText.wrap(TerminalText.block("\(who): \(n.displayText)"), width: width - 2)
+                for (i, line) in wrapped.enumerated() {
+                    out.append(DetailLine(style: i == 0 ? pal.muted : pal.text, text: (i == 0 ? "" : "  ") + line))
+                }
+            }
+        }
+        return out
+    }
+
+    /// The picker's title says what the AI starts for: the release, the focused item (its title cut with „…“ so the
+    /// frame keeps at least one „─“ of `width`) or the project alone – the same choice `launchPickedAI` makes.
+    private func aiPickerTitle(width: Int) -> String {
+        let name = TerminalText.line(selectedProject?.name ?? "")
+        if aiPickerForRelease { return " Neue Fassung veröffentlichen · \(name) " }
+        guard let it = focusedItem else { return " KI starten · \(name) (ohne Vorhaben) " }
+        let head = " KI starten · \(name) · \(it.tag) "
+        let title = TerminalText.line(it.title)
+        let room = width - 2 - TerminalText.width(head)  // a space and one „─“ after the title
+        guard TerminalText.width(title) > room else { return head + title + " " }
+        return head + (room > 1 ? TerminalText.prefix(title, width: room - 1) + "…" : "") + " "
+    }
+
     private func renderOverlay(cols: Int, rows: Int) -> String {
         var boxLines: [String] = []
-        let w = min(cols - 4, 62)
+        var w = min(cols - 4, 62)
         let iw = w - 2
         switch overlay {
         case .aiPicker:
-            let title = aiPickerForRelease ? " Neue Fassung veröffentlichen " : " KI starten · \(selectedProject?.name ?? "") "
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(title, iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(aiPickerTitle(width: iw), iw, fill: "─"))╮\(pal.reset)")
             for (i, d) in aiPickerDrives.enumerated() {
                 let sel = i == aiPickerIdx
-                let line = " \(sel ? "❯" : " ") [\(i + 1)] \(d.label) (\(d.cliSlug))"
-                boxLines.append("\(Pal.acc)│\(sel ? Pal.selBG : Pal.barBG)\(Pal.text)\(padPlain(line, iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                let line = " \(sel ? "❯" : " ") [\(i + 1)] \(d.label) · \(d.cliSlug)\(d == aiPickerDefault ? " · Standard" : "")"
+                boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(pal.text)\(padPlain(line, iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ [1-4/Enter] Start · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+            let keys = aiPickerDrives.count == 1 ? "[Enter]" : "[1-\(aiPickerDrives.count)/Enter]"
+            boxLines.append("\(pal.acc)╰\(padPlain("─ \(keys) Start · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .createType:
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Neu anlegen ", iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Neu anlegen ", iw, fill: "─"))╮\(pal.reset)")
             for (i, k) in CreateKind.allCases.enumerated() {
                 let sel = i == createKindIdx
-                boxLines.append("\(Pal.acc)│\(sel ? Pal.selBG : Pal.barBG)\(Pal.text)\(padPlain(" \(sel ? "❯" : " ") [\(i + 1)] \(k.label)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(pal.text)\(padPlain(" \(sel ? "❯" : " ") [\(i + 1)] \(k.label)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ [1-3/Enter] Weiter · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [1-3/Enter] Weiter · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .createForm, .editForm:
             let isEdit = overlay == .editForm
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(isEdit ? " Bearbeiten " : " Neu anlegen ", iw, fill: "─"))╮\(Pal.reset)")
-            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.cyan)\(padPlain(" Titel: \(formTitle)\(formActiveField == 0 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
-            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(" Story: \(formDetails)\(formActiveField == 1 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(isEdit ? " Bearbeiten " : " Neu anlegen ", iw, fill: "─"))╮\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan)\(fieldView(" Titel: ", formTitle, active: formActiveField == 0, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(fieldView(" Story: ", formDetails, active: formActiveField == 1, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             if !isEdit && createKindIdx == 2 {
-                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.acc2)\(padPlain(" [\(formSplitFeature ? "x" : " ")] Direkt mit KI splitten (Leertaste)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.acc2)\(padPlain(" [\(formSplitFeature ? "x" : " ")] Direkt mit KI splitten (Leertaste)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ [Tab] Feld · [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [Tab] Feld · [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .itemDetail:
             if let it = selectedItem {
-                boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" \(it.tag) · \(it.stage.label) ", iw, fill: "─"))╮\(Pal.reset)")
-                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(Pal.bold)\(padPlain(" \(it.title)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
-                if !it.details.isEmpty {
-                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                w = Self.wideOverlayWidth(cols: cols)
+                let iw = w - 2
+                let layout = detailLayout(it, cols: cols, rows: rows)
+                detailScroll = min(max(0, detailScroll), max(0, layout.lines.count - layout.viewH))
+                let marks = (detailScroll > 0 ? " ▲" : "") + (detailScroll + layout.viewH < layout.lines.count ? " ▼" : "")
+                boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" \(it.tag) · \(it.stage.label)\(marks) ", iw, fill: "─"))╮\(pal.reset)")
+                detailCriterionIdx = min(detailCriterionIdx, max(0, it.criteria.count - 1))
+                for i in detailScroll..<(detailScroll + layout.viewH) {
+                    let line = i < layout.lines.count ? layout.lines[i] : DetailLine(style: "", text: "")
+                    let marked = line.criterion != nil && line.criterion == detailCriterionIdx
+                    let lead = marked && (i == 0 || layout.lines[i - 1].criterion != line.criterion) ? "›" : " "
+                    boxLines.append("\(pal.acc)│\(marked ? pal.selBG : pal.barBG)\(line.style)\(lead)\(padPlain(line.text, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
-                for c in it.criteria.prefix(5) {
-                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.ok)\(padPlain(" \(c.checked ? "✓" : "○") \(c.text)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                for keys in Self.detailKeys {
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.muted) \(padPlain(keys, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
-                if !it.attachments.isEmpty {
-                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.cyan)\(padPlain(" Anhänge: \(it.attachments.joined(separator: ", "))", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                if confirmRemoveCriterion {
+                    boxLines.append("\(pal.err)\(pal.bold)╰\(padPlain("─ Kriterium entfernen? [j] Ja · [Enter/Esc] Nein ", iw, fill: "─"))╯\(pal.reset)")
+                } else {
+                    boxLines.append("\(pal.acc)╰\(padPlain("─ [↑↓] Blättern · [Esc] Zurück ", iw, fill: "─"))╯\(pal.reset)")
                 }
-                boxLines.append("\(Pal.acc)╰\(padPlain("─ [e] Edit [c] Krit. [g] Screenshot [f] Fertig [x] Lösch ", iw, fill: "─"))╯\(Pal.reset)")
             }
         case .addCriterion:
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Abnahmekriterium hinzufügen ", iw, fill: "─"))╮\(Pal.reset)")
-            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(" \(criterionInput)_", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Abnahmekriterium hinzufügen ", iw, fill: "─"))╮\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(fieldView(" ", criterionInput, active: true, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .confirmDelete:
-            boxLines.append("\(Pal.err)\(Pal.bold)╭\(padPlain(" Löschen bestätigen ", iw, fill: "─"))╮\(Pal.reset)")
-            boxLines.append("\(Pal.err)│\(Pal.barBG)\(Pal.text)\(padPlain(" \(pendingDelete.count) Vorhaben wirklich löschen?", iw))\(Pal.reset)\(Pal.err)│\(Pal.reset)")
-            boxLines.append("\(Pal.err)╰\(padPlain("─ [j] Löschen · [n/Esc] Abbrechen ", iw, fill: "─"))╯\(Pal.reset)")
-        case .help:
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Relaybox Kurztasten ", iw, fill: "─"))╮\(Pal.reset)")
-            for h in [
-                " ↑/↓ (j/k)  Navigieren        Tab/←/→   Spalte/Aufklappen",
-                " Enter      KI starten        o         Details & Edit",
-                " n / Space  Neu / Markieren   x / f     Löschen / Fertig",
-                " v / a      Vorschl. / Split  p / d     Prüfen / Design",
-                " R          Release (KI)      s / u     Sync / Park",
-                " / / :      Filter / Befehl   r / q     Refresh / Ende"
-            ] {
-                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(h, iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            boxLines.append("\(pal.err)\(pal.bold)╭\(padPlain(" Löschen bestätigen ", iw, fill: "─"))╮\(pal.reset)")
+            let what: String
+            if pendingDelete.count == 1, let it = pendingDelete.first {
+                what = " \(it.tag) \(it.title)"
+            } else {
+                let tags = pendingDelete.prefix(6).map(\.tag).joined(separator: ", ")
+                what = " \(pendingDelete.count) Vorhaben: \(tags)\(pendingDelete.count > 6 ? " …" : "")"
             }
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ Beliebige Taste zum Schließen ", iw, fill: "─"))╯\(Pal.reset)")
+            for line in [what, " wirklich löschen?"] {
+                boxLines.append("\(pal.err)│\(pal.barBG)\(pal.text)\(padPlain(line, iw))\(pal.reset)\(pal.err)│\(pal.reset)")
+            }
+            boxLines.append("\(pal.err)╰\(padPlain("─ [j] Löschen · [Enter/Esc] Abbrechen ", iw, fill: "─"))╯\(pal.reset)")
+        case .confirmPark:
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Stand sichern ", iw, fill: "─"))╮\(pal.reset)")
+            let name = selectedProject?.name ?? ""
+            let files = parkDirtyCount == 1 ? "1 geänderte Datei wird" : "\(parkDirtyCount) geänderte Dateien werden"
+            let text = "\(TerminalText.line(name)): \(files) als Zwischenstand festgehalten und für die anderen Rechner gesichert."
+            for line in TerminalText.wrap(text, width: iw - 2) {
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text) \(padPlain(line, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            }
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [j/Enter] Sichern · [Esc] Abbrechen ", iw, fill: "─"))╯\(pal.reset)")
+        case .help:
+            w = Self.wideOverlayWidth(cols: cols)
+            let iw = w - 2
+            let lines = helpView(cols: cols)
+            let viewH = helpHeight(lines, rows: rows)
+            helpScroll = min(max(0, helpScroll), max(0, lines.count - viewH))
+            let marks = (helpScroll > 0 ? " ▲" : "") + (helpScroll + viewH < lines.count ? " ▼" : "")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Tasten im Cockpit\(marks) ", iw, fill: "─"))╮\(pal.reset)")
+            for line in lines[helpScroll..<min(lines.count, helpScroll + viewH)] {
+                let style = line.heading ? "\(pal.acc)\(pal.bold)" : pal.text
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(style) \(padPlain(line.text, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            }
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [↑↓] Blättern · [Esc] Schließen ", iw, fill: "─"))╯\(pal.reset)")
         case .none: break
         }
         let sr = max(2, (rows - boxLines.count) / 2)
@@ -868,7 +1590,10 @@ final class RelayboxTUI {
     // MARK: - Raw TTY & Key Reading
 
     private enum Key: Equatable {
-        case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character)
+        case up, down, left, right, enter, tab, escape, backspace, ctrlC, clearLine, char(Character)
+        case pageUp, pageDown, home, end
+        /// Pasted text (see `TerminalKey.paste`).
+        case paste(String)
         /// Not keys: the window was resized / stdin is closed.
         case resize, eof
 
@@ -883,7 +1608,13 @@ final class RelayboxTUI {
             case .escape: self = .escape
             case .backspace: self = .backspace
             case .ctrlC: self = .ctrlC
+            case .clearLine: self = .clearLine
+            case .pageUp: self = .pageUp
+            case .pageDown: self = .pageDown
+            case .home: self = .home
+            case .end: self = .end
             case .char(let c): self = .char(c)
+            case .paste(let t): self = .paste(t)
             }
         }
     }
@@ -903,13 +1634,14 @@ final class RelayboxTUI {
         inRawMode = true
         TerminalGuard.saved = origTermios
         TerminalGuard.rawActive = true
-        let s = "\u{1B}[?1049h\u{1B}[?25l"
+        // bracketed paste: the terminal marks pasted text, so it can't run as key commands
+        let s = "\u{1B}[?1049h\u{1B}[?25l\u{1B}[?2004h"
         _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
     }
 
     private func leaveTUI() {
         guard inRawMode else { return }
-        let s = "\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m"
+        let s = "\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m"
         _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &origTermios)
         inRawMode = false
@@ -917,7 +1649,10 @@ final class RelayboxTUI {
     }
 
     /// Waits for a key or a resize. nil: nothing usable (ignored sequence, interrupted wait).
-    private func readKey() -> Key? {
+    /// `pasteFallback`: a text field is active. For terminals without bracketed paste, an Enter that is directly
+    /// followed by more waiting bytes is the line break of a paste – it and everything waiting become one `.paste`,
+    /// so a pasted line break can't save the form and send the rest through the key commands.
+    private func readKey(pasteFallback: Bool) -> Key? {
         var fds = [
             pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
             pollfd(fd: TerminalGuard.wakeReadFD, events: Int16(POLLIN), revents: 0)
@@ -935,7 +1670,23 @@ final class RelayboxTUI {
         let n = read(STDIN_FILENO, &b, 1)
         if n == 0 { return .eof }
         if n < 0 { return errno == EINTR || errno == EAGAIN ? nil : .eof }
-        return TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: 25) }).map(Key.init)
+        let key = TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: Self.sequenceWaitMs) },
+                                     nextBlocking: { Self.readByte(timeoutMs: 1000) })
+        if pasteFallback, key == .enter, let rest = Self.readPending(), !rest.isEmpty {
+            return .paste(TerminalKey.pasteText([b] + rest))
+        }
+        return key.map(Key.init)
+    }
+
+    /// How long the rest of an escape sequence (arrow key …) may take before the ESC counts as the Escape key.
+    /// Generous, so that over a slow connection an arrow key can't arrive as Escape plus stray letters.
+    private static let sequenceWaitMs: Int32 = 100
+
+    /// The bytes already waiting on stdin (without waiting for more), at most `TerminalKey.maxPasteBytes`.
+    private static func readPending() -> [UInt8]? {
+        var bytes: [UInt8] = []
+        while bytes.count < TerminalKey.maxPasteBytes, let b = readByte(timeoutMs: 0) { bytes.append(b) }
+        return bytes
     }
 
     /// The next byte of stdin if it arrives within `timeoutMs` (the rest of an escape sequence or UTF-8 character).
@@ -946,22 +1697,61 @@ final class RelayboxTUI {
         return read(STDIN_FILENO, &b, 1) == 1 ? b : nil
     }
 
+    /// The window size; 80 × 24 only when the terminal doesn't tell (a small window stays small: see `tooSmall`).
     private func termSize() -> (Int, Int) {
         var ws = winsize()
-        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0, ws.ws_col > 20, ws.ws_row > 10 {
+        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0, ws.ws_col > 0, ws.ws_row > 0 {
             return (Int(ws.ws_col), Int(ws.ws_row))
         }
-        return (100, 30)
+        return (80, 24)
     }
 
-    private func padPlain(_ s: String, _ width: Int, fill: String = " ") -> String {
-        let clean = String(s.unicodeScalars.filter { $0.value >= 32 && $0.value < 0x1F000 })
-        if clean.count >= width { return String(clean.prefix(width)) }
-        return clean + String(repeating: fill, count: width - clean.count)
+    /// Plain text in exactly `width` columns (`TerminalText.fit`): control characters become spaces
+    /// (`TerminalText.line`); cut text ends with „…“, except in a frame line (`fill` other than a space).
+    private func padPlain(_ s: String, _ width: Int, fill: Character = " ") -> String {
+        TerminalText.fit(TerminalText.line(s), width: width, fill: fill, ellipsis: fill == " ")
     }
 
-    private func fit(_ styled: String, visibleWidth: Int, plain: String) -> String {
-        let pad = max(0, visibleWidth - plain.count)
-        return "\(Pal.bg)\(styled)" + String(repeating: " ", count: pad) + Pal.reset
+    /// An input field in exactly `width` columns: `label`, the text (line breaks as „ ⏎ “, control characters as
+    /// spaces) and, while it is active, the cursor „_“. An active field that is too long hides its start („…“), so
+    /// the place being typed at always shows; an inactive one shows its start (ending with „…“ when cut).
+    private func fieldView(_ label: String, _ text: String, active: Bool, width: Int) -> String {
+        let shown = TerminalText.line(text.replacingOccurrences(of: "\n", with: " ⏎ ")) + (active ? "_" : "")
+        let room = width - TerminalText.width(label) - 1  // columns after „…“
+        guard active, TerminalText.width(label + shown) > width, room > 0 else {
+            return TerminalText.fit(label + shown, width: width)
+        }
+        return TerminalText.fit(label + "…" + TerminalText.suffix(shown, width: room), width: width)
+    }
+
+    /// The selected row carries „›“ in its first column (also without colour, where the background can't show it).
+    private func selectionMark(_ row: String, _ selected: Bool) -> String {
+        selected ? "›" + row.dropFirst() : row
+    }
+
+    /// The first row of a pane, cut to `width` (a long project name must not run over the frame).
+    private func paneHeader(_ text: String, active: Bool, width: Int) -> String {
+        "\(pal.bg)\(active ? "\(pal.acc)\(pal.bold)" : pal.muted)\(padPlain(text, width))\(pal.reset)"
+    }
+
+    /// Lines of an empty state for a pane `width` wide: a line that doesn't fit is wrapped (indented by two).
+    private func emptyLines(_ lines: [String], width: Int) -> [String] {
+        lines.flatMap { line -> [String] in
+            guard TerminalText.width(line) > width else { return [line] }
+            return TerminalText.wrap(line.trimmingCharacters(in: .whitespaces), width: width - 2).map { "  " + $0 }
+        }
+    }
+
+    /// „Keine Treffer für „…“. [Esc] hebt den Filter auf.“, wrapped at word boundaries to the pane width.
+    private func noMatchLines(width: Int) -> [String] {
+        let words = "Keine Treffer für „\(TerminalText.line(filterText))“. [Esc] hebt den Filter auf.".split(separator: " ")
+        var lines: [String] = []
+        var line = ""
+        for w in words {
+            if !line.isEmpty, TerminalText.width(line) + 1 + TerminalText.width(String(w)) > width - 2 { lines.append(line); line = "" }
+            line += line.isEmpty ? String(w) : " \(w)"
+        }
+        if !line.isEmpty { lines.append(line) }
+        return lines.map { "\(pal.bg)\(pal.muted)\(padPlain("  \($0)", width))\(pal.reset)" }
     }
 }

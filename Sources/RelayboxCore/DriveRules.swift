@@ -38,6 +38,12 @@ public enum DriveKind: String, Codable, CaseIterable, Identifiable, Sendable {
         default: nil
         }
     }
+
+    /// An AI's name as written in a marker (`[pruefung:ok:codex]`) in everyday words: its label („ChatGPT (Codex)“);
+    /// a name Relaybox doesn't know stays as written. The one rule for the history, the review pills and banners.
+    public static func displayName(_ raw: String) -> String {
+        fromCLI(raw)?.label ?? raw
+    }
 }
 
 /// Hard quality & vendor rules enforced everywhere in Relaybox (CLI + Mac app):
@@ -50,9 +56,10 @@ public enum DriveRules {
         case google
     }
 
-    /// The model vendors a drive may run on. GitHub Copilot is no vendor of its own: its CLI runs Anthropic models
-    /// (Claude, the default) or OpenAI models, so it counts as both – it can never review Claude or Codex work,
-    /// and work built with it can only be reviewed by Gemini (agy).
+    /// The model vendors a drive may run on. GitHub Copilot is no vendor of its own: its CLI runs models of several
+    /// vendors (Anthropic by default, OpenAI, Google and others), and Relaybox never sees which one was chosen.
+    /// So Copilot never reviews (`canReview`), and for work built with it `rb pruefen` asks which vendor built
+    /// (`--entwickelt-mit`). Without that answer it counts as Anthropic and OpenAI.
     public static func families(of kind: DriveKind) -> Set<ProviderFamily> {
         switch kind {
         case .claude: [.anthropic]
@@ -69,8 +76,10 @@ public enum DriveRules {
         families(of: kind).isSubset(of: [.openai, .google])
     }
 
-    /// Enforces that the reviewing drive shares no provider family with the developing drive.
+    /// Enforces that the reviewing drive shares no provider family with the developing drive. Copilot never reviews:
+    /// its vendor depends on the model chosen in its CLI, which Relaybox can't see.
     public static func canReview(reviewer: DriveKind, developedWith: DriveKind?) -> Bool {
+        guard reviewer != .copilot else { return false }
         guard let dev = developedWith else { return true }
         return families(of: reviewer).isDisjoint(with: families(of: dev))
     }
@@ -79,13 +88,50 @@ public enum DriveRules {
         DriveKind.allCases.filter { canReview(reviewer: $0, developedWith: developedWith) }
     }
 
+    /// The order in which a reviewer is picked when none is configured (or the configured one isn't allowed).
+    static let reviewerPreference: [DriveKind] = [.codex, .agy, .claude]
+
     /// Picks a valid reviewer drive: prefers `configured` if valid, otherwise falls back cleanly.
     public static func defaultReviewer(forDevelopedWith dev: DriveKind?, configured: DriveKind?) -> DriveKind {
         if let configured, canReview(reviewer: configured, developedWith: dev) {
             return configured
         }
-        let preference: [DriveKind] = [.codex, .agy, .claude, .copilot]
-        return preference.first { canReview(reviewer: $0, developedWith: dev) } ?? .codex
+        return reviewerPreference.first { canReview(reviewer: $0, developedWith: dev) } ?? .codex
+    }
+
+    // MARK: Several builders
+
+    /// Work several AIs built on (one after another since the last passed review): the reviewer must share a vendor
+    /// with none of them. An empty list means „unknown“ – any reviewer but Copilot may check.
+    public static func canReview(reviewer: DriveKind, developedWith devs: [DriveKind]) -> Bool {
+        reviewer != .copilot && devs.allSatisfy { canReview(reviewer: reviewer, developedWith: $0) }
+    }
+
+    public static func allowedReviewDrives(developedWith devs: [DriveKind]) -> [DriveKind] {
+        DriveKind.allCases.filter { canReview(reviewer: $0, developedWith: devs) }
+    }
+
+    /// Like the single-builder version, but nil when no drive may review work of all these builders (claude, codex
+    /// and agy all built on it) – there is no fallback that would break the cross-review rule.
+    public static func defaultReviewer(forDevelopedWith devs: [DriveKind], configured: DriveKind?) -> DriveKind? {
+        if let configured, canReview(reviewer: configured, developedWith: devs) {
+            return configured
+        }
+        return reviewerPreference.first { canReview(reviewer: $0, developedWith: devs) }
+    }
+
+    /// Whose work a review checks. `override` (`--entwickelt-mit`) replaces the list. Otherwise every AI that built
+    /// since the last passed review (`recorded`, from the item's notes) counts, plus the AI of the session that has just
+    /// ended (`session` – it counts even if its note couldn't be written); with neither, the configured builder.
+    public static func reviewedBuilders(recorded: [DriveKind], session: DriveKind?, override: DriveKind?,
+                                        configured: DriveKind) -> [DriveKind] {
+        if let override { return [override] }
+        var builders = recorded
+        if let session {
+            builders.removeAll { $0 == session }
+            builders.append(session)
+        }
+        return builders.isEmpty ? [configured] : builders
     }
 
     /// Normalizes a design/asset drive: replaces Claude or Copilot with Codex (GPT).
@@ -102,19 +148,46 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     public var review: DriveKind
     public var design: DriveKind
     public var autoMergeAfterGreenReview: Bool
+    /// The reviewer may run commands in the project folder (needed for tests) – passed to the AI CLIs where their
+    /// switches are confirmed (`AIRunner.arguments`). On by default: a verdict without tests is worth little.
+    public var reviewMayRunCommands: Bool
 
     public init(
         develop: DriveKind = .claude,
         plan: DriveKind = .claude,
         review: DriveKind = .codex,
         design: DriveKind = .codex,
-        autoMergeAfterGreenReview: Bool = false
+        autoMergeAfterGreenReview: Bool = false,
+        reviewMayRunCommands: Bool = true
     ) {
         self.develop = develop
         self.plan = plan
+        // never Copilot, never the builder's vendor
         self.review = DriveRules.defaultReviewer(forDevelopedWith: develop, configured: review)
         self.design = DriveRules.sanitizedDesignDrive(design)
         self.autoMergeAfterGreenReview = autoMergeAfterGreenReview
+        self.reviewMayRunCommands = reviewMayRunCommands
+    }
+
+    private enum CodingKeys: String, CodingKey { case develop, plan, review, design, autoMergeAfterGreenReview, reviewMayRunCommands }
+
+    /// Field by field: an unknown AI name (a newer version on another machine) or a missing key falls back to the
+    /// default for that one field only – the others keep their values. The rules (cross review, design) apply as in
+    /// `init`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = CLIDriveConfig()
+        func drive(_ key: CodingKeys) -> DriveKind? { (try? c.decodeIfPresent(DriveKind.self, forKey: key)) ?? nil }
+        self.init(
+            develop: drive(.develop) ?? fallback.develop,
+            plan: drive(.plan) ?? fallback.plan,
+            review: drive(.review) ?? fallback.review,
+            design: drive(.design) ?? fallback.design,
+            autoMergeAfterGreenReview: ((try? c.decodeIfPresent(Bool.self, forKey: .autoMergeAfterGreenReview)) ?? nil)
+                ?? fallback.autoMergeAfterGreenReview,
+            reviewMayRunCommands: ((try? c.decodeIfPresent(Bool.self, forKey: .reviewMayRunCommands)) ?? nil)
+                ?? fallback.reviewMayRunCommands
+        )
     }
 
     public var effectiveDesign: DriveKind {
@@ -124,28 +197,126 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     public func effectiveReview(developedWith: DriveKind?) -> DriveKind {
         DriveRules.defaultReviewer(forDevelopedWith: developedWith, configured: review)
     }
+
+    /// Sets the builder. A reviewer that may no longer check its work is switched in the same step – to the first
+    /// allowed one that is `installed` (order of `allowedReviewDrives`), else to the usual default reviewer – and
+    /// returned as `changedReviewer` so the caller can say so; nil when the reviewer stays.
+    public func settingDevelop(_ kind: DriveKind, installed: [DriveKind]) -> (config: CLIDriveConfig, changedReviewer: DriveKind?) {
+        var config = self
+        config.develop = kind
+        guard !DriveRules.canReview(reviewer: review, developedWith: kind) else { return (config, nil) }
+        let reviewer = DriveRules.allowedReviewDrives(developedWith: kind).first { installed.contains($0) }
+            ?? DriveRules.defaultReviewer(forDevelopedWith: kind, configured: nil)
+        config.review = reviewer
+        return (config, reviewer)
+    }
+
+    /// The line that tells about a switched reviewer (`settingDevelop`), same in `rb` and the app.
+    public static func reviewerSwitchedMessage(from old: DriveKind, to new: DriveKind, developer: DriveKind) -> String {
+        "Zweit-KI-Prüfung auf \(new.label) umgestellt – \(old.label) darf Arbeit von \(developer.label) nicht prüfen."
+    }
+
+    /// The reviewer for work several AIs built on; nil when none may review it.
+    public func effectiveReview(developedWith devs: [DriveKind]) -> DriveKind? {
+        DriveRules.defaultReviewer(forDevelopedWith: devs, configured: review)
+    }
 }
 
 /// Reads the reviewer's verdict: the *last* line starting with `ERGEBNIS:` decides, so an echoed instruction
 /// („ERGEBNIS: OK … oder ERGEBNIS: ZURUECK …“) earlier in the output can't count as a pass.
+/// Without such a line – or with a word other than `OK`/`ZURUECK` after it (standing on its own: `OKAY` is no `OK`) –
+/// the outcome is `.unclear`:
+/// the review didn't yield a verdict and must not change the item.
 public struct ReviewVerdict: Equatable, Sendable {
-    public let passed: Bool
+    public enum Outcome: Sendable, Equatable {
+        case passed
+        case rejected
+        case unclear
+    }
+
+    public let outcome: Outcome
     public let summary: String
+    /// The folder the reviewer says it worked in (last line `ORDNER: <Pfad>`), nil when it didn't say. A reviewer
+    /// may silently work in some other project (`agy -p` in a folder it hasn't been allowed into yet): its verdict
+    /// only counts when this folder is the project's (`sameFolder`).
+    public var workFolder: String?
+
+    public var passed: Bool { outcome == .passed }
+
+    public init(outcome: Outcome, summary: String, workFolder: String? = nil) {
+        self.outcome = outcome
+        self.summary = summary
+        self.workFolder = workFolder
+    }
+
+    public init(passed: Bool, summary: String) {
+        self.init(outcome: passed ? .passed : .rejected, summary: summary)
+    }
 
     public static func parse(_ output: String) -> ReviewVerdict {
+        var verdict = parseResult(output)
+        verdict.workFolder = parseWorkFolder(output)
+        return verdict
+    }
+
+    /// The rest of the last line starting with `ORDNER:` (after Markdown marks at its start), without enclosing
+    /// backticks or quotes; nil when there is none or it is empty.
+    static func parseWorkFolder(_ output: String) -> String? {
+        let marks = CharacterSet(charactersIn: "*`_#>- \t")
+        let line = output.components(separatedBy: .newlines)
+            .map { String($0.unicodeScalars.drop { marks.contains($0) }) }
+            .last { $0.uppercased().hasPrefix("ORDNER:") }
+        guard let line else { return nil }
+        var rest = line.dropFirst("ORDNER:".count).trimmingCharacters(in: CharacterSet(charactersIn: "* \t"))
+        let pairs: [(Character, Character)] = [("`", "`"), ("\"", "\""), ("'", "'"), ("„", "“"), ("“", "”"), ("‚", "‘")]
+        var changed = true
+        while changed {
+            changed = false
+            for (open, close) in pairs where rest.count >= 2 && rest.first == open && rest.last == close {
+                rest = String(rest.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                changed = true
+            }
+        }
+        return rest.isEmpty ? nil : rest
+    }
+
+    /// True when the folder a reviewer named is `expected`: both resolved (symlinks, `~`, `.`/`..`, so `/tmp/x` and
+    /// `/private/tmp/x` are the same), without a closing `/`, case ignored. A relative path never matches – it
+    /// says nothing about where the reviewer was.
+    public static func sameFolder(_ reported: String, _ expected: String) -> Bool {
+        func normalized(_ path: String) -> String? {
+            let full = RelayboxConfig.expandTilde(path.trimmingCharacters(in: .whitespaces))
+            guard full.hasPrefix("/") else { return nil }
+            var p = URL(fileURLWithPath: full).resolvingSymlinksInPath().standardizedFileURL.path
+            while p.count > 1, p.hasSuffix("/") { p.removeLast() }
+            #if os(macOS)
+            // symlinks are only resolved for paths that exist: `/tmp`, `/var`, `/etc` are `/private/…` either way
+            for top in ["/tmp", "/var", "/etc"] where p == "/private" + top || p.hasPrefix("/private" + top + "/") {
+                p.removeFirst("/private".count)
+            }
+            #endif
+            return p.lowercased()
+        }
+        guard let a = normalized(reported), let b = normalized(expected) else { return false }
+        return a == b
+    }
+
+    static func parseResult(_ output: String) -> ReviewVerdict {
         let line = output.components(separatedBy: .newlines)
             .map {
                 $0.replacingOccurrences(of: "*", with: "").replacingOccurrences(of: "`", with: "")
                     .trimmingCharacters(in: CharacterSet(charactersIn: "_ \t#>-"))
             }
             .last { $0.uppercased().hasPrefix("ERGEBNIS:") }
-        guard let line else { return ReviewVerdict(passed: false, summary: "Kein klares Ergebnis der Prüfung") }
+        guard let line else { return ReviewVerdict(outcome: .unclear, summary: "Kein klares Ergebnis der Prüfung") }
         let rest = line.dropFirst("ERGEBNIS:".count).trimmingCharacters(in: .whitespaces)
         let upper = rest.uppercased()
-        for (word, ok) in [("OK", true), ("ZURUECK", false), ("ZURÜCK", false)] where upper.hasPrefix(word) {
+        // the verdict word stands on its own: „OKAY ist das nicht“ is no pass
+        for (word, outcome) in [("OK", Outcome.passed), ("ZURUECK", .rejected), ("ZURÜCK", .rejected)]
+        where upper.hasPrefix(word) && (upper.dropFirst(word.count).first.map { !$0.isLetter && !$0.isNumber } ?? true) {
             let summary = rest.dropFirst(word.count).trimmingCharacters(in: CharacterSet(charactersIn: " :–-"))
-            return ReviewVerdict(passed: ok, summary: summary)
+            return ReviewVerdict(outcome: outcome, summary: summary)
         }
-        return ReviewVerdict(passed: false, summary: rest)
+        return ReviewVerdict(outcome: .unclear, summary: rest)
     }
 }

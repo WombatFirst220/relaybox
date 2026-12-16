@@ -4,6 +4,7 @@ import XCTest
 
 final class PoolAndSyncTests: XCTestCase {
     private var tmp: URL!
+    private let env = TestEnvironment()
 
     override func setUpWithError() throws {
         tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-\(UUID().uuidString)")
@@ -11,7 +12,61 @@ final class PoolAndSyncTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        env.restore()
         try? FileManager.default.removeItem(at: tmp)
+    }
+
+    // MARK: setup hints
+
+    func testExamplePoolPathUsesTheFirstDetectedSyncFolder() throws {
+        let home = tmp.appendingPathComponent("home").path
+        try FileManager.default.createDirectory(atPath: home + "/Nextcloud", withIntermediateDirectories: true)
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "~/Nextcloud/Relaybox-Pool")
+    }
+
+    func testExamplePoolPathWithASpaceIsQuoted() throws {
+        let home = tmp.appendingPathComponent("home").path
+        try FileManager.default.createDirectory(atPath: home + "/Library/Mobile Documents/com~apple~CloudDocs",
+                                                withIntermediateDirectories: true)
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home),
+                       "\"~/Library/Mobile Documents/com~apple~CloudDocs/Relaybox-Pool\"")
+        // a folder outside home keeps its full path
+        let outside = PoolMigration.DetectedFolder(service: "Syncthing", path: "/mnt/sync")
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: [outside], home: home), "/mnt/sync/Relaybox-Pool")
+    }
+
+    func testExamplePoolPathWithoutSyncFolderIsAPlaceholder() throws {
+        let home = tmp.appendingPathComponent("home").path
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertTrue(detected.isEmpty)
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "<dein Sync-Ordner>/Relaybox-Pool")
+    }
+
+    func testDetectSyncFoldersKeepsTwoFoldersOfOneServiceApart() throws {
+        let home = tmp.appendingPathComponent("home").path
+        for dir in ["kDrive", "OneDrive", "Library/CloudStorage/OneDrive-Firma"] {
+            try FileManager.default.createDirectory(atPath: home + "/" + dir, withIntermediateDirectories: true)
+        }
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertEqual(detected.count, 3)
+        let oneDrive = detected.filter { $0.service == "OneDrive" }
+        XCTAssertEqual(oneDrive.count, 2)
+        XCTAssertEqual(Set(oneDrive.map(\.path)).count, 2)
+        XCTAssertEqual(detected.map { PoolMigration.displayName(of: $0, among: detected) },
+                       ["OneDrive (OneDrive)", "kDrive", "OneDrive (OneDrive-Firma)"])
+    }
+
+    func testDetectSyncFoldersListsALinkedFolderOnce() throws {
+        let home = tmp.appendingPathComponent("home").path
+        let target = home + "/Library/CloudStorage/OneDrive-Privat"
+        try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: home + "/OneDrive", withDestinationPath: target)
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertEqual(detected.map(\.service), ["OneDrive"])
+        XCTAssertEqual(PoolMigration.displayName(of: detected[0], among: detected), "OneDrive")
     }
 
     // MARK: projects.conf
@@ -42,8 +97,299 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects(), entries)
     }
 
+    func testUnreadableProjectsConfIsNeverOverwritten() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "A"), ProjectEntry(name: "B")])
+        let conf = tmp.appendingPathComponent("projects.conf")
+        let before = try Data(contentsOf: conf)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: conf.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: conf.path) }
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: conf.path), "root reads files without rights")
+
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "Neu"))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("es wurde nichts geändert"), error.localizedDescription)
+        }
+        XCTAssertThrowsError(try pool.removeProject(named: "A"))
+        XCTAssertNotNil(pool.projectsProblem())
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: conf.path)
+        XCTAssertEqual(try Data(contentsOf: conf), before)
+        XCTAssertNil(pool.projectsProblem())
+    }
+
+    func testRemovingUnknownProjectWritesNothing() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation")])
+        try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: ["wetterstation"])] }
+        let conf = tmp.appendingPathComponent("projects.conf")
+        let org = tmp.appendingPathComponent("organize.json")
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        for url in [conf, org] { try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: url.path) }
+        let confBytes = try Data(contentsOf: conf), orgBytes = try Data(contentsOf: org)
+
+        XCTAssertFalse(try pool.removeProject(named: "gibtsnicht"))
+        XCTAssertFalse(try pool.removeProject(named: "Wetterstation"))  // exact name only; the CLI resolves first
+        for url in [conf, org] {
+            let mtime = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+            XCTAssertEqual(mtime, old, url.lastPathComponent)
+        }
+        XCTAssertEqual(try Data(contentsOf: conf), confBytes)
+        XCTAssertEqual(try Data(contentsOf: org), orgBytes)
+    }
+
+    func testRemovedProjectKeepsItsBacklogForLaterReAdding() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation"), ProjectEntry(name: "andere")])
+        try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: ["wetterstation", "andere"])] }
+        let item = try pool.createItem(project: "wetterstation", title: "Sensor tauschen")
+
+        XCTAssertTrue(try pool.removeProject(named: "wetterstation"))
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["andere"])
+        XCTAssertEqual(pool.loadOrganization().categories, [ProjectCategory(name: "K", projects: ["andere"])])
+        let tasks = tmp.appendingPathComponent("projects/wetterstation/tasks")
+        let files = try FileManager.default.contentsOfDirectory(atPath: tasks.path).filter { $0.hasSuffix(".json") }
+        XCTAssertFalse(files.isEmpty)
+
+        try pool.addProject(ProjectEntry(name: "wetterstation"))
+        XCTAssertEqual(pool.loadItems(project: "wetterstation").map(\.id), [item.id])
+    }
+
+    func testDeletedItemComesBackWithItsNotes() throws {
+        // „Löschen“ in the app only sets isDiscarded; „Widerrufen“ clears it on the fresh file
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation")])
+        let item = try pool.createItem(project: "wetterstation", title: "Sensor tauschen")
+        try pool.update(id: item.id, project: "wetterstation") { $0.notes.append(ItemNote(machine: "m", text: "Teil bestellt")) }
+
+        XCTAssertNotNil(try pool.update(id: item.id, project: "wetterstation") { $0.isDiscarded = true })
+        XCTAssertEqual(pool.loadItems(project: "wetterstation").filter { !$0.isDiscarded }.count, 0)
+
+        XCTAssertNotNil(try pool.update(id: item.id, project: "wetterstation") { $0.isDiscarded = false })
+        let back = pool.loadItems(project: "wetterstation").filter { !$0.isDiscarded }
+        XCTAssertEqual(back.map(\.id), [item.id])
+        XCTAssertEqual(back.first?.notes.map(\.text), ["Teil bestellt"])
+        XCTAssertEqual(back.first?.tag, item.tag)
+    }
+
+    func testProjectsConfWithInvalidTextIsNeverOverwritten() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let conf = tmp.appendingPathComponent("projects.conf")
+        let bytes = Data([0x41, 0x09, 0x2D, 0x0A, 0xFF, 0xFE, 0x0A])  // "A\t-\n" + invalid UTF-8
+        try bytes.write(to: conf)
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "Neu")))
+        XCTAssertEqual(try Data(contentsOf: conf), bytes)
+        XCTAssertEqual(pool.projectsProblem(), "Die Projektliste im Pool lässt sich gerade nicht lesen (kein lesbarer Text). Ist der Sync-Ordner fertig geladen?")
+    }
+
+    func testMissingProjectsConfIsAnEmptyList() throws {
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("neu").path, machineName: "m")
+        XCTAssertEqual(try pool.readProjects(), [])
+        XCTAssertNil(pool.projectsProblem())
+        try pool.addProject(ProjectEntry(name: "Erstes"))
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["Erstes"])
+    }
+
+    func testPoolFolderExistsOnlyForAnExistingFolder() throws {
+        let cfg = { RelayboxConfig(poolPath: $0, projectsDir: self.tmp.path, machineName: "m") }
+        XCTAssertTrue(cfg(tmp.path).poolFolderExists)
+        XCTAssertFalse(cfg(tmp.appendingPathComponent("fehlt").path).poolFolderExists)
+        let file = tmp.appendingPathComponent("datei")
+        try Data("x".utf8).write(to: file)
+        XCTAssertFalse(cfg(file.path).poolFolderExists, "a file is no pool folder")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("fehlt").path), "asking creates nothing")
+    }
+
+    // MARK: Namen aus dem Pool als Pfadteile
+
+    func testPoolPathAcceptsOnlyOnePathPart() {
+        for good in ["Demo", "mein projekt", "a.b", "Spaß", "..x", "x.."] {
+            XCTAssertTrue(PoolPath.isSafeComponent(good), good)
+        }
+        for bad in ["", ".", "..", "a/b", "../x", "a\\b", "a\u{0}b", "a\tb", "a\nb", "a\u{7F}b", "a\u{1B}b"] {
+            XCTAssertFalse(PoolPath.isSafeComponent(bad), bad.debugDescription)
+        }
+    }
+
+    func testProjectsConfDropsNamesThatLeaveThePool() {
+        let parsed = TaskPool.parseProjectsConf("../x\t-\nok\t-\n..\t-\na\\b\t-\n")
+        XCTAssertEqual(parsed.map(\.name), ["ok"])
+        XCTAssertEqual(TaskPool.parseProjectsConf("../../outside/namensflucht\t-\n"), [])
+    }
+
+    func testAddingAProjectWithAnInvalidNameThrowsAndWritesNothing() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "../raus"))) { error in
+            XCTAssertEqual(error.localizedDescription, "„../raus“ ist kein gültiger Name (keine Schrägstriche, kein „..“).")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects.conf").path))
+    }
+
+    func testItemWithAnIdThatLeavesThePoolIsNotLoaded() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = try tasksDir("demo")
+        try #"{"id":"../../raus","number":2,"title":"Flucht"}"#.write(to: dir.appendingPathComponent("a.json"), atomically: true, encoding: .utf8)
+        try #"{"id":"gut","number":3,"title":"Bleibt"}"#.write(to: dir.appendingPathComponent("gut.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(pool.loadItems(project: "demo").map(\.id), ["gut"])
+        XCTAssertNil(pool.findItem("V-2", in: pool.loadItems(project: "demo")))
+
+        // writing with such an id throws, nothing lands outside
+        XCTAssertThrowsError(try pool.saveItem(WorkItem(id: "../../raus", project: "demo", title: "x")))
+        XCTAssertThrowsError(try pool.saveItem(WorkItem(id: "ok", project: "../draussen", title: "x")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("raus.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("draussen").path))
+        // and a project name that leaves the pool is never read from
+        XCTAssertEqual(pool.loadItems(project: "../demo/tasks/..").count, 0)
+    }
+
+    func testItemIsAlwaysKeptUnderTheProjectOfItsFolder() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = try tasksDir("demo")
+        let file = dir.appendingPathComponent("v7.json")
+        try #"{"id":"v7","number":7,"project":"../../outside/pf","title":"Fremd","attachments":["ok.png","../../x.png"]}"#
+            .write(to: file, atomically: true, encoding: .utf8)
+        let item = try XCTUnwrap(pool.loadItems(project: "demo").first)
+        XCTAssertEqual(item.project, "demo")
+        XCTAssertEqual(item.attachments, ["ok.png"])
+
+        try XCTUnwrap(try pool.update(id: item.id, project: "demo") { $0.stage = .done })
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(json["project"] as? String, "demo")
+        XCTAssertEqual(json["stage"] as? String, "done")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.deletingLastPathComponent().appendingPathComponent("outside").path))
+
+        // an inbox item never carries a project
+        let inbox = tmp.appendingPathComponent("inbox")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try #"{"id":"i1","number":1,"project":"demo","title":"Eingang"}"#.write(to: inbox.appendingPathComponent("i1.json"), atomically: true, encoding: .utf8)
+        XCTAssertNil(try XCTUnwrap(pool.loadItems(project: nil).first).project)
+    }
+
+    func testFeaturesWithInvalidIdsAreSkippedAndKeepTheirFolderProject() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = tmp.appendingPathComponent("projects/demo/features")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try #"{"id":"../f","number":1,"project":"demo","title":"Flucht","created":"2026-12-01T00:00:00Z","details":"","isDiscarded":false}"#
+            .write(to: dir.appendingPathComponent("a.json"), atomically: true, encoding: .utf8)
+        try #"{"id":"f2","number":2,"project":"../x","title":"Gut","created":"2026-12-01T00:00:00Z","details":"","isDiscarded":false}"#
+            .write(to: dir.appendingPathComponent("f2.json"), atomically: true, encoding: .utf8)
+        let features = pool.loadFeatures(project: "demo")
+        XCTAssertEqual(features.map(\.id), ["f2"])
+        XCTAssertEqual(features.first?.project, "demo")
+        XCTAssertThrowsError(try pool.saveFeature(Feature(id: "../f", project: "demo", title: "x")))
+        XCTAssertThrowsError(try pool.saveFeature(Feature(id: "f", project: "../demo", title: "x")))
+    }
+
+    func testAttachmentNamesThatLeaveTheFolderAreRefused() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let item = try pool.createItem(project: "demo", title: "Bild")
+        XCTAssertThrowsError(try pool.saveAttachment(data: Data([1]), filename: "../a.png", to: item)) { error in
+            XCTAssertEqual(error.localizedDescription, "„../a.png“ ist kein gültiger Name (keine Schrägstriche, kein „..“).")
+        }
+        XCTAssertNil(pool.attachmentURL(filename: "../a.png", of: item))
+        XCTAssertNil(pool.attachmentURL(filename: "..", of: item))
+        XCTAssertNotNil(pool.attachmentURL(filename: "a.png", of: item))
+        XCTAssertEqual(pool.loadItems(project: "demo").first?.attachments, [])
+        XCTAssertThrowsError(try pool.moveItem(id: item.id, from: "demo", to: "../raus"))
+        XCTAssertEqual(pool.loadItems(project: "demo").count, 1)
+    }
+
+    func testOnlyImagesAndPDFsCountAsViewableAttachments() {
+        for name in ["a.png", "X.PNG", "doc.pdf", "f.JPeG", "g.gif", "h.heic", "i.tiff", "j.webp", "screenshot-20261216-091500.png"] {
+            XCTAssertTrue(TaskPool.isViewableAttachment(filename: name), name)
+        }
+        for name in ["x.command", "x.app", "x.terminal", "x.workflow", "x.sh", "png", "x.png.command", "x", ".png", ""] {
+            XCTAssertFalse(TaskPool.isViewableAttachment(filename: name), name)
+        }
+    }
+
+    func testArchiveRecordsWithInvalidNamesAreSkipped() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Gut", remote: "-", slug: "o/gut", previousVisibility: "PRIVATE", machine: "m"))
+        try pool.saveArchiveRecord(ArchiveRecord(name: "../raus", remote: "-", slug: "o/raus", previousVisibility: "PRIVATE", machine: "m"))
+        XCTAssertEqual(pool.loadArchiveRecords().map(\.name), ["Gut"])
+    }
+
+    func testLegacyImportSkipsNamesThatLeaveThePool() throws {
+        let old = tmp.appendingPathComponent("old")
+        for path in ["projects/Demo/tasks/t1", "projects/a\\b/tasks/t2", "projects/Demo/tasks/t\\3"] {
+            let dir = old.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try "---\ntitle: T\n---\n".write(to: dir.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        }
+        try "Demo\t-\n../raus\t-\n".write(to: old.appendingPathComponent("projects.conf"), atomically: true, encoding: .utf8)
+        let newPool = TaskPool(poolPath: tmp.appendingPathComponent("new").path, machineName: "m")
+        let rep = try LegacyPoolImport.run(from: old.path, into: newPool)
+        XCTAssertEqual(rep.projects, 1)
+        XCTAssertEqual(rep.items, 1)
+        XCTAssertEqual(Set(rep.skipped), ["../raus", "a\\b", "Demo/t\\3"])
+        XCTAssertEqual(newPool.loadProjects().map(\.name), ["Demo"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("raus").path))
+    }
+
+    // MARK: Vorhaben, die sich nicht (ganz) lesen lassen
+
+    private func tasksDir(_ project: String) throws -> URL {
+        let dir = tmp.appendingPathComponent("projects/\(project)/tasks")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testItemWithUnknownStageAndMissingFieldsIsStillRead() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = try tasksDir("demo")
+        let file = dir.appendingPathComponent("abc.json")
+        try #"{"id":"abc","number":2,"project":"demo","title":"Aus neuerer Fassung","stage":"review","zukunft":1,"criteria":[{"text":"gut","checked":true},{"kaputt":1},{"text":"auch gut"}],"notes":[{"text":"Notiz"}]}"#
+            .write(to: file, atomically: true, encoding: .utf8)
+        let fileDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: fileDate], ofItemAtPath: file.path)
+
+        let scan = pool.scanItems(project: "demo")
+        XCTAssertEqual(scan.unreadable, [])
+        let item = try XCTUnwrap(scan.items.first)
+        XCTAssertEqual(item.tag, "V-2")
+        XCTAssertEqual(item.stage, .build, "an unknown stage becomes Bauen")
+        XCTAssertEqual(item.details, "")
+        XCTAssertFalse(item.isDiscarded)
+        XCTAssertEqual(item.criteria.map(\.text), ["gut", "auch gut"], "one broken criterion doesn't take the others along")
+        XCTAssertEqual(item.criteria.first?.checked, true)
+        XCTAssertEqual(item.notes.map(\.text), ["Notiz"])
+        XCTAssertEqual(item.notes.first?.machine, "")
+        XCTAssertEqual(item.created.timeIntervalSince1970, fileDate.timeIntervalSince1970, accuracy: 1)
+        XCTAssertEqual(pool.nextNumber(in: "demo"), 3)
+
+        // saving writes every field
+        try pool.saveItem(item)
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        for key in ["id", "number", "project", "title", "details", "stage", "isBug", "criteria", "notes", "attachments", "created", "updated", "isDiscarded"] {
+            XCTAssertNotNil(json[key], key)
+        }
+        XCTAssertEqual(json["stage"] as? String, "build")
+    }
+
+    func testUnreadableItemFilesAreCountedAndTheirNumbersKept() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = try tasksDir("demo")
+        try pool.createItem(project: "demo", title: "Eins")
+        try Data(#"{"id":"kaputt","number": 7,"title":"halb"#.utf8).write(to: dir.appendingPathComponent("kaputt.json"))
+        try Data().write(to: dir.appendingPathComponent("leer.json"))
+
+        let scan = pool.scanItems(project: "demo")
+        XCTAssertEqual(scan.items.map(\.title), ["Eins"])
+        XCTAssertEqual(scan.unreadable.sorted(), ["kaputt.json", "leer.json"])
+        XCTAssertEqual(scan.looseNumbers, [7])
+
+        let next = try pool.createItem(project: "demo", title: "Neu")
+        XCTAssertEqual(next.tag, "V-8", "the number of an unreadable item isn't given away again")
+        XCTAssertEqual(pool.loadItems(project: "demo").count, 2)
+    }
+
+    func testEscapedNumberInTextIsNotTakenForTheItemNumber() {
+        let data = Data(#"{"title":"Text mit \"number\": 99","number":4"#.utf8)
+        XCTAssertEqual(TaskPool.looseNumber(in: data), 4)
+        XCTAssertNil(TaskPool.looseNumber(in: Data("kein json".utf8)))
+    }
+
     func testPortablePathIsRelativeToProjectsFolderOrHome() {
-        let home = NSHomeDirectory()
+        let home = RelayboxPaths.home
         let dev = home + "/Developer"
         XCTAssertNil(ProjectEntry.portablePath(for: dev + "/App", name: "App", projectsDir: dev))
         XCTAssertEqual(ProjectEntry.portablePath(for: dev + "/Kunde/App", name: "App", projectsDir: dev), "Kunde/App")
@@ -71,6 +417,164 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadOrganization().cli.design, .agy)
     }
 
+    private func organizeJSON() throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: Data(contentsOf: tmp.appendingPathComponent("organize.json"))) as? [String: Any] ?? [:]
+    }
+
+    func testUnknownDriveValueOnlyResetsItsOwnFieldAndSurvivesSaving() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        try #"{"categories":[{"name":"K","projects":["A"]}],"cli":{"develop":"claude","plan":"claude","review":"gemini3","design":"agy","autoMergeAfterGreenReview":true}}"#
+            .write(to: url, atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let cli = pool.loadOrganization().cli
+        XCTAssertTrue(cli.autoMergeAfterGreenReview)
+        XCTAssertEqual(cli.design, .agy)
+        XCTAssertEqual(cli.review, .codex, "unknown reviewer: that one field falls back to the default")
+
+        try pool.updateOrganization { $0.cli.plan = .codex }
+        let raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["review"] as? String, "gemini3", "a value this version doesn't know stays in the file")
+        XCTAssertEqual(raw["autoMergeAfterGreenReview"] as? Bool, true)
+        XCTAssertEqual(raw["plan"] as? String, "codex")
+        XCTAssertEqual(raw["design"] as? String, "agy")
+        XCTAssertNotNil(try organizeJSON()["categories"] as? [[String: Any]])
+        XCTAssertEqual(pool.loadOrganization().categories, [ProjectCategory(name: "K", projects: ["A"])])
+
+        // setting exactly that role replaces the unknown value
+        try pool.updateOrganization { $0.cli.review = .agy }
+        XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["review"] as? String, "agy")
+    }
+
+    /// An organize.json from before the setting existed: the reviewer may run commands, the other values stay; the
+    /// switch is written as its own key only when it changes.
+    func testReviewMayRunCommandsDefaultsToOnAndKeepsTheRest() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        try #"{"cli":{"develop":"codex","plan":"agy","review":"claude","design":"agy","autoMergeAfterGreenReview":true}}"#
+            .write(to: url, atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let cli = pool.loadOrganization().cli
+        XCTAssertTrue(cli.reviewMayRunCommands)
+        XCTAssertEqual(cli.develop, .codex)
+        XCTAssertEqual(cli.plan, .agy)
+        XCTAssertEqual(cli.review, .claude)
+        XCTAssertEqual(cli.design, .agy)
+        XCTAssertTrue(cli.autoMergeAfterGreenReview)
+
+        try pool.updateOrganization { $0.cli.plan = .claude }
+        XCTAssertNil((try organizeJSON()["cli"] as? [String: Any])?["reviewMayRunCommands"])
+
+        try pool.updateOrganization { $0.cli.reviewMayRunCommands = false }
+        let raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["reviewMayRunCommands"] as? Bool, false)
+        XCTAssertEqual(raw["review"] as? String, "claude")
+        XCTAssertFalse(pool.loadOrganization().cli.reviewMayRunCommands)
+        XCTAssertEqual(pool.loadOrganization().cli.develop, .codex)
+
+        // a value of the wrong type only resets this one field
+        try #"{"cli":{"develop":"codex","reviewMayRunCommands":"vielleicht"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertTrue(pool.loadOrganization().cli.reviewMayRunCommands)
+        XCTAssertEqual(pool.loadOrganization().cli.develop, .codex)
+    }
+
+    func testChangingTheBuilderKeepsTheCrossReviewRule() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        try #"{"cli":{"develop":"claude","review":"gemini3"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.updateOrganization { $0.cli.develop = .codex }
+        let cli = pool.loadOrganization().cli
+        XCTAssertEqual(cli.develop, .codex)
+        XCTAssertTrue(DriveRules.canReview(reviewer: cli.review, developedWith: cli.develop), "reviewer \(cli.review) for codex")
+        XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["develop"] as? String, "codex")
+    }
+
+    func testUnreadableOrganizeJSONIsNeverOverwritten() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        let cut = Data(#"{"categories":[{"name":"K","projects":["A","#.utf8)
+        try cut.write(to: url)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        XCTAssertThrowsError(try pool.updateOrganization { $0.cli.plan = .codex }) { error in
+            XCTAssertTrue(error.localizedDescription.contains("organize.json"), error.localizedDescription)
+        }
+        XCTAssertThrowsError(try pool.saveOrganization(Organization()))
+        try pool.saveProjects([ProjectEntry(name: "A")])
+        XCTAssertThrowsError(try pool.removeProject(named: "A"))
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["A"], "nothing changes when one of the two files can't be read")
+        XCTAssertEqual(try Data(contentsOf: url), cut)
+    }
+
+    func testChangeOnStaleStateKeepsWhatAnotherMachineStored() throws {
+        let a = TaskPool(poolPath: tmp.path, machineName: "a")
+        let b = TaskPool(poolPath: tmp.path, machineName: "b")
+        try a.updateOrganization { $0.categories = [ProjectCategory(name: "A-Kat")] }
+        let loadedByA = a.loadOrganization()
+        try b.updateOrganization { $0.categories.append(ProjectCategory(name: "B-Kat", projects: ["P"])) }
+        try a.updateOrganization { $0.cli.plan = .codex }
+        let org = a.loadOrganization()
+        XCTAssertEqual(org.categories.map(\.name), ["A-Kat", "B-Kat"], "the category B added after A loaded is still there")
+        XCTAssertEqual(org.cli.plan, .codex)
+        XCTAssertEqual(loadedByA.categories.map(\.name), ["A-Kat"])
+    }
+
+    // MARK: conflict copies of projects.conf
+
+    private func writeConf(_ name: String, _ projects: [String]) throws {
+        let lines = projects.map { "\($0)\t-" }.joined(separator: "\n") + "\n"
+        try lines.write(to: tmp.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+
+    private func confFiles() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: tmp.path).filter { $0.hasSuffix(".conf") && !$0.hasPrefix(".") }.sorted()
+    }
+
+    func testProjectsConfConflictCopiesAreMergedAndRemoved() throws {
+        try writeConf("projects.conf", ["A", "B"])
+        try writeConf("projects.sync-conflict-20260101-120000-ABCDEFG.conf", ["A", "C"])
+        try writeConf("projects (conflicted copy).conf", ["D"])
+        try writeConf(".projects 2.conf", ["Versteckt"])
+        try writeConf("other.conf", ["Fremd"])
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let loaded = pool.loadProjects().map(\.name)
+        XCTAssertEqual(Array(loaded.prefix(2)), ["A", "B"], "entries of projects.conf come first and win")
+        XCTAssertEqual(Set(loaded), ["A", "B", "C", "D"])
+        XCTAssertEqual(loaded.count, 4)
+
+        XCTAssertEqual(Set(try pool.mergeProjectConflictCopies()), ["C", "D"])
+        XCTAssertEqual(try confFiles(), ["other.conf", "projects.conf"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent(".projects 2.conf").path))
+        XCTAssertEqual(Set(pool.loadProjects().map(\.name)), ["A", "B", "C", "D"])
+        XCTAssertEqual(try pool.mergeProjectConflictCopies(), [], "nothing left to merge")
+        XCTAssertEqual(TaskPool.projectConflictMergedMessage(["C", "D"]),
+                       "Projektliste: Konfliktkopie des Sync-Dienstes zusammengeführt (2 Projekte wieder da: C, D).")
+    }
+
+    func testSavingTheProjectListRemovesConflictCopiesItMerged() throws {
+        try writeConf("projects.conf", ["A"])
+        try writeConf("projects 2.conf", ["B"])
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.addProject(ProjectEntry(name: "C"))
+        XCTAssertEqual(try confFiles(), ["projects.conf"])
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["A", "B", "C"])
+    }
+
+    func testConflictCopiesInLegacyPoolAreNotDeleted() throws {
+        try writeConf("projects.conf", ["A"])
+        try writeConf("projects 2.conf", ["B"])
+        let task = tmp.appendingPathComponent("projects/A/tasks/t1")
+        try FileManager.default.createDirectory(at: task, withIntermediateDirectories: true)
+        try "---\ntitle: T\n---\n".write(to: task.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        XCTAssertThrowsError(try pool.mergeProjectConflictCopies()) { error in
+            guard case TaskPool.PoolError.legacyPool = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(try confFiles(), ["projects 2.conf", "projects.conf"])
+    }
+
+    func testMissingOrganizeJSONIsCreated() throws {
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("neu").path, machineName: "m")
+        try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: [])] }
+        XCTAssertEqual(pool.loadOrganization().categories.map(\.name), ["K"])
+    }
+
     // MARK: review verdict
 
     func testReviewVerdictUsesLastResultLine() {
@@ -80,10 +584,335 @@ final class PoolAndSyncTests: XCTestCase {
         oder
         ERGEBNIS: ZURUECK Test für Leerlauf fehlt
         """
-        XCTAssertEqual(ReviewVerdict.parse(echoed), ReviewVerdict(passed: false, summary: "Test für Leerlauf fehlt"))
-        XCTAssertEqual(ReviewVerdict.parse("Alles gut.\n**ERGEBNIS: OK – Tests grün**"), ReviewVerdict(passed: true, summary: "Tests grün"))
-        XCTAssertEqual(ReviewVerdict.parse("**ERGEBNIS:** OK sauber"), ReviewVerdict(passed: true, summary: "sauber"))
+        XCTAssertEqual(ReviewVerdict.parse(echoed), ReviewVerdict(outcome: .rejected, summary: "Test für Leerlauf fehlt"))
+        XCTAssertEqual(ReviewVerdict.parse("Alles gut.\n**ERGEBNIS: OK – Tests grün**"), ReviewVerdict(outcome: .passed, summary: "Tests grün"))
+        XCTAssertEqual(ReviewVerdict.parse("**ERGEBNIS:** OK sauber"), ReviewVerdict(outcome: .passed, summary: "sauber"))
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ZURÜCK fehlt"), ReviewVerdict(passed: false, summary: "fehlt"))
         XCTAssertFalse(ReviewVerdict.parse("keine klare Antwort").passed)
+    }
+
+    func testReviewVerdictWordMustStandOnItsOwn() {
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OKAY ist das nicht, Tests rot").outcome, .unclear)
+        XCTAssertFalse(ReviewVerdict.parse("ERGEBNIS: OKAY ist das nicht, Tests rot").passed)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK1 passt").outcome, .unclear)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ZURUECKGEGEBEN").outcome, .unclear)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK"), ReviewVerdict(outcome: .passed, summary: ""))
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK.").outcome, .passed)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK – passt"), ReviewVerdict(outcome: .passed, summary: "passt"))
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK: passt"), ReviewVerdict(outcome: .passed, summary: "passt"))
+        XCTAssertEqual(ReviewVerdict.parse("**ERGEBNIS:** OK passt"), ReviewVerdict(outcome: .passed, summary: "passt"))
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ok passt").outcome, .passed)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ZURUECK, weil Tests fehlen").outcome, .rejected)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ZURÜCK").outcome, .rejected)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: zurück – Test fehlt"), ReviewVerdict(outcome: .rejected, summary: "Test fehlt"))
+    }
+
+    func testReviewVerdictWithoutResultIsUnclear() {
+        XCTAssertEqual(ReviewVerdict.parse("").outcome, .unclear)
+        XCTAssertEqual(ReviewVerdict.parse("Text ohne Ergebnis").outcome, .unclear)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: vielleicht").outcome, .unclear)
+        XCTAssertFalse(ReviewVerdict.parse("ERGEBNIS: vielleicht").passed)
+    }
+
+    func testReviewVerdictNamesTheReviewersWorkFolder() {
+        let v = ReviewVerdict.parse("ORDNER: /a/b\nERGEBNIS: OK passt")
+        XCTAssertEqual(v.workFolder, "/a/b")
+        XCTAssertEqual(v.outcome, .passed)
+        XCTAssertEqual(v.summary, "passt")
+        XCTAssertEqual(ReviewVerdict.parse("ORDNER: `/a/b`\nERGEBNIS: OK").workFolder, "/a/b")
+        XCTAssertEqual(ReviewVerdict.parse("**ORDNER:** /a/b c\nERGEBNIS: OK").workFolder, "/a/b c")
+        XCTAssertEqual(ReviewVerdict.parse("**ORDNER: `/a/b`**").workFolder, "/a/b")
+        XCTAssertEqual(ReviewVerdict.parse("- ORDNER: \"/a/b/\"").workFolder, "/a/b/")
+        XCTAssertNil(ReviewVerdict.parse("ERGEBNIS: OK passt").workFolder)
+        XCTAssertNil(ReviewVerdict.parse("ORDNER:\nERGEBNIS: OK").workFolder)
+        XCTAssertEqual(ReviewVerdict.parse("ORDNER: /erst\nText\nORDNER: /dann\nERGEBNIS: OK").workFolder, "/dann")
+    }
+
+    func testSameFolderComparesResolvedPaths() throws {
+        XCTAssertTrue(ReviewVerdict.sameFolder("/a/B", "/a/b"))
+        XCTAssertTrue(ReviewVerdict.sameFolder("/a/b/", "/a/b"))
+        XCTAssertTrue(ReviewVerdict.sameFolder("/a/./c/../b", "/a/b"))
+        XCTAssertFalse(ReviewVerdict.sameFolder("/a/c", "/a/b"))
+        XCTAssertFalse(ReviewVerdict.sameFolder("b", "/a/b"), "a relative path says nothing")
+        XCTAssertFalse(ReviewVerdict.sameFolder("", "/a/b"))
+        XCTAssertTrue(ReviewVerdict.sameFolder("~/x", RelayboxPaths.home + "/x"))
+        // a symlinked folder is the folder it points to
+        let real = tmp.appendingPathComponent("echt")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let link = tmp.appendingPathComponent("verweis")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        XCTAssertTrue(ReviewVerdict.sameFolder(link.path, real.path))
+        #if os(macOS)
+        let x = "/tmp/relaybox-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: x, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: x) }
+        XCTAssertTrue(ReviewVerdict.sameFolder(x + "/", "/private" + x))
+        XCTAssertTrue(ReviewVerdict.sameFolder("/private" + x, x))
+        XCTAssertTrue(ReviewVerdict.sameFolder("/tmp/x/", "/private/tmp/x"), "also when the folder doesn't exist")
+        #endif
+    }
+
+    // MARK: local configuration (`RELAYBOX_CONFIG`)
+
+    func testConfigSavesToAndLoadsFromAGivenFile() throws {
+        env.set("RELAYBOX_POOL", nil)
+        env.set("RELAYBOX_PROJECTS", nil)
+        let realBefore = realConfigModificationDate()
+        let file = tmp.appendingPathComponent("conf/config")
+        try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "testrechner").save(to: file)
+        let loaded = try XCTUnwrap(RelayboxConfig.load(from: file))
+        XCTAssertEqual(loaded, RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "testrechner"))
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testRelayboxConfigVariablePointsTheConfigFileElsewhere() throws {
+        let realBefore = realConfigModificationDate()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        XCTAssertEqual(RelayboxConfig.configURL.path, file.path)
+        try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(RelayboxConfig.load()?.projectsDir, "/p/projekte")
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+
+        XCTAssertNil(RelayboxConfig.configVariableProblem)
+
+        // set but empty or relative (a typo in a script): never the real file – nothing can be read or written
+        let usual = RelayboxPaths.configDir.appendingPathComponent("config").path
+        for value in ["", "  ", "relativ/config", "config"] {
+            env.set("RELAYBOX_CONFIG", value)
+            XCTAssertNotEqual(RelayboxConfig.configURL.path, usual, "„\(value)“")
+            XCTAssertNotNil(RelayboxConfig.configVariableProblem, "„\(value)“")
+            XCTAssertNil(RelayboxConfig.load())
+            XCTAssertThrowsError(try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save())
+        }
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+        env.set("RELAYBOX_CONFIG", nil)
+        XCTAssertEqual(RelayboxConfig.configURL.path, usual)
+        XCTAssertNil(RelayboxConfig.configVariableProblem)
+    }
+
+    func testTildePathShortensOnlyTheHomeFolder() {
+        XCTAssertEqual(RelayboxPaths.tildePath("/tmp/h/Developer", home: "/tmp/h"), "~/Developer")
+        XCTAssertEqual(RelayboxPaths.tildePath("/tmp/h", home: "/tmp/h"), "~")
+        // a folder whose name only starts like the home folder stays as it is
+        XCTAssertEqual(RelayboxPaths.tildePath("/tmp/hallo/Developer", home: "/tmp/h"), "/tmp/hallo/Developer")
+        XCTAssertEqual(RelayboxPaths.tildePath("/srv/projekte", home: "/tmp/h"), "/srv/projekte")
+        XCTAssertEqual(RelayboxPaths.tildePath("/srv/projekte", home: "/"), "/srv/projekte")
+    }
+
+    func testHomeAndConfigFolderFollowTheEnvironment() {
+        XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h"]), "/tmp/h")
+        XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h/"]), "/tmp/h")
+        // empty, relative or missing: the user database's entry
+        XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": ""]), NSHomeDirectory())
+        XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "relativ/h"]), NSHomeDirectory())
+        XCTAssertEqual(RelayboxPaths.home(environment: [:]), NSHomeDirectory())
+
+        XCTAssertEqual(RelayboxPaths.configDir(environment: ["HOME": "/tmp/h"]).path, "/tmp/h/.config/relaybox")
+        XCTAssertEqual(RelayboxPaths.configDir(environment: ["HOME": "/tmp/h", "XDG_CONFIG_HOME": "relativ"]).path,
+                       "/tmp/h/.config/relaybox")
+        let xdg = RelayboxPaths.configDir(environment: ["HOME": "/tmp/h", "XDG_CONFIG_HOME": "/tmp/xdg"]).path
+        #if os(Linux)
+        XCTAssertEqual(xdg, "/tmp/xdg/relaybox")
+        #else
+        XCTAssertEqual(xdg, "/tmp/h/.config/relaybox", "macOS keeps ~/.config/relaybox")
+        #endif
+    }
+
+    func testConfigFollowsHomeVariable() throws {
+        let realBefore = realConfigModificationDate()
+        let home = tmp.appendingPathComponent("home")
+        env.set("RELAYBOX_CONFIG", nil)
+        env.set("RELAYBOX_POOL", nil)
+        env.set("RELAYBOX_PROJECTS", nil)
+        env.set("XDG_CONFIG_HOME", nil)
+        env.set("HOME", home.path)
+        XCTAssertEqual(RelayboxPaths.home, home.path)
+        XCTAssertEqual(RelayboxConfig.configURL.path, home.path + "/.config/relaybox/config")
+        XCTAssertEqual(RelayboxConfig.expandTilde("~/pool"), home.path + "/pool")
+
+        try PoolMigration.setPool(path: tmp.appendingPathComponent("pool").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.path + "/.config/relaybox/config"))
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], home.path + "/Developer")
+        XCTAssertEqual(ProjectArchive.displayPath(RelayboxConfig.configURL.path), "~/.config/relaybox/config")
+        env.restore()
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testSetPoolChangesOnlyPoolInTheFileAndNoEnvironmentValues() throws {
+        let realBefore = realConfigModificationDate()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try """
+        # von Hand
+        POOL="/alt/pool"
+        PROJECTS="/a"
+        MACHINE="rechner-a"
+        NEUER_SCHALTER=1
+
+        """.write(to: file, atomically: true, encoding: .utf8)
+        env.set("RELAYBOX_PROJECTS", "/b")
+        env.set("RELAYBOX_POOL", "/c/pool")
+        let target = tmp.appendingPathComponent("pool")
+
+        try PoolMigration.setPool(path: target.path)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), """
+        # von Hand
+        POOL="\(target.path)"
+        PROJECTS="/a"
+        MACHINE="rechner-a"
+        NEUER_SCHALTER=1
+
+        """)
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], "/a")
+        XCTAssertEqual(RelayboxConfig.load()?.projectsDir, "/b", "the environment still wins on reading")
+
+        // given on purpose, PROJECTS changes; `~` in the file stays as it is
+        try PoolMigration.setPool(path: target.path, projectsDir: "/d")
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], "/d")
+        try "POOL=\"/p\"\nPROJECTS=\"~/projekte\"\n".write(to: file, atomically: true, encoding: .utf8)
+        try PoolMigration.setPool(path: target.path)
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], "~/projekte")
+        // no PROJECTS/MACHINE in the file: the defaults are written out (not the environment's value)
+        try "POOL=\"~/pool\"\n".write(to: file, atomically: true, encoding: .utf8)
+        try PoolMigration.setPool(path: target.path)
+        let written = RelayboxConfig.loadFile()
+        XCTAssertEqual(written["POOL"], target.path)
+        XCTAssertEqual(written["PROJECTS"], URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent("Developer").path)
+        XCTAssertEqual(written["MACHINE"], RelayboxConfig.defaultMachineName())
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testProjectsFolderIsSetOnItsOwnAndOnlyWhenItExists() throws {
+        let realBefore = realConfigModificationDate()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        env.set("RELAYBOX_PROJECTS", nil)
+        let code = tmp.appendingPathComponent("code")
+        try FileManager.default.createDirectory(at: code, withIntermediateDirectories: true)
+
+        // no pool yet: nothing to change, no file written
+        XCTAssertThrowsError(try PoolMigration.setProjectsDir(code.path)) { error in
+            XCTAssertEqual(error as? PoolMigration.ProjectsFolderError, .noPool)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        try "# von Hand\nPOOL=\"~/pool\"\nPROJECTS=\"/a\"\nMACHINE=\"rechner-a\"\n".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try PoolMigration.setProjectsDir(code.path + "/"), code.standardized.path)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                       "# von Hand\nPOOL=\"~/pool\"\nPROJECTS=\"\(code.standardized.path)\"\nMACHINE=\"rechner-a\"\n")
+        XCTAssertEqual(RelayboxConfig.load()?.projectsDir, code.standardized.path)
+        XCTAssertEqual(RelayboxConfig.load()?.poolPath, RelayboxConfig.expandTilde("~/pool"), "POOL stays")
+        XCTAssertEqual(RelayboxConfig.load()?.machineName, "rechner-a")
+
+        // a folder that isn't there (or a file): refused, the file stays as it is
+        let before = try Data(contentsOf: file)
+        let missing = tmp.appendingPathComponent("gibtsnicht").path
+        XCTAssertThrowsError(try PoolMigration.setProjectsDir(missing)) { error in
+            XCTAssertEqual(error as? PoolMigration.ProjectsFolderError, .missing(missing))
+            XCTAssertEqual(error.localizedDescription, "Den Ordner \(missing) gibt es nicht.")
+        }
+        XCTAssertThrowsError(try PoolMigration.setProjectsDir(file.path))
+        XCTAssertThrowsError(try PoolMigration.setProjectsDir(""))
+        XCTAssertEqual(try Data(contentsOf: file), before)
+
+        // `rb pool setzen <Pfad> --projekte <Ordner>`: both values, the folder checked the same way
+        let pool = tmp.appendingPathComponent("pool2")
+        try PoolMigration.setPool(path: pool.path, projectsDir: try PoolMigration.projectsFolder(code.path))
+        XCTAssertEqual(RelayboxConfig.loadFile()["POOL"], pool.path)
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], code.standardized.path)
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testPathsWithQuoteOrLineBreakAreRefused() throws {
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try "POOL=\"/p\"\nPROJECTS=\"/a\"\n".write(to: file, atomically: true, encoding: .utf8)
+        let before = try Data(contentsOf: file)
+        for bad in [tmp.appendingPathComponent("po\"ol").path, tmp.appendingPathComponent("po\nol").path] {
+            XCTAssertThrowsError(try PoolMigration.setPool(path: bad)) { error in
+                XCTAssertEqual(error as? RelayboxConfig.ConfigError, .invalidPath(bad))
+                XCTAssertEqual(error.localizedDescription,
+                               "Der Pfad enthält ein Anführungszeichen oder einen Zeilenumbruch – bitte einen anderen Ordner wählen.")
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: bad), "no folder created for a refused path")
+        }
+        XCTAssertThrowsError(try PoolMigration.setPool(path: tmp.path, projectsDir: "/x/\"y"))
+        XCTAssertThrowsError(try RelayboxConfig(poolPath: "/x/po\"ol", projectsDir: "/a").save())
+        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
+
+    // MARK: pool that moved away (`UMGEZOGEN.json`)
+
+    func testMovedPoolIsOnlyReadAnyMore() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "B")
+        try pool.addProject(ProjectEntry(name: "Demo"))
+        let item = try pool.createItem(project: "Demo", title: "Vorher")
+        XCTAssertNil(PoolMigration.movedMarker(in: tmp.path))
+
+        let at = Date(timeIntervalSince1970: 1_765_000_000)  // 06.12.2025
+        try PoolMigration.writeMovedMarker(PoolMigration.MovedMarker(at: at, machine: "A", folder: "neu2"), in: tmp.path)
+        let marker = try XCTUnwrap(PoolMigration.movedMarker(in: tmp.path))
+        XCTAssertEqual(marker.machine, "A")
+        XCTAssertEqual(marker.folder, "neu2")
+        XCTAssertEqual(marker.at, at)
+        XCTAssertEqual(marker.terminalNotice,
+                       "Dieser Pool ist am 06.12.2025 auf A umgezogen (neuer Ordner: „neu2“). Bitte hier den neuen Ordner verbinden: rb pool setzen <Pfad>")
+        XCTAssertEqual(marker.appNotice, "Dieser Pool ist am 06.12.2025 auf A umgezogen (neuer Ordner: „neu2“).")
+        XCTAssertEqual(marker.reuseQuestion, "Dieser Ordner wurde am 06.12.2025 als umgezogen markiert. Trotzdem wieder benutzen?")
+        let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: tmp.appendingPathComponent("UMGEZOGEN.json"))) as? [String: Any]
+        XCTAssertEqual(Set(raw?.keys.map { $0 } ?? []), ["at", "machine", "folder"])
+
+        let refused = "Dieser Pool ist umgezogen (neuer Ordner: „neu2“) – hier wird nichts mehr geändert. Bitte den neuen Ordner verbinden."
+        func assertMoved(_ what: String, _ body: () throws -> Void) {
+            XCTAssertThrowsError(try body(), what) { error in
+                XCTAssertEqual(error.localizedDescription, refused, what)
+            }
+        }
+        assertMoved("createItem") { _ = try pool.createItem(project: "Demo", title: "Neu") }
+        assertMoved("addProject") { try pool.addProject(ProjectEntry(name: "Zwei")) }
+        assertMoved("saveOrganization") { try pool.saveOrganization(Organization()) }
+        assertMoved("updateOrganization") { try pool.updateOrganization { $0.cli.autoMergeAfterGreenReview.toggle() } }
+        assertMoved("update") { _ = try pool.update(id: item.id, project: "Demo") { $0.title = "Geändert" } }
+        assertMoved("moveItem") { _ = try pool.moveItem(id: item.id, from: "Demo", to: nil) }
+        assertMoved("saveFeature") { _ = try pool.createFeature(project: "Demo", title: "F") }
+        assertMoved("saveAttachment") { _ = try pool.saveAttachment(data: Data("x".utf8), filename: "a.txt", to: item) }
+        assertMoved("saveArchiveRecord") { try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "", slug: "o/demo", previousVisibility: "PUBLIC", machine: "B")) }
+        assertMoved("removeArchiveRecord") { try pool.removeArchiveRecord(named: "Demo") }
+
+        // reading goes on – nothing changed
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["Demo"])
+        XCTAssertEqual(pool.loadItems(project: "Demo").map(\.title), ["Vorher"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects/Demo/attachments").path))
+
+        // used again on purpose: the marker goes, writing works
+        try PoolMigration.clearMovedMarker(in: tmp.path)
+        XCTAssertNil(PoolMigration.movedMarker(in: tmp.path))
+        XCTAssertNoThrow(try pool.createItem(project: "Demo", title: "Neu"))
+    }
+
+    func testMovePoolMarksTheOldFolderNotTheNewOne() throws {
+        let realBefore = realConfigModificationDate()
+        env.isolateConfig(at: tmp.appendingPathComponent("config"))
+        let src = tmp.appendingPathComponent("alt"), dst = tmp.appendingPathComponent("ziel/neu2")
+        let old = TaskPool(poolPath: src.path, machineName: "A")
+        try old.addProject(ProjectEntry(name: "Demo"))
+        _ = try old.createItem(project: "Demo", title: "Eins")
+        // a marker from an earlier move of this folder doesn't travel along
+        try PoolMigration.writeMovedMarker(PoolMigration.MovedMarker(machine: "X", folder: "frueher"), in: src.path)
+        try RelayboxConfig(poolPath: src.path, projectsDir: "/p", machineName: "A").save()
+
+        let report = try PoolMigration.movePool(from: src.path, to: dst.path)
+        XCTAssertTrue(report.markerWritten)
+        XCTAssertEqual(report.copiedFiles, 2)
+        XCTAssertNil(PoolMigration.movedMarker(in: dst.path))
+        let marker = try XCTUnwrap(PoolMigration.movedMarker(in: src.path))
+        XCTAssertEqual(marker.folder, "neu2")
+        XCTAssertEqual(marker.machine, "A")
+        XCTAssertThrowsError(try old.createItem(project: "Demo", title: "Zwei"))
+        XCTAssertNoThrow(try TaskPool(poolPath: dst.path, machineName: "A").createItem(project: "Demo", title: "Zwei"))
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
     }
 
     // MARK: legacy pool import
@@ -200,6 +1029,7 @@ final class PoolAndSyncTests: XCTestCase {
         try "wip".write(to: a.appendingPathComponent("wip"), atomically: true, encoding: .utf8)
         let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
         XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(parked.message, "Demo: Stand gesichert (1 Datei) → feature/x auf A")
         XCTAssertFalse(GitSync.runGit(["ls-remote", "--exit-code", "origin", "refs/relaybox/A"], cwd: a.path).ok)
 
         let mainBefore = try git(["rev-parse", "HEAD"], in: b)
@@ -215,18 +1045,919 @@ final class PoolAndSyncTests: XCTestCase {
         try git(["switch", "-q", "-c", "feature"], in: a)
         let p2 = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
         XCTAssertTrue(p2.ok, p2.message)
+        XCTAssertEqual(p2.message, "Demo: Stand gesichert (aktueller Commit) → feature auf A")
 
         // A parks on main → B fast-forwards
         try git(["switch", "-q", "main"], in: a)
         try "more".write(to: a.appendingPathComponent("more"), atomically: true, encoding: .utf8)
-        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "A").ok)
+        try "andere".write(to: a.appendingPathComponent("andere"), atomically: true, encoding: .utf8)
+        let p3 = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(p3.ok, p3.message)
+        XCTAssertEqual(p3.message, "Demo: Stand gesichert (2 Dateien) → main auf A")
         let s2 = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
         XCTAssertTrue(s2.ok, s2.message)
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), try git(["rev-parse", "HEAD"], in: a))
 
+        XCTAssertEqual(s2.issue, .none)
+        XCTAssertEqual(s2.project, "Demo")
+
         // dirty working copy blocks sync
         try "x".write(to: b.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
-        XCTAssertFalse(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
+        let blocked = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertFalse(blocked.ok)
+        XCTAssertEqual(blocked.issue, .dirty)
+        XCTAssertEqual(blocked.message, "Demo: Offene lokale Änderungen – bitte erst mit `rb park` sichern.")
+        XCTAssertNil(blocked.techHint)
+    }
+
+    func testSyncNamesDivergedUpstream() throws {
+        let (project, _, a, devB, b, _) = try twoClones()
+        try commit("a.txt", "von A", in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+        try commit("b.txt", "von B", in: b)
+        let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertFalse(res.ok)
+        XCTAssertEqual(res.issue, .diverged)
+        XCTAssertEqual(res.message, "Demo: main und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
+    }
+
+    func testSyncNamesParkedWorkThatDiffers() throws {
+        let (project, devA, a, devB, b, _) = try twoClones()
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "A").ok)
+        try commit("b.txt", "von B", in: b)  // local commit, not pushed: A's parked work can't be fast-forwarded
+        let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(res.ok, res.message)
+        XCTAssertEqual(res.issue, .parkDiffers(machine: "A"))
+        XCTAssertEqual(res.message, "Demo: Aktuell (main) – Stand von A weicht ab – nicht übernommen "
+                       + "(dort erneut „Stand sichern“, dann passt es wieder).")
+        XCTAssertEqual(res.techHint, "ansehen: git log HEAD..refs/relaybox/A/main")
+
+        let failedPark = GitSync.park(project: ProjectEntry(name: "Fehlt"), projectsDir: devB.path, machine: "B")
+        XCTAssertFalse(failedPark.ok)
+        XCTAssertEqual(failedPark.issue, .other)
+    }
+
+    func testParkedStateLeftBehindByARewrittenCommitSaysWhatToDo() throws {
+        let (project, devA, a, devB, _, _) = try twoClones()
+        try "zwischen".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "a")
+        XCTAssertTrue(parked.ok, parked.message)
+        // the same work goes up as another commit
+        try git(["reset", "-q", "--soft", "HEAD~1"], in: a)
+        try git(["commit", "-qm", "fertig"], in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+
+        for _ in 0..<2 {
+            let onB = GitSync.sync(project: project, projectsDir: devB.path, machine: "b")
+            XCTAssertTrue(onB.ok, onB.message)
+            XCTAssertEqual(onB.issue, .parkDiffers(machine: "a"))
+            XCTAssertTrue(onB.message.contains("weicht ab"), onB.message)
+            XCTAssertTrue(onB.message.contains("dort erneut „Stand sichern“"), onB.message)
+            XCTAssertFalse(onB.message.contains("git "), "git commands only go into techHint")
+            XCTAssertTrue(onB.techHint?.contains("git log HEAD..refs/relaybox/a/main") == true, onB.techHint ?? "-")
+        }
+
+        let onA = GitSync.sync(project: project, projectsDir: devA.path, machine: "a")
+        XCTAssertTrue(onA.ok, onA.message)
+        XCTAssertEqual(onA.message, "Demo: Aktuell (main) – der früher gesicherte Stand dieses Rechners ist überholt; "
+                       + "„Stand sichern“ aktualisiert ihn.")
+        XCTAssertNil(onA.techHint)
+
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "a").ok)
+        let after = GitSync.sync(project: project, projectsDir: devB.path, machine: "b")
+        XCTAssertEqual(after.message, "Demo: Aktuell (main).")
+        XCTAssertEqual(after.issue, .none)
+        XCTAssertNil(after.techHint)
+        XCTAssertEqual(GitSync.sync(project: project, projectsDir: devA.path, machine: "a").message, "Demo: Aktuell (main).")
+    }
+
+    func testSyncPointsToParkedWorkOnAnotherBranch() throws {
+        let (project, devA, a, devB, b, _) = try twoClones()
+        try git(["switch", "-q", "-c", "feature/x"], in: a)
+        try "wip".write(to: a.appendingPathComponent("wip"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+
+        let head = try git(["rev-parse", "HEAD"], in: b)
+        let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(res.ok, res.message)
+        XCTAssertEqual(res.issue, .none)
+        XCTAssertTrue(res.message.contains("liegt auf Branch feature/x"), res.message)
+        XCTAssertEqual(res.message, "Demo: Aktuell (main) – gesicherte Arbeit von A liegt auf Branch feature/x (hier ist main gewählt).")
+        XCTAssertFalse(res.message.contains("weicht ab"))
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), head, "nothing switched or merged")
+        XCTAssertEqual(try git(["rev-parse", "--abbrev-ref", "HEAD"], in: b), "main")
+
+        // the branch itself is on the server and holds the parked work → nothing to point out
+        try git(["push", "-q", "origin", "feature/x"], in: a)
+        XCTAssertEqual(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").message, "Demo: Aktuell (main).")
+        try git(["push", "-q", "origin", "--delete", "feature/x"], in: a)
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").message.contains("feature/x"))
+
+        // merged into main on the server → B fast-forwards and the parked work is contained
+        try git(["switch", "-q", "main"], in: a)
+        try git(["merge", "-q", "--ff-only", "feature/x"], in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+        let merged = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(merged.ok, merged.message)
+        XCTAssertEqual(merged.message, "Demo: Aktuell (main).")
+    }
+
+    func testSyncPointsToAtMostThreeOtherBranchesAndSkipsOldWork() throws {
+        let (project, devA, a, devB, _, _) = try twoClones()
+        for name in ["eins", "zwei", "drei", "vier", "fuenf"] {
+            try git(["switch", "-q", "-c", name, "main"], in: a)
+            try name.write(to: a.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+            XCTAssertTrue(parked.ok, parked.message)
+        }
+        let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(res.ok, res.message)
+        XCTAssertEqual(res.message.components(separatedBy: "gesicherte Arbeit von A").count - 1, 3, res.message)
+        XCTAssertTrue(res.message.hasSuffix(" und 2 weitere (hier ist main gewählt)."), res.message)
+
+        // work parked more than 14 days ago is no longer pointed out
+        let (oldProject, oldDevA, oldA, oldDevB, _, _) = try twoClones(in: "alt")
+        try git(["switch", "-q", "-c", "alt"], in: oldA)
+        try "alt".write(to: oldA.appendingPathComponent("alt"), atomically: true, encoding: .utf8)
+        try git(["add", "-A"], in: oldA)
+        let past = Date().addingTimeInterval(-20 * 24 * 60 * 60)
+        try gitWithEnvironment(["GIT_COMMITTER_DATE": "@\(Int(past.timeIntervalSince1970)) +0000"], ["commit", "-qm", "alt"], in: oldA)
+        XCTAssertTrue(GitSync.park(project: oldProject, projectsDir: oldDevA.path, machine: "A").ok)
+        XCTAssertEqual(GitSync.sync(project: oldProject, projectsDir: oldDevB.path, machine: "B").message, "Demo: Aktuell (main).")
+    }
+
+    /// git with extra environment values (e.g. a commit date in the past).
+    private func gitWithEnvironment(_ extra: [String: String], _ args: [String], in dir: URL) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["git"] + args
+        p.currentDirectoryURL = dir
+        var env = ProcessInfo.processInfo.environment
+        for (k, v) in extra { env[k] = v }
+        p.environment = env
+        try p.run()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            throw NSError(domain: "git", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "git \(args)"])
+        }
+    }
+
+    /// A bare remote and two clones `A` and `B` of project `Demo` (both clean, on main).
+    private func twoClones(in sub: String = "") throws -> (project: ProjectEntry, devA: URL, a: URL, devB: URL, b: URL, remote: URL) {
+        let base = sub.isEmpty ? tmp! : tmp.appendingPathComponent(sub)
+        let remote = base.appendingPathComponent("remote.git")
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: remote)
+        let devA = base.appendingPathComponent("A"), devB = base.appendingPathComponent("B")
+        let a = devA.appendingPathComponent("Demo")
+        try makeRepo(a)
+        try git(["remote", "add", "origin", remote.path], in: a)
+        try git(["push", "-q", "-u", "origin", "main"], in: a)
+        let project = ProjectEntry(name: "Demo", remote: remote.path)
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
+        let b = devB.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: b)
+        try git(["config", "user.email", "test@example.invalid"], in: b)
+        return (project, devA, a, devB, b, remote)
+    }
+
+    func testTwoMachinesWithTheSameNameDoNotOverwriteEachOther() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "gleich", branch: "main")
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let first = GitSync.park(project: project, projectsDir: devA.path, machine: "gleich")
+        XCTAssertTrue(first.ok, first.message)
+        let parkedByA = try git(["rev-parse", ref], in: remote)
+
+        try "von B".write(to: b.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let second = GitSync.park(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertFalse(second.ok)
+        XCTAssertTrue(second.message.contains("heißen zwei Rechner gleich"), second.message)
+        XCTAssertTrue(second.message.contains("nichts überschrieben"), second.message)
+        XCTAssertTrue(second.message.contains("Einstellungen › Pool & Rechner › Dieser Rechner"), second.message)
+        XCTAssertEqual(second.issue, .sameMachineName(machine: "gleich"), "the app words this itself, without rb commands")
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), parkedByA, "A's parked work is still on the server")
+
+        // A itself parks again without trouble
+        try "mehr".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "gleich").ok)
+    }
+
+    func testSameNameIsDetectedEvenAfterSync() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "gleich", branch: "main")
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "gleich").ok)
+        let parkedByA = try git(["rev-parse", ref], in: remote)
+
+        // B fetches (A's commit object is now known there) but skips refs of its own name
+        let synced = GitSync.sync(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertTrue(synced.ok, synced.message)
+        XCTAssertTrue(synced.message.contains("den dieser Ordner nicht kennt"), synced.message)
+        XCTAssertFalse(synced.message.contains("aktualisiert ihn"), "never promise what park then refuses")
+        try "von B".write(to: b.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let second = GitSync.park(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertFalse(second.ok, second.message)
+        XCTAssertTrue(second.message.contains("heißen zwei Rechner gleich"), second.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), parkedByA)
+    }
+
+    /// Parked by a version that didn't remember the commit yet (or the key got lost), then rewritten and pushed:
+    /// the parked commit is still in HEAD's reflog, so it counts as this machine's own – sync and park agree.
+    func testOwnParkedStateWithoutRememberedIdCanBeParkedOverAfterARewrite() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "a", branch: "main")
+        try "zwischen".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "a").ok)
+        try git(["config", "--local", "--unset", "relaybox.main.parked"], in: a)
+        try git(["reset", "-q", "--soft", "HEAD~1"], in: a)
+        try git(["commit", "-qm", "fertig"], in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+
+        let synced = GitSync.sync(project: project, projectsDir: devA.path, machine: "a")
+        XCTAssertTrue(synced.message.contains("überholt; „Stand sichern“ aktualisiert ihn"), synced.message)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "a")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), try git(["rev-parse", "HEAD"], in: a))
+    }
+
+    /// A folder cloned anew doesn't know the machine's old parked commit: park keeps it, and sync and park say how to
+    /// get it without git (another name – then it is picked up like another machine's).
+    func testFreshCloneOfTheSameMachineIsToldHowToGoOn() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "a", branch: "main")
+        try "zwischen".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "a").ok)
+        let parkedBefore = try git(["rev-parse", ref], in: remote)
+
+        let devC = tmp.appendingPathComponent("C")
+        let synced = GitSync.sync(project: project, projectsDir: devC.path, machine: "a")
+        XCTAssertTrue(synced.ok, synced.message)
+        XCTAssertTrue(synced.message.contains("den dieser Ordner nicht kennt"), synced.message)
+        let c = devC.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: c)
+        try git(["config", "user.email", "test@example.invalid"], in: c)
+        try "neu".write(to: c.appendingPathComponent("c.txt"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devC.path, machine: "a")
+        XCTAssertFalse(parked.ok, parked.message)
+        XCTAssertTrue(parked.message.contains("neuen Namen geben"), parked.message)
+        XCTAssertFalse(parked.message.contains("Dann erst „Stand holen“"), parked.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), parkedBefore)
+
+        // under another name the old state is fetched like any other machine's (the refused park kept its local
+        // commit – dropped here, so the old state can be fast-forwarded)
+        try git(["reset", "-q", "--hard", "origin/main"], in: c)
+        let takenOver = GitSync.sync(project: project, projectsDir: devC.path, machine: "a-neu")
+        XCTAssertTrue(takenOver.ok, takenOver.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: c), parkedBefore)
+    }
+
+    // MARK: rb rechner (RB-122)
+
+    private func serverRefs(_ remote: URL) throws -> [String] {
+        try git(["for-each-ref", "--format=%(refname)", "refs/relaybox/"], in: remote).split(separator: "\n").map(String.init)
+    }
+
+    func testParkedStatesMoveToTheNewNameAndTheNameIsCheckedFirst() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        try git(["checkout", "-q", "-b", "feature/x"], in: a)
+        try "auf x".write(to: a.appendingPathComponent("x.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        try git(["checkout", "-q", "main"], in: a)
+        try "auf main".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        let mainID = try git(["rev-parse", "refs/relaybox/alt/main"], in: remote)
+        let featureID = try git(["rev-parse", "refs/relaybox/alt/feature%2Fx"], in: remote)
+
+        XCTAssertEqual(try GitSync.parkedRefs(of: "alt", in: a.path).get().map(\.ref).sorted(),
+                       ["refs/relaybox/alt/feature%2Fx", "refs/relaybox/alt/main"])
+        XCTAssertEqual(try GitSync.parkedRefs(of: "neu", in: a.path).get().count, 0)
+        XCTAssertEqual(try GitSync.moveParkedRefs(from: "alt", to: "neu", in: a.path).get(), GitSync.ParkMove(moved: 2, notOurs: 0))
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/neu/feature%2Fx", "refs/relaybox/neu/main"])
+        XCTAssertEqual(try git(["rev-parse", "refs/relaybox/neu/main"], in: remote), mainID)
+        XCTAssertEqual(try git(["rev-parse", "refs/relaybox/neu/feature%2Fx"], in: remote), featureID)
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/alt/main"], cwd: a.path).ok, "old local ref gone")
+
+        // parking again under the new name works (the remembered commit belongs to the branch, not to the name)
+        try "mehr".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "neu").ok)
+        // another machine syncs: no note about a state that „weicht ab“, the old name is gone there as well
+        let synced = GitSync.sync(project: project, projectsDir: devB.path, machine: "b")
+        XCTAssertTrue(synced.ok, synced.message)
+        XCTAssertFalse(synced.message.contains("alt"), synced.message)
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/alt/main"], cwd: b.path).ok)
+
+        // a second machine that parks as „neu“: the name is taken – the base of the ✗ message of `rb rechner`
+        XCTAssertFalse(try GitSync.parkedRefs(of: "neu", in: b.path).get().isEmpty)
+    }
+
+    func testStatesThisFolderDoesNotKnowStayUnderTheOldName() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "gleich").ok)
+        let parkedByA = try git(["rev-parse", "refs/relaybox/gleich/main"], in: remote)
+        // B carries the same name and gives itself a new one: A's work stays where it is
+        _ = GitSync.sync(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertEqual(try GitSync.moveParkedRefs(from: "gleich", to: "b", in: b.path).get(), GitSync.ParkMove(moved: 0, notOurs: 1))
+        XCTAssertEqual(try git(["rev-parse", "refs/relaybox/gleich/main"], in: remote), parkedByA)
+        XCTAssertEqual(try serverRefs(remote), ["refs/relaybox/gleich/main"])
+    }
+
+    func testProjectWithoutOriginHasNothingParked() throws {
+        let dir = tmp.appendingPathComponent("ohne")
+        try makeRepo(dir)
+        XCTAssertEqual(try GitSync.parkedRefs(of: "a", in: dir.path).get().count, 0)
+        XCTAssertEqual(try GitSync.moveParkedRefs(from: "a", to: "b", in: dir.path).get(), GitSync.ParkMove())
+    }
+
+    func testMachineRenameWritesOnlyTheNameAndMovesTheStates() throws {
+        let realBefore = realConfigModificationDate()
+        let (project, devA, a, devB, _, remote) = try twoClones()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try "# von Hand\nPOOL=\"/p\"\nPROJECTS=\"~/code\"\nMACHINE=\"alt\"\n".write(to: file, atomically: true, encoding: .utf8)
+        env.set("RELAYBOX_POOL", "/umgebung/pool")
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        let config = RelayboxConfig(poolPath: "/umgebung/pool", projectsDir: devA.path, machineName: "alt")
+        let elsewhere = ProjectEntry(name: "Anderswo", remote: remote.path)
+
+        var steps: [MachineRename.Step] = []
+        let report = MachineRename.run(config: config, projects: [project, elsewhere], newName: " neu ") { steps.append($0) }
+        XCTAssertNil(report.problem)
+        XCTAssertFalse(report.nameWasCleaned)
+        XCTAssertEqual(report.projects, [MachineRename.ProjectResult(name: "Demo", outcome: .moved(1)),
+                                         MachineRename.ProjectResult(name: "Anderswo", outcome: .notHere)])
+        XCTAssertFalse(report.projects.contains(where: \.nameUnchecked), "a reachable server checks the name")
+        XCTAssertEqual(steps, [.checking(project: "Demo"), .renamed(name: "neu", cleaned: false), .moving(project: "Demo"),
+                               .done(MachineRename.ProjectResult(name: "Demo", outcome: .moved(1))),
+                               .done(MachineRename.ProjectResult(name: "Anderswo", outcome: .notHere))])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                       "# von Hand\nPOOL=\"/p\"\nPROJECTS=\"~/code\"\nMACHINE=\"neu\"\n")
+        XCTAssertEqual(try serverRefs(remote), ["refs/relaybox/neu/main"])
+
+        // same name again: nothing to do
+        let again = MachineRename.run(config: RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "neu"),
+                                      projects: [project], newName: "neu")
+        XCTAssertTrue(again.unchanged)
+        XCTAssertEqual(again.projects, [])
+
+        // a name another machine parks under is refused, and nothing changes
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devB.path, machine: "b-rechner").ok)
+        let taken = MachineRename.run(config: RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "neu"),
+                                      projects: [project], newName: "b rechner")
+        XCTAssertEqual(taken.problem, .nameTaken(project: "Demo"))
+        XCTAssertTrue(taken.nameWasCleaned)
+        XCTAssertEqual(RelayboxConfig.loadFile()["MACHINE"], "neu")
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/b-rechner/main", "refs/relaybox/neu/main"])
+
+        // nothing left of the name; `--von` only towards this machine's own name
+        XCTAssertEqual(MachineRename.run(config: config, projects: [], newName: " . ").problem, .emptyName)
+        XCTAssertEqual(MachineRename.run(config: config, projects: [], newName: "x", oldName: "neu").problem,
+                       .notOwnName(current: "alt"))
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testMachineRenameFromAnOldNameOnlyMoves() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try "POOL=\"/p\"\nMACHINE=\"neu\"\n".write(to: file, atomically: true, encoding: .utf8)
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        let config = RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "neu")
+        let report = MachineRename.run(config: config, projects: [project], newName: "neu", oldName: "alt")
+        XCTAssertNil(report.problem)
+        XCTAssertEqual(report.previous, "alt")
+        XCTAssertEqual(report.projects, [MachineRename.ProjectResult(name: "Demo", outcome: .moved(1))])
+        XCTAssertEqual(try serverRefs(remote), ["refs/relaybox/neu/main"])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "POOL=\"/p\"\nMACHINE=\"neu\"\n")
+    }
+
+    func testUnreachableServerIsReportedPerProject() throws {
+        let (project, devA, a, _, _, _) = try twoClones()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try git(["remote", "set-url", "origin", tmp.appendingPathComponent("weg.git").path], in: a)
+        let report = MachineRename.run(config: RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "alt"),
+                                       projects: [project], newName: "neu")
+        XCTAssertNil(report.problem, "an unreachable server doesn't stop the rename")
+        XCTAssertTrue(report.hasFailures)
+        guard case .failed(let reason) = report.projects.first?.outcome else { return XCTFail("\(report.projects)") }
+        XCTAssertTrue(reason.hasPrefix("Server nicht erreichbar ("), reason)
+        XCTAssertEqual(report.projects.first?.nameUnchecked, true, "the project's line says the name wasn't checked there")
+        XCTAssertEqual(RelayboxConfig.loadFile()["MACHINE"], "neu")
+        XCTAssertNil(RelayboxConfig.loadFile()["POOL"], "no POOL written when the file had none")
+    }
+
+    /// A parked commit that a branch on the server contains can be overwritten: nothing gets lost.
+    func testParkedCommitContainedInAServerBranchIsNoForeignWork() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "gleich").ok)
+        try git(["push", "-q", "origin", "HEAD:refs/heads/seite"], in: a)
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "gleich").ok)
+        try "von B".write(to: b.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-parse", GitSync.parkRef(machine: "gleich", branch: "main")], in: remote),
+                       try git(["rev-parse", "HEAD"], in: b))
+    }
+
+    func testParkingTwiceWithAmendInBetweenIsFine() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "A", branch: "main")
+        try "eins".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let first = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(first.ok, first.message)
+        try "zwei".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try git(["commit", "-qa", "--amend", "-m", "umgeschrieben"], in: a)
+        let second = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(second.ok, second.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), try git(["rev-parse", "HEAD"], in: a))
+        XCTAssertEqual(try git(["config", "--local", "--get", "relaybox.main.parked"], in: a), try git(["rev-parse", "HEAD"], in: a))
+    }
+
+    func testParkRefusesAnUnfinishedMerge() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try commit("f.txt", "basis", in: a)
+        try git(["switch", "-q", "-c", "seite"], in: a)
+        try commit("f.txt", "seite", in: a)
+        try git(["switch", "-q", "main"], in: a)
+        try commit("f.txt", "haupt", in: a)
+        XCTAssertFalse(GitSync.runGit(["merge", "seite"], cwd: a.path).ok, "precondition: the merge stops with a conflict")
+        XCTAssertTrue(GitSync.hasUnmergedPaths(in: a.path))
+
+        let head = try git(["rev-parse", "HEAD"], in: a)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertFalse(parked.ok)
+        XCTAssertTrue(parked.message.contains("Zusammenführen"), parked.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: a), head, "nothing committed")
+        XCTAssertTrue(try git(["status", "--porcelain"], in: a).contains("UU f.txt"), "the conflict is still open")
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", GitSync.parkRef(machine: "A", branch: "main")], cwd: remote.path).ok,
+                       "nothing pushed")
+
+        // conflicts solved: the merge may be parked (and is closed by it)
+        try "gelöst".write(to: a.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
+        try git(["add", "f.txt"], in: a)
+        XCTAssertFalse(GitSync.hasUnmergedPaths(in: a.path))
+        let solved = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(solved.ok, solved.message)
+        XCTAssertEqual(try git(["rev-list", "--parents", "-n", "1", "HEAD"], in: a).split(separator: " ").count, 3, "a merge commit")
+    }
+
+    func testParkCommitsAnOrdinaryDirtyWorkingCopy() throws {
+        let (project, devA, a, _, _, _) = try twoClones()
+        let head = try git(["rev-parse", "HEAD"], in: a)
+        try "neu".write(to: a.appendingPathComponent("neu.txt"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(GitSync.hasUnmergedPaths(in: a.path))
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertNotEqual(try git(["rev-parse", "HEAD"], in: a), head)
+        XCTAssertEqual(try git(["status", "--porcelain"], in: a), "")
+    }
+
+    func testBrokenIndexIsNeverTakenForACleanWorkingCopy() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try "neu".write(to: a.appendingPathComponent("neu.txt"), atomically: true, encoding: .utf8)
+        let index = URL(fileURLWithPath: try git(["rev-parse", "--absolute-git-dir"], in: a)).appendingPathComponent("index")
+        try "kein Index".write(to: index, atomically: true, encoding: .utf8)
+        if case .success = GitSync.dirtyState(in: a.path) { XCTFail("git status must fail on a broken index") }
+
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertFalse(parked.ok, parked.message)
+        XCTAssertTrue(parked.message.contains("ließ sich nicht prüfen"), parked.message)
+        XCTAssertTrue(parked.message.hasSuffix("– nichts gesichert."), parked.message)
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", GitSync.parkRef(machine: "A", branch: "main")],
+                                      cwd: remote.path).ok, "nothing pushed")
+
+        let synced = GitSync.sync(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertFalse(synced.ok, synced.message)
+        XCTAssertEqual(synced.issue, .other)
+        XCTAssertTrue(synced.message.contains("ließ sich nicht prüfen"), synced.message)
+        XCTAssertTrue(synced.message.hasSuffix("– nichts geholt."), synced.message)
+    }
+
+    func testUnreadableNewFileStopsParkWithGitsReason() throws {
+        try XCTSkipIf(getuid() == 0, "root reads every file")
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let head = try git(["rev-parse", "HEAD"], in: a)
+        let secret = a.appendingPathComponent("geheim.txt")
+        try "geheim".write(to: secret, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: secret.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: secret.path) }
+
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertFalse(parked.ok, parked.message)
+        XCTAssertTrue(parked.message.hasPrefix("Demo: Konnte Stand nicht sichern – "), parked.message)
+        XCTAssertTrue(parked.message.contains("geheim.txt"), parked.message)
+        XCTAssertTrue(parked.message.contains("Permission denied"), parked.message)
+        XCTAssertTrue(parked.message.hasSuffix("Es wurde nichts gesichert."), parked.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: a), head, "no commit")
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", GitSync.parkRef(machine: "A", branch: "main")],
+                                      cwd: remote.path).ok, "nothing pushed")
+    }
+
+    // MARK: Backlog mirror (`.relaybox/backlog.md`)
+
+    private func makeRepo(_ dir: URL) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try git(["init", "-q", "-b", "main"], in: dir)
+        try git(["config", "user.name", "Test"], in: dir)
+        try git(["config", "user.email", "test@example.invalid"], in: dir)
+        try commit("readme", "1", in: dir)
+    }
+
+    private func excludeFile(of dir: URL) throws -> String {
+        let path = try git(["rev-parse", "--git-path", "info/exclude"], in: dir)
+        let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : dir.appendingPathComponent(path)
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+
+    func testBacklogMirrorIsExcludedInWorktree() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let main = dev.appendingPathComponent("Demo")
+        try makeRepo(main)
+        try git(["worktree", "add", "-q", "-b", "zweig", dev.appendingPathComponent("Zweig").path], in: main)
+        let worktree = dev.appendingPathComponent("Zweig")
+        XCTAssertTrue(GitSync.isGitProject(at: worktree.path))
+
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
+        let project = ProjectEntry(name: "Zweig")
+        try pool.createItem(project: "Zweig", title: "Erstes Vorhaben")
+        pool.syncBacklogFile(project: project, projectsDir: dev.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: worktree.appendingPathComponent(".relaybox/backlog.md").path))
+        XCTAssertTrue(try excludeFile(of: worktree).components(separatedBy: .newlines).contains(".relaybox/backlog.md"))
+        XCTAssertEqual(try git(["status", "--porcelain"], in: worktree), "", "git itself must ignore the mirror")
+        XCTAssertEqual(GitSync.gitDirtyCount(in: worktree.path), 0)
+
+        // twice: the line is not added again
+        pool.syncBacklogFile(project: project, projectsDir: dev.path)
+        XCTAssertEqual(try excludeFile(of: worktree).components(separatedBy: .newlines).filter { $0 == ".relaybox/backlog.md" }.count, 1)
+    }
+
+    func testBacklogMirrorIsExcludedInNormalRepoAndSkipsPlainFolder() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        // a repository without `.git/info` (some tools don't create it): it is created
+        try FileManager.default.removeItem(at: repo.appendingPathComponent(".git/info"))
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
+        pool.syncBacklogFile(project: ProjectEntry(name: "Demo"), projectsDir: dev.path)
+        let exclude = try String(contentsOf: repo.appendingPathComponent(".git/info/exclude"), encoding: .utf8)
+        XCTAssertTrue(exclude.components(separatedBy: .newlines).contains(".relaybox/backlog.md"))
+        XCTAssertEqual(try git(["status", "--porcelain"], in: repo), "")
+
+        // a folder without git: no mirror (only git projects get one), no `.git` created
+        let plain = dev.appendingPathComponent("Ohne")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        pool.syncBacklogFile(project: ProjectEntry(name: "Ohne"), projectsDir: dev.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".relaybox").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".git").path))
+    }
+
+    func testCommittedBacklogMirrorNeverCountsAsChange() throws {
+        let remote = tmp.appendingPathComponent("remote.git")
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: remote)
+        let devA = tmp.appendingPathComponent("A"), devB = tmp.appendingPathComponent("B")
+        let a = devA.appendingPathComponent("Demo")
+        try makeRepo(a)
+        // an older version let the mirror slip into the repository
+        try FileManager.default.createDirectory(at: a.appendingPathComponent(".relaybox"), withIntermediateDirectories: true)
+        try commit(".relaybox/backlog.md", "alt", in: a)
+        try git(["remote", "add", "origin", remote.path], in: a)
+        try git(["push", "-q", "-u", "origin", "main"], in: a)
+
+        let project = ProjectEntry(name: "Demo", remote: remote.path)
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
+        let b = devB.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: b)
+        try git(["config", "user.email", "test@example.invalid"], in: b)
+
+        // the mirror is rewritten locally: no change, no commit when parking
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "B")
+        try pool.createItem(project: "Demo", title: "Neu")
+        pool.syncBacklogFile(project: project, projectsDir: devB.path)
+        XCTAssertNotEqual(try git(["status", "--porcelain"], in: b), "", "precondition: git sees the tracked mirror as modified")
+        XCTAssertEqual(GitSync.gitDirtyCount(in: b.path), 0)
+        let headBefore = try git(["rev-parse", "HEAD"], in: b)
+        let parked = GitSync.park(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), headBefore, "park must not commit the mirror")
+
+        // a real change next to it is committed without the mirror
+        try "neu".write(to: b.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(GitSync.gitDirtyCount(in: b.path), 1)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devB.path, machine: "B").ok)
+        XCTAssertEqual(try git(["show", "--name-only", "--format=", "HEAD"], in: b), "datei")
+        try git(["reset", "-q", "--hard", headBefore], in: b)
+        pool.syncBacklogFile(project: project, projectsDir: devB.path)
+
+        // sync fast-forwards in spite of the locally rewritten mirror – even when the incoming commit changes it too
+        try commit(".relaybox/backlog.md", "von A", in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+        let synced = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(synced.ok, synced.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), try git(["rev-parse", "HEAD"], in: a))
+    }
+
+    /// The usual state: the mirror was written (and is ignored through `info/exclude`) – park must still save the rest.
+    func testParkSavesChangesNextToTheIgnoredBacklogMirror() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "A")
+        try pool.createItem(project: "Demo", title: "Neu")
+        pool.syncBacklogFile(project: project, projectsDir: devA.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a.appendingPathComponent(".relaybox/backlog.md").path))
+        try "neu".write(to: a.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        let before = try git(["rev-parse", "HEAD"], in: a)
+
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-list", "--count", "\(before)..HEAD"], in: a), "1", "exactly one new commit")
+        XCTAssertEqual(try git(["show", "--name-only", "--format=", "HEAD"], in: a), "datei", "the mirror is not in it")
+        XCTAssertEqual(try git(["rev-parse", GitSync.parkRef(machine: "A", branch: "main")], in: remote),
+                       try git(["rev-parse", "HEAD"], in: a))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a.appendingPathComponent(".relaybox/backlog.md").path))
+    }
+
+    func testParkSavesChangesNextToTheBacklogMirrorInAWorktree() throws {
+        let (_, devA, a, _, _, remote) = try twoClones()
+        try git(["worktree", "add", "-q", "-b", "zweig", devA.appendingPathComponent("Zweig").path], in: a)
+        let worktree = devA.appendingPathComponent("Zweig")
+        let project = ProjectEntry(name: "Zweig", remote: remote.path)
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "A")
+        try pool.createItem(project: "Zweig", title: "Neu")
+        pool.syncBacklogFile(project: project, projectsDir: devA.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: worktree.appendingPathComponent(".relaybox/backlog.md").path))
+        try "neu".write(to: worktree.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        let before = try git(["rev-parse", "HEAD"], in: worktree)
+
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-list", "--count", "\(before)..HEAD"], in: worktree), "1")
+        XCTAssertEqual(try git(["show", "--name-only", "--format=", "HEAD"], in: worktree), "datei")
+        XCTAssertEqual(try git(["rev-parse", GitSync.parkRef(machine: "A", branch: "zweig")], in: remote),
+                       try git(["rev-parse", "HEAD"], in: worktree))
+    }
+
+    /// A mirror that isn't ignored (no exclude line) is left out of the commit as well.
+    func testParkLeavesAnUnignoredBacklogMirrorOut() throws {
+        let (project, devA, a, _, _, _) = try twoClones()
+        try FileManager.default.createDirectory(at: a.appendingPathComponent(".relaybox"), withIntermediateDirectories: true)
+        try "spiegel".write(to: a.appendingPathComponent(".relaybox/backlog.md"), atomically: true, encoding: .utf8)
+        try "neu".write(to: a.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["show", "--name-only", "--format=", "HEAD"], in: a), "datei")
+        XCTAssertFalse(GitSync.runGit(["ls-files", "--error-unmatch", "--", ".relaybox/backlog.md"], cwd: a.path).ok)
+    }
+
+    func testFailedCloneNamesTheCauseNotGitsAdvice() throws {
+        let missing = ProjectEntry(name: "Weg", remote: tmp.appendingPathComponent("gibtsnicht.git").path)
+        let r = GitSync.sync(project: missing, projectsDir: tmp.appendingPathComponent("C").path, machine: "C")
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.message.contains("gibtsnicht.git"), r.message)  // the cause names the address (wording depends on git)
+        XCTAssertFalse(r.message.contains("repository exists"), r.message)
+
+        // GitHub over SSH: its own ERROR line wins over git's fatal/advice lines
+        let ssh = """
+            Cloning into 'old'...
+            ERROR: Repository not found.
+            fatal: Could not read from remote repository.
+
+            Please make sure you have the correct access rights
+            and the repository exists.
+            """
+        XCTAssertEqual(GitSync.errorReason(ssh), "Repository not found.")
+        XCTAssertEqual(GitSync.errorReason("Cloning into 'x'...\nremote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found\n"),
+                       "repository 'https://github.com/a/b.git/' not found")
+        XCTAssertEqual(GitSync.errorReason("Cloning into 'x'...\nsomething odd\n"), "something odd")
+        XCTAssertEqual(GitSync.errorReason("", exitCode: 128), "Fehler 128")
+        // a missing login, in all of git's wordings
+        XCTAssertEqual(GitSync.errorReason("fatal: could not read Username for 'https://x': terminal prompts disabled"),
+                       "Anmeldung beim Git-Server nötig")
+        XCTAssertEqual(GitSync.errorReason("fatal: could not read Password for 'https://u@x': Device not configured"),
+                       "Anmeldung beim Git-Server nötig")
+        XCTAssertEqual(GitSync.errorReason("remote: Invalid username or token.\nfatal: Authentication failed for 'https://x/'"),
+                       "Anmeldung beim Git-Server nötig")
+        XCTAssertEqual(GitSync.errorReason("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."),
+                       "Anmeldung beim Git-Server nötig")
+    }
+
+    /// A project whose server wants a login: `sync` and `park` say so in plain words, give the terminal line and
+    /// `needsLogin` for the app. The „server“ is a stand-in for ssh that refuses like GitHub does (no network).
+    func testMissingLoginIsReportedInPlainWords() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        try git(["remote", "add", "origin", "ssh://git@example.invalid/demo.git"], in: repo)
+        try git(["config", "core.sshCommand", "sh -c 'echo \"git@example.invalid: Permission denied (publickey).\" >&2; exit 255'"], in: repo)
+        let project = ProjectEntry(name: "Demo", remote: "ssh://git@example.invalid/demo.git")
+
+        let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertFalse(sync.ok)
+        XCTAssertEqual(sync.message, "Demo: Abholen fehlgeschlagen (Anmeldung beim Git-Server nötig).")
+        XCTAssertEqual(sync.issue, .needsLogin)
+        XCTAssertEqual(sync.techHint, GitSync.loginTechHint)
+
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertFalse(park.ok)
+        XCTAssertTrue(park.message.contains("(Anmeldung beim Git-Server nötig)"), park.message)
+        XCTAssertEqual(park.issue, .needsLogin)
+        XCTAssertEqual(park.techHint, GitSync.loginTechHint)
+    }
+
+    /// A server that takes the connection and never answers: the call is ended after the limit and `sync`/`park`
+    /// say so (the limit shortened through the internal test switch).
+    func testServerThatNeverAnswersIsCutOff() throws {
+        let env = TestEnvironment()
+        defer { env.restore() }
+        env.set("RELAYBOX_TEST_GIT_TIMEOUT", "1")
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        try git(["remote", "add", "origin", "ssh://git@example.invalid/demo.git"], in: repo)
+        // `exec`: the stand-in is the process git started, so it goes when git is ended
+        try git(["config", "core.sshCommand", "sh -c 'exec sleep 30'"], in: repo)
+        let project = ProjectEntry(name: "Demo", remote: "ssh://git@example.invalid/demo.git")
+
+        var start = Date()
+        let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        XCTAssertFalse(sync.ok)
+        XCTAssertEqual(sync.message, "Demo: Abholen abgebrochen – der Git-Server hat 1 Sekunde lang nicht fertig geantwortet. "
+            + "Netz prüfen und nochmal versuchen.")
+        XCTAssertEqual(sync.issue, .other)
+
+        start = Date()
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        XCTAssertFalse(park.ok)
+        XCTAssertTrue(park.message.hasPrefix("Demo: Sichern abgebrochen – der Git-Server hat 1 Sekunde lang"), park.message)
+    }
+
+    /// „Abbrechen“ in the app while a server never answers: the running git call ends at once, `sync`/`park` say
+    /// „abgebrochen“ with `.cancelled`, and until the group is let go again no further call of it starts.
+    func testCancelStopsAHangingServer() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        try git(["remote", "add", "origin", "ssh://git@example.invalid/demo.git"], in: repo)
+        try git(["config", "core.sshCommand", "sh -c 'exec sleep 30'"], in: repo)
+        let project = ProjectEntry(name: "Demo", remote: "ssh://git@example.invalid/demo.git")
+        defer { Shell.resetCancel(group: GitSync.networkCancelGroup) }
+
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { Shell.cancel(group: GitSync.networkCancelGroup) }
+        let start = Date()
+        let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        // on Linux the end of a child ended by a signal is seen later (as with the time limit): more room there
+        #if os(macOS)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        #else
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        #endif
+        XCTAssertFalse(sync.ok)
+        XCTAssertEqual(sync.message, "Demo: abgebrochen.")
+        XCTAssertEqual(sync.issue, .cancelled)
+
+        // still cancelled: parking doesn't even ask the server
+        let parkStart = Date()
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertLessThan(Date().timeIntervalSince(parkStart), 2)
+        XCTAssertEqual(park.message, "Demo: abgebrochen.")
+        XCTAssertEqual(park.issue, .cancelled)
+        // local git calls aren't in the group
+        XCTAssertTrue(GitSync.runGit(["status", "--porcelain"], cwd: repo.path).ok)
+    }
+
+    // MARK: Project folders from the pool
+
+    /// A bare remote with one commit on main.
+    private func bareRemote(_ name: String = "remote.git") throws -> URL {
+        let remote = tmp.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: remote)
+        let src = tmp.appendingPathComponent("src-\(name)")
+        try makeRepo(src)
+        try git(["remote", "add", "origin", remote.path], in: src)
+        try git(["push", "-q", "-u", "origin", "main"], in: src)
+        return remote
+    }
+
+    /// `rb status` „Stand“: ahead/behind against the upstream, and whether there is one at all.
+    func testStatusKnowsUpstreamAndAhead() throws {
+        let remote = try bareRemote()
+        let dev = tmp.appendingPathComponent("dev")
+        try FileManager.default.createDirectory(at: dev, withIntermediateDirectories: true)
+        try git(["clone", "-q", remote.path, dev.appendingPathComponent("Demo").path], in: tmp)
+        let demo = dev.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: demo)
+        try git(["config", "user.email", "test@example.invalid"], in: demo)
+        let project = ProjectEntry(name: "Demo", remote: remote.path)
+        var st = GitSync.status(of: project, projectsDir: dev.path)
+        XCTAssertTrue(st.hasUpstream)
+        XCTAssertEqual(st.aheadCount, 0)
+        try commit("neu", "x", in: demo)
+        st = GitSync.status(of: project, projectsDir: dev.path)
+        XCTAssertEqual(st.aheadCount, 1)
+        XCTAssertEqual(StatusRow.stateText(ahead: st.aheadCount, behind: st.behindCount, hasUpstream: st.hasUpstream), "1 voraus")
+
+        try makeRepo(dev.appendingPathComponent("Lokal"))
+        let local = GitSync.status(of: ProjectEntry(name: "Lokal"), projectsDir: dev.path)
+        XCTAssertTrue(local.existsLocally)
+        XCTAssertFalse(local.hasUpstream)
+        XCTAssertFalse(GitSync.status(of: ProjectEntry(name: "Fehlt"), projectsDir: dev.path).hasUpstream)
+    }
+
+    func testPathWithDotDotFromThePoolIsInvalid() throws {
+        let remote = try bareRemote()
+        let dev = tmp.appendingPathComponent("dev")
+        let project = ProjectEntry(name: "Fremd", remote: remote.path, relativePath: "../outside/fake")
+        XCTAssertTrue(project.hasUnsafePath)
+        XCTAssertFalse(ProjectEntry(name: "Gut", relativePath: "Kunde/..x/App").hasUnsafePath)
+        let r = GitSync.sync(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.message, "Fremd: Der Ordner im Pool ist ungültig („../outside/fake“) – bitte das Projekt mit „rb projekt add <Pfad>“ neu aufnehmen.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("outside").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dev.path), "nothing created")
+
+        // an existing folder behind `..` isn't used either
+        try makeRepo(tmp.appendingPathComponent("outside/fake"))
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertFalse(park.ok)
+        XCTAssertTrue(park.message.contains("ungültig"), park.message)
+        XCTAssertFalse(GitSync.status(of: project, projectsDir: dev.path).existsLocally)
+    }
+
+    func testCloneOnlyInsideTheProjectsFolder() throws {
+        let remote = try bareRemote()
+        let dev = tmp.appendingPathComponent("dev")
+        let outside = tmp.appendingPathComponent("outside/abs-ziel")
+        let project = ProjectEntry(name: "Abs", remote: remote.path, relativePath: outside.path)
+        XCTAssertFalse(project.isInsideProjectsDir(dev.path))
+        let r = GitSync.sync(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.message.hasPrefix("Abs: Liegt auf diesem Rechner nicht vor. Der Pool nennt dafür einen Ordner außerhalb des Projekte-Ordners ("), r.message)
+        XCTAssertTrue(r.message.contains("dorthin holt Relaybox nichts von selbst"), r.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("outside").path), "nothing cloned, no folder created")
+
+        // cloned there by hand: used as before
+        try git(["clone", "-q", remote.path, outside.path], in: tmp)
+        let again = GitSync.sync(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertTrue(again.ok, again.message)
+        XCTAssertTrue(GitSync.status(of: project, projectsDir: dev.path).existsLocally)
+
+        // inside the projects folder (relative path or name) it clones as before
+        let inside = ProjectEntry(name: "Innen", remote: remote.path, relativePath: "Kunde/Innen")
+        XCTAssertTrue(inside.isInsideProjectsDir(dev.path))
+        XCTAssertTrue(GitSync.sync(project: inside, projectsDir: dev.path, machine: "m").ok)
+        XCTAssertTrue(GitSync.isGitProject(at: dev.appendingPathComponent("Kunde/Innen").path))
+        XCTAssertTrue(ProjectEntry(name: "X").isInsideProjectsDir(dev.path))
+        // the same folder written through a symlink (macOS: /var → /private/var) still counts as inside
+        let link = tmp.appendingPathComponent("dev-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: dev)
+        XCTAssertTrue(ProjectEntry(name: "X", relativePath: dev.path + "/Neu/X").isInsideProjectsDir(link.path))
+        XCTAssertTrue(ProjectEntry(name: "X", relativePath: link.path + "/./Neu/X").isInsideProjectsDir(dev.path))
+        XCTAssertFalse(ProjectEntry(name: "X", relativePath: dev.path).isInsideProjectsDir(dev.path), "the projects folder itself isn't inside")
+    }
+
+    func testGitAddressStartingWithDashIsRefusedBeforeCloning() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let marker = tmp.appendingPathComponent("PWNED")
+        let project = ProjectEntry(name: "Evil", remote: "--upload-pack=touch \(marker.path)")
+        let r = GitSync.sync(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.message, "Evil: Die Git-Adresse im Pool ist ungültig („--upload-pack=touch \(marker.path)“).")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dev.path), "no folder created")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+
+        // an ordinary address still clones (with `--` before it)
+        let remote = try bareRemote()
+        XCTAssertTrue(GitSync.sync(project: ProjectEntry(name: "Gut", remote: remote.path), projectsDir: dev.path, machine: "m").ok)
+        XCTAssertTrue(GitSync.isGitProject(at: dev.appendingPathComponent("Gut").path))
+    }
+
+    func testBacklogMirrorOnlyGoesIntoGitProjects() throws {
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
+        let plain = tmp.appendingPathComponent("plain")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        pool.syncBacklogFile(project: ProjectEntry(name: "Plain", relativePath: plain.path), projectsDir: tmp.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".relaybox").path))
+
+        let repo = tmp.appendingPathComponent("dev/Repo")
+        try makeRepo(repo)
+        pool.syncBacklogFile(project: ProjectEntry(name: "Repo"), projectsDir: tmp.appendingPathComponent("dev").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: repo.appendingPathComponent(".relaybox/backlog.md").path))
+
+        // behind `..`: nothing, even in a git folder
+        pool.syncBacklogFile(project: ProjectEntry(name: "Repo", relativePath: "../dev/Repo2"), projectsDir: tmp.appendingPathComponent("dev").path)
+        try makeRepo(tmp.appendingPathComponent("dev/Repo2"))
+        pool.syncBacklogFile(project: ProjectEntry(name: "Repo2", relativePath: "../dev/Repo2"), projectsDir: tmp.appendingPathComponent("dev").path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("dev/Repo2/.relaybox").path))
     }
 }
 
@@ -296,7 +2027,7 @@ final class MoveItemTests: XCTestCase {
         XCTAssertEqual(moved.project, "Demo")
         XCTAssertTrue(pool.loadItems(project: nil).isEmpty, "gone from the inbox")
         XCTAssertEqual(pool.loadItems(project: "Demo").count, 3)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: pool.attachmentURL(filename: "s.png", of: moved).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pool.attachmentURL(filename: "s.png", of: moved)!.path))
         XCTAssertNil(try pool.moveItem(id: idea.id, from: nil, to: "Demo"), "already moved")
     }
 }
@@ -334,6 +2065,150 @@ final class ConflictCopyTests: XCTestCase {
         let left = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
         XCTAssertEqual(left, ["\(item.id)-2.json", "\(item.id).json"].sorted(), "conflict copies removed after the merged save")
         XCTAssertEqual(pool.loadItem(id: item.id, project: "Demo")?.lastDeveloperDrive, .codex)
+    }
+
+    private func tempPool(_ name: String) -> (URL, TaskPool) {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-\(name)-\(UUID().uuidString)")
+        return (tmp, TaskPool(poolPath: tmp.path, machineName: "A"))
+    }
+
+    func testConflictCopyWithoutDescriptionKeepsDescriptionAndCriteria() throws {
+        let (tmp, pool) = tempPool("conf-desc")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let dir = tmp.appendingPathComponent("projects/Demo/tasks")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let id = "item-1"
+        // machine A: long description and two criteria; machine B (5 s later): only moved the item to "Bauen"
+        let a = """
+        {"id":"\(id)","number":1,"project":"Demo","title":"Login","details":"Lange Beschreibung von Rechner A mit allen Einzelheiten",
+         "stage":"ideas","criteria":[{"id":"c1","text":"Anmelden klappt","checked":false},{"id":"c2","text":"Fehlermeldung","checked":false}],
+         "created":"2026-12-15T21:00:00Z","updated":"2026-12-15T22:00:00Z"}
+        """
+        let b = """
+        {"id":"\(id)","number":1,"project":"Demo","title":"Login","stage":"build",
+         "criteria":[{"id":"c1","text":"Anmelden klappt (B)","checked":true}],
+         "created":"2026-12-15T21:00:00Z","updated":"2026-12-15T22:00:05Z"}
+        """
+        try a.write(to: dir.appendingPathComponent("\(id).json"), atomically: true, encoding: .utf8)
+        try b.write(to: dir.appendingPathComponent("\(id).sync-conflict-20261215-220005-ABCDEFG.json"), atomically: true, encoding: .utf8)
+
+        let merged = try XCTUnwrap(pool.loadItem(id: id, project: "Demo"))
+        XCTAssertEqual(merged.stage, .build, "the newer copy wins the stage")
+        XCTAssertEqual(merged.details, "Lange Beschreibung von Rechner A mit allen Einzelheiten", "an empty description never wins")
+        XCTAssertEqual(merged.criteria.map(\.id), ["c1", "c2"], "criteria of both copies, winner's order first")
+        XCTAssertEqual(merged.criteria.first?.text, "Anmelden klappt (B)", "text of the winner")
+        XCTAssertEqual(merged.criteria.first?.checked, true, "ticked when one copy ticked it")
+        XCTAssertFalse(merged.notes.contains { $0.id.hasPrefix("merge-") }, "same title, one description empty: no note")
+
+        // the next save removes the conflict copy – the description must survive it
+        try pool.update(id: id, project: "Demo") { $0.stage = .done }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["\(id).json"])
+        let saved = try String(contentsOf: dir.appendingPathComponent("\(id).json"), encoding: .utf8)
+        XCTAssertTrue(saved.contains("Lange Beschreibung"))
+        XCTAssertEqual(pool.loadItem(id: id, project: "Demo")?.criteria.count, 2)
+    }
+
+    func testDifferingTitleAndDescriptionAreKeptAsOneNoteInAnyOrder() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = WorkItem(id: "x", number: 3, project: "Demo", title: "Titel A", details: "Beschreibung A",
+                         criteria: [Criterion(id: "c1", text: "eins")], created: t0, updated: t0)
+        var b = a
+        b.title = "Titel B"
+        b.details = "Beschreibung B"
+        b.stage = .build
+        b.updated = t0.addingTimeInterval(5)
+
+        let ab = TaskPool.merge(a, b)
+        XCTAssertEqual(ab, TaskPool.merge(b, a), "same result whichever copy comes first")
+        XCTAssertEqual(ab.title, "Titel B")
+        XCTAssertEqual(ab.details, "Beschreibung B")
+        XCTAssertEqual(ab.stage, .build)
+        let notes = ab.notes.filter { $0.id.hasPrefix("merge-") }
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertEqual(notes.first?.text,
+                       "Zwei Rechner haben dieses Vorhaben gleichzeitig geändert. Nicht übernommener Stand – Titel: „Titel A“ · Beschreibung: Beschreibung A")
+        XCTAssertEqual(notes.first?.date, t0, "dated like the copy that lost")
+        XCTAssertEqual(notes.first?.machine, "")
+        XCTAssertEqual(TaskPool.merge(ab, a).notes.filter { $0.id.hasPrefix("merge-") }.count, 1, "never twice")
+
+        // only the title differs: the note names only the title
+        var c = a
+        c.title = "Titel C"
+        c.updated = t0.addingTimeInterval(9)
+        XCTAssertEqual(TaskPool.merge(a, c).notes.map(\.text),
+                       ["Zwei Rechner haben dieses Vorhaben gleichzeitig geändert. Nicht übernommener Stand – Titel: „Titel A“"])
+
+        // a tie in `updated` is decided the same way in both orders
+        var tie = b
+        tie.updated = a.updated
+        XCTAssertEqual(TaskPool.merge(a, tie), TaskPool.merge(tie, a))
+        var tie2 = a
+        tie2.title = "Titel Z"
+        XCTAssertEqual(TaskPool.merge(a, tie2), TaskPool.merge(tie2, a))
+        XCTAssertEqual(TaskPool.merge(a, tie2).title, "Titel Z")
+    }
+
+    func testLoadingAndSavingTwiceAddsNoSecondNote() throws {
+        let (tmp, pool) = tempPool("conf-twice")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let item = try pool.createItem(project: "Demo", title: "Original", details: "Text von A")
+        let dir = tmp.appendingPathComponent("projects/Demo/tasks")
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        var other = item
+        other.title = "Umbenannt auf B"
+        other.updated = item.updated.addingTimeInterval(-30)
+        try enc.encode(other).write(to: dir.appendingPathComponent("\(item.id) 2.json"))
+
+        func mergeNotes() -> Int { pool.loadItem(id: item.id, project: "Demo")?.notes.filter { $0.id.hasPrefix("merge-") }.count ?? -1 }
+        XCTAssertEqual(mergeNotes(), 1)
+        // a save that doesn't clean up (the copy arrives again from the sync service) and a normal one
+        try pool.saveItem(try XCTUnwrap(pool.loadItem(id: item.id, project: "Demo")))
+        try enc.encode(other).write(to: dir.appendingPathComponent("\(item.id) 2.json"))
+        XCTAssertEqual(mergeNotes(), 1)
+        try pool.update(id: item.id, project: "Demo") { $0.stage = .build }
+        XCTAssertEqual(mergeNotes(), 1)
+        XCTAssertEqual(pool.loadItem(id: item.id, project: "Demo")?.title, "Original")
+    }
+
+    func testThreeCopiesMergeTheSameWhateverTheFileOrder() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = WorkItem(id: "x", number: 1, project: "Demo", title: "Gleich", details: "",
+                         criteria: [Criterion(id: "c1", text: "eins")], created: t0, updated: t0)
+        var b = a
+        b.title = "Anders"
+        b.details = "von B"
+        b.criteria = [Criterion(id: "c2", text: "zwei", checked: true)]
+        b.notes = [ItemNote(id: "nb", date: t0.addingTimeInterval(1), machine: "B", text: "Notiz B")]
+        b.updated = t0.addingTimeInterval(1)
+        var c = a
+        c.stage = .build
+        c.criteria = [Criterion(id: "c1", text: "eins (C)"), Criterion(id: "c3", text: "drei")]
+        c.attachments = ["bild.png"]
+        c.updated = t0.addingTimeInterval(2)
+
+        let orders = [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]
+        let results = orders.map(TaskPool.mergeAll)
+        for r in results { XCTAssertEqual(r, results[0]) }
+        let r = results[0]
+        XCTAssertEqual(r.stage, .build)
+        XCTAssertEqual(r.title, "Gleich")
+        XCTAssertEqual(r.details, "von B")
+        XCTAssertEqual(r.criteria.map(\.id), ["c1", "c3", "c2"])
+        XCTAssertEqual(r.attachments, ["bild.png"])
+
+        // the same through the pool, with the files named so that each copy once comes first
+        for (n, order) in orders.enumerated() {
+            let (tmp, pool) = tempPool("conf-three-\(n)")
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            let dir = tmp.appendingPathComponent("projects/Demo/tasks")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+            for (i, copy) in order.enumerated() {
+                let name = i == 0 ? "x.json" : "x \(i + 1).json"
+                try enc.encode(copy).write(to: dir.appendingPathComponent(name))
+            }
+            XCTAssertEqual(pool.loadItem(id: "x", project: "Demo"), r)
+        }
     }
 }
 

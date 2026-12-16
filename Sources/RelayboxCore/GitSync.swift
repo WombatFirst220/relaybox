@@ -7,7 +7,57 @@ public enum GitSync {
         public let exitCode: Int32
         public let stdout: String
         public let stderr: String
+        /// The child ran longer than the time limit it was given and was ended (`Shell.run(…timeout:)`).
+        public var timedOut = false
+        /// Ctrl-C was pressed while the child ran and was passed on to it (`Shell.run(…forwardInterrupt:)`).
+        public var interrupted = false
+        /// The child was ended by `Shell.cancel(group:)` (or not started, because its group was cancelled).
+        public var cancelled = false
         public var ok: Bool { exitCode == 0 }
+
+        public init(exitCode: Int32, stdout: String, stderr: String) {
+            self.exitCode = exitCode
+            self.stdout = stdout
+            self.stderr = stderr
+        }
+    }
+
+    /// Why a `sync`/`park` ended the way it did – for callers that word things themselves (the app) instead of showing
+    /// `message`.
+    public enum SyncIssue: Sendable, Equatable {
+        case none
+        /// open local changes stopped `sync` (the user should save them first)
+        case dirty
+        /// the branch and its upstream went apart; no fast-forward possible
+        case diverged
+        /// parked work of `machine` on the same branch can't be fast-forwarded (reported, not taken over)
+        case parkDiffers(machine: String)
+        /// the git server wants a login that git couldn't ask for (no terminal) or that it refused
+        case needsLogin
+        /// stopped from outside (the app's „Abbrechen“, `Shell.cancel(group: GitSync.networkCancelGroup)`)
+        case cancelled
+        /// `park`: under this machine's name the server holds a parked state this folder doesn't know – two machines
+        /// with the same name (or this one with its folder cloned anew); nothing was overwritten
+        case sameMachineName(machine: String)
+        case other
+    }
+
+    /// The result of `sync`/`park`. `message` is the finished sentence `rb` prints; `techHint` an optional extra line
+    /// for the terminal only (git commands).
+    public struct SyncResult: Sendable {
+        public var ok: Bool
+        public var message: String
+        public var issue: SyncIssue
+        public var techHint: String?
+        public var project: String
+
+        public init(ok: Bool, message: String, issue: SyncIssue, techHint: String? = nil, project: String) {
+            self.ok = ok
+            self.message = message
+            self.issue = issue
+            self.techHint = techHint
+            self.project = project
+        }
     }
 
     public struct ProjectGitStatus: Sendable {
@@ -17,12 +67,89 @@ public enum GitSync {
         public let dirtyCount: Int
         public let aheadCount: Int
         public let behindCount: Int
+        /// The branch has an upstream (`@{u}`); without one ahead/behind are 0 and mean nothing.
+        public let hasUpstream: Bool
         public let remoteRelays: [String]
     }
 
     #if !os(iOS)
     public static func runGit(_ args: [String], cwd: String) -> ShellResult {
-        Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd)
+        let limit = networkTimeout(for: args)
+        return Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd, timeout: limit,
+                         cancelGroup: limit == nil ? nil : networkCancelGroup)
+    }
+
+    /// The cancel group of every git call that talks to the server (`fetch`, `push`, `ls-remote`, `clone`):
+    /// `Shell.cancel(group:)` with it stops them – the app's „Abbrechen“ while „Hole Stand …“/„Sichere Stand …“ runs.
+    public static let networkCancelGroup = "git-netz"
+
+    /// The sentence for a project whose `sync`/`park` was stopped by „Abbrechen“. Not „nichts gesichert“: an
+    /// interrupted push may have reached the server already.
+    static func cancelledMessage(_ project: String) -> String {
+        "\(project): abgebrochen."
+    }
+
+    /// How long a git call that talks to the server may take before it is ended: a server that accepts the
+    /// connection and never answers would otherwise keep `rb sync` (and the app's „Hole Stand …“) waiting forever.
+    /// Generous on purpose – a slow but running fetch must not be cut off.
+    public static let fetchTimeout: TimeInterval = 5 * 60
+    public static let cloneTimeout: TimeInterval = 60 * 60
+
+    /// Internal switch for tests and acceptance runs only (not a user setting): seconds that replace both limits.
+    static let testTimeoutVariable = "RELAYBOX_TEST_GIT_TIMEOUT"
+
+    /// The time limit for a git call: `fetch`, `push`, `ls-remote` → `fetchTimeout`; `clone` → `cloneTimeout`;
+    /// everything else (local) none. Leading global options (`-c x=y`, `-C dir`) are skipped.
+    static func networkTimeout(for args: [String]) -> TimeInterval? {
+        var i = 0
+        while i < args.count, args[i].hasPrefix("-") {
+            i += ["-c", "-C"].contains(args[i]) ? 2 : 1
+        }
+        guard i < args.count else { return nil }
+        let limit: TimeInterval
+        switch args[i] {
+        case "fetch", "push", "ls-remote": limit = fetchTimeout
+        case "clone": limit = cloneTimeout
+        default: return nil
+        }
+        if let raw = ProcessInfo.processInfo.environment[testTimeoutVariable], let test = TimeInterval(raw), test > 0 {
+            return test
+        }
+        return limit
+    }
+
+    /// „5 Minuten“, „60 Minuten“ – or seconds for the short limits of a test run.
+    static func durationText(_ seconds: TimeInterval) -> String {
+        if seconds >= 60, seconds.truncatingRemainder(dividingBy: 60) == 0 {
+            let m = Int(seconds / 60)
+            return m == 1 ? "1 Minute" : "\(m) Minuten"
+        }
+        let s = Int(seconds.rounded())
+        return s == 1 ? "1 Sekunde" : "\(s) Sekunden"
+    }
+
+    /// The sentence for a git call that was ended after its time limit, e.g. „demo: Abholen abgebrochen – …“.
+    static func timeoutMessage(_ project: String, _ what: String, args: [String]) -> String {
+        let limit = durationText(networkTimeout(for: args) ?? fetchTimeout)
+        return "\(project): \(what) abgebrochen – der Git-Server hat \(limit) lang nicht fertig geantwortet. "
+            + "Netz prüfen und nochmal versuchen."
+    }
+
+    /// The reason `errorReason` gives when the git server wants a login.
+    public static let loginReason = "Anmeldung beim Git-Server nötig"
+    /// Extra line for the terminal when a login is missing.
+    public static let loginTechHint = "Einmal im Projektordner `git fetch` ausführen und anmelden; git merkt sich die Anmeldung danach."
+    /// The terminal line when the first clone of a project needs a login (there is no project folder yet).
+    static let loginCloneTechHint = "Einmal selbst im Terminal klonen (git clone <Adresse> in den Projekte-Ordner) und anmelden; "
+        + "git merkt sich die Anmeldung danach."
+    /// The same advice for the app (no git commands).
+    public static let loginAppHint = "Öffne das Projekt einmal im Terminal und hole dort den Stand – dabei fragt git nach der Anmeldung."
+
+    /// True when git's error output says the server wants a login it didn't get (no terminal to ask, or refused).
+    public static func isLoginProblem(_ stderr: String) -> Bool {
+        let text = stderr.lowercased()
+        return ["could not read username", "could not read password", "terminal prompts disabled",
+                "authentication failed", "permission denied (publickey"].contains { text.contains($0) }
     }
 
     /// A folder Relaybox may take in as a project: a directory with `.git` (folder, or file for worktrees).
@@ -38,11 +165,45 @@ public enum GitSync {
         return r.ok ? r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : "-"
     }
 
+    /// The backlog mirror Relaybox writes into every project (`TaskPool.syncBacklogFile`). It never counts as a
+    /// change, is never committed by `park` and never blocks `sync` – even where an older version (worktrees,
+    /// submodules) already let it slip into the repository.
+    public static let backlogMirror = ".relaybox/backlog.md"
+
+    /// Pathspec for "everything in this working copy except the backlog mirror" (run from the project folder).
+    public static let pathspecWithoutBacklog = ["--", ".", ":(exclude)\(backlogMirror)"]
+
+    /// Stages every change of the working copy except the backlog mirror (`git add -A`). The mirror must not be named
+    /// in the pathspec: git refuses a path that is ignored (`info/exclude`, the usual case) with exit code 1 even as an
+    /// exclusion. A plain `add -A` leaves an ignored mirror alone; where it is tracked (older versions) or not ignored,
+    /// it is taken out of the index again afterwards.
+    @discardableResult
+    public static func stageAllExceptBacklog(in dir: String) -> ShellResult {
+        let add = runGit(["add", "-A", "--", "."], cwd: dir)
+        guard add.ok else { return add }
+        if runGit(["ls-files", "--error-unmatch", "--", backlogMirror], cwd: dir).ok {
+            _ = runGit(["reset", "-q", "--", backlogMirror], cwd: dir)
+        }
+        return add
+    }
+
+    /// Why the state of a working copy couldn't be told (git's own reason).
+    public struct StateError: Error, Equatable, Sendable {
+        public let reason: String
+    }
+
+    /// The number of changed files (without the backlog mirror) – or why git couldn't tell. `park` and `sync` must
+    /// never take a failing `git status` (broken index, no access) for a clean working copy.
+    public static func dirtyState(in dir: String) -> Result<Int, StateError> {
+        guard FileManager.default.fileExists(atPath: dir) else { return .failure(StateError(reason: "Ordner fehlt")) }
+        let r = runGit(["status", "--porcelain"] + pathspecWithoutBacklog, cwd: dir)
+        guard r.ok else { return .failure(StateError(reason: errorReason(r.stderr, exitCode: r.exitCode))) }
+        return .success(r.stdout.split(separator: "\n").filter { !$0.isEmpty }.count)
+    }
+
+    /// For display only (lists, cockpit): 0 when the state can't be told. Anything that acts on it uses `dirtyState`.
     public static func gitDirtyCount(in dir: String) -> Int {
-        guard FileManager.default.fileExists(atPath: dir) else { return 0 }
-        let r = runGit(["status", "--porcelain"], cwd: dir)
-        guard r.ok else { return 0 }
-        return r.stdout.split(separator: "\n").filter { !$0.isEmpty }.count
+        (try? dirtyState(in: dir).get()) ?? 0
     }
 
     public static func remoteURL(in dir: String) -> String {
@@ -52,8 +213,8 @@ public enum GitSync {
 
     public static func status(of project: ProjectEntry, projectsDir: String) -> ProjectGitStatus {
         let path = project.localPath(projectsDir: projectsDir)
-        guard FileManager.default.fileExists(atPath: path) else {
-            return ProjectGitStatus(project: project.name, existsLocally: false, branch: "-", dirtyCount: 0, aheadCount: 0, behindCount: 0, remoteRelays: [])
+        guard !project.hasUnsafePath, FileManager.default.fileExists(atPath: path) else {
+            return ProjectGitStatus(project: project.name, existsLocally: false, branch: "-", dirtyCount: 0, aheadCount: 0, behindCount: 0, hasUpstream: false, remoteRelays: [])
         }
         let branch = gitBranch(in: path)
         let dirty = gitDirtyCount(in: path)
@@ -69,7 +230,7 @@ public enum GitSync {
         }
         let refs = runGit(["for-each-ref", "--format=%(refname:short)", "refs/relaybox/"], cwd: path)
         let relays = refs.ok ? refs.stdout.split(separator: "\n").map(String.init) : []
-        return ProjectGitStatus(project: project.name, existsLocally: true, branch: branch, dirtyCount: dirty, aheadCount: ahead, behindCount: behind, remoteRelays: relays)
+        return ProjectGitStatus(project: project.name, existsLocally: true, branch: branch, dirtyCount: dirty, aheadCount: ahead, behindCount: behind, hasUpstream: ab.ok, remoteRelays: relays)
     }
 
     /// The ref a machine parks a branch on: `refs/relaybox/<machine>/<branch>`.
@@ -101,101 +262,439 @@ public enum GitSync {
         return (machine, decodeBranch(encoded))
     }
 
+    /// The line of git's error output that says what went wrong. git surrounds it with progress („Cloning into …“)
+    /// and advice („Please make sure you have the correct access rights …“), so neither the first nor the last line
+    /// will do: GitHub's own `ERROR:` line first, then the first `fatal:`/`error:` line, then the last `remote:` line.
+    public static func errorReason(_ stderr: String, exitCode: Int32? = nil) -> String {
+        if isLoginProblem(stderr) { return loginReason }
+        let lines = stderr.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        func strip(_ line: String, _ prefixes: [String]) -> String? {
+            for p in prefixes where line.lowercased().hasPrefix(p.lowercased()) {
+                let rest = line.dropFirst(p.count).trimmingCharacters(in: .whitespaces)
+                return rest.isEmpty ? nil : rest
+            }
+            return nil
+        }
+        if let hit = lines.lazy.compactMap({ strip($0, ["ERROR:"]) }).first { return hit }
+        if let hit = lines.lazy.compactMap({ strip($0, ["fatal:", "error:", "Fehler:"]) }).first { return hit }
+        if let hit = lines.reversed().lazy.compactMap({ strip($0, ["remote:"]) }).first { return hit }
+        let noise = ["Cloning into", "Klone nach", "hint:", "Hinweis:"]
+        if let last = lines.last(where: { line in !noise.contains { line.hasPrefix($0) } }) { return last }
+        return exitCode.map { "Fehler \($0)" } ?? "unbekannter Fehler"
+    }
+
     private static func firstLine(_ s: String) -> String {
         s.split(separator: "\n").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
     }
 
+    /// The folder the pool names for `project` has a `..` element (`ProjectEntry.hasUnsafePath`).
+    static func invalidFolderMessage(_ project: ProjectEntry) -> String {
+        "\(project.name): Der Ordner im Pool ist ungültig („\(project.relativePath ?? "")“) – bitte das Projekt mit "
+            + "„rb projekt add <Pfad>“ neu aufnehmen."
+    }
+
     /// Parks current open work on `refs/relaybox/<machine>/<branch>` so any other machine can pick it up.
-    public static func park(project: ProjectEntry, projectsDir: String, machine: String) -> (ok: Bool, message: String) {
+    public static func park(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
+        func failed(_ message: String, _ issue: SyncIssue = .other, techHint: String? = nil) -> SyncResult {
+            SyncResult(ok: false, message: message, issue: issue, techHint: techHint, project: project.name)
+        }
+        func timedOut(_ args: [String]) -> SyncResult {
+            failed(timeoutMessage(project.name, "Sichern", args: args))
+        }
+        func stopped(_ r: ShellResult) -> Bool { r.timedOut || r.cancelled }
+        func stop(_ r: ShellResult, _ args: [String]) -> SyncResult {
+            r.cancelled ? failed(cancelledMessage(project.name), .cancelled) : timedOut(args)
+        }
+        if project.hasUnsafePath { return failed(invalidFolderMessage(project)) }
         let path = project.localPath(projectsDir: projectsDir)
         guard FileManager.default.fileExists(atPath: path) else {
-            return (false, "\(project.name): liegt nicht lokal unter \(path).")
+            return failed("\(project.name): liegt nicht lokal unter \(path).")
         }
         let branch = gitBranch(in: path)
         guard branch != "-", branch != "HEAD" else {
-            return (false, "\(project.name): Kein Branch ausgecheckt (losgelöster Stand) – bitte erst einen Branch wählen.")
+            return failed("\(project.name): Kein Branch ausgecheckt (losgelöster Stand) – bitte erst einen Branch wählen.")
         }
-        let dirty = gitDirtyCount(in: path)
+        // `git add -A` would mark every conflict as solved and the commit would close the merge with conflict markers
+        if hasUnmergedPaths(in: path) {
+            return failed("\(project.name): Hier läuft gerade ein Zusammenführen mit ungelösten Konflikten – bitte erst "
+                + "abschließen oder abbrechen, dann nochmal sichern. Es wurde nichts geändert.")
+        }
+        let dirty: Int
+        switch dirtyState(in: path) {
+        case .success(let count): dirty = count
+        case .failure(let error):
+            return failed("\(project.name): Der Zustand des Ordners ließ sich nicht prüfen (\(error.reason)) – nichts gesichert.")
+        }
         if dirty > 0 {
-            _ = runGit(["add", "-A"], cwd: path)
+            let add = stageAllExceptBacklog(in: path)
+            if !add.ok {
+                return failed("\(project.name): Konnte Stand nicht sichern – \(errorReason(add.stderr, exitCode: add.exitCode)). "
+                    + "Es wurde nichts gesichert.")
+            }
             let commit = runGit(["commit", "-m", "relaybox: Stand gesichert (\(machine))"], cwd: path)
             if !commit.ok {
-                return (false, "\(project.name): Konnte Stand nicht sichern (\(firstLine(commit.stderr + commit.stdout))).")
+                let stderr = commit.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                let reason = stderr.isEmpty ? firstLine(commit.stderr + commit.stdout) : errorReason(commit.stderr, exitCode: commit.exitCode)
+                return failed("\(project.name): Konnte Stand nicht sichern (\(reason)).")
             }
         }
         // Relaybox 1.0.0 parked on the flat ref refs/relaybox/<machine>; it would block refs/relaybox/<machine>/<branch>.
         let legacy = "refs/relaybox/\(machine)"
-        if runGit(["ls-remote", "--exit-code", "origin", legacy], cwd: path).ok {
-            _ = runGit(["push", "origin", ":\(legacy)"], cwd: path)
+        let legacyArgs = ["ls-remote", "--exit-code", "origin", legacy]
+        let legacyProbe = runGit(legacyArgs, cwd: path)
+        if stopped(legacyProbe) { return stop(legacyProbe, legacyArgs) }
+        if legacyProbe.ok {
+            let dropArgs = ["push", "origin", ":\(legacy)"]
+            let drop = runGit(dropArgs, cwd: path)
+            if stopped(drop) { return stop(drop, dropArgs) }
             _ = runGit(["update-ref", "-d", legacy], cwd: path)
         }
         let ref = parkRef(machine: machine, branch: branch)
-        let push = runGit(["push", "--force", "origin", "HEAD:\(ref)"], cwd: path)
-        if !push.ok {
-            return (false, "\(project.name): Push fehlgeschlagen (\(firstLine(push.stderr))).")
+        let foreign = foreignParkedCommit(ref: ref, branch: branch, in: path)
+        if foreign.cancelled { return failed(cancelledMessage(project.name), .cancelled) }
+        if foreign.timedOut { return timedOut(["ls-remote", "origin", ref]) }
+        if foreign.id != nil {
+            return failed("\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
+                + "den dieser Rechner nicht kennt – heißen zwei Rechner gleich? Bitte einem der beiden einen eigenen Namen geben "
+                + "(rb rechner <neuer Name>, in der Mac-App: Einstellungen › Pool & Rechner › Dieser Rechner), dann nochmal. "
+                + "Es wurde nichts überschrieben. "
+                + "War es dieser Rechner selbst (Ordner neu geholt)? Dann ebenso: diesem Rechner einen neuen Namen geben und "
+                + "„Stand holen“ – der alte Stand wird dann wie der eines anderen Rechners abgeholt.", .sameMachineName(machine: machine))
         }
-        return (true, "\(project.name): Stand gesichert (\(dirty > 0 ? "\(dirty) Dateien" : "aktueller Commit")) → \(branch) auf \(machine)")
+        let pushArgs = ["push", "--force", "origin", "HEAD:\(ref)"]
+        let push = runGit(pushArgs, cwd: path)
+        if stopped(push) { return stop(push, pushArgs) }
+        if !push.ok {
+            let message = "\(project.name): Push fehlgeschlagen (\(errorReason(push.stderr, exitCode: push.exitCode)))."
+            return isLoginProblem(push.stderr) ? failed(message, .needsLogin, techHint: loginTechHint) : failed(message)
+        }
+        if let pushed = commitID("HEAD", in: path) {
+            _ = runGit(["config", "--local", parkedConfigKey(branch: branch), pushed], cwd: path)
+        }
+        let saved = dirty == 0 ? "aktueller Commit" : dirty == 1 ? "1 Datei" : "\(dirty) Dateien"
+        return SyncResult(ok: true, message: "\(project.name): Stand gesichert (\(saved)) → \(branch) auf \(machine)",
+                          issue: .none, project: project.name)
+    }
+
+    /// True while files with unsolved conflicts (a merge, cherry-pick or revert that stopped) are in the working copy.
+    public static func hasUnmergedPaths(in dir: String) -> Bool {
+        let r = runGit(["ls-files", "--unmerged"], cwd: dir)
+        return r.ok && !r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Where a working copy remembers the commit it last parked for a branch. It lies outside `refs/relaybox/`, so no
+    /// fetch overwrites it. The branch is the subsection (`relaybox.<encoded branch>.parked`): a variable name may only
+    /// hold letters, digits and `-`.
+    static func parkedConfigKey(branch: String) -> String {
+        "relaybox.\(encodeBranch(branch)).parked"
+    }
+
+    private static func commitID(_ rev: String, in dir: String) -> String? {
+        let r = runGit(["rev-parse", "--verify", "--quiet", rev + "^{commit}"], cwd: dir)
+        let id = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.ok && !id.isEmpty ? id : nil
+    }
+
+    /// The commit on the server's park ref that this working copy doesn't know as its own – a second machine with the
+    /// same name parked there, and a force push would throw its work away. nil when the ref is empty, the commit is
+    /// known here (`knowsParkedCommit`), or the server can't be asked (the push then reports that). `timedOut` when the
+    /// server didn't answer in time (then `id` is nil and parking must stop).
+    static func foreignParkedCommit(ref: String, branch: String, in dir: String) -> (id: String?, timedOut: Bool, cancelled: Bool) {
+        let remote = runGit(["ls-remote", "origin", ref], cwd: dir)
+        guard remote.ok else { return (nil, remote.timedOut, remote.cancelled) }
+        let hit = remote.stdout.split(separator: "\n").lazy
+            .map { $0.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) } }
+            .first { $0.count == 2 && $0[1] == ref }
+        guard let id = hit?[0], !id.isEmpty else { return (nil, false, false) }
+        return knowsParkedCommit(id, branch: branch, in: dir) ? (nil, false, false) : (id, false, false)
+    }
+
+    /// True when overwriting the parked commit `id` loses nothing of another machine: this working copy parked it last
+    /// (remembered in the config), contains it, had it checked out itself (HEAD's reflog – a parked commit later
+    /// rewritten by amend, squash or reset, also one parked by a version that didn't remember it yet), or a branch on
+    /// the server contains it. A fetch never writes HEAD's reflog, so a same-named machine's commit isn't taken for
+    /// one of ours after `sync`. Every check fails as well when the object isn't known here at all.
+    static func knowsParkedCommit(_ id: String, branch: String, in dir: String) -> Bool {
+        let remembered = runGit(["config", "--local", "--get", parkedConfigKey(branch: branch)], cwd: dir)
+        if remembered.ok, remembered.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == id { return true }
+        if runGit(["merge-base", "--is-ancestor", id, "HEAD"], cwd: dir).ok { return true }
+        let reflog = runGit(["reflog", "show", "--format=%H", "HEAD", "--"], cwd: dir)
+        if reflog.ok, reflog.stdout.split(separator: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == id }) {
+            return true
+        }
+        let onServer = runGit(["for-each-ref", "--count=1", "--contains", id, "--format=%(refname)", "refs/remotes/origin/"], cwd: dir)
+        return onServer.ok && !onServer.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Pulls latest `origin` + parked work of the *same branch* from other machines into the local checkout.
-    public static func sync(project: ProjectEntry, projectsDir: String, machine: String) -> (ok: Bool, message: String) {
+    public static func sync(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
+        func result(_ ok: Bool, _ message: String, _ issue: SyncIssue, techHint: String? = nil) -> SyncResult {
+            SyncResult(ok: ok, message: message, issue: issue, techHint: techHint, project: project.name)
+        }
+        if project.hasUnsafePath { return result(false, invalidFolderMessage(project), .other) }
         let path = project.localPath(projectsDir: projectsDir)
         let fm = FileManager.default
         if !fm.fileExists(atPath: path) {
             guard !project.remote.isEmpty, project.remote != "-" else {
-                return (false, "\(project.name): Liegt nicht lokal und hat keine Git-Adresse.")
+                return result(false, "\(project.name): Liegt nicht lokal und hat keine Git-Adresse.", .other)
+            }
+            // a leading `-` would be read as an option of git
+            guard !project.remote.hasPrefix("-") else {
+                return result(false, "\(project.name): Die Git-Adresse im Pool ist ungültig („\(project.remote)“).", .other)
+            }
+            // whoever can write the shared pool must not decide where this machine creates folders
+            guard project.isInsideProjectsDir(projectsDir) else {
+                return result(false, "\(project.name): Liegt auf diesem Rechner nicht vor. Der Pool nennt dafür einen Ordner "
+                    + "außerhalb des Projekte-Ordners (\(ProjectArchive.displayPath(path))) – dorthin holt Relaybox nichts von selbst. "
+                    + "Bitte selbst dorthin klonen oder mit „rb projekt add <Pfad>“ neu aufnehmen.", .other)
             }
             let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
-            let clone = runGit(["clone", project.remote, path], cwd: parent)
+            let cloneArgs = ["-c", "protocol.ext.allow=never", "clone", "--", project.remote, path]
+            let clone = runGit(cloneArgs, cwd: parent)
+            if clone.cancelled {
+                // like after the time limit: git clone removes its half-written folder itself when it is ended
+                return result(false, cancelledMessage(project.name), .cancelled)
+            }
+            if clone.timedOut {
+                // git clone removes its half-written folder itself when it is ended (SIGTERM)
+                return result(false, timeoutMessage(project.name, "Holen", args: cloneArgs), .other)
+            }
             if !clone.ok {
-                return (false, "\(project.name): Klonen fehlgeschlagen (\(firstLine(clone.stderr))).")
+                let message = "\(project.name): Klonen fehlgeschlagen (\(errorReason(clone.stderr))).",
+                    login = isLoginProblem(clone.stderr)
+                return result(false, message, login ? .needsLogin : .other, techHint: login ? loginCloneTechHint : nil)
             }
         }
 
-        if gitDirtyCount(in: path) > 0 {
-            return (false, "\(project.name): Offene lokale Änderungen – bitte erst mit `rb park` sichern.")
+        switch dirtyState(in: path) {
+        case .success(let count) where count > 0:
+            return result(false, "\(project.name): Offene lokale Änderungen – bitte erst mit `rb park` sichern.", .dirty)
+        case .success:
+            break
+        case .failure(let error):
+            return result(false, "\(project.name): Der Zustand des Ordners ließ sich nicht prüfen (\(error.reason)) – nichts geholt.", .other)
         }
 
-        let fetch = runGit(["fetch", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"], cwd: path)
+        let fetchArgs = ["fetch", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"]
+        let fetch = runGit(fetchArgs, cwd: path)
+        if fetch.cancelled {
+            // git writes the fetched refs only at the end: nothing half-done stays behind
+            return result(false, cancelledMessage(project.name), .cancelled)
+        }
+        if fetch.timedOut {
+            return result(false, timeoutMessage(project.name, "Abholen", args: fetchArgs), .other)
+        }
         if !fetch.ok {
-            return (false, "\(project.name): Abholen fehlgeschlagen (\(firstLine(fetch.stderr))).")
+            let message = "\(project.name): Abholen fehlgeschlagen (\(errorReason(fetch.stderr, exitCode: fetch.exitCode))).",
+                login = isLoginProblem(fetch.stderr)
+            return result(false, message, login ? .needsLogin : .other, techHint: login ? loginTechHint : nil)
         }
 
         let branch = gitBranch(in: path)
         guard branch != "-", branch != "HEAD" else {
-            return (true, "\(project.name): Losgelöster Stand – nur abgeholt, nichts vorgespult.")
+            return result(true, "\(project.name): Losgelöster Stand – nur abgeholt, nichts vorgespult.", .none)
+        }
+
+        // A mirror that an older version let into the repository doesn't count as a change (see gitDirtyCount), but a
+        // local edit of it would stop the fast-forward: put it back, it is written fresh after every sync anyway.
+        if runGit(["ls-files", "--error-unmatch", backlogMirror], cwd: path).ok {
+            _ = runGit(["checkout", "--", backlogMirror], cwd: path)
         }
 
         var notes: [String] = []
+        var differs: String?  // the first machine whose parked work couldn't be taken over
+        var differingRefs: [String] = []
         // 1. origin/<branch>
         let upstream = runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd: path)
         if upstream.ok {
             let ff = runGit(["merge", "--ff-only", "@{u}"], cwd: path)
             if !ff.ok {
-                return (false, "\(project.name): \(branch) und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
+                return result(false, "\(project.name): \(branch) und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).", .diverged)
+            }
+            switch ownParkState(machine: machine, branch: branch, in: path) {
+            case .outdated:
+                notes.append("der früher gesicherte Stand dieses Rechners ist überholt; „Stand sichern“ aktualisiert ihn")
+            case .unknown:
+                notes.append("unter dem Namen „\(machine)“ liegt ein gesicherter Stand, den dieser Ordner nicht kennt – "
+                    + "„Stand sichern“ überschreibt ihn nicht (heißen zwei Rechner gleich? Dann einem einen eigenen Namen geben)")
+            case .fine:
+                break
             }
         } else {
             notes.append("kein Upstream")
         }
 
         // 2. the newest parked work of this branch from another machine, if it is ahead of us
-        let list = runGit(["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/relaybox/"], cwd: path)
-        if list.ok {
-            for line in list.stdout.split(separator: "\n").map(String.init) {
-                guard let parsed = parseParkRef(line), parsed.machine != machine, parsed.branch == branch else { continue }
-                // already contained? then nothing to take over
-                if runGit(["merge-base", "--is-ancestor", line, "HEAD"], cwd: path).ok { continue }
-                let ff = runGit(["merge", "--ff-only", line], cwd: path)
-                if ff.ok {
-                    let extra = notes.isEmpty ? "" : " – " + notes.joined(separator: ", ")
-                    return (true, "\(project.name): Stand von \(parsed.machine) übernommen (\(branch))\(extra).")
-                }
-                notes.append("Stand von \(parsed.machine) weicht ab – nicht übernommen")
-            }
+        let parked = parkedRefs(in: path)
+        func finished(_ head: String) -> SyncResult {
+            let parts = notes + otherBranchHints(parked, machine: machine, branch: branch, in: path)
+            let suffix = parts.isEmpty ? "" : " – " + parts.joined(separator: ", ")
+            let look = differingRefs.isEmpty ? nil
+                : "ansehen: " + differingRefs.map { "git log HEAD..\($0)" }.joined(separator: "; ")
+            return result(true, "\(project.name): \(head)\(suffix).", differs.map { .parkDiffers(machine: $0) } ?? .none,
+                          techHint: look)
         }
-        let suffix = notes.isEmpty ? "" : " – " + notes.joined(separator: ", ")
-        return (true, "\(project.name): Aktuell (\(branch))\(suffix).")
+        for entry in parked where entry.machine != machine && entry.branch == branch {
+            // already contained? then nothing to take over
+            if runGit(["merge-base", "--is-ancestor", entry.ref, "HEAD"], cwd: path).ok { continue }
+            let ff = runGit(["merge", "--ff-only", entry.ref], cwd: path)
+            if ff.ok {
+                return finished("Stand von \(entry.machine) übernommen (\(branch))")
+            }
+            // typically that machine parked and then brought the same work to the server as another commit
+            // (amend, squash): its next „Stand sichern“ replaces the old parked state
+            notes.append("Stand von \(entry.machine) weicht ab – nicht übernommen (dort erneut „Stand sichern“, dann passt es wieder)")
+            differingRefs.append(entry.ref)
+            if differs == nil { differs = entry.machine }
+        }
+        return finished("Aktuell (\(branch))")
+    }
+
+    enum OwnParkState: Equatable {
+        case fine
+        /// This machine's own parked state of the branch is left behind: not contained in HEAD, while HEAD is completely
+        /// on the server (and the working copy clean) – the work went up as other commits (amend, squash), and other
+        /// machines are told the parked state „weicht ab“ until it is parked again.
+        case outdated
+        /// The ref of this machine's name holds a commit this working copy doesn't know (`knowsParkedCommit`): a
+        /// same-named machine, or this machine before its folder was cloned anew. `park` refuses to overwrite it.
+        case unknown
+    }
+
+    /// How this machine's own parked state of `branch` (as fetched) relates to the working copy. Never pushes anything.
+    static func ownParkState(machine: String, branch: String, in dir: String) -> OwnParkState {
+        let ref = parkRef(machine: machine, branch: branch)
+        let id = runGit(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], cwd: dir)
+        let commit = id.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard id.ok, !commit.isEmpty,
+              !runGit(["merge-base", "--is-ancestor", commit, "HEAD"], cwd: dir).ok else { return .fine }
+        guard knowsParkedCommit(commit, branch: branch, in: dir) else { return .unknown }
+        let unpushed = runGit(["rev-list", "--count", "@{u}..HEAD"], cwd: dir)
+        guard unpushed.ok, unpushed.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "0" else { return .fine }
+        return (try? dirtyState(in: dir).get()) == 0 ? .outdated : .fine
+    }
+
+    /// A parked ref as `sync` reads it: newest first, with its commit time.
+    struct ParkedRef {
+        let ref: String
+        let machine: String
+        let branch: String
+        let committed: Date
+    }
+
+    /// Every `refs/relaybox/<machine>/<branch>` of this working copy, newest commit first (older flat refs skipped).
+    static func parkedRefs(in dir: String) -> [ParkedRef] {
+        let list = runGit(["for-each-ref", "--sort=-committerdate", "--format=%(refname) %(committerdate:unix)", "refs/relaybox/"],
+                          cwd: dir)
+        guard list.ok else { return [] }
+        return list.stdout.split(separator: "\n").compactMap { line in
+            // a ref name never holds a space, so the time is what follows the last one
+            guard let space = line.lastIndex(of: " ") else { return nil }
+            let ref = String(line[..<space])
+            guard let parsed = parseParkRef(ref) else { return nil }
+            let seconds = TimeInterval(line[line.index(after: space)...]) ?? 0
+            return ParkedRef(ref: ref, machine: parsed.machine, branch: parsed.branch, committed: Date(timeIntervalSince1970: seconds))
+        }
+    }
+
+    /// Why the server couldn't be asked or refused (for `parkedRefs(of:in:)` and `moveParkedRefs`).
+    public struct ServerProblem: Error, Equatable, Sendable {
+        public let reason: String
+    }
+
+    /// The parked states of `machine` on the server: `git ls-remote origin "refs/relaybox/<machine>/*"`, as ref and
+    /// commit ID. A project without `origin` has none. Failure: why the server couldn't be asked.
+    public static func parkedRefs(of machine: String, in dir: String) -> Result<[(ref: String, sha: String)], ServerProblem> {
+        guard !remoteURL(in: dir).isEmpty else { return .success([]) }
+        let prefix = "refs/relaybox/\(machine)/"
+        let args = ["ls-remote", "origin", prefix + "*"]
+        let r = runGit(args, cwd: dir)
+        if r.timedOut {
+            return .failure(ServerProblem(reason: "der Git-Server hat \(durationText(networkTimeout(for: args) ?? fetchTimeout)) lang nicht geantwortet"))
+        }
+        guard r.ok else { return .failure(ServerProblem(reason: errorReason(r.stderr, exitCode: r.exitCode))) }
+        let refs: [(ref: String, sha: String)] = r.stdout.split(separator: "\n").compactMap { line in
+            let cols = line.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            // `*` of ls-remote also matches deeper names: only `<prefix><encoded branch>` is a parked state
+            guard cols.count == 2, cols[1].hasPrefix(prefix), parseParkRef(cols[1])?.machine == machine else { return nil }
+            return (ref: cols[1], sha: cols[0])
+        }
+        return .success(refs)
+    }
+
+    /// What `moveParkedRefs` did.
+    public struct ParkMove: Equatable, Sendable {
+        /// States now under the new name.
+        public var moved = 0
+        /// States under the old name this working copy doesn't know as its own (`knowsParkedCommit`): left there.
+        public var notOurs = 0
+    }
+
+    /// Moves the parked states of `old` on the server to the same branch under `new` (`rb rechner`): one atomic push per
+    /// ref creates the new ref and deletes the old one; locally the old ref goes, the new one is set. Only states this
+    /// working copy knows as its own move – one it doesn't know belongs to a same-named machine (or to this machine
+    /// before its folder was cloned anew, RB-10) and stays under `old`, where `sync` treats it like any other machine's.
+    /// An existing ref under `new` is never overwritten (the push then fails). Failure: why (states moved until then
+    /// stay moved, the rest stays under `old`).
+    public static func moveParkedRefs(from old: String, to new: String, in dir: String) -> Result<ParkMove, ServerProblem> {
+        let list: [(ref: String, sha: String)]
+        switch parkedRefs(of: old, in: dir) {
+        case .success(let refs): list = refs
+        case .failure(let problem): return .failure(ServerProblem(reason: "Server nicht erreichbar (\(problem.reason))"))
+        }
+        let oldPrefix = "refs/relaybox/\(old)/"
+        var result = ParkMove()
+        for entry in list {
+            guard let branch = parseParkRef(entry.ref)?.branch, knowsParkedCommit(entry.sha, branch: branch, in: dir) else {
+                result.notOurs += 1
+                continue
+            }
+            let newRef = "refs/relaybox/\(new)/\(entry.ref.dropFirst(oldPrefix.count))"
+            // remembered as parked here, but the object is gone (cleaned up): fetch it, or the push has nothing to send
+            if !runGit(["cat-file", "-e", entry.sha + "^{commit}"], cwd: dir).ok {
+                let fetch = runGit(["fetch", "origin", entry.ref], cwd: dir)
+                if !fetch.ok {
+                    let reason = fetch.timedOut ? "keine Antwort vom Git-Server" : errorReason(fetch.stderr, exitCode: fetch.exitCode)
+                    return .failure(ServerProblem(reason: "Abholen fehlgeschlagen (\(reason))"))
+                }
+            }
+            let push = runGit(["push", "--atomic", "origin", "\(entry.sha):\(newRef)", ":\(entry.ref)"], cwd: dir)
+            if !push.ok {
+                let reason = push.timedOut ? "keine Antwort vom Git-Server" : errorReason(push.stderr, exitCode: push.exitCode)
+                return .failure(ServerProblem(reason: "Übertragen fehlgeschlagen (\(reason))"))
+            }
+            _ = runGit(["update-ref", newRef, entry.sha], cwd: dir)
+            _ = runGit(["update-ref", "-d", entry.ref], cwd: dir)
+            result.moved += 1
+        }
+        return .success(result)
+    }
+
+    /// Parked work younger than this on another branch is pointed out by `sync` – older work would only be noise
+    /// (parked refs are never deleted, and after a squash merge with a deleted branch no other check would ever hit).
+    static let otherBranchHintMaxAge: TimeInterval = 14 * 24 * 60 * 60
+
+    /// Hints for parked work of other machines on another branch than `branch`, which neither HEAD nor that branch on
+    /// the server contains – `sync` never switches or merges it, but to someone who doesn't program it would look lost.
+    static func otherBranchHints(_ parked: [ParkedRef], machine: String, branch: String, in dir: String,
+                                 now: Date = Date()) -> [String] {
+        let found = parked.filter { entry in
+            guard entry.machine != machine, entry.branch != branch,
+                  now.timeIntervalSince(entry.committed) < otherBranchHintMaxAge else { return false }
+            if runGit(["merge-base", "--is-ancestor", entry.ref, "HEAD"], cwd: dir).ok { return false }
+            let server = "refs/remotes/origin/\(entry.branch)"
+            if runGit(["rev-parse", "--verify", "--quiet", server], cwd: dir).ok,
+               runGit(["merge-base", "--is-ancestor", entry.ref, server], cwd: dir).ok { return false }
+            return true
+        }
+        guard !found.isEmpty else { return [] }
+        var hints = found.prefix(3).map { "gesicherte Arbeit von \($0.machine) liegt auf Branch \($0.branch)" }
+        if found.count > 3 { hints[hints.count - 1] += " und \(found.count - 3) weitere" }
+        hints[hints.count - 1] += " (hier ist \(branch) gewählt)"
+        return hints
     }
     #endif
 }

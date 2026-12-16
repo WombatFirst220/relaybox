@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# The workflow runs code from pull requests: its token may only read.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -12,21 +16,62 @@ concurrency:
 jobs:
   test-linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    container: swift:6.0-jammy
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.0-jammy", "swift:6.2-noble"]
+    container: ${{ matrix.image }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Run Swift tests
         run: swift test
-      - name: Build rb release binary
-        run: swift build -c release
+      # Builds rb exactly as scripts/install-linux.sh ships it (static Swift runtime) and starts it.
+      # HOME stays as the container sets it; the script copies to $HOME/.local/bin.
+      - name: Install script builds a standalone rb
+        run: |
+          ./scripts/install-linux.sh
+          "$HOME/.local/bin/rb" --version
+          "$HOME/.local/bin/rb" hilfe
+      - name: No unexpected shared libraries
+        run: |
+          ldd "$HOME/.local/bin/rb"
+          unexpected="$(ldd "$HOME/.local/bin/rb" | awk '{print $1}' | xargs -n1 basename \
+            | grep -Ev '^(linux-vdso|libc\.|libm\.|libstdc\+\+|libgcc_s|ld-linux)' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "rb needs shared libraries a plain Linux system may not have:"
+            echo "$unexpected"
+            exit 1
+          fi
 
   test-macos:
+    # macos-latest: a fixed older image (macos-15) got no runner any more; the app still targets the minimum
+    # system from App/project.yml, which the current Xcode builds for
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Run Swift tests
         run: swift test
       - name: Build rb release binary
         run: swift build -c release
+      - name: Build Mac app
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd App
+          xcodegen generate
+          xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
+          test -x "$RUNNER_TEMP/dd/Build/Products/Debug/Relaybox.app/Contents/MacOS/rb"
+      # the app has many `#if DEBUG` branches: a mistake only the Release build has would otherwise first show in
+      # scripts/release-mac.sh
+      - name: Build Mac app (Release)
+        run: |
+          cd App
+          xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
+          test -x "$RUNNER_TEMP/dd/Build/Products/Release/Relaybox.app/Contents/MacOS/rb"

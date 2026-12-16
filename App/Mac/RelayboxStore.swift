@@ -4,24 +4,159 @@ import Observation
 import RelayboxCore
 import SwiftUI
 
+/// The outcome of an action started in the settings: shown right under its button until the next action runs.
+struct ActionResult: Equatable {
+    var ok: Bool
+    var text: String
+
+    static func failed(_ error: Error) -> ActionResult {
+        ActionResult(ok: false, text: "Das hat nicht geklappt: \(error.localizedDescription)")
+    }
+}
+
 @Observable
 @MainActor
 final class RelayboxStore {
-    static let appVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+    static let appVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? RelayboxVersion.current
 
     var config: RelayboxConfig?
     var projects: [ProjectEntry] = []
     var organization: Organization = Organization()
-    var selectedProjectName: String?
+    var selectedProjectName: String? {
+        didSet {
+            // the details belong to what is selected: an item of another project (or of the „Eingang“) closes them
+            guard selectedProjectName != oldValue, let id = inspectedItemID else { return }
+            let shown = isInboxSelected ? inboxItems : selectedProject.map { items(of: $0.name) } ?? []
+            if !shown.contains(where: { $0.id == id }) { inspectedItemID = nil }
+        }
+    }
     var inspectedItemID: String?
     var itemsByProject: [String: [WorkItem]] = [:]
     var inboxItems: [WorkItem] = []
     var gitStatuses: [String: GitSync.ProjectGitStatus] = [:]
+    /// Archived projects whose folder still lies on this Mac (archived on another machine, or the trash failed).
+    var archiveLeftoverCount = 0
     var busyMessage: String?
+    /// „Hole Stand …“ / „Sichere Stand …“ runs and can be stopped: „Abbrechen“ stands next to it.
+    var canCancelBusy = false
+    /// Set by „Abbrechen“; the loop over the projects (in the background) looks at it before every project.
+    private let cancelSwitch = CancelSwitch()
     var toastMessage: String?
+    /// The button next to the toast (nil: none). Reset with every other toast and when the toast goes away.
+    var toastAction: ToastAction?
+    /// The items deleted last (everything „Löschen widerrufen“ brings back); empty: nothing to bring back.
+    var lastDiscarded: [WorkItem] = []
+
+    enum ToastAction: Equatable {
+        /// „Widerrufen“: brings back `lastDiscarded`.
+        case undoDiscard
+    }
     var availableUpdate: GitHubUpdater.ReleaseInfo?
+    /// What the last update search gave (nil: none yet) – the settings show it under „Nach neuer Fassung suchen“.
+    var updateCheck: GitHubUpdater.CheckResult?
+    /// An update search is running.
+    var isCheckingUpdate = false
+    /// Key of „Beim Start nach einer neuen Fassung suchen“ (`UserDefaults`, missing: on).
+    static let checkUpdatesOnStartKey = "checkUpdatesOnStart"
+
+    /// A program that can run `rb` for the app („Sitzungen öffnen in“): Terminal or another terminal program.
+    struct TerminalChoice: Identifiable, Hashable {
+        let name: String
+        let bundleID: String
+        let url: URL
+        var id: String { bundleID }
+    }
+    /// Key of „Sitzungen öffnen in“ (`UserDefaults`: the bundle ID; missing: Terminal).
+    static let terminalAppKey = "terminalApp"
+    nonisolated static let appleTerminalID = "com.apple.Terminal"
+    /// Terminal first, then every other installed program that runs `.command` files (read once at the start).
+    var terminalChoices: [TerminalChoice] = []
+
+    /// Whether the app asks GitHub at its start: switched on in the settings, never in a test run (`RELAYBOX_POOL`
+    /// set) and never in a Debug build.
+    nonisolated static func asksForUpdatesAtStart(setting: Bool?, environment: [String: String]) -> Bool {
+        #if DEBUG
+        return false
+        #else
+        return (setting ?? true) && environment["RELAYBOX_POOL"] == nil
+        #endif
+    }
+    /// Sync folders found on this Mac (kDrive, OneDrive, iCloud Drive …) – looked for once at the start; offered as
+    /// starting points for the pool on the welcome screen and in the settings.
+    let detectedSyncFolders = PoolMigration.detectSyncFolders()
+
+    /// „OneDrive“, or „OneDrive (OneDrive-Firma)“ when more than one OneDrive folder was found.
+    func label(for folder: PoolMigration.DetectedFolder) -> String {
+        PoolMigration.displayName(of: folder, among: detectedSyncFolders)
+    }
     /// The configured pool is in the older roam/Signalbox layout: its Vorhaben aren't visible until imported.
     var isLegacyPool = false
+    /// The configured pool moved away on some machine (`UMGEZOGEN.json`): it is only read, nothing is written there.
+    var movedMarker: PoolMigration.MovedMarker?
+    /// Why the pool's project list can't be read right now (nil: readable). Shown once as a toast when it appears.
+    var projectsProblem: String?
+    /// Item files in the pool that can't be read right now (all projects and the inbox). Told once per change.
+    var unreadableItemCount = 0
+    /// Board layout set by a Debug start value (`DebugStart`): used instead of the saved one and never saved.
+    /// Always nil in a Release build.
+    var debugLayout: String?
+    /// Settings tab (`ki`/`pool`) a Debug start value opens at start (`DebugStart`). Always nil in a Release build.
+    var debugSettingsTab: String?
+    /// Settings button a Debug start value clicks once the settings appear (`DebugStart`). Always nil in a Release build.
+    var debugSettingsClick: String?
+    /// A Debug start value opens „Neue Idee“ in the „Eingang“ (`DebugStart`). Always false in Release.
+    var debugOpenNewIdea = false
+    /// A Debug start value opens „Neues Feature“ on the first board shown (`DebugStart`). Always false in Release.
+    var debugOpenNewFeature = false
+    /// A Debug start value opens „Bild erzeugen“ on the first board shown (`DebugStart`). Always false in Release.
+    var debugOpenAssetSheet = false
+    /// A Debug start value opens „Neue Kategorie“ (`DebugStart`). Always false in Release.
+    var debugOpenNewCategory = false
+    /// Project whose „Aus Relaybox entfernen …“ question a Debug start value opens (`DebugStart`). Nil in Release.
+    var debugRemoveProject: String?
+    /// Items (`V-1`, `B-2`) a Debug start value marks on the first board shown (`DebugStart`). Always nil in Release.
+    var debugMarks: [String]?
+    /// Filter text a Debug start value puts into the first board shown (`DebugStart`). Always nil in Release.
+    var debugFilter: String?
+    /// Archive entry (name or owner/repo) whose „… wieder aktivieren?“ question a Debug start value opens once the
+    /// archive is loaded (`DebugStart`). Always nil in Release.
+    var debugReactivate: String?
+    /// Why the last change of the AI roles wasn't saved (shown in the settings next to them); nil after a save.
+    var settingsError: String?
+
+    /// „Neue Idee“ (⌘N) / „Neuer Bug“ (⇧⌘N) from the menu: the board or the „Eingang“ on screen opens its sheet
+    /// and sets this back to nil. A new id per request, so the same kind twice in a row is seen twice.
+    var createRequest: CreateRequest?
+    /// Counts „Filtern …“ (⌘F) from the menu: the board on screen puts the insertion point into its filter field.
+    var focusFilterTick = 0
+
+    struct CreateRequest: Equatable {
+        enum Kind: Equatable { case idea, bug }
+        let kind: Kind
+        let id = UUID()
+    }
+
+    /// „Neue Idee“ can be created where the user looks: a pool, and a project's board or the „Eingang“ on screen
+    /// (not the archive, not without a project).
+    var canCreate: Bool {
+        config != nil && !isArchiveSelected && (isInboxSelected || selectedProject != nil)
+    }
+
+    /// „Neuer Bug“ needs a project: the „Eingang“ only takes ideas.
+    var canCreateBug: Bool { canCreate && !isInboxSelected }
+
+    /// A project's board is on screen (filter and layout commands act on it).
+    var showsBoard: Bool { config != nil && selectedProject != nil }
+
+    /// „Als Spalten“ / „Als Liste“ from the menu: saved like the picker on the board does (a Debug start layout is
+    /// replaced instead, never saved).
+    func setBoardLayout(_ layout: String) {
+        if debugLayout != nil {
+            debugLayout = layout
+        } else {
+            UserDefaults.standard.set(layout, forKey: "boardLayout")
+        }
+    }
 
     var pool: TaskPool? {
         config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
@@ -32,9 +167,14 @@ final class RelayboxStore {
 
     var isInboxSelected: Bool { selectedProjectName == Self.inboxSelection }
 
+    /// Sidebar selection value of the „Archiv“ (archived GitHub repositories, like `rb archiv`).
+    static let archiveSelection = "\u{1}archiv"
+
+    var isArchiveSelected: Bool { selectedProjectName == Self.archiveSelection }
+
     var selectedProject: ProjectEntry? {
         guard let name = selectedProjectName else { return projects.first }
-        if name == Self.inboxSelection { return nil }
+        if name == Self.inboxSelection || name == Self.archiveSelection { return nil }
         return projects.first { $0.name == name } ?? projects.first
     }
 
@@ -48,59 +188,294 @@ final class RelayboxStore {
     }
 
     init() {
+        #if DEBUG
+        let firstLoad = reload()
+        #else
         reload()
-        Task { await checkForUpdates() }
+        #endif
+        Task {
+            terminalChoices = await Task.detached { Self.findTerminalChoices() }.value
+            #if DEBUG
+            if DebugStart.logsTerminalCommands { DebugStart.logTerminalProgram(terminalChoices.map(\.name).joined(separator: ", "), choices: true) }
+            #endif
+            // the program chosen earlier is gone: back to Terminal
+            if let chosen = UserDefaults.standard.string(forKey: Self.terminalAppKey),
+               !terminalChoices.contains(where: { $0.bundleID == chosen }) {
+                UserDefaults.standard.removeObject(forKey: Self.terminalAppKey)
+            }
+        }
+        if Self.asksForUpdatesAtStart(setting: UserDefaults.standard.object(forKey: Self.checkUpdatesOnStartKey) as? Bool,
+                                      environment: ProcessInfo.processInfo.environment) {
+            Task { await checkForUpdates() }
+        }
         // `rb` (in the Terminal, on another machine via the sync folder) changes the pool behind our back:
         // read it again whenever the user comes back to the app.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reload() }
+            // at launch the app becomes active while the first read still runs: that one is fresh enough
+            MainActor.assumeIsolated { _ = self?.reload(unlessReading: true) }
+        }
+        #if DEBUG
+        // the start values pick projects and items: only once the first state of the pool is there (`reloadPool`
+        // applies them in the same step as that state); without a pool right away
+        if firstLoad == nil { applyDebugStartOnce() }
+        #endif
+    }
+
+    #if DEBUG
+    private var debugStartPending = true
+
+    private func applyDebugStartOnce() {
+        guard debugStartPending else { return }
+        debugStartPending = false
+        DebugStart.apply(to: self)
+    }
+    #endif
+
+    /// Pool, Git status and AI CLIs – all read in the background; nothing here blocks the window. Returns the
+    /// pool's read (nil without a pool, or – `unlessReading` – when a read of the same pool is running already).
+    @discardableResult
+    func reload(unlessReading: Bool = false) -> Task<Void, Never>? {
+        if unlessReading, isLoadingPool, pendingPoolPath != nil, RelayboxConfig.load()?.poolPath == pendingPoolPath {
+            return nil
+        }
+        refreshInstalledDrives()
+        // the Git status needs the project list: it follows the pool's read
+        return reloadPool()
+    }
+
+    /// The AI CLIs found on this Mac (`AIRunner.installedDrives()` – a file search; looked up at the start and with
+    /// every „Neu einlesen“, not with every redraw). Empty until the first search is done (`drivesChecked`).
+    private(set) var installedDrives: [DriveKind] = []
+    /// The first search for the AI CLIs is done: only then does an empty `installedDrives` mean „none found“.
+    private(set) var drivesChecked = false
+
+    /// The AI every „Mit KI bearbeiten“/„KI starten“ button starts: the one set for building when it is installed,
+    /// otherwise the first installed one; with none found the one set – `rb` in the Terminal may still find it (the
+    /// app sees fewer search paths) and says so if not.
+    var preferredDrive: DriveKind {
+        let set = organization.cli.develop
+        return installedDrives.contains(set) ? set : (installedDrives.first ?? set)
+    }
+
+    /// The AIs the „Mit KI bearbeiten“ menus offer: the installed ones – or, with none found, all of them.
+    var offeredDrives: [DriveKind] {
+        installedDrives.isEmpty ? DriveKind.allCases : installedDrives
+    }
+
+    /// The grey line under the AI menus when the app found none of them.
+    static let noDriveFoundNote = "Auf diesem Mac nicht gefunden – das Terminal meldet es, falls sie fehlt"
+
+    private func refreshInstalledDrives() {
+        Task {
+            let found = await Task.detached { AIRunner.installedDrives() }.value
+            if found != installedDrives { installedDrives = found }
+            drivesChecked = true
         }
     }
 
-    /// Pool and Git status. The Git part runs in the background; nothing here blocks the window.
-    func reload() {
-        reloadPool()
-        refreshGitStatus()
+    /// Everything the app shows from the pool, read in one go off the main thread (`readPool`).
+    struct PoolSnapshot: Sendable {
+        var projects: [ProjectEntry]
+        var organization: Organization
+        var inboxItems: [WorkItem]
+        var itemsByProject: [String: [WorkItem]]
+        var isLegacyPool: Bool
+        var movedMarker: PoolMigration.MovedMarker?
+        var projectsProblem: String?
+        /// Unreadable item files per list (key `""`: the inbox).
+        var unreadable: [String: Int]
     }
 
-    /// Re-reads only the pool (projects, organization, items) – cheap, used after every edit.
-    func reloadPool() {
+    /// Reads the whole pool – every item of every project, file by file. Slow on a big pool or a sync folder that
+    /// downloads files only on demand: never call it on the main thread.
+    nonisolated static func readPool(_ cfg: RelayboxConfig) -> PoolSnapshot {
+        #if DEBUG
+        DebugStart.slowPoolRead()
+        #endif
+        let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
+        let projects = pool.loadProjects()
+        let inbox = pool.scanItems(project: nil)
+        var unreadable: [String: Int] = ["": inbox.unreadable.count]
+        var map: [String: [WorkItem]] = [:]
+        for p in projects {
+            let scan = pool.scanItems(project: p.name)
+            map[p.name] = scan.items.filter { !$0.isDiscarded }
+            unreadable[p.name] = scan.unreadable.count
+        }
+        return PoolSnapshot(
+            projects: projects,
+            organization: pool.loadOrganization(),
+            inboxItems: inbox.items.filter { !$0.isDiscarded },
+            itemsByProject: map,
+            isLegacyPool: LegacyPoolImport.isLegacyPool(cfg.poolPath),
+            movedMarker: PoolMigration.movedMarker(in: cfg.poolPath),
+            projectsProblem: pool.projectsProblem(),
+            unreadable: unreadable
+        )
+    }
+
+    /// A read of the whole pool is running (the window shows „Lade Pool …“ the first time, later „Lese Pool …“).
+    private(set) var isLoadingPool = false
+    /// A read after the first one has taken longer than 1 s: the toolbar says „Lese Pool …“.
+    private(set) var showsSlowPoolRead = false
+    /// The pool set now has been read once: until then the detail area shows „Lade Pool …“.
+    private(set) var poolLoadedOnce = false
+
+    /// „Stand holen“ / „Stand sichern“ for all projects can start: a pool is set, its projects are read (before that the
+    /// list is empty, and nothing would be fetched or saved) and nothing else runs.
+    var canSync: Bool { config != nil && poolLoadedOnce && busyMessage == nil }
+
+    /// Said when „Stand holen“ / „Stand sichern“ comes before the first read of the pool is done.
+    static let poolStillLoadingMessage = "Der Pool wird noch gelesen – gleich nochmal."
+    /// Counts the reads: only the newest one is applied, an older one finishing later is dropped.
+    private var poolGeneration = 0
+    /// The pool folder the data on screen comes from (another one: nothing of it is shown while the new one loads).
+    private var loadedPoolPath: String?
+    /// The pool folder the running read is for (nil: none running).
+    private var pendingPoolPath: String?
+    /// Unreadable item files per list (key `""`: the inbox) – `unreadableItemCount` is their sum.
+    private var unreadableCounts: [String: Int] = [:]
+
+    /// Reads the configuration and then the whole pool in the background; the data on screen stays until the new
+    /// state is there. Returns the read (nil without a pool), which also refreshes the Git status when done.
+    @discardableResult
+    func reloadPool() -> Task<Void, Never>? {
         config = RelayboxConfig.load()
-        guard let pool, let cfg = config else {
+        poolGeneration += 1
+        let generation = poolGeneration
+        guard let cfg = config else {
             projects = []
             itemsByProject = [:]
             inboxItems = []
-            return
+            organization = Organization()
+            isLegacyPool = false
+            movedMarker = nil
+            unreadableCounts = [:]
+            unreadableItemCount = 0
+            isLoadingPool = false
+            showsSlowPoolRead = false
+            pendingPoolPath = nil
+            poolLoadedOnce = false
+            loadedPoolPath = nil
+            refreshGitStatus()
+            return nil
         }
-        isLegacyPool = LegacyPoolImport.isLegacyPool(cfg.poolPath)
-        projects = pool.loadProjects()
-        organization = pool.loadOrganization()
-        inboxItems = pool.loadItems(project: nil).filter { !$0.isDiscarded }
-        var map: [String: [WorkItem]] = [:]
-        for p in projects {
-            map[p.name] = pool.loadItems(project: p.name).filter { !$0.isDiscarded }
+        if loadedPoolPath != cfg.poolPath {
+            // another pool: nothing of the old one stays on screen while the new one loads
+            poolLoadedOnce = false
+            projects = []
+            itemsByProject = [:]
+            inboxItems = []
+            organization = Organization()
+            isLegacyPool = false
+            movedMarker = nil
         }
-        itemsByProject = map
+        isLoadingPool = true
+        pendingPoolPath = cfg.poolPath
+        if poolLoadedOnce {
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                if generation == poolGeneration, isLoadingPool { showsSlowPoolRead = true }
+            }
+        }
+        return Task {
+            let snapshot = await Task.detached { Self.readPool(cfg) }.value
+            // a newer read started meanwhile (another reload, or an edit during this one): its result wins
+            guard generation == poolGeneration else { return }
+            apply(snapshot, poolPath: cfg.poolPath)
+            #if DEBUG
+            applyDebugStartOnce()
+            #endif
+            isLoadingPool = false
+            showsSlowPoolRead = false
+            pendingPoolPath = nil
+            poolLoadedOnce = true
+            refreshGitStatus()
+        }
+    }
+
+    private func apply(_ snap: PoolSnapshot, poolPath: String) {
+        loadedPoolPath = poolPath
+        isLegacyPool = snap.isLegacyPool
+        movedMarker = snap.movedMarker
+        // tell about an unreadable project list once, not with every read
+        if let problem = snap.projectsProblem, problem != projectsProblem { showToast(problem) }
+        projectsProblem = snap.projectsProblem
+        projects = snap.projects
+        organization = snap.organization
+        inboxItems = snap.inboxItems
+        itemsByProject = snap.itemsByProject
+        unreadableCounts = snap.unreadable
+        updateUnreadableCount()
         if selectedProjectName == nil, let first = projects.first {
             selectedProjectName = first.name
         }
+    }
+
+    /// Sums `unreadableCounts`; a new, non-zero total is told once.
+    private func updateUnreadableCount() {
+        let unreadable = unreadableCounts.values.reduce(0, +)
+        if unreadable > 0, unreadable != unreadableItemCount {
+            showToast(unreadable == 1
+                ? "1 Vorhaben im Pool ist gerade nicht lesbar (noch nicht fertig synchronisiert?)."
+                : "\(unreadable) Vorhaben im Pool sind gerade nicht lesbar (noch nicht fertig synchronisiert?).")
+        }
+        unreadableItemCount = unreadable
+    }
+
+    /// After an edit of its own: reads again only what it touched – the items of these projects (`nil`: the
+    /// „Eingang“), with `organization` also `organize.json`, with `projectList` also the project list. Synchronous
+    /// (one project's files). A full read running meanwhile may have read the state before the edit: it is replaced
+    /// by a new one.
+    func reloadItems(of projects: Set<String?>, organization reloadOrganization: Bool = false, projectList: Bool = false) {
+        guard let pool else { return }
+        if projectList {
+            self.projects = pool.loadProjects()
+            let names = Set(self.projects.map(\.name))
+            itemsByProject = itemsByProject.filter { names.contains($0.key) }
+            unreadableCounts = unreadableCounts.filter { $0.key.isEmpty || names.contains($0.key) }
+        }
+        if reloadOrganization {
+            organization = pool.loadOrganization()
+        }
+        for project in projects {
+            let scan = pool.scanItems(project: project)
+            let items = scan.items.filter { !$0.isDiscarded }
+            if let project {
+                guard self.projects.contains(where: { $0.name == project }) else { continue }
+                itemsByProject[project] = items
+            } else {
+                inboxItems = items
+            }
+            unreadableCounts[project ?? ""] = scan.unreadable.count
+        }
+        updateUnreadableCount()
+        if isLoadingPool { reloadPool() }
+    }
+
+    /// `reloadItems` for a single list.
+    func reloadItems(of project: String?) {
+        reloadItems(of: [project])
     }
 
     private var gitRefreshGeneration = 0
 
     /// Asks Git for every project's branch and open changes (4 git calls each) off the main thread.
     func refreshGitStatus() {
-        guard let cfg = config else { gitStatuses = [:]; return }
+        guard let cfg = config else { gitStatuses = [:]; archiveLeftoverCount = 0; return }
         let targets = projects
         gitRefreshGeneration += 1
         let generation = gitRefreshGeneration
         Task {
-            let statuses = await Task.detached {
-                Dictionary(targets.map { ($0.name, GitSync.status(of: $0, projectsDir: cfg.projectsDir)) }, uniquingKeysWith: { a, _ in a })
+            let (statuses, leftovers) = await Task.detached {
+                let statuses = Dictionary(targets.map { ($0.name, GitSync.status(of: $0, projectsDir: cfg.projectsDir)) }, uniquingKeysWith: { a, _ in a })
+                // reads only the pool's archive records and local folders (no `gh`); nothing to do without records
+                return (statuses, ProjectArchive.system(config: cfg).leftoverFolders().count)
             }.value
             // a newer refresh started meanwhile: its result wins
             guard generation == gitRefreshGeneration else { return }
             gitStatuses = statuses
+            archiveLeftoverCount = leftovers
         }
     }
 
@@ -112,26 +487,245 @@ final class RelayboxStore {
         items(of: project).filter { $0.stage != .done }.count
     }
 
+    /// The project's folder is on this Mac. True while its Git status is still loading (no flicker at start).
+    func isLocal(_ project: ProjectEntry) -> Bool {
+        gitStatuses[project.name]?.existsLocally ?? true
+    }
+
+    /// Tooltip of everything that needs the project's folder (AI, Terminal, Finder) while it isn't on this Mac.
+    static let notLocalHelp = "Erst holen – das Projekt liegt auf diesem Mac noch nicht vor"
+
     // MARK: - Pool & Projects
 
-    func setPool(path: String) {
+    /// Connects this Mac with an existing pool folder. Nil: cancelled at the question about a moved-away folder.
+    @discardableResult
+    func setPool(path: String) -> ActionResult? {
         do {
+            // like `rb pool setzen`: a folder marked as moved away is only used again after asking
+            if let marker = PoolMigration.movedMarker(in: path) {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = marker.reuseQuestion
+                alert.addButton(withTitle: "Abbrechen")
+                alert.addButton(withTitle: "Wieder benutzen")
+                guard alert.runModal() == .alertSecondButtonReturn else { return nil }
+                try PoolMigration.clearMovedMarker(in: path)
+            }
             try PoolMigration.setPool(path: path)
             reload()
-            showToast("Pool verbunden: \(path)")
+            return ActionResult(ok: true, text: "Pool verbunden: \(path)")
         } catch {
-            showToast("Fehler: \(error.localizedDescription)")
+            return .failed(error)
         }
     }
 
-    func movePool(to target: String) {
-        guard let from = config?.poolPath else { return }
+    /// Like `rb pool setzen <neu> && rb pool importieren <alt>`: connects this Mac with `newPath` and takes the
+    /// older-format pool over into it. The old pool is never written; when anything fails, the old one stays set.
+    /// The result (or why it failed) comes as the alert `syncReport`.
+    func importLegacyPool(into newPath: String) async {
+        guard let cfg = config, busyMessage == nil else { return }
+        let old = cfg.poolPath
+        let target = URL(fileURLWithPath: RelayboxConfig.expandTilde(newPath)).standardizedFileURL
+        func samePlace(_ a: String, _ b: URL) -> Bool {
+            URL(fileURLWithPath: a).resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().path
+        }
+        // the old pool itself, or another pool in the older layout, can't take anything over
+        guard !samePlace(old, target), !LegacyPoolImport.isLegacyPool(target.path) else {
+            syncReport = SyncReport(title: "Übernehmen hat nicht geklappt",
+                                    lines: ["Bitte einen anderen Ordner wählen – dieser ist selbst ein Pool im älteren Format."])
+            return
+        }
+        // like „Pool wählen“: a folder marked as moved away is only used again after asking
+        if let marker = PoolMigration.movedMarker(in: target.path) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = marker.reuseQuestion
+            alert.addButton(withTitle: "Abbrechen")
+            alert.addButton(withTitle: "Wieder benutzen")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            do {
+                try PoolMigration.clearMovedMarker(in: target.path)
+            } catch {
+                syncReport = SyncReport(title: "Übernehmen hat nicht geklappt", lines: [error.localizedDescription])
+                return
+            }
+        }
+        busyMessage = "Übernehme älteren Pool …"
+        defer { busyMessage = nil }
+        let machine = cfg.machineName
+        let path = target.path
+        let result: Result<LegacyPoolImport.Report, Error> = await Task.detached {
+            do {
+                try PoolMigration.setPool(path: path)
+                return .success(try LegacyPoolImport.run(from: old, into: TaskPool(poolPath: path, machineName: machine)))
+            } catch {
+                // the old pool stays set: nothing of this Mac points to a half-filled new folder
+                try? PoolMigration.setPool(path: old)
+                return .failure(error)
+            }
+        }.value
+        inspectedItemID = nil
+        selectedProjectName = nil
+        reload()
+        switch result {
+        case .success(let report):
+            syncReport = SyncReport(title: "Älterer Pool übernommen", lines: Self.legacyImportLines(report, oldPath: old))
+        case .failure(let error):
+            syncReport = SyncReport(title: "Übernehmen hat nicht geklappt", lines: [error.localizedDescription])
+        }
+    }
+
+    /// The lines of „Älterer Pool übernommen“: counts, that the old folder is untouched, what to do on other
+    /// machines, and (at most 10) entries that weren't taken over.
+    nonisolated static func legacyImportLines(_ report: LegacyPoolImport.Report, oldPath: String) -> [String] {
+        func count(_ n: Int, _ one: String, _ many: String) -> String { "\(n) \(n == 1 ? one : many)" }
+        var lines = [count(report.projects, "Projekt", "Projekte") + ", " + count(report.items, "Vorhaben", "Vorhaben") + ", "
+            + count(report.features, "Feature", "Features") + ", " + count(report.categories, "Kategorie", "Kategorien")
+            + " übernommen, \(report.unchanged) schon vorhanden – unverändert. "
+            + "Der alte Ordner \(oldPath) ist unverändert. "
+            + "Auf deinen anderen Rechnern wählst du in den Einstellungen unter „Pool & Rechner“ den neuen Ordner."]
+        let shown = 10
+        lines += report.skipped.prefix(shown).map { "Nicht übernommen: \($0)" }
+        if report.skipped.count > shown {
+            lines.append("… und \(report.skipped.count - shown) weitere nicht übernommen.")
+        }
+        return lines
+    }
+
+    static let movingPoolMessage = "Ziehe Pool um …"
+
+    /// Copies the pool to `target` (in the background – the window stays usable, the toolbar says „Ziehe Pool um …“)
+    /// and connects this Mac with it. Nil: there is no pool yet, or something else is running.
+    @discardableResult
+    func movePool(to target: String) async -> ActionResult? {
+        guard let from = config?.poolPath else { return nil }
+        guard busyMessage == nil else {
+            return ActionResult(ok: false, text: "Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+        }
+        busyMessage = Self.movingPoolMessage
+        defer { busyMessage = nil }
+        let outcome: Result<PoolMigration.MoveReport, Error> = await Task.detached {
+            Result { try PoolMigration.movePool(from: from, to: target) }
+        }.value
         do {
-            let report = try PoolMigration.movePool(from: from, to: target)
+            let report = try outcome.get()
             reload()
-            showToast("\(report.copiedFiles) Dateien umgezogen nach \(report.to)")
+            let files = report.copiedFiles == 1 ? "1 Datei" : "\(report.copiedFiles) Dateien"
+            return ActionResult(ok: true, text: "\(files) umgezogen nach \(report.to). " + (report.markerWritten
+                ? "Der alte Ordner ist als umgezogen markiert; die anderen Rechner bekommen dort einen Hinweis."
+                : "Der alte Ordner bleibt liegen – du kannst ihn löschen, wenn alle Rechner umgestellt sind."))
         } catch {
-            showToast("Fehler: \(error.localizedDescription)")
+            return .failed(error)
+        }
+    }
+
+    // MARK: - This Mac (name and projects folder)
+
+    static let renamingMessage = "Benenne Rechner um …"
+
+    /// This Mac's name as „Stand sichern“ uses it: from the configuration – or, without a pool yet, from its file
+    /// (`MACHINE=`) or the host name.
+    var currentMachineName: String {
+        if let config { return config.machineName }
+        let fileName = RelayboxConfig.loadFile()["MACHINE"].map(RelayboxConfig.sanitizedMachineName) ?? ""
+        return fileName.isEmpty ? RelayboxConfig.defaultMachineName() : fileName
+    }
+
+    /// The projects folder is given from outside for this start (`RELAYBOX_PROJECTS`): the settings can't change it.
+    var projectsFolderFromEnvironment: Bool {
+        ProcessInfo.processInfo.environment["RELAYBOX_PROJECTS"] != nil
+    }
+
+    /// Like `rb rechner <Name>`: gives this Mac a new name and moves the parked states of its projects along
+    /// (`MachineRename`, in the background – the git servers are asked). The result is said in app words.
+    func renameMachine(to name: String) async -> ActionResult {
+        guard busyMessage == nil else {
+            return ActionResult(ok: false, text: "Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+        }
+        busyMessage = Self.renamingMessage
+        defer { busyMessage = nil }
+        let outcome: Result<MachineRename.Report, PoolListProblem> = await Task.detached {
+            // like `rb rechner`: without a pool there are no projects, but the name can still be set
+            let loaded = RelayboxConfig.load()
+            let fileName = RelayboxConfig.loadFile()["MACHINE"].map(RelayboxConfig.sanitizedMachineName) ?? ""
+            let cfg = loaded ?? RelayboxConfig(poolPath: "", projectsDir: "", machineName: fileName)
+            var list: [ProjectEntry] = []
+            if let loaded, loaded.poolFolderExists {
+                let pool = TaskPool(poolPath: loaded.poolPath, machineName: loaded.machineName)
+                // without the list nobody knows which states to move: change nothing
+                if let problem = pool.projectsProblem() { return .failure(PoolListProblem(text: problem)) }
+                list = pool.loadProjects()
+            }
+            return .success(MachineRename.run(config: cfg, projects: list, newName: name))
+        }.value
+        switch outcome {
+        case .failure(let problem):
+            return ActionResult(ok: false, text: "\(problem.text) Es wurde nichts geändert.")
+        case .success(let report):
+            reload()
+            return Self.renameResult(report)
+        }
+    }
+
+    /// The pool's project list can't be read (its message): a rename changes nothing then.
+    private struct PoolListProblem: Error { let text: String }
+
+    /// The line under „Ändern“ after a rename (`MachineRename.Report`), without terminal commands.
+    nonisolated static func renameResult(_ report: MachineRename.Report) -> ActionResult {
+        switch report.problem {
+        case .emptyName?:
+            return ActionResult(ok: false, text: "Der Name darf nicht leer sein.")
+        case .nameTaken(let project)?:
+            return ActionResult(ok: false, text: "Unter dem Namen „\(report.name)“ liegen schon gesicherte Stände (Projekt \(project)) – "
+                + "heißt ein anderer Rechner so? Bitte einen anderen Namen wählen. Es wurde nichts geändert.")
+        case .saveFailed(let reason)?:
+            return ActionResult(ok: false, text: "Konnte den Namen nicht speichern (\(reason)). Es wurde nichts geändert.")
+        case .notOwnName?:
+            // only `rb rechner … --von` gives this; the app never passes an old name
+            return ActionResult(ok: false, text: "Es wurde nichts geändert.")
+        case nil:
+            break
+        }
+        if report.unchanged {
+            return ActionResult(ok: true, text: "Dieser Mac heißt schon „\(report.name)“.")
+        }
+        let moved = report.projects.reduce(0) { sum, p in
+            if case .moved(let n) = p.outcome { return sum + n }
+            return sum
+        }
+        var lines = ["Dieser Mac heißt jetzt „\(report.name)“. "
+            + (moved == 1 ? "1 gesicherter Stand wurde auf den neuen Namen übertragen."
+                          : "\(moved) gesicherte Stände wurden auf den neuen Namen übertragen.")]
+        for p in report.projects {
+            switch p.outcome {
+            case .failed(let reason):
+                // „Server nicht erreichbar (<englischer git-Text>)“: the app says only the first part
+                let short = reason.components(separatedBy: " (").first ?? reason
+                lines.append("\(p.name): \(short) – der Stand bleibt unter „\(report.previous)“ liegen.")
+            case .moved where p.notOurs > 0:
+                lines.append("\(p.name): " + (p.notOurs == 1
+                    ? "1 gesicherter Stand stammt nicht aus diesem Ordner und bleibt unter „\(report.previous)“."
+                    : "\(p.notOurs) gesicherte Stände stammen nicht aus diesem Ordner und bleiben unter „\(report.previous)“."))
+            default:
+                break
+            }
+            if p.nameUnchecked {
+                lines.append("\(p.name): Ob „\(report.name)“ dort schon ein anderer Rechner nutzt, ließ sich nicht prüfen – "
+                    + "falls ja, meldet „Stand sichern“ das und überschreibt nichts.")
+            }
+        }
+        return ActionResult(ok: !report.hasFailures, text: lines.joined(separator: "\n"))
+    }
+
+    /// Like `rb pool projekte <Ordner>`: where the projects lie on this Mac (and where projects of other machines are
+    /// fetched to). Only `PROJECTS=` of the configuration changes; no project is moved.
+    func setProjectsFolder(_ path: String) -> ActionResult {
+        do {
+            let written = try PoolMigration.setProjectsDir(path)
+            reload()
+            return ActionResult(ok: true, text: "Projekte-Ordner: \(RelayboxPaths.tildePath(written))")
+        } catch {
+            return .failed(error)
         }
     }
 
@@ -139,6 +733,11 @@ final class RelayboxStore {
         guard let pool, let cfg = config else { return }
         let path = folder.standardizedFileURL.path
         let name = folder.lastPathComponent
+        // the name becomes a folder in the pool – like `rb projekt add`, the same sentence
+        guard PoolPath.isSafeComponent(name) else {
+            showToast(PoolPath.invalidNameMessage(name))
+            return
+        }
         // like `rb projekt add`: only Git projects (a dropped file or plain folder would land in every machine's pool)
         guard GitSync.isGitProject(at: path) else {
             showToast("„\(name)“ ist kein Git-Projekt (kein .git-Ordner).")
@@ -150,57 +749,223 @@ final class RelayboxStore {
             try pool.addProject(entry)
             pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir)
             selectedProjectName = name
-            reload()
+            reloadItems(of: [name], organization: true, projectList: true)
+            refreshGitStatus()
             showToast("Projekt „\(name)“ hinzugefügt.")
         } catch {
             showToast("Fehler: \(error.localizedDescription)")
         }
     }
 
+    /// Like `rb projekt entfernen`: takes the project off the list on every machine; folder, repository and the
+    /// backlog in the pool stay. The sidebar asks first.
     func removeProject(_ name: String) {
         guard let pool else { return }
+        let removed: Bool
         do {
-            try pool.removeProject(named: name)
+            removed = try pool.removeProject(named: name)
         } catch {
             showToast("Konnte „\(name)“ nicht entfernen: \(error.localizedDescription)")
             return
         }
         if selectedProjectName == name { selectedProjectName = nil }
-        reloadPool()
+        reloadItems(of: [], organization: true, projectList: true)
+        refreshGitStatus()
+        // gone already (e.g. removed on another machine meanwhile): nothing was written
+        showToast(removed ? "„\(name)“ ist aus Relaybox entfernt." : "„\(name)“ stand schon nicht mehr in der Projektliste.")
     }
 
     func addCategory(name: String) {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let pool else { return }
-        guard !organization.categories.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { return }
-        organization.categories.append(ProjectCategory(name: clean))
-        persistOrganization(pool)
+        guard !clean.isEmpty else { return }
+        changeOrganization { org in
+            // checked against the fresh file, not against what was loaded last
+            guard !org.categories.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { return }
+            org.categories.append(ProjectCategory(name: clean))
+        }
     }
 
     func assignProject(_ project: String, toCategory categoryName: String?) {
-        guard let pool else { return }
-        for i in organization.categories.indices {
-            organization.categories[i].projects.removeAll { $0 == project }
+        changeOrganization { org in
+            for i in org.categories.indices {
+                org.categories[i].projects.removeAll { $0 == project }
+            }
+            if let cat = categoryName, let idx = org.categories.firstIndex(where: { $0.name == cat }) {
+                org.categories[idx].projects.append(project)
+            }
         }
-        if let cat = categoryName, let idx = organization.categories.firstIndex(where: { $0.name == cat }) {
-            organization.categories[idx].projects.append(project)
-        }
-        persistOrganization(pool)
     }
 
-    func saveOrganization() {
-        guard let pool else { return }
-        persistOrganization(pool)
+    /// Sets one AI role (plan, review, design); only that role is written.
+    func setDrive(_ keyPath: WritableKeyPath<CLIDriveConfig, DriveKind>, _ value: DriveKind) {
+        changeOrganization { $0.cli[keyPath: keyPath] = value }
     }
 
-    /// Saves `organization`; on failure says so (reloading then shows what is really stored).
-    private func persistOrganization(_ pool: TaskPool) {
+    func setAutoMerge(_ on: Bool) {
+        changeOrganization { $0.cli.autoMergeAfterGreenReview = on }
+    }
+
+    /// Like `rb antriebe setzen pruef-befehle an|aus`.
+    func setReviewMayRunCommands(_ on: Bool) {
+        changeOrganization { $0.cli.reviewMayRunCommands = on }
+    }
+
+    /// Like `rb antriebe setzen bauen`: a reviewer the new builder rules out is switched in the same step and named.
+    func setDevelopDrive(_ kind: DriveKind) {
+        let installed = AIRunner.installedDrives()
+        var switched: (from: DriveKind, to: DriveKind)?
+        let saved = changeOrganization { org in
+            let before = org.cli.review
+            let result = org.cli.settingDevelop(kind, installed: installed)
+            org.cli = result.config
+            switched = result.changedReviewer.map { (before, $0) }
+        }
+        if saved, let switched {
+            showToast(CLIDriveConfig.reviewerSwitchedMessage(from: switched.from, to: switched.to, developer: kind))
+        }
+    }
+
+    /// Changes `organize.json` like `rb` does: reads it fresh right before, applies `change` and writes only what
+    /// changed – so a setting another machine or `rb antriebe setzen` stored meanwhile isn't overwritten with the
+    /// state loaded last. On failure says so; reloading then shows what is really stored.
+    @discardableResult
+    private func changeOrganization(_ change: (inout Organization) -> Void) -> Bool {
+        guard let pool else { return false }
+        var saved = true
         do {
-            try pool.saveOrganization(organization)
+            try pool.updateOrganization(change)
+            settingsError = nil
         } catch {
-            showToast("Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
+            saved = false
+            let text = "Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?"
+            // the toast is drawn only in the main window: the settings show it next to the AI roles as well
+            settingsError = text
+            showToast(text)
         }
-        reloadPool()
+        reloadItems(of: [], organization: true)
+        return saved
+    }
+
+    // MARK: - Archive (like `rb archivieren`, `rb archiv`, `rb reaktivieren`)
+
+    /// A checked archiving waiting for confirmation (shown as a sheet).
+    var archivePlan: ArchivePlan?
+    var archiveListing: ArchiveListing?
+    var isLoadingArchive = false
+
+    private func archiver() -> ProjectArchive? {
+        config.map { ProjectArchive.system(config: $0) }
+    }
+
+    /// Checks everything first (GitHub, `gh`, unsaved work on this Mac); only then the confirmation appears.
+    func prepareArchive(_ project: ProjectEntry) async {
+        await prepareArchive(named: project.name)
+    }
+
+    /// From the Archiv: finishes an archiving that stopped half-way, or puts a folder left on this Mac in the
+    /// trash – the same checked way, with the same confirmation.
+    func finishArchiving(_ entry: ArchiveEntry) async {
+        await prepareArchive(named: entry.name)
+    }
+
+    /// Also used by `DebugStart` (the confirmation as a window picture without a click).
+    func prepareArchive(named name: String) async {
+        guard let archiver = archiver() else { return }
+        guard busyMessage == nil else {
+            showToast("Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+            return
+        }
+        busyMessage = "Prüfe „\(name)“ …"
+        defer { busyMessage = nil }
+        let result: Result<ArchivePlan, ArchiveError> = await Task.detached {
+            do {
+                return .success(try archiver.prepareArchive(name))
+            } catch let e as ArchiveError {
+                return .failure(e)
+            } catch {
+                return .failure(ArchiveError(error.localizedDescription))
+            }
+        }.value
+        switch result {
+        case .success(let plan):
+            archivePlan = plan
+        case .failure(let e):
+            syncReport = SyncReport(title: "„\(name)“ lässt sich noch nicht archivieren", lines: [e.appText, e.appHint].filter { !$0.isEmpty })
+        }
+    }
+
+    func performArchive(_ plan: ArchivePlan) async {
+        guard let archiver = archiver() else { return }
+        guard busyMessage == nil else {
+            // the confirmation stays open: nothing happened yet
+            showToast("Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+            return
+        }
+        archivePlan = nil
+        busyMessage = "Archiviere „\(plan.project.name)“ …"
+        defer { busyMessage = nil }
+        let result: Result<ArchiveReport, ArchiveError> = await Task.detached {
+            do {
+                return .success(try archiver.archive(plan))
+            } catch let e as ArchiveError {
+                return .failure(e)
+            } catch {
+                return .failure(ArchiveError(error.localizedDescription))
+            }
+        }.value
+        if selectedProjectName == plan.project.name { selectedProjectName = nil }
+        inspectedItemID = nil
+        reload()
+        switch result {
+        case .success(let report):
+            syncReport = SyncReport(
+                title: report.complete ? "„\(plan.project.name)“ ist archiviert" : "„\(plan.project.name)“ ist noch nicht ganz archiviert",
+                lines: report.lines + report.appProblems.map { "Noch offen: \($0)" }
+            )
+        case .failure(let e):
+            syncReport = SyncReport(title: "„\(plan.project.name)“ wurde nicht archiviert", lines: [e.appText, e.appHint].filter { !$0.isEmpty })
+        }
+        if archiveListing != nil { await loadArchive() }
+    }
+
+    /// All archived GitHub repositories of the account, merged with the pool's records.
+    func loadArchive() async {
+        guard let archiver = archiver(), !isLoadingArchive else { return }
+        isLoadingArchive = true
+        defer { isLoadingArchive = false }
+        archiveListing = await Task.detached { archiver.listArchived() }.value
+    }
+
+    func reactivate(_ entry: ArchiveEntry) async {
+        guard let archiver = archiver() else { return }
+        guard busyMessage == nil else {
+            // confirmed in the question while something else started meanwhile: nothing happened yet
+            showToast("Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+            return
+        }
+        busyMessage = "Aktiviere „\(entry.name)“ wieder …"
+        defer { busyMessage = nil }
+        let query = entry.slug.full
+        let result: Result<ReactivationReport, ArchiveError> = await Task.detached {
+            do {
+                return .success(try archiver.reactivate(query))
+            } catch let e as ArchiveError {
+                return .failure(e)
+            } catch {
+                return .failure(ArchiveError(error.localizedDescription))
+            }
+        }.value
+        reload()
+        switch result {
+        case .success(let report):
+            syncReport = SyncReport(
+                title: report.complete ? "„\(report.name)“ ist wieder aktiv" : "„\(report.name)“ ist noch nicht ganz zurück",
+                lines: report.lines + report.appProblems.map { "Noch offen: \($0)" }
+            )
+        case .failure(let e):
+            syncReport = SyncReport(title: "„\(entry.name)“ wurde nicht wieder aktiviert", lines: [e.appText, e.appHint].filter { !$0.isEmpty })
+        }
+        await loadArchive()
     }
 
     // MARK: - WorkItem CRUD
@@ -221,7 +986,7 @@ final class RelayboxStore {
         if let p = projects.first(where: { $0.name == project }) {
             pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
         }
-        reloadPool()
+        reloadItems(of: project)
         return item
     }
 
@@ -231,16 +996,23 @@ final class RelayboxStore {
         mutateItems([item], change)
     }
 
-    /// Same as `mutateItem` for several items, with a single reload at the end.
-    func mutateItems(_ targets: [WorkItem], _ change: (inout WorkItem) -> Void) {
-        guard let pool, let cfg = config, !targets.isEmpty else { return }
+    /// Same as `mutateItem` for several items, with a single reload at the end. Returns the ids of the items that
+    /// weren't saved (the toast already said so).
+    @discardableResult
+    func mutateItems(_ targets: [WorkItem], _ change: (inout WorkItem) -> Void) -> Set<String> {
+        guard let pool, let cfg = config, !targets.isEmpty else { return Set(targets.map(\.id)) }
+        var failedIDs: Set<String> = []
         var failed: [String] = []
         var lastError: Error?
         for it in targets {
             do {
-                if try pool.update(id: it.id, project: it.project, change) == nil { failed.append(it.tag) }
+                if try pool.update(id: it.id, project: it.project, change) == nil {
+                    failed.append(it.tag)
+                    failedIDs.insert(it.id)
+                }
             } catch {
                 failed.append(it.tag)
+                failedIDs.insert(it.id)
                 lastError = error
             }
         }
@@ -253,7 +1025,8 @@ final class RelayboxStore {
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
             }
         }
-        reloadPool()
+        reloadItems(of: Set(targets.map(\.project)))
+        return failedIDs
     }
 
     /// Like `rb zuordnen`: gives an inbox idea to a project (it gets that project's next number).
@@ -262,7 +1035,7 @@ final class RelayboxStore {
         do {
             guard let moved = try pool.moveItem(id: item.id, from: nil, to: projectName) else {
                 showToast("\(item.tag) liegt nicht mehr im Eingang.")
-                reloadPool()
+                reloadItems(of: [nil, projectName])
                 return
             }
             if let p = projects.first(where: { $0.name == projectName }) {
@@ -272,12 +1045,44 @@ final class RelayboxStore {
         } catch {
             showToast("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)")
         }
-        reloadPool()
+        reloadItems(of: [nil, projectName])
     }
 
+    /// Deletes without asking (only `isDiscarded` is set) and offers „Widerrufen“ for 8 seconds; the menu keeps
+    /// „Löschen widerrufen“ until the next delete.
     func discardItems(_ targets: [WorkItem]) {
+        guard !targets.isEmpty else { return }
         for it in targets where inspectedItemID == it.id { inspectedItemID = nil }
-        mutateItems(targets) { $0.isDiscarded = true }
+        let failed = mutateItems(targets) { $0.isDiscarded = true }
+        let gone = targets.filter { !failed.contains($0.id) }
+        // nothing deleted: the toast about what failed stays, there is nothing to bring back
+        guard !gone.isEmpty else { return }
+        lastDiscarded = gone
+        showToast(Self.discardedText(gone), seconds: 8, action: .undoDiscard)
+    }
+
+    /// Brings back the items deleted last – read fresh from the pool, so changes made meanwhile are kept.
+    func undoDiscard() {
+        let targets = lastDiscarded
+        guard !targets.isEmpty else { return }
+        lastDiscarded = []
+        let failed = mutateItems(targets) { $0.isDiscarded = false }
+        let back = targets.filter { !failed.contains($0.id) }
+        guard !back.isEmpty else { return }
+        showToast(back.count == 1 ? "\(back[0].tag) ist wieder da." : "\(back.count) Vorhaben sind wieder da.")
+    }
+
+    nonisolated static func discardedText(_ items: [WorkItem]) -> String {
+        items.count == 1 ? "\(items[0].tag) gelöscht." : "\(items.count) Vorhaben gelöscht."
+    }
+
+    /// Whether „Öffnen“ may hand an attachment to its app: only images and PDFs, judged by the file a symlink points
+    /// to, and only when that file lies inside the item's attachment folder (both paths resolved).
+    func attachmentIsViewable(_ url: URL) -> Bool {
+        let folder = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        let target = url.resolvingSymlinksInPath().standardizedFileURL
+        guard target.path.hasPrefix(folder + "/") else { return false }
+        return TaskPool.isViewableAttachment(filename: target.lastPathComponent)
     }
 
     func attachClipboardScreenshot(to item: WorkItem) {
@@ -294,7 +1099,8 @@ final class RelayboxStore {
             showToast("Kein Bild in der Zwischenablage.")
             return
         }
-        let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"
+        // a file name, not a text: fixed digits whatever the Mac's language
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyyMMdd-HHmmss"
         let name = "screenshot-\(df.string(from: Date())).png"
         do {
             try pool.saveAttachment(data: data, filename: name, to: item)
@@ -302,7 +1108,7 @@ final class RelayboxStore {
         } catch {
             showToast("Screenshot konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
-        reloadPool()
+        reloadItems(of: item.project)
     }
 
     // MARK: - Git Sync
@@ -311,53 +1117,162 @@ final class RelayboxStore {
     struct SyncReport: Equatable {
         var title: String
         var lines: [String]
+        /// Projects „Stand holen“ skipped because of unsaved changes: the alert offers „Stand sichern“ for them.
+        var parkTargets: [String] = []
     }
 
     var syncReport: SyncReport?
 
+    /// A project's line in the sync/park report: the core's sentence, for a missing git login with the app's advice
+    /// instead of the terminal's git command.
+    nonisolated static func reportLine(_ res: GitSync.SyncResult) -> String {
+        res.issue == .needsLogin ? res.message + " " + GitSync.loginAppHint : res.message
+    }
+
+    /// A project's line after „Stand holen“ or „Stand sichern“, in the app's words (the terminal keeps the core's
+    /// sentences with `rb` commands): what happened and which button helps. Anything else: the core's sentence as in
+    /// `reportLine`.
+    nonisolated static func appLine(for res: GitSync.SyncResult) -> String {
+        switch res.issue {
+        case .dirty:
+            return "\(res.project): Hier liegen ungesicherte Änderungen. Erst „Stand sichern“, dann nochmal „Stand holen“."
+        case .diverged:
+            return "\(res.project): Der Stand hier und der gemeinsame Stand sind auseinandergelaufen. "
+                + "Das muss in einer KI-Sitzung zusammengeführt werden."
+        case .parkDiffers(let machine):
+            return "\(res.project): Der gesicherte Stand von \(machine) passt nicht zu diesem – er wurde nicht übernommen. "
+                + "Dort erneut „Stand sichern“, dann passt es wieder."
+        case .sameMachineName(let machine):
+            return "\(res.project): Unter dem Namen „\(machine)“ liegt schon ein gesicherter Stand, den dieser Mac nicht kennt – "
+                + "heißen zwei Rechner gleich? Gib einem davon einen eigenen Namen (Einstellungen › Pool & Rechner › "
+                + "Dieser Rechner), dann nochmal „Stand sichern“. Es wurde nichts überschrieben. War es dieser Mac selbst "
+                + "(Ordner neu geholt)? Dann ebenso diesem Mac einen neuen Namen geben und „Stand holen“."
+        case .needsLogin, .cancelled, .other, .none:
+            return reportLine(res)
+        }
+    }
+
+    /// „Abbrechen“ next to „Hole Stand …“ / „Sichere Stand …“: ends the running git call that talks to the server and
+    /// skips the projects still to come.
+    func cancelBusy() {
+        guard canCancelBusy else { return }
+        cancelSwitch.set()
+        Shell.cancel(group: GitSync.networkCancelGroup)
+    }
+
+    /// Starts a run that „Abbrechen“ can stop; `endCancellable` ends it (also lets git calls start again).
+    private func beginCancellable() {
+        cancelSwitch.reset()
+        Shell.resetCancel(group: GitSync.networkCancelGroup)
+        canCancelBusy = true
+    }
+
+    private func endCancellable() {
+        canCancelBusy = false
+        Shell.resetCancel(group: GitSync.networkCancelGroup)
+    }
+
+    /// The toast after „Abbrechen“: how many projects were done before (`done`), of how many (`all`).
+    nonisolated static func cancelledText(done: Int, all: Int) -> String {
+        "Abgebrochen – \(done) von \(all) \(all == 1 ? "Projekt" : "Projekten") bearbeitet."
+    }
+
     /// Like `rb sync`: fetches every project (or one), fast-forwards it and refreshes its `.relaybox/backlog.md`.
     func syncProjects(projectName: String? = nil) async {
         guard let cfg = config, let pool, busyMessage == nil else { return }
+        // before the first read the project list is empty: „0/0 Projekte aktuell“ would be a false success
+        guard poolLoadedOnce else {
+            showToast(Self.poolStillLoadingMessage)
+            return
+        }
         let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
         busyMessage = "Hole Stand …"
-        defer { busyMessage = nil }
-        let results = await Task.detached {
-            targets.map { p in
+        beginCancellable()
+        defer {
+            busyMessage = nil
+            endCancellable()
+        }
+        let stop = cancelSwitch
+        let (merged, results) = await Task.detached {
+            // like `rb sync`; in an older-format pool saving throws `legacyPool` – then skip quietly
+            let merged = (try? pool.mergeProjectConflictCopies()) ?? []
+            var results: [GitSync.SyncResult] = []
+            for p in targets {
+                if stop.isOn { break }
                 let res = GitSync.sync(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
+                results.append(res)
+                if res.issue == .cancelled { break }
                 pool.renumberDuplicates(project: p.name)  // like `rb sync`
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
-                return res
             }
+            return (merged, results)
         }.value
         reload()
-        // "weicht ab – nicht übernommen" comes back as ok, but the user has to know about it
-        let problems = results.filter { !$0.ok || $0.message.contains("weicht ab") }
+        let mergedLine = merged.isEmpty ? "" : "\n" + TaskPool.projectConflictMergedMessage(merged)
+        // parked work that differs comes back as ok, but the user has to know about it
+        let problems = results.filter { (!$0.ok || $0.issue != .none) && $0.issue != .cancelled }
         let current = results.count - problems.count
-        if problems.isEmpty {
-            showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.")
+        if cancelSwitch.isOn {
+            let done = results.filter { $0.issue != .cancelled }.count
+            showToast(Self.cancelledText(done: done, all: targets.count) + mergedLine)
+            // only projects that had a problem before „Abbrechen“
+            if !problems.isEmpty {
+                syncReport = SyncReport(
+                    title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich",
+                    lines: problems.map(Self.appLine),
+                    parkTargets: problems.filter { $0.issue == .dirty }.map(\.project)
+                )
+            }
+        } else if problems.isEmpty {
+            showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.\(mergedLine)")
         } else {
-            showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.")
-            syncReport = SyncReport(title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich", lines: problems.map(\.message))
+            showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.\(mergedLine)")
+            syncReport = SyncReport(
+                title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich",
+                lines: problems.map(Self.appLine),
+                parkTargets: problems.filter { $0.issue == .dirty }.map(\.project)
+            )
         }
     }
 
     /// Like `rb park`: saves open work of every project that is cloned on this Mac (others are skipped).
     func parkProjects(projectName: String? = nil) async {
         guard let cfg = config, busyMessage == nil else { return }
+        guard poolLoadedOnce else {
+            showToast(Self.poolStillLoadingMessage)
+            return
+        }
         let all = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
         let targets = all.filter { FileManager.default.fileExists(atPath: $0.localPath(projectsDir: cfg.projectsDir)) }
         let skipped = all.count - targets.count
         busyMessage = "Sichere Stand …"
-        defer { busyMessage = nil }
+        beginCancellable()
+        defer {
+            busyMessage = nil
+            endCancellable()
+        }
+        let stop = cancelSwitch
         let results = await Task.detached {
-            targets.map { GitSync.park(project: $0, projectsDir: cfg.projectsDir, machine: cfg.machineName) }
+            var results: [GitSync.SyncResult] = []
+            for p in targets {
+                if stop.isOn { break }
+                let res = GitSync.park(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
+                results.append(res)
+                if res.issue == .cancelled { break }
+            }
+            return results
         }.value
         reload()
-        let failed = results.filter { !$0.ok }
+        let failed = results.filter { !$0.ok && $0.issue != .cancelled }
         let notHere = skipped > 0 ? " (\(skipped) liegen auf diesem Mac nicht vor)" : ""
-        showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
+        if cancelSwitch.isOn {
+            let done = results.filter { $0.issue != .cancelled }.count
+            showToast(Self.cancelledText(done: done, all: targets.count))
+        } else {
+            showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
+        }
         if !failed.isEmpty {
-            syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(\.message))
+            syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(Self.appLine))
         }
     }
 
@@ -368,7 +1283,7 @@ final class RelayboxStore {
            FileManager.default.isExecutableFile(atPath: bundled) {
             return bundled
         }
-        let localBin = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/rb").path
+        let localBin = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin/rb").path
         if FileManager.default.isExecutableFile(atPath: localBin) { return localBin }
         return "rb"
     }
@@ -380,80 +1295,182 @@ final class RelayboxStore {
             showToast("„\(project.name)“ liegt auf diesem Mac nicht vor – erst „Stand holen“.")
             return
         }
-        let rb = shellQuote(rbBinaryPath())
-        let fullArgs = ["-p", project.name] + args
-        let cmd = "cd \(shellQuote(folder)) && " + ([rb] + fullArgs.map(shellQuote)).joined(separator: " ")
-        let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = """
-        tell application "Terminal"
-            activate
-            do script "\(escaped)"
-        end tell
-        """
+        runInTerminal(TerminalLaunch.commandLine(rbPath: rbBinaryPath(), folder: folder, project: project.name, args: args))
+    }
+
+    /// The installed programs that run `.command` files, Terminal first: macOS is asked which programs open such a
+    /// file (an empty one in the temp folder, deleted again); text programs that only show it are left out.
+    nonisolated static func findTerminalChoices() -> [TerminalChoice] {
+        let probe = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-probe-\(UUID().uuidString).command")
+        guard FileManager.default.createFile(atPath: probe.path, contents: Data()) else { return [] }
+        defer { try? FileManager.default.removeItem(at: probe) }
+        var choices: [TerminalChoice] = []
+        for url in NSWorkspace.shared.urlsForApplications(toOpen: probe) {
+            guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier,
+                  !choices.contains(where: { $0.bundleID == id }) else { continue }
+            let types = (bundle.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]]) ?? []
+            guard id == appleTerminalID || TerminalLaunch.runsCommandFiles(documentTypes: types) else { continue }
+            let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+            choices.append(TerminalChoice(name: name, bundleID: id, url: url))
+        }
+        if !choices.contains(where: { $0.bundleID == appleTerminalID }),
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appleTerminalID) {
+            choices.append(TerminalChoice(name: "Terminal", bundleID: appleTerminalID, url: url))
+        }
+        return choices.sorted { a, b in a.bundleID == appleTerminalID && b.bundleID != appleTerminalID }
+    }
+
+    /// The program chosen under „Sitzungen öffnen in“, when it isn't Terminal and is still installed (nil: Terminal).
+    private func chosenOtherTerminal() -> (name: String, url: URL)? {
+        guard let id = UserDefaults.standard.string(forKey: Self.terminalAppKey), id != Self.appleTerminalID,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        let name = terminalChoices.first { $0.bundleID == id }?.name ?? url.deletingPathExtension().lastPathComponent
+        return (name, url)
+    }
+
+    /// Runs a fixed command line in a new terminal window (e.g. the login of the GitHub CLI). In Terminal through
+    /// Apple Events, otherwise a `.command` file; in another program chosen in the settings through a `.command` file
+    /// opened with it. If that fails: a `.command` file in the default program, as a last resort the clipboard.
+    func runInTerminal(_ cmd: String) {
+        let other = chosenOtherTerminal()
+        #if DEBUG
+        if DebugStart.logsTerminalCommands {
+            if let other { DebugStart.logTerminalProgram(other.name) }
+            DebugStart.logTerminalCommand(cmd)
+            return
+        }
+        #endif
         Task {
-            let result = await Task.detached {
-                Shell.run(executable: "/usr/bin/osascript", arguments: ["-e", script])
-            }.value
-            guard !result.ok else { return }
-            // Apple Events refused (e.g. no automation permission) or Terminal missing: open a .command file
-            // instead, which needs no Apple Events; as a last resort hand the command over via the clipboard.
-            if openCommandFile(cmd) { return }
+            if let other {
+                if await openCommandFile(cmd, with: other.url) { return }
+            } else {
+                let script = TerminalLaunch.appleScript(running: cmd)
+                let result = await Task.detached {
+                    Shell.run(executable: "/usr/bin/osascript", arguments: ["-e", script])
+                }.value
+                if result.ok { return }
+            }
+            // Apple Events refused (e.g. no automation permission), Terminal or the chosen program missing: open a
+            // .command file in the default program, which needs no Apple Events; as a last resort hand the command
+            // over via the clipboard.
+            if await openCommandFile(cmd) { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(cmd, forType: .string)
             showToast("Terminal ließ sich nicht öffnen – der Befehl liegt in der Zwischenablage.")
         }
     }
 
-    /// Opens `cmd` in the user's default terminal app through a self-deleting `.command` file.
-    private func openCommandFile(_ cmd: String) -> Bool {
+    /// Opens `cmd` through a self-deleting `.command` file: with `app`, otherwise in the default program for such files.
+    private func openCommandFile(_ cmd: String, with app: URL? = nil) async -> Bool {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-\(UUID().uuidString).command")
-        let body = "#!/bin/sh\nrm -f \"$0\"\nexec \"${SHELL:-/bin/zsh}\" -l -c \(shellQuote(cmd))\n"
         do {
-            try body.write(to: url, atomically: true, encoding: .utf8)
+            try TerminalLaunch.commandFile(running: cmd).write(to: url, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         } catch {
+            try? FileManager.default.removeItem(at: url)
             return false
         }
-        return NSWorkspace.shared.open(url)
+        let opened: Bool
+        if let app {
+            opened = await withCheckedContinuation { done in
+                NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { running, error in
+                    done.resume(returning: running != nil && error == nil)
+                }
+            }
+        } else {
+            opened = NSWorkspace.shared.open(url)
+        }
+        if !opened {
+            // no program took the file: it never ran (and so never deleted itself)
+            try? FileManager.default.removeItem(at: url)
+        }
+        return opened
     }
 
-    func installCLISymlink() {
-        let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
+    /// Links `~/.local/bin/rb` to the `rb` inside this app; the settings show the result under the button.
+    @discardableResult
+    func installCLISymlink() -> ActionResult {
+        let binDir = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
         let found = rbBinaryPath()
         guard found.hasPrefix("/") else {
-            showToast("In dieser App fehlt das eingebettete `rb` – bitte Relaybox neu installieren.")
-            return
+            return ActionResult(ok: false, text: "In dieser App fehlt der eingebettete Terminal-Befehl „rb“ – bitte Relaybox neu installieren.")
         }
         let exe = URL(fileURLWithPath: found).resolvingSymlinksInPath().path
         // never replace the link with a link to itself (rbBinaryPath falls back to ~/.local/bin/rb)
         if FileManager.default.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
-            showToast("Befehl `rb` ist schon eingerichtet.")
-            return
+            return ActionResult(ok: true, text: "Der Terminal-Befehl „rb“ war schon eingerichtet.")
         }
         do {
             try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
             if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil { try FileManager.default.removeItem(at: target) }
             try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
-            showToast("Befehl `rb` in ~/.local/bin eingerichtet.")
+            return ActionResult(ok: true, text: "Der Terminal-Befehl „rb“ ist eingerichtet (~/.local/bin/rb).")
         } catch {
-            showToast("Fehler: \(error.localizedDescription)")
+            return .failed(error)
         }
     }
 
+    /// Asks GitHub for the newest release (`GitHubUpdater.check`); `updateCheck` holds the answer, `availableUpdate`
+    /// the newer release for the hint in the window and the menu bar.
     func checkForUpdates() async {
-        availableUpdate = await GitHubUpdater.checkLatest(currentVersion: Self.appVersion)
-    }
-
-    private func showToast(_ msg: String) {
-        toastMessage = msg
-        Task {
-            try? await Task.sleep(for: .seconds(3.5))
-            if toastMessage == msg { toastMessage = nil }
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+        #if DEBUG
+        // a Debug start value answers instead of GitHub (`DebugStart`)
+        let result: GitHubUpdater.CheckResult
+        if let simulated = await DebugStart.updateAnswer() {
+            result = simulated
+        } else {
+            result = await GitHubUpdater.check(currentVersion: Self.appVersion)
+        }
+        #else
+        let result = await GitHubUpdater.check(currentVersion: Self.appVersion)
+        #endif
+        updateCheck = result
+        switch result {
+        case .available(let info): availableUpdate = info
+        case .upToDate: availableUpdate = nil
+        // GitHub didn't answer: a newer release found before stays offered
+        case .failed: break
         }
     }
 
-    private func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    private var toastGeneration = 0
+
+    /// How long a toast stays: at least 3.5 s, 0.06 s more for every character over 40, at most 10 s – long texts
+    /// (error messages up to about 120 characters) can be read to the end.
+    static func toastDuration(for text: String) -> Double {
+        min(10, 3.5 + Double(max(0, text.count - 40)) * 0.06)
     }
+
+    /// Shows `msg` at the bottom of the main window and has VoiceOver say it; `action` adds a button (e.g.
+    /// „Widerrufen“) for as long. `seconds` given: that long, otherwise by length (`toastDuration`).
+    func showToast(_ msg: String, seconds: Double? = nil, action: ToastAction? = nil) {
+        toastGeneration += 1
+        let generation = toastGeneration
+        toastMessage = msg
+        toastAction = action
+        AccessibilityNotification.Announcement(msg).post()
+        let duration = seconds ?? Self.toastDuration(for: msg)
+        Task {
+            try? await Task.sleep(for: .seconds(duration))
+            // a newer toast (even with the same text) keeps its own time
+            guard generation == toastGeneration else { return }
+            toastMessage = nil
+            toastAction = nil
+        }
+    }
+}
+
+/// „Abbrechen“ for a loop in the background: set on the main thread, read before every project; under a lock.
+final class CancelSwitch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    func set() { lock.lock(); on = true; lock.unlock() }
+    func reset() { lock.lock(); on = false; lock.unlock() }
+    var isOn: Bool { lock.lock(); defer { lock.unlock() }; return on }
 }

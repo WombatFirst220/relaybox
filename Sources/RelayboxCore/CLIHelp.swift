@@ -1,0 +1,86 @@
+import Foundation
+
+/// The text of `rb hilfe`: plain, without colours – `rb` makes the section titles bold.
+public enum CLIHelp {
+    public static func title(version: String) -> String { "Relaybox (rb \(version))" }
+
+    public static let subtitle = "Git-Stand über mehrere Rechner · Projekt-Backlog · KI-Terminals"
+
+    /// A line that starts a section (`  EINSTIEG`): two spaces, then an upper-case word.
+    public static func isSectionTitle(_ line: String) -> Bool {
+        line.hasPrefix("  ") && !line.hasPrefix("   ") && (line.dropFirst(2).first?.isUppercase ?? false)
+    }
+
+    public static let body = """
+
+      EINSTIEG
+        rb                             Cockpit mit Projekten & Backlog; ? zeigt dort alle Tasten
+        rb <Projekt>                   Cockpit direkt in einem Projekt öffnen
+        rb -p <Projekt> <Befehl>       Befehl für ein Projekt ausführen (sonst gilt der aktuelle Ordner)
+        rb <Befehl> --help             Kurzhilfe zu einem Befehl
+
+      STAND ZWISCHEN RECHNERN (ohne Rechner-Kopplung)
+        rb sync [Projekt|--alle]       Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
+        rb park [Projekt|--alle]       Offene Arbeit für die anderen Rechner sichern
+        rb status                      Alle Projekte: Branch, geänderte Dateien, Stand, offene Vorhaben
+
+      PROJEKT-BACKLOG
+        rb ideen [--alle]              Offene Vorhaben des Projekts (--alle: alle Projekte und Eingang)
+        rb neu "Titel" [-d "Text"]     Neue Idee anlegen (Bug: rb bug "Titel")
+        rb show <V-Nr>                 Beschreibung, Kriterien, Anhänge & Prüfergebnis anzeigen
+        rb kriterium <V-Nr> […]        Abnahmekriterien zeigen, anlegen (neu), abhaken (ab)
+                                       und entfernen
+        rb fertig <V-Nr>               Vorhaben als Fertig markieren
+        rb zuordnen <V-Nr> <Projekt>   Idee aus dem Eingang einem Projekt geben
+
+      KI-ARBEIT & QUALITÄT
+        rb start [V-Nr|"Auftrag"]      KI auswählen und im Projektordner starten
+        rb claude|codex|agy|copilot [V-Nr|"Auftrag"]
+                                       Diese KI direkt starten (danach zurück in rb)
+        rb vorschlagen                 KI schlägt Ideen fürs Backlog vor
+        rb ausarbeiten <V-Nr>          Idee ausarbeiten, ggf. in Feature + Vorhaben teilen
+        rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft die Änderungen
+                                       (--auto: bei bestandener Prüfung gleich als Fertig markieren)
+        rb design <V-Nr>               UI-Entwurf erstellen (nur codex oder agy)
+        rb bild "Beschreibung"         Bild/Asset erstellen (nur codex oder agy)
+        rb release [Version]           Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
+
+      EINRICHTUNG
+        rb projekt add [Pfad]          Git-Projekt in Relaybox aufnehmen
+        rb projekt entfernen <Projekt> Projekt aus Relaybox nehmen (Ordner und Backlog bleiben)
+        rb pool                        Pool-Ordner und Projekte-Ordner anzeigen
+        rb pool setzen <Pfad> [--projekte <Ordner>]
+                                       Diesen Rechner mit einem Pool verbinden
+        rb pool projekte <Ordner>      Ordner, in dem die Projekte auf diesem Rechner liegen
+        rb pool umziehen <Zielpfad>    Pool in einen neuen Sync-Ordner umziehen
+        rb pool importieren <Pfad>     Älteren roam/Signalbox-Pool einmalig übernehmen
+        rb rechner [Name]              Namen dieses Rechners zeigen oder ändern
+        rb antriebe                    KI-Rollen & Regeln anzeigen
+        rb antriebe setzen <Rolle> <KI>
+                                       Rolle: bauen|planen|pruefen|design · KI: claude|codex|agy|copilot
+        rb antriebe setzen auto-merge|pruef-befehle an|aus
+                                       Nach bestandener Prüfung gleich als Fertig markieren ·
+                                       Prüf-KI darf Befehle (z. B. Tests) ausführen
+        rb install                     rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)
+        rb update                      Nachsehen, ob es eine neuere Fassung gibt
+
+      ARCHIV (braucht gh, die GitHub CLI)
+        rb archivieren <Projekt> [--ja]
+                                       Projekt archivieren: auf GitHub privat schalten und archivieren,
+                                       aus Relaybox nehmen (Backlog bleibt im Pool),
+                                       Ordner in den Papierkorb
+        rb archiv                      Archivierte GitHub-Repos anzeigen (Relaybox-Projekte markiert)
+        rb reaktivieren <Name|owner/repo>
+                                       Wieder aktivieren: Projekt & Backlog kommen zurück;
+                                       Relaybox ändert die Sichtbarkeit nicht
+                                       (ein privat geschaltetes Repo bleibt privat)
+
+      OPTIONEN
+        -p, --projekt <Name>           Projekt wählen, statt des Ordners, in dem du stehst
+        --mit <KI>                     KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design,
+                                       bild, release; design und bild: nur codex|agy)
+        --entwickelt-mit <KI>          Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
+        rb --version                   Fassung anzeigen
+
+    """
+}

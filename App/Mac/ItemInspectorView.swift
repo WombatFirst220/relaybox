@@ -24,11 +24,8 @@ struct ItemInspectorView: View {
             // Header
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 8) {
-                    Text(item.tag)
-                        .font(.caption.monospacedDigit().weight(.bold))
-                        .foregroundStyle(item.isBug ? .red : .accentColor)
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Capsule().fill((item.isBug ? Color.red : Color.accentColor).opacity(0.14)))
+                    TintedPill(text: item.tag, color: item.isBug ? .red : .accentColor,
+                               font: .caption.monospacedDigit().weight(.bold))
                     TextField("Titel", text: $title, axis: .vertical)
                         .font(.headline)
                         .textFieldStyle(.plain)
@@ -37,6 +34,8 @@ struct ItemInspectorView: View {
                         Image(systemName: "xmark").font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Schließen")
+                    .help("Schließen")
                 }
 
                 HStack {
@@ -62,6 +61,7 @@ struct ItemInspectorView: View {
                         close()
                     } label: { Image(systemName: "trash") }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Vorhaben löschen")
                     .help("Vorhaben löschen")
                 }
             }
@@ -74,43 +74,53 @@ struct ItemInspectorView: View {
                     reviewBanner
 
                     if let proj = projectEntry {
-                        let drives = AIRunner.installedDrives()
-                        let active = drives.isEmpty ? DriveKind.allCases : drives
-                        let def = store.organization.cli.develop
+                        let local = store.isLocal(proj)
 
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
-                                Menu {
-                                    ForEach(active) { k in
-                                        Button(k.label) { store.runRB(project: proj, args: [k.cliSlug, item.tag]) }
-                                    }
+                                SplitMenuButton(menuName: "Andere KI wählen", prominent: true) {
+                                    store.runRB(project: proj, args: [store.preferredDrive.cliSlug, item.tag])
                                 } label: {
                                     Label("Mit KI bearbeiten", systemImage: "terminal")
-                                } primaryAction: {
-                                    let pick = active.contains(def) ? def : (active.first ?? .claude)
-                                    store.runRB(project: proj, args: [pick.cliSlug, item.tag])
+                                        .help(local ? "Mit \(store.preferredDrive.label) bearbeiten (\(item.tag))"
+                                                    : RelayboxStore.notLocalHelp)
+                                } menu: {
+                                    ForEach(store.offeredDrives) { k in
+                                        Button(k.label) { store.runRB(project: proj, args: [k.cliSlug, item.tag]) }
+                                    }
+                                    if store.drivesChecked && store.installedDrives.isEmpty {
+                                        Divider()
+                                        Text(RelayboxStore.noDriveFoundNote)
+                                    }
                                 }
-                                .buttonStyle(.borderedProminent).controlSize(.small)
+                                .controlSize(.small)
 
                                 Button {
                                     store.runRB(project: proj, args: ["pruefen", item.tag])
                                 } label: { Label("Zweit-KI prüfen", systemImage: "checkmark.shield") }
                                 .controlSize(.small)
+                                .help(local ? "" : RelayboxStore.notLocalHelp)
                             }
                             HStack(spacing: 8) {
                                 Button {
                                     store.runRB(project: proj, args: ["ausarbeiten", item.tag])
-                                } label: { Label("Ausarbeiten & Splitten", systemImage: "list.bullet.indent") }
+                                } label: { Label("Ausarbeiten", systemImage: "list.bullet.indent") }
                                 .controlSize(.small)
+                                .help(local ? "Von der KI ausarbeiten und in einzelne Vorhaben aufteilen lassen"
+                                            : RelayboxStore.notLocalHelp)
                                 Button {
                                     store.runRB(project: proj, args: ["design", item.tag])
-                                } label: { Label("Design (GPT/Gemini)", systemImage: "paintbrush") }
+                                } label: { Label("Design", systemImage: "paintbrush") }
                                 .controlSize(.small)
+                                .help(local ? "Entwurf mit \(store.organization.cli.effectiveDesign.label) – nur GPT oder Gemini"
+                                            : RelayboxStore.notLocalHelp)
                             }
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+                        // the AI works in the project's folder: not before it is on this Mac
+                        .disabled(!local)
                     }
 
                     // Description
@@ -144,21 +154,30 @@ struct ItemInspectorView: View {
                                         .foregroundStyle(c.checked ? .green : .secondary)
                                 }
                                 .buttonStyle(.borderless)
+                                .accessibilityLabel(c.text)
+                                .accessibilityValue(c.checked ? "erfüllt" : "offen")
+                                .help(c.checked ? "Als offen markieren" : "Als erfüllt abhaken")
                                 Text(c.text).font(.callout)
                                     .strikethrough(c.checked)
+                                    // the button before it already says it
+                                    .accessibilityHidden(true)
                                 Spacer()
                                 Button {
                                     store.mutateItem(item) { $0.criteria.removeAll { $0.id == c.id } }
                                 } label: { Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary) }
                                 .buttonStyle(.borderless)
+                                .accessibilityLabel("Kriterium entfernen")
+                                .help("Kriterium entfernen")
                             }
                         }
                         HStack(spacing: 6) {
                             TextField("Kriterium hinzufügen …", text: $newCriterion)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit(addCriterion)
-                            Button("+", action: addCriterion)
+                            Button(action: addCriterion) { Image(systemName: "plus") }
                                 .disabled(newCriterion.trimmingCharacters(in: .whitespaces).isEmpty)
+                                .accessibilityLabel("Kriterium hinzufügen")
+                                .help("Kriterium hinzufügen")
                         }
                     }
 
@@ -179,11 +198,12 @@ struct ItemInspectorView: View {
                         } else {
                             ForEach(item.attachments, id: \.self) { file in
                                 HStack {
-                                    Image(systemName: "photo").foregroundStyle(.secondary)
+                                    Image(systemName: Self.isImage(file) ? "photo" : "doc")
+                                        .foregroundStyle(.secondary)
                                     Text(file).font(.caption).lineLimit(1)
                                     Spacer()
                                     if let url = store.pool?.attachmentURL(filename: file, of: item) {
-                                        Button("Öffnen") { NSWorkspace.shared.open(url) }.controlSize(.mini)
+                                        attachmentButton(url)
                                     }
                                 }
                             }
@@ -192,16 +212,16 @@ struct ItemInspectorView: View {
 
                     // Notes
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("NOTIZEN").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("VERLAUF & NOTIZEN").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         HStack(spacing: 6) {
                             TextField("Notiz …", text: $newNote).textFieldStyle(.roundedBorder).onSubmit(addNote)
-                            Button("+", action: addNote).disabled(newNote.trimmingCharacters(in: .whitespaces).isEmpty)
+                            Button(action: addNote) { Image(systemName: "plus") }
+                                .disabled(newNote.trimmingCharacters(in: .whitespaces).isEmpty)
+                                .accessibilityLabel("Notiz hinzufügen")
+                                .help("Notiz hinzufügen")
                         }
                         ForEach(item.notes.reversed()) { n in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(n.text).font(.caption)
-                                Text(n.machine).font(.caption2).foregroundStyle(.tertiary)
-                            }
+                            noteRow(n)
                         }
                     }
                 }
@@ -224,23 +244,52 @@ struct ItemInspectorView: View {
     @ViewBuilder private var reviewBanner: some View {
         switch item.reviewBadge {
         case .passed(let rev, let sum):
-            Label("Geprüft ✓ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill")
-                .font(.caption.weight(.semibold)).foregroundStyle(.green)
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.green.opacity(0.10)))
+            banner("Geprüft von \(DriveKind.displayName(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill", color: .green)
         case .rejected(let rev, let sum):
-            Label("Zurückgegeben ✗ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill")
-                .font(.caption.weight(.semibold)).foregroundStyle(.red)
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.10)))
+            banner("Zurückgegeben von \(DriveKind.displayName(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill", color: .red)
         case .unreviewed:
-            Label("Fertig gebaut – wartet auf Zweit-KI-Prüfung", systemImage: "questionmark.circle.fill")
-                .font(.caption.weight(.medium)).foregroundStyle(.orange)
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.10)))
+            banner("Fertig gebaut – wartet auf Zweit-KI-Prüfung", systemImage: "questionmark.circle.fill", color: .orange,
+                   weight: .medium)
         case .none:
             EmptyView()
         }
+    }
+
+    /// The review state above the details: the text in the text colour (readable in both modes), the meaning's colour
+    /// in the symbol and the background.
+    private func banner(_ text: String, systemImage: String, color: Color, weight: Font.Weight = .semibold) -> some View {
+        Label {
+            Text(text).foregroundStyle(.primary)
+        } icon: {
+            // decoration: the text says it (VoiceOver would read the symbol's English name)
+            Image(systemName: systemImage).foregroundStyle(color).accessibilityHidden(true)
+        }
+        .font(.caption.weight(weight))
+        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(color.opacity(0.15)))
+    }
+
+    /// Images get the photo symbol; PDFs and everything else the document symbol.
+    private static func isImage(_ file: String) -> Bool {
+        TaskPool.isViewableAttachment(filename: file) && (file as NSString).pathExtension.lowercased() != "pdf"
+    }
+
+    /// „Öffnen“ only for images and PDFs; any other file (it could be a program from the shared pool) is just shown
+    /// in the Finder. Disabled while the file hasn't arrived on this Mac yet.
+    @ViewBuilder
+    private func attachmentButton(_ url: URL) -> some View {
+        let present = FileManager.default.fileExists(atPath: url.path)
+        let viewable = store.attachmentIsViewable(url)
+        Button(viewable ? "Öffnen" : "Im Finder zeigen") {
+            if viewable {
+                NSWorkspace.shared.open(url)
+            } else {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        }
+        .controlSize(.mini)
+        .disabled(!present)
+        .help(present ? "" : "Die Datei ist auf diesem Mac noch nicht angekommen.")
     }
 
     private func load() {
@@ -270,6 +319,33 @@ struct ItemInspectorView: View {
         guard !t.isEmpty else { return }
         store.mutateItem(item) { $0.criteria.append(Criterion(text: t)) }
         newCriterion = ""
+    }
+
+    /// One entry of „Verlauf & Notizen“: the markers `rb` writes in everyday words with a symbol, free notes as
+    /// written; below date, time and the machine it came from.
+    private func noteRow(_ n: ItemNote) -> some View {
+        let symbol: (name: String, color: Color)? = switch n.kind {
+        case .plain: nil
+        case .sessionStarted: ("terminal", .secondary)
+        case .unreviewed: ("questionmark.circle", .orange)
+        case .reviewPassed: ("checkmark.seal.fill", .green)
+        case .reviewRejected: ("xmark.octagon.fill", .red)
+        }
+        let when = DisplayDate.dayAndTime(n.date)
+        return VStack(alignment: .leading, spacing: 2) {
+            if let symbol {
+                Label {
+                    Text(n.displayText)
+                } icon: {
+                    Image(systemName: symbol.name).foregroundStyle(symbol.color)
+                }
+                .font(.caption)
+            } else {
+                Text(n.displayText).font(.caption)
+            }
+            Text(n.machine.isEmpty ? when : "\(when) · \(n.machine)")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
     }
 
     private func addNote() {

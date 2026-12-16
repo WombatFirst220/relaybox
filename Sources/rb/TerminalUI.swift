@@ -10,14 +10,34 @@ import Glibc
 #endif
 
 enum UI {
-    static let useColor: Bool = {
-        if ProcessInfo.processInfo.environment["NO_COLOR"] != nil { return false }
-        return isatty(STDOUT_FILENO) != 0
+    /// Colour is decided per stream: text on stdout only when stdout is a terminal, error lines on stderr only when
+    /// stderr is one – and neither with a non-empty `NO_COLOR` or `TERM=dumb` (`TerminalColor.allowed`).
+    static let useColorOut: Bool = {
+        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && isatty(STDOUT_FILENO) != 0
+    }()
+    static let useColorErr: Bool = {
+        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && isatty(STDERR_FILENO) != 0
     }()
 
-    static func ansi(_ code: String, _ text: String) -> String {
-        useColor ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text
+    /// stdout is a terminal (git may ask for a login there).
+    static var isTerminal: Bool { isatty(STDOUT_FILENO) != 0 }
+
+    /// Before a call that talks to the git server: names the project, so a question git asks in the terminal stands
+    /// under it (only in a terminal).
+    static func announce(_ project: String) {
+        guard isTerminal else { return }
+        print("  \(dim("• \(t(project)) …"))")
+        Console.flush()
     }
+
+    static func ansi(_ code: String, _ text: String, enabled: Bool = useColorOut) -> String {
+        enabled ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text
+    }
+
+    /// Pool/git/AI text in a one-line spot, without control characters (`TerminalText.line`).
+    static func t(_ s: String) -> String { TerminalText.line(s) }
+    /// Pool/git/AI text that may span lines: control characters go, line breaks and tabs stay (`TerminalText.block`).
+    static func tb(_ s: String) -> String { TerminalText.block(s) }
 
     static func bold(_ s: String) -> String { ansi("1", s) }
     static func dim(_ s: String) -> String { ansi("2", s) }
@@ -26,18 +46,26 @@ enum UI {
     static func yellow(_ s: String) -> String { ansi("33", s) }
     static func red(_ s: String) -> String { ansi("31", s) }
     static func magenta(_ s: String) -> String { ansi("35", s) }
+    /// Styles for text that goes to stderr (coloured only when stderr is a terminal).
+    enum ToErr {
+        static func dim(_ s: String) -> String { ansi("2", s, enabled: useColorErr) }
+        static func cyan(_ s: String) -> String { ansi("36", s, enabled: useColorErr) }
+        static func red(_ s: String) -> String { ansi("31", s, enabled: useColorErr) }
+    }
 
-    /// Pads to a visible width. Colored strings (ANSI escapes) are never cut, so a reset code can't get lost.
+    /// Pads to a visible width in terminal columns (`TerminalText.width`). Colored strings (ANSI escapes) are never cut,
+    /// so a reset code can't get lost.
     static func pad(_ s: String, to width: Int) -> String {
-        let visible = visibleCount(s)
+        let visible = visibleWidth(s)
         if visible >= width {
-            return s.contains("\u{1B}") ? s : String(s.prefix(width))
+            return s.contains("\u{1B}") ? s : TerminalText.prefix(s, width: width)
         }
         return s + String(repeating: " ", count: width - visible)
     }
 
-    static func visibleCount(_ s: String) -> Int {
-        var count = 0
+    /// Columns of `s` without its colour codes.
+    static func visibleWidth(_ s: String) -> Int {
+        var plain = ""
         var inEscape = false
         for ch in s {
             if inEscape {
@@ -45,54 +73,95 @@ enum UI {
             } else if ch == "\u{1B}" {
                 inEscape = true
             } else {
-                count += 1
+                plain.append(ch)
             }
         }
-        return count
+        return TerminalText.width(plain)
     }
 
-    static func header(_ title: String, subtitle: String = "") {
+    /// Title line, optional dimmed `note` line below it, then a rule.
+    static func header(_ title: String, subtitle: String = "", note: String? = nil) {
         print()
         let sub = subtitle.isEmpty ? "" : "  \(dim("·"))  \(dim(subtitle))"
         print("  \(bold(cyan(title)))\(sub)")
+        if let note { print("  \(dim(note))") }
         print("  \(dim(String(repeating: "─", count: 64)))")
     }
 
-    static func section(_ title: String, count: Int? = nil) {
+    /// Section title with an optional count „(n)“ and an optional dimmed note after „ · “.
+    static func section(_ title: String, count: Int? = nil, note: String? = nil) {
         print()
         let c = count.map { dim(" (\($0))") } ?? ""
-        print("  \(bold(title))\(c)")
+        let n = note.map { dim(" · \($0)") } ?? ""
+        print("  \(bold(title))\(c)\(n)")
     }
 
     static func ok(_ msg: String) { print("  \(green("✓")) \(msg)") }
     static func info(_ msg: String) { print("  \(cyan("•")) \(msg)") }
     static func warn(_ msg: String) { print("  \(yellow("!")) \(msg)") }
-    static func err(_ msg: String) { Console.flush(); Console.writeError("  \(red("✗")) \(msg)\n") }
+    static func err(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.red("✗")) \(msg)\n") }
+    /// A hint that belongs to an error (`err`): same look as `info`, but on stderr with it.
+    static func errHint(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.cyan("•")) \(msg)\n") }
 
-    static func ask(_ prompt: String, defaultValue: String = "") -> String {
+    /// Reads the pool with `body`. Takes it longer than two seconds, a line on stderr says why one waits (a sync folder
+    /// that still downloads), then every ten seconds that it is still reading – only when stderr is a terminal.
+    /// For reading only: nothing that starts git or an AI (they may ask something in the terminal).
+    static func whilePoolLoads<T>(_ body: () -> T) -> T {
+        guard isatty(STDERR_FILENO) != 0 else { return body() }
+        Console.flush()  // what stdout already printed (a header) stands above the line
+        let said = FirstTime()
+        let notice = SlowNotice { seconds in
+            let text = said.take() ? PoolLoadNotice.first : PoolLoadNotice.later(seconds: seconds)
+            Console.writeError("  \(ToErr.cyan("•")) \(ToErr.dim(text))\n")
+        }
+        defer { notice.stop() }
+        return body()
+    }
+
+    /// Asks for one line. An empty answer gives `defaultValue`; end of input (no terminal, closed pipe)
+    /// gives `eofValue` when set, otherwise also `defaultValue`.
+    static func ask(_ prompt: String, defaultValue: String = "", eofValue: String? = nil) -> String {
         let def = defaultValue.isEmpty ? "" : " \(dim("[\(defaultValue)]"))"
         print("  \(bold(prompt))\(def): ", terminator: "")
         Console.flush()
-        let line = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let raw = readLine() else { return eofValue ?? defaultValue }
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? defaultValue : line
     }
 
-    static func confirm(_ prompt: String, defaultYes: Bool = false) -> Bool {
+    /// Yes/no question. An empty answer (Enter) gives `defaultYes`; end of input (no terminal, closed pipe)
+    /// gives `onEOF` when set, otherwise also `defaultYes`.
+    static func confirm(_ prompt: String, defaultYes: Bool = false, onEOF: Bool? = nil) -> Bool {
         let hint = defaultYes ? "J/n" : "j/N"
-        let ans = ask("\(prompt) [\(hint)]").lowercased()
+        print("  \(bold("\(prompt) [\(hint)]")): ", terminator: "")
+        Console.flush()
+        guard let raw = readLine() else { return onEOF ?? defaultYes }
+        let ans = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ans.isEmpty { return defaultYes }
         return ans == "j" || ans == "ja" || ans == "y" || ans == "yes"
+    }
+}
+
+/// True on the first `take()` only. For `SlowNotice`, whose calls come one after another on one queue.
+final class FirstTime: @unchecked Sendable {
+    private var done = false
+    func take() -> Bool {
+        defer { done = true }
+        return !done
     }
 }
 
 enum ClipboardAttachment {
     enum ClipError: LocalizedError {
         case noImage
+        /// Linux: neither `wl-paste` nor `xclip` is installed – rb can't read the clipboard at all.
+        case toolMissing
         case saveFailed(String)
 
         var errorDescription: String? {
             switch self {
             case .noImage: "Kein Bild/Screenshot in der Zwischenablage gefunden."
+            case .toolMissing: "Für Bilder aus der Zwischenablage fehlt wl-paste (wl-clipboard) oder xclip."
             case .saveFailed(let msg): "Screenshot konnte nicht gespeichert werden: \(msg)"
             }
         }
@@ -112,7 +181,11 @@ enum ClipboardAttachment {
             data = nil
         }
         #else
-        data = readLinuxClipboardPNG()
+        switch readLinuxClipboardPNG() {
+        case .image(let png): data = png
+        case .noImage: data = nil
+        case .noTool: return .failure(.toolMissing)
+        }
         #endif
 
         guard let pngData = data, !pngData.isEmpty else {
@@ -130,9 +203,18 @@ enum ClipboardAttachment {
     }
 
     #if !os(macOS)
-    private static func readLinuxClipboardPNG() -> Data? {
+    /// What reading the Linux clipboard gave: an image, none, or no tool to ask (so the message can say what's missing).
+    private enum LinuxClipboard {
+        case image(Data)
+        case noImage
+        case noTool
+    }
+
+    private static func readLinuxClipboardPNG() -> LinuxClipboard {
+        var foundTool = false
         for (bin, args) in [("wl-paste", ["--type", "image/png"]), ("xclip", ["-selection", "clipboard", "-t", "image/png", "-o"])] {
             guard let exe = AIRunner.findBinary(bin) else { continue }
+            foundTool = true
             let p = Process()
             p.executableURL = URL(fileURLWithPath: exe)
             p.arguments = args
@@ -142,10 +224,10 @@ enum ClipboardAttachment {
             if (try? p.run()) != nil {
                 let d = pipe.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
-                if p.terminationStatus == 0 && !d.isEmpty { return d }
+                if p.terminationStatus == 0 && !d.isEmpty { return .image(d) }
             }
         }
-        return nil
+        return foundTool ? .noImage : .noTool
     }
     #endif
 }
