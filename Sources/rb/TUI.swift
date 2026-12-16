@@ -1004,8 +1004,11 @@ final class RelayboxTUI {
                 case .project(let p):
                     let cnt = itemCounts[p.name] ?? 0
                     let mark = (dirtyCache[p.name] ?? 0) > 0 ? "●" : "○"
-                    let line = selectionMark("  \(mark) \(padPlain(p.name, max(4, leftW - 8))) \(cnt > 0 ? "\(cnt)" : ".")", sel)
-                    let col = sel ? "\(pal.selBG)\(pal.acc)\(pal.bold)" : "\(pal.bg)\(pal.text)"
+                    // the chosen project keeps its „›“ while the items are active; in the active pane the mark
+                    // follows the selection (a category row then carries it alone)
+                    let current = activePane == .projects ? sel : p.name == proj?.name
+                    let line = selectionMark("  \(mark) \(padPlain(p.name, max(4, leftW - 8))) \(cnt > 0 ? "\(cnt)" : ".")", current)
+                    let col = sel ? "\(pal.selBG)\(pal.acc)\(pal.bold)" : (current ? "\(pal.bg)\(pal.acc)" : "\(pal.bg)\(pal.text)")
                     return "\(col)\(padPlain(line, leftW))\(pal.reset)"
                 }
             }()
