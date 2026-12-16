@@ -448,7 +448,7 @@ struct BoardView: View {
                 } label: {
                     Image(systemName: isMarked ? "checkmark.square.fill" : "square")
                         .font(.caption)
-                        .foregroundStyle(isMarked ? Color.accentColor : .secondary.opacity(0.5))
+                        .foregroundStyle(isMarked ? Color.accentColor : Color.secondary)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("\(item.tag) markieren")
@@ -529,20 +529,22 @@ struct BoardView: View {
     }
 
     /// „Mit KI bearbeiten“ and „Mit Zweit-KI prüfen“ for an item that isn't done – on the card and in the list row.
+    /// In the secondary text colour and callout size: at least 3:1 against the card in both modes (blue and green
+    /// symbols in caption size were about 2:1 on white).
     @ViewBuilder private func itemActions(_ item: WorkItem) -> some View {
         if item.stage != .done {
             let local = store.isLocal(project)
             Button {
                 store.runRB(project: project, args: [store.organization.cli.develop.cliSlug, item.tag])
-            } label: { RowSymbol(systemName: "terminal", color: local ? .blue : .secondary) }
-                .buttonStyle(.borderless).font(.caption)
+            } label: { RowSymbol(systemName: "terminal", color: .secondary) }
+                .buttonStyle(.borderless).font(.callout)
                 .disabled(!local)
                 .help(local ? "Mit KI bearbeiten (\(item.tag))" : RelayboxStore.notLocalHelp)
                 .accessibilityLabel("Mit KI bearbeiten (\(item.tag))")
             Button {
                 store.runRB(project: project, args: ["pruefen", item.tag])
-            } label: { RowSymbol(systemName: "checkmark.shield", color: local ? .green : .secondary) }
-                .buttonStyle(.borderless).font(.caption)
+            } label: { RowSymbol(systemName: "checkmark.shield", color: .secondary) }
+                .buttonStyle(.borderless).font(.callout)
                 .disabled(!local)
                 .help(local ? "Mit Zweit-KI prüfen (\(item.tag))" : RelayboxStore.notLocalHelp)
                 .accessibilityLabel("Mit Zweit-KI prüfen (\(item.tag))")
