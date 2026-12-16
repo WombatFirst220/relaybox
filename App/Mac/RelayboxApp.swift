@@ -62,13 +62,11 @@ struct RelayboxApp: App {
         }
 
         MenuBarExtra("Relaybox", systemImage: "arrow.triangle.2.circlepath.circle.fill") {
-            Button("Fenster öffnen / ausblenden") {
-                if let win = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.title == "Relaybox" }), win.isVisible {
-                    win.orderOut(nil)
-                } else {
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
-                }
+            // always shows the window: opens it when closed, brings it to the front when it lies behind other apps
+            // (`openWindow` of a single `Window` never makes a second one); hiding stays with ⌘W / ⌘H
+            Button("Relaybox-Fenster zeigen") {
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
             }
             Divider()
             Button("Stand holen (alle Projekte)") { Task { await store.syncProjects() } }

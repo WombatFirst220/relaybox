@@ -42,8 +42,11 @@ import RelayboxCore
 ///   (arrow keys), `cmd-return`, `cmd-n`, `shift-cmd-n`,
 ///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second; `klick:<x>x<y>` clicks into the main window at that point
 ///   (points from its top left, as in its window picture); `menue:<Titel>` chooses that menu item as if clicked
-///   (greyed out: nothing happens). Each step is logged on stderr. Shortcuts with Shift don't arrive as made here
-///   (the menu matches against the real Shift key) – use `menue:` for them.
+///   (greyed out: nothing happens); `leiste:<Titel>` chooses that item in the menu of the app's menu bar icon;
+///   `nach-hinten` puts the main window behind the windows of other apps (the app is no longer in front);
+///   `fenster` writes which main windows are on screen and whether the app is in front. Each step is logged on
+///   stderr. Shortcuts with Shift don't arrive as made here (the menu matches against the real Shift key) – use
+///   `menue:` for them.
 /// - `RELAYBOX_DEBUG_ERSCHEINUNG` = `hell` | `dunkel` – the app in light or dark mode, whatever the system uses (for
 ///   window pictures in both modes without switching the Mac)
 /// - `RELAYBOX_DEBUG_MELDUNG` = text – shown as a toast 1.5 s after the start (as any message of the app would be:
@@ -237,6 +240,17 @@ enum DebugStart {
                 } else if token.lowercased().hasPrefix("menue:") {
                     let title = String(token.dropFirst("menue:".count))
                     steps.append { chooseMenuItem(title) }
+                } else if token.lowercased().hasPrefix("leiste:") {
+                    let title = String(token.dropFirst("leiste:".count))
+                    steps.append { chooseMenuBarExtraItem(title) }
+                } else if token.lowercased() == "fenster" {
+                    steps.append { reportWindows() }
+                } else if token.lowercased() == "nach-hinten" {
+                    steps.append {
+                        report("Fenster nach hinten, App nicht mehr vorn")
+                        NSApp.windows.first { $0.identifier?.rawValue == "main" }?.orderBack(nil)
+                        NSApp.deactivate()
+                    }
                 } else if token.lowercased().hasPrefix("klick:") {
                     // a mouse click at x×y points from the top left of the main window (as in its window picture)
                     let xy = token.dropFirst("klick:".count).lowercased().split(separator: "x").compactMap { Double($0) }
@@ -438,6 +452,60 @@ enum DebugStart {
             }
         }
         report("RELAYBOX_DEBUG_TASTEN: kein Menüpunkt „\(title)“")
+    }
+
+    /// Chooses the item titled `title` in the menu of the app's own menu bar icon (the `MenuBarExtra`), like a click:
+    /// clicks the icon (its menu opens, the main thread tracks it), then chooses the item once the menu is open.
+    static func chooseMenuBarExtraItem(_ title: String) {
+        func statusButton(in view: NSView) -> NSButton? {
+            if let button = view as? NSButton, String(describing: type(of: button)).contains("StatusBarButton") { return button }
+            for sub in view.subviews { if let hit = statusButton(in: sub) { return hit } }
+            return nil
+        }
+        guard let button = NSApp.windows.lazy.compactMap({ $0.contentView.flatMap(statusButton(in:)) }).first else {
+            return report("RELAYBOX_DEBUG_TASTEN: kein Menüleisten-Symbol der App gefunden")
+        }
+        barMenuTitle = title
+        barMenuObserver = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+            nonisolated(unsafe) let menu = note.object as? NSMenu  // posted on the main thread
+            MainActor.assumeIsolated {
+                guard barMenuTitle != nil else { return }
+                if let observer = barMenuObserver { NotificationCenter.default.removeObserver(observer) }
+                barMenuObserver = nil
+                barMenu = menu
+                // choose after the menu is on screen (as a click would), from the tracking run loop
+                RunLoop.main.perform(inModes: [.eventTracking, .default]) {
+                    MainActor.assumeIsolated { chooseInOpenBarMenu() }
+                }
+            }
+        }
+        button.performClick(nil)
+    }
+
+    private static var barMenuTitle: String?
+    private static var barMenuObserver: NSObjectProtocol?
+    private static weak var barMenu: NSMenu?
+
+    private static func chooseInOpenBarMenu() {
+        guard let title = barMenuTitle, let menu = barMenu else { return }
+        barMenuTitle = nil
+        menu.update()
+        guard let index = menu.items.firstIndex(where: { $0.title == title }) else {
+            menu.cancelTracking()
+            return report("RELAYBOX_DEBUG_TASTEN: kein Eintrag „\(title)“ im Menüleisten-Symbol "
+                + "(da: \(menu.items.map(\.title).filter { !$0.isEmpty }.joined(separator: ", ")))")
+        }
+        let item = menu.items[index]
+        report("Menüleiste gewählt: \(title)" + (item.isEnabled ? "" : " (grau – nichts passiert)"))
+        menu.cancelTracking()
+        if item.isEnabled { menu.performActionForItem(at: index) }
+    }
+
+    /// The app's windows as text: which are on screen, which is in front, whether the app is active.
+    static func reportWindows() {
+        let shown = NSApp.windows.filter { $0.isVisible && $0.identifier?.rawValue == "main" }
+        let front = NSApp.orderedWindows.first { $0.isVisible }
+        report("Fenster: \(shown.count) Hauptfenster sichtbar, vorn: „\(front?.title ?? "–")“, App aktiv: \(NSApp.isActive ? "ja" : "nein")")
     }
 
     /// The menu bar as text (like an Accessibility excerpt): one line per item with its shortcut, `(grau)` when off.
