@@ -109,7 +109,7 @@ final class RelayboxTUI {
     private static let looseCategoryKey = "__none"
 
     private static var stateURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/tui-state.json")
+        RelayboxPaths.configDir.appendingPathComponent("tui-state.json")
     }
 
     private var ctx: CLIContext

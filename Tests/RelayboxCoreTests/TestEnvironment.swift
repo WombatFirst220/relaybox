@@ -1,4 +1,5 @@
 import Foundation
+import RelayboxCore
 #if canImport(Glibc)
 import Glibc
 #endif
@@ -31,6 +32,6 @@ final class TestEnvironment {
 
 /// Modification date of the real configuration file (nil if there is none) – to show a test didn't touch it.
 func realConfigModificationDate() -> Date? {
-    let real = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config")
+    let real = RelayboxPaths.configDir.appendingPathComponent("config")
     return (try? FileManager.default.attributesOfItem(atPath: real.path))?[.modificationDate] as? Date
 }

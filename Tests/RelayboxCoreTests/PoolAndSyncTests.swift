@@ -273,7 +273,7 @@ final class PoolAndSyncTests: XCTestCase {
     }
 
     func testPortablePathIsRelativeToProjectsFolderOrHome() {
-        let home = NSHomeDirectory()
+        let home = RelayboxPaths.home
         let dev = home + "/Developer"
         XCTAssertNil(ProjectEntry.portablePath(for: dev + "/App", name: "App", projectsDir: dev))
         XCTAssertEqual(ProjectEntry.portablePath(for: dev + "/Kunde/App", name: "App", projectsDir: dev), "Kunde/App")
@@ -488,7 +488,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(ReviewVerdict.sameFolder("/a/c", "/a/b"))
         XCTAssertFalse(ReviewVerdict.sameFolder("b", "/a/b"), "a relative path says nothing")
         XCTAssertFalse(ReviewVerdict.sameFolder("", "/a/b"))
-        XCTAssertTrue(ReviewVerdict.sameFolder("~/x", NSHomeDirectory() + "/x"))
+        XCTAssertTrue(ReviewVerdict.sameFolder("~/x", RelayboxPaths.home + "/x"))
         // a symlinked folder is the folder it points to
         let real = tmp.appendingPathComponent("echt")
         try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
@@ -529,13 +529,52 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(realConfigModificationDate(), realBefore)
 
         // empty or relative: the usual file
-        let usual = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config").path
+        let usual = RelayboxPaths.configDir.appendingPathComponent("config").path
         env.set("RELAYBOX_CONFIG", "")
         XCTAssertEqual(RelayboxConfig.configURL.path, usual)
         env.set("RELAYBOX_CONFIG", "relativ/config")
         XCTAssertEqual(RelayboxConfig.configURL.path, usual)
         env.set("RELAYBOX_CONFIG", nil)
         XCTAssertEqual(RelayboxConfig.configURL.path, usual)
+    }
+
+    func testHomeAndConfigFolderFollowTheEnvironment() {
+        XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h"]), "/tmp/h")
+        XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h/"]), "/tmp/h")
+        // empty, relative or missing: the user database's entry
+        XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": ""]), NSHomeDirectory())
+        XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "relativ/h"]), NSHomeDirectory())
+        XCTAssertEqual(RelayboxPaths.home(environment: [:]), NSHomeDirectory())
+
+        XCTAssertEqual(RelayboxPaths.configDir(environment: ["HOME": "/tmp/h"]).path, "/tmp/h/.config/relaybox")
+        XCTAssertEqual(RelayboxPaths.configDir(environment: ["HOME": "/tmp/h", "XDG_CONFIG_HOME": "relativ"]).path,
+                       "/tmp/h/.config/relaybox")
+        let xdg = RelayboxPaths.configDir(environment: ["HOME": "/tmp/h", "XDG_CONFIG_HOME": "/tmp/xdg"]).path
+        #if os(Linux)
+        XCTAssertEqual(xdg, "/tmp/xdg/relaybox")
+        #else
+        XCTAssertEqual(xdg, "/tmp/h/.config/relaybox", "macOS keeps ~/.config/relaybox")
+        #endif
+    }
+
+    func testConfigFollowsHomeVariable() throws {
+        let realBefore = realConfigModificationDate()
+        let home = tmp.appendingPathComponent("home")
+        env.set("RELAYBOX_CONFIG", nil)
+        env.set("RELAYBOX_POOL", nil)
+        env.set("RELAYBOX_PROJECTS", nil)
+        env.set("XDG_CONFIG_HOME", nil)
+        env.set("HOME", home.path)
+        XCTAssertEqual(RelayboxPaths.home, home.path)
+        XCTAssertEqual(RelayboxConfig.configURL.path, home.path + "/.config/relaybox/config")
+        XCTAssertEqual(RelayboxConfig.expandTilde("~/pool"), home.path + "/pool")
+
+        try PoolMigration.setPool(path: tmp.appendingPathComponent("pool").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.path + "/.config/relaybox/config"))
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], home.path + "/Developer")
+        XCTAssertEqual(ProjectArchive.displayPath(RelayboxConfig.configURL.path), "~/.config/relaybox/config")
+        env.restore()
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
     }
 
     func testSetPoolChangesOnlyPoolInTheFileAndNoEnvironmentValues() throws {
@@ -577,7 +616,7 @@ final class PoolAndSyncTests: XCTestCase {
         try PoolMigration.setPool(path: target.path)
         let written = RelayboxConfig.loadFile()
         XCTAssertEqual(written["POOL"], target.path)
-        XCTAssertEqual(written["PROJECTS"], URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path)
+        XCTAssertEqual(written["PROJECTS"], URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent("Developer").path)
         XCTAssertEqual(written["MACHINE"], RelayboxConfig.defaultMachineName())
         XCTAssertEqual(realConfigModificationDate(), realBefore)
     }

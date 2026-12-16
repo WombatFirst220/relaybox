@@ -877,7 +877,7 @@ public struct ProjectArchive: Sendable {
 
     /// `~/…` instead of the full home path.
     public static func displayPath(_ path: String) -> String {
-        let home = NSHomeDirectory()
+        let home = RelayboxPaths.home
         if path == home { return "~" }
         if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
         return path

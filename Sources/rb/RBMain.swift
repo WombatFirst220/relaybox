@@ -39,7 +39,7 @@ struct RBMain {
 
         guard let ctx = CLIContext.load() else {
             UI.header("Willkommen bei Relaybox", subtitle: "Schnelle Ersteinrichtung")
-            UI.info("Noch kein Pool-Ordner eingerichtet (~/.config/relaybox/config).")
+            UI.info("Noch kein Pool-Ordner eingerichtet (\(ProjectArchive.displayPath(RelayboxConfig.configURL.path))).")
             let detected = PoolMigration.detectSyncFolders()
             if !detected.isEmpty {
                 UI.section("Erkannte Sync-Ordner")
@@ -328,7 +328,7 @@ struct RBMain {
         // argv[0] is just "rb" when started via PATH, or the link itself when started as ~/.local/bin/rb:
         // only the real, resolved binary is a valid link target.
         guard let exe = ownExecutablePath() else { UI.err("Konnte eigenen Pfad nicht ermitteln."); return 1 }
-        let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
+        let binDir = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
         if FileManager.default.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
             UI.ok("Befehl `rb` ist schon eingerichtet: \(target.path) → \(exe)")

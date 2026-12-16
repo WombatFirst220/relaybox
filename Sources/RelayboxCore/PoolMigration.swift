@@ -117,7 +117,7 @@ public enum PoolMigration {
     }
 
     /// Detects common sync folders on macOS and Linux.
-    public static func detectSyncFolders(home: String = NSHomeDirectory()) -> [DetectedFolder] {
+    public static func detectSyncFolders(home: String = RelayboxPaths.home) -> [DetectedFolder] {
         let fm = FileManager.default
         var found: [DetectedFolder] = []
         var seen = Set<String>()
@@ -164,7 +164,7 @@ public enum PoolMigration {
     public static func setPool(path: String, projectsDir: String? = nil) throws {
         let expanded = RelayboxConfig.expandTilde(path)
         let file = RelayboxConfig.loadFile()
-        var projects = file["PROJECTS"] ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path
+        var projects = file["PROJECTS"] ?? URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent("Developer").path
         if let projectsDir, !projectsDir.isEmpty { projects = RelayboxConfig.expandTilde(projectsDir) }
         var machine = file["MACHINE"] ?? RelayboxConfig.defaultMachineName()
         // a quote typed into MACHINE= by hand mustn't block connecting the pool: it becomes what reading makes of it

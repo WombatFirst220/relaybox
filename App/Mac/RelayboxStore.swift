@@ -562,7 +562,7 @@ final class RelayboxStore {
            FileManager.default.isExecutableFile(atPath: bundled) {
             return bundled
         }
-        let localBin = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/rb").path
+        let localBin = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin/rb").path
         if FileManager.default.isExecutableFile(atPath: localBin) { return localBin }
         return "rb"
     }
@@ -612,7 +612,7 @@ final class RelayboxStore {
     }
 
     func installCLISymlink() {
-        let binDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
+        let binDir = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
         let found = rbBinaryPath()
         guard found.hasPrefix("/") else {

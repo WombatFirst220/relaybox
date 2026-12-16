@@ -23,7 +23,7 @@ public enum Console {
 public enum AIRunner {
     #if !os(iOS)
     public static func findBinary(_ name: String) -> String? {
-        let home = NSHomeDirectory()
+        let home = RelayboxPaths.home
         var dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
             .split(separator: ":")
             .map(String.init)

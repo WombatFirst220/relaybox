@@ -1,0 +1,34 @@
+import Foundation
+
+/// The one place that decides where the home folder and Relaybox's configuration folder are.
+///
+/// `NSHomeDirectory()` answers with the user database's entry on macOS and Linux alike, not with `$HOME` – a run with
+/// `HOME=/tmp/h` would still read and write the real configuration. Relaybox follows `$HOME` like the shell and git do.
+public enum RelayboxPaths {
+    /// `$HOME` when it is set and absolute, otherwise `NSHomeDirectory()`. A trailing `/` is dropped.
+    public static func home(environment: [String: String]) -> String {
+        if let raw = environment["HOME"], raw.hasPrefix("/") {
+            var path = raw
+            while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+            return path
+        }
+        return NSHomeDirectory()
+    }
+
+    /// Relaybox's configuration folder: `~/.config/relaybox`; under Linux `$XDG_CONFIG_HOME/relaybox` when that is
+    /// set and absolute.
+    public static func configDir(environment: [String: String]) -> URL {
+        #if os(Linux)
+        if let xdg = environment["XDG_CONFIG_HOME"], xdg.hasPrefix("/") {
+            return URL(fileURLWithPath: xdg).appendingPathComponent("relaybox")
+        }
+        #endif
+        return URL(fileURLWithPath: home(environment: environment)).appendingPathComponent(".config/relaybox")
+    }
+
+    /// The home folder of this process (see `home(environment:)`).
+    public static var home: String { home(environment: ProcessInfo.processInfo.environment) }
+
+    /// The configuration folder of this process (see `configDir(environment:)`).
+    public static var configDir: URL { configDir(environment: ProcessInfo.processInfo.environment) }
+}

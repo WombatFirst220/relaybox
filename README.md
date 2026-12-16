@@ -128,7 +128,8 @@ xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release b
 ```
 
 Für Tests und Skripte: `RELAYBOX_CONFIG=/absoluter/Pfad/config` legt die Konfigurationsdatei (sonst
-`~/.config/relaybox/config`) an einen anderen Ort – `rb` liest und schreibt dann nur diese Datei.
+`~/.config/relaybox/config`, unter Linux `$XDG_CONFIG_HOME/relaybox/config`, wenn gesetzt; `~` ist `$HOME`) an einen
+anderen Ort – `rb` liest und schreibt dann nur diese Datei.
 `RELAYBOX_POOL` und `RELAYBOX_PROJECTS` gehen den Werten aus der Konfigurationsdatei vor.
 
 ## Lizenz

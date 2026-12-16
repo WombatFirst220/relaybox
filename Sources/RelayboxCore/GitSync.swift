@@ -231,7 +231,7 @@ public enum GitSync {
         if foreignParkedCommit(ref: ref, branch: branch, in: path) != nil {
             return failed("\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
                 + "den dieser Rechner nicht kennt – heißen zwei Rechner gleich? Bitte einem der beiden einen eigenen Namen geben "
-                + "(MACHINE= in ~/.config/relaybox/config), dann nochmal. Es wurde nichts überschrieben. "
+                + "(MACHINE= in \(ProjectArchive.displayPath(RelayboxConfig.configURL.path))), dann nochmal. Es wurde nichts überschrieben. "
                 + "War es dieser Rechner selbst (Ordner neu geholt)? Dann erst „Stand holen“.")
         }
         let push = runGit(["push", "--force", "origin", "HEAD:\(ref)"], cwd: path)

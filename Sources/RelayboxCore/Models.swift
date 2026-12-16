@@ -361,7 +361,7 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
             let rel = String(abs.dropFirst(base.count + 1))
             return rel == name ? nil : rel
         }
-        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
+        let home = URL(fileURLWithPath: RelayboxPaths.home).standardizedFileURL.path
         if abs.hasPrefix(home + "/") {
             return "~/" + String(abs.dropFirst(home.count + 1))
         }
@@ -371,7 +371,7 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
     public func localPath(projectsDir: String) -> String {
         if let rel = relativePath, !rel.isEmpty {
             if rel.hasPrefix("/") { return rel }
-            if rel.hasPrefix("~/") { return NSHomeDirectory() + String(rel.dropFirst()) }
+            if rel.hasPrefix("~/") { return RelayboxPaths.home + String(rel.dropFirst()) }
             return URL(fileURLWithPath: projectsDir).appendingPathComponent(rel).path
         }
         return URL(fileURLWithPath: projectsDir).appendingPathComponent(name).path
@@ -408,7 +408,7 @@ public struct RelayboxConfig: Equatable, Sendable {
             let path = expandTilde(raw.trimmingCharacters(in: .whitespaces))
             if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
         }
-        return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config")
+        return RelayboxPaths.configDir.appendingPathComponent("config")
     }
 
     /// The machine's own host name (as `hostname` prints it). Unlike `ProcessInfo.hostName`, which may answer
@@ -481,7 +481,7 @@ public struct RelayboxConfig: Equatable, Sendable {
         let map = loadFile(from: url).mapValues(expandTilde)
         let pool = envPool.map(expandTilde) ?? map["POOL"] ?? ""
         guard !pool.isEmpty else { return nil }
-        let projects = envProjects.map(expandTilde) ?? map["PROJECTS"] ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path
+        let projects = envProjects.map(expandTilde) ?? map["PROJECTS"] ?? URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent("Developer").path
         let machine = map["MACHINE"].map(sanitizedMachineName).flatMap { $0.isEmpty ? nil : $0 } ?? defaultMachineName()
         return RelayboxConfig(poolPath: pool, projectsDir: projects, machineName: machine)
     }
@@ -521,8 +521,8 @@ public struct RelayboxConfig: Equatable, Sendable {
     }
 
     public static func expandTilde(_ path: String) -> String {
-        if path == "~" { return NSHomeDirectory() }
-        if path.hasPrefix("~/") { return NSHomeDirectory() + String(path.dropFirst()) }
+        if path == "~" { return RelayboxPaths.home }
+        if path.hasPrefix("~/") { return RelayboxPaths.home + String(path.dropFirst()) }
         return path
     }
 }
