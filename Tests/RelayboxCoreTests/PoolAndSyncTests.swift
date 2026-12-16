@@ -397,6 +397,75 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
     }
 
+    /// A bare remote and two clones `A` and `B` of project `Demo` (both clean, on main).
+    private func twoClones() throws -> (project: ProjectEntry, devA: URL, a: URL, devB: URL, b: URL, remote: URL) {
+        let remote = tmp.appendingPathComponent("remote.git")
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: remote)
+        let devA = tmp.appendingPathComponent("A"), devB = tmp.appendingPathComponent("B")
+        let a = devA.appendingPathComponent("Demo")
+        try makeRepo(a)
+        try git(["remote", "add", "origin", remote.path], in: a)
+        try git(["push", "-q", "-u", "origin", "main"], in: a)
+        let project = ProjectEntry(name: "Demo", remote: remote.path)
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
+        let b = devB.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: b)
+        try git(["config", "user.email", "test@example.invalid"], in: b)
+        return (project, devA, a, devB, b, remote)
+    }
+
+    func testTwoMachinesWithTheSameNameDoNotOverwriteEachOther() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "gleich", branch: "main")
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let first = GitSync.park(project: project, projectsDir: devA.path, machine: "gleich")
+        XCTAssertTrue(first.ok, first.message)
+        let parkedByA = try git(["rev-parse", ref], in: remote)
+
+        try "von B".write(to: b.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let second = GitSync.park(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertFalse(second.ok)
+        XCTAssertTrue(second.message.contains("heißen zwei Rechner gleich"), second.message)
+        XCTAssertTrue(second.message.contains("nichts überschrieben"), second.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), parkedByA, "A's parked work is still on the server")
+
+        // A itself parks again without trouble
+        try "mehr".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "gleich").ok)
+    }
+
+    func testSameNameIsDetectedEvenAfterSync() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "gleich", branch: "main")
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "gleich").ok)
+        let parkedByA = try git(["rev-parse", ref], in: remote)
+
+        // B fetches (A's commit object is now known there) but skips refs of its own name
+        let synced = GitSync.sync(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertTrue(synced.ok, synced.message)
+        try "von B".write(to: b.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let second = GitSync.park(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertFalse(second.ok, second.message)
+        XCTAssertTrue(second.message.contains("heißen zwei Rechner gleich"), second.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), parkedByA)
+    }
+
+    func testParkingTwiceWithAmendInBetweenIsFine() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "A", branch: "main")
+        try "eins".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let first = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(first.ok, first.message)
+        try "zwei".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try git(["commit", "-qa", "--amend", "-m", "umgeschrieben"], in: a)
+        let second = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(second.ok, second.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), try git(["rev-parse", "HEAD"], in: a))
+        XCTAssertEqual(try git(["config", "--local", "--get", "relaybox.main.parked"], in: a), try git(["rev-parse", "HEAD"], in: a))
+    }
+
     // MARK: Backlog mirror (`.relaybox/backlog.md`)
 
     private func makeRepo(_ dir: URL) throws {

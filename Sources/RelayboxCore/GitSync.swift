@@ -166,11 +166,51 @@ public enum GitSync {
             _ = runGit(["update-ref", "-d", legacy], cwd: path)
         }
         let ref = parkRef(machine: machine, branch: branch)
+        if foreignParkedCommit(ref: ref, branch: branch, in: path) != nil {
+            return (false, "\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
+                + "den dieser Rechner nicht kennt – heißen zwei Rechner gleich? Bitte einem der beiden einen eigenen Namen geben "
+                + "(MACHINE= in ~/.config/relaybox/config), dann nochmal. Es wurde nichts überschrieben. "
+                + "War es dieser Rechner selbst (Ordner neu geholt)? Dann erst „Stand holen“.")
+        }
         let push = runGit(["push", "--force", "origin", "HEAD:\(ref)"], cwd: path)
         if !push.ok {
             return (false, "\(project.name): Push fehlgeschlagen (\(firstLine(push.stderr))).")
         }
+        if let pushed = commitID("HEAD", in: path) {
+            _ = runGit(["config", "--local", parkedConfigKey(branch: branch), pushed], cwd: path)
+        }
         return (true, "\(project.name): Stand gesichert (\(dirty > 0 ? "\(dirty) Dateien" : "aktueller Commit")) → \(branch) auf \(machine)")
+    }
+
+    /// Where a working copy remembers the commit it last parked for a branch. It lies outside `refs/relaybox/`, so no
+    /// fetch overwrites it. The branch is the subsection (`relaybox.<encoded branch>.parked`): a variable name may only
+    /// hold letters, digits and `-`.
+    static func parkedConfigKey(branch: String) -> String {
+        "relaybox.\(encodeBranch(branch)).parked"
+    }
+
+    private static func commitID(_ rev: String, in dir: String) -> String? {
+        let r = runGit(["rev-parse", "--verify", "--quiet", rev + "^{commit}"], cwd: dir)
+        let id = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.ok && !id.isEmpty ? id : nil
+    }
+
+    /// The commit on the server's park ref that this working copy didn't park itself and doesn't contain – a second
+    /// machine with the same name parked there, and a force push would throw its work away. nil when the ref is empty,
+    /// holds what this working copy parked last, is contained in HEAD, or the server can't be asked (the push then
+    /// reports that).
+    static func foreignParkedCommit(ref: String, branch: String, in dir: String) -> String? {
+        let remote = runGit(["ls-remote", "origin", ref], cwd: dir)
+        guard remote.ok else { return nil }
+        let hit = remote.stdout.split(separator: "\n").lazy
+            .map { $0.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) } }
+            .first { $0.count == 2 && $0[1] == ref }
+        guard let id = hit?[0], !id.isEmpty else { return nil }
+        let remembered = runGit(["config", "--local", "--get", parkedConfigKey(branch: branch)], cwd: dir)
+        if remembered.ok, remembered.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == id { return nil }
+        // fails as well when the object isn't known here at all
+        if runGit(["merge-base", "--is-ancestor", id, "HEAD"], cwd: dir).ok { return nil }
+        return id
     }
 
     /// Pulls latest `origin` + parked work of the *same branch* from other machines into the local checkout.
