@@ -36,6 +36,9 @@ public enum GitSync {
         case needsLogin
         /// stopped from outside (the app's „Abbrechen“, `Shell.cancel(group: GitSync.networkCancelGroup)`)
         case cancelled
+        /// `park`: under this machine's name the server holds a parked state this folder doesn't know – two machines
+        /// with the same name (or this one with its folder cloned anew); nothing was overwritten
+        case sameMachineName(machine: String)
         case other
     }
 
@@ -355,9 +358,10 @@ public enum GitSync {
         if foreign.id != nil {
             return failed("\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
                 + "den dieser Rechner nicht kennt – heißen zwei Rechner gleich? Bitte einem der beiden einen eigenen Namen geben "
-                + "(rb rechner <neuer Name>, in der Mac-App: Einstellungen › Dieser Rechner), dann nochmal. Es wurde nichts überschrieben. "
+                + "(rb rechner <neuer Name>, in der Mac-App: Einstellungen › Pool & Rechner › Dieser Rechner), dann nochmal. "
+                + "Es wurde nichts überschrieben. "
                 + "War es dieser Rechner selbst (Ordner neu geholt)? Dann ebenso: diesem Rechner einen neuen Namen geben und "
-                + "„Stand holen“ – der alte Stand wird dann wie der eines anderen Rechners abgeholt.")
+                + "„Stand holen“ – der alte Stand wird dann wie der eines anderen Rechners abgeholt.", .sameMachineName(machine: machine))
         }
         let pushArgs = ["push", "--force", "origin", "HEAD:\(ref)"]
         let push = runGit(pushArgs, cwd: path)

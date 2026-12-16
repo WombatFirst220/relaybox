@@ -1122,8 +1122,9 @@ final class RelayboxStore {
         res.issue == .needsLogin ? res.message + " " + GitSync.loginAppHint : res.message
     }
 
-    /// A project's line after „Stand holen“, in the app's words (the terminal keeps the core's sentences with `rb`
-    /// commands): what happened and which button helps. Anything else: the core's sentence as in `reportLine`.
+    /// A project's line after „Stand holen“ or „Stand sichern“, in the app's words (the terminal keeps the core's
+    /// sentences with `rb` commands): what happened and which button helps. Anything else: the core's sentence as in
+    /// `reportLine`.
     nonisolated static func appLine(for res: GitSync.SyncResult) -> String {
         switch res.issue {
         case .dirty:
@@ -1134,6 +1135,11 @@ final class RelayboxStore {
         case .parkDiffers(let machine):
             return "\(res.project): Der gesicherte Stand von \(machine) passt nicht zu diesem – er wurde nicht übernommen. "
                 + "Dort erneut „Stand sichern“, dann passt es wieder."
+        case .sameMachineName(let machine):
+            return "\(res.project): Unter dem Namen „\(machine)“ liegt schon ein gesicherter Stand, den dieser Mac nicht kennt – "
+                + "heißen zwei Rechner gleich? Gib einem davon einen eigenen Namen (Einstellungen › Pool & Rechner › "
+                + "Dieser Rechner), dann nochmal „Stand sichern“. Es wurde nichts überschrieben. War es dieser Mac selbst "
+                + "(Ordner neu geholt)? Dann ebenso diesem Mac einen neuen Namen geben und „Stand holen“."
         case .needsLogin, .cancelled, .other, .none:
             return reportLine(res)
         }
@@ -1250,7 +1256,7 @@ final class RelayboxStore {
             showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
         }
         if !failed.isEmpty {
-            syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(Self.reportLine))
+            syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(Self.appLine))
         }
     }
 

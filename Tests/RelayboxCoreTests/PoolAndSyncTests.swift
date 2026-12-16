@@ -1236,6 +1236,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(second.ok)
         XCTAssertTrue(second.message.contains("heißen zwei Rechner gleich"), second.message)
         XCTAssertTrue(second.message.contains("nichts überschrieben"), second.message)
+        XCTAssertTrue(second.message.contains("Einstellungen › Pool & Rechner › Dieser Rechner"), second.message)
+        XCTAssertEqual(second.issue, .sameMachineName(machine: "gleich"), "the app words this itself, without rb commands")
         XCTAssertEqual(try git(["rev-parse", ref], in: remote), parkedByA, "A's parked work is still on the server")
 
         // A itself parks again without trouble
