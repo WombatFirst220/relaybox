@@ -85,6 +85,7 @@ struct InboxView: View {
                 store.discardItems([item])
             } label: { Image(systemName: "trash") }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Idee löschen")
             .help("Idee löschen")
         }
     }

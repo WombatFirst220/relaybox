@@ -161,6 +161,7 @@ struct ArchiveView: View {
             Spacer()
             if let url = entry.repo.flatMap({ URL(string: $0.url) }) {
                 Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                    .accessibilityLabel("Auf GitHub ansehen")
                     .help("Auf GitHub ansehen")
             }
             if let folder = entry.leftoverFolder {
@@ -168,6 +169,7 @@ struct ArchiveView: View {
                     Image(systemName: "folder")
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Im Finder zeigen")
                 .help("Im Finder zeigen")
             }
             if entry.canFinishArchiving {

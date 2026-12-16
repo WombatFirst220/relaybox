@@ -303,9 +303,12 @@ struct BoardView: View {
                 .disabled(!local)
                 .help(local ? "" : RelayboxStore.notLocalHelp)
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Label { Text("Weitere Aktionen") } icon: { NamedSymbol(systemName: "ellipsis.circle", name: "Weitere Aktionen") }
+                    .labelStyle(.iconOnly)
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("Weitere Aktionen")
+            .accessibilityLabel("Weitere Aktionen")
         }
     }
 
@@ -332,11 +335,14 @@ struct BoardView: View {
         .background(Color.secondary.opacity(0.10))
     }
 
+    /// The symbol carries the title as its name too: a menu shows it through AppKit, where the symbol alone (compact,
+    /// or the main-action part of „KI starten“/„Neu“) would otherwise be called by its English name.
     @ViewBuilder private func headerLabel(_ title: String, systemImage: String, compact: Bool) -> some View {
+        let label = Label { Text(title) } icon: { NamedSymbol(systemName: systemImage, name: title) }
         if compact {
-            Label(title, systemImage: systemImage).labelStyle(.iconOnly)
+            label.labelStyle(.iconOnly)
         } else {
-            Label(title, systemImage: systemImage)
+            label
         }
     }
 
@@ -348,6 +354,8 @@ struct BoardView: View {
             if !search.isEmpty {
                 Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Filter leeren")
+                    .help("Filter leeren")
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
@@ -387,10 +395,11 @@ struct BoardView: View {
 
     private var layoutPicker: some View {
         Picker("Ansicht", selection: layout) {
-            Image(systemName: "rectangle.split.3x1").tag("columns")
-            Image(systemName: "list.bullet").tag("list")
+            Image(systemName: "rectangle.split.3x1").accessibilityLabel("Spalten").tag("columns")
+            Image(systemName: "list.bullet").accessibilityLabel("Liste").tag("list")
         }
         .pickerStyle(.segmented).labelsHidden().fixedSize()
+        .help("Ansicht: Spalten oder Liste")
     }
 
     private func stageColumn(_ stage: Stage, color: Color) -> some View {
@@ -410,6 +419,8 @@ struct BoardView: View {
                 if stage == .ideas {
                     Button { openCreate(.idea) } label: { Image(systemName: "plus.circle.fill").foregroundStyle(color) }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("Neue Idee")
+                        .help("Neue Idee")
                 }
             }
             .padding(.horizontal, 4)
@@ -444,6 +455,9 @@ struct BoardView: View {
                         .foregroundStyle(isMarked ? Color.accentColor : .secondary.opacity(0.5))
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("\(item.tag) markieren")
+                .accessibilityValue(isMarked ? "markiert" : "nicht markiert")
+                .help("Für „Fertig“ oder „Löschen“ markieren")
 
                 Group {
                     Text(item.tag)
@@ -531,12 +545,14 @@ struct BoardView: View {
                 .buttonStyle(.borderless).font(.caption)
                 .disabled(!local)
                 .help(local ? "Mit KI bearbeiten (\(item.tag))" : RelayboxStore.notLocalHelp)
+                .accessibilityLabel("Mit KI bearbeiten (\(item.tag))")
             Button {
                 store.runRB(project: project, args: ["pruefen", item.tag])
             } label: { RowSymbol(systemName: "checkmark.shield", color: local ? .green : .secondary) }
                 .buttonStyle(.borderless).font(.caption)
                 .disabled(!local)
                 .help(local ? "Mit Zweit-KI prüfen (\(item.tag))" : RelayboxStore.notLocalHelp)
+                .accessibilityLabel("Mit Zweit-KI prüfen (\(item.tag))")
         }
     }
 
@@ -639,6 +655,21 @@ struct ItemTagText: View {
         Text(item.tag)
             .font(.caption.monospacedDigit().weight(.bold))
             .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(item.isBug ? Color.red : Color.accentColor))
+    }
+}
+
+/// A symbol with a German name for VoiceOver. Menus are drawn by AppKit, which names a symbol by its own (English)
+/// description and ignores `.accessibilityLabel` on it – so the name goes into the image itself.
+struct NamedSymbol: View {
+    let systemName: String
+    let name: String
+
+    var body: some View {
+        if let image = NSImage(systemSymbolName: systemName, accessibilityDescription: name) {
+            Image(nsImage: image)
+        } else {
+            Image(systemName: systemName).accessibilityLabel(name)
+        }
     }
 }
 

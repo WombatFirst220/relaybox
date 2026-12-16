@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import ApplicationServices
 import Foundation
 import RelayboxCore
 
@@ -39,6 +40,10 @@ import RelayboxCore
 ///   (the menu matches against the real Shift key) – use `menue:` for them.
 /// - `RELAYBOX_DEBUG_MENUE` = `1` – writes the app's menu bar (titles, shortcuts, greyed out or not) to stderr,
 ///   2 s after the start and once more after the last key press of `RELAYBOX_DEBUG_TASTEN`
+/// - `RELAYBOX_DEBUG_BEDIENHILFEN` = `1` – writes what VoiceOver gets from the main window (role, name, value,
+///   tooltip; one line per element) to stderr, 3 s after the start and once more after the last key press of
+///   `RELAYBOX_DEBUG_TASTEN` – read in the app itself, no Accessibility permission needed. Controls without a name
+///   are marked `OHNE NAMEN`.
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -225,6 +230,7 @@ enum DebugStart {
                 }
             }
             let dumpAfter = value("RELAYBOX_DEBUG_MENUE") != nil
+            let accessibilityAfter = value("RELAYBOX_DEBUG_BEDIENHILFEN") != nil
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(3))
                 for step in steps {
@@ -232,6 +238,7 @@ enum DebugStart {
                     try? await Task.sleep(for: .seconds(1))
                 }
                 if dumpAfter { dumpMenu() }
+                if accessibilityAfter { dumpAccessibility() }
             }
         }
 
@@ -239,6 +246,13 @@ enum DebugStart {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
                 dumpMenu()
+            }
+        }
+
+        if value("RELAYBOX_DEBUG_BEDIENHILFEN") != nil {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                dumpAccessibility()
             }
         }
 
@@ -392,6 +406,78 @@ enum DebugStart {
             }
         }
         walk(menu, depth: 0)
+    }
+
+    /// What VoiceOver gets from the main window, as text: one line per element with role, name, value and tooltip,
+    /// indented by depth. Groups without a name of their own are left out (their children move up). A control (button,
+    /// menu, check box, segment, link …) without a name gets `OHNE NAMEN`. Read through the accessibility interface
+    /// from the app itself, like VoiceOver or Accessibility Inspector would (its own process needs no permission);
+    /// off the main thread, which answers the questions.
+    static func dumpAccessibility() {
+        let pid = getpid()
+        Task { @MainActor in
+            let lines = await Task.detached { accessibilityLines(pid: pid) }.value
+            report("Bedienhilfen: — Hauptfenster —")
+            for line in lines { report("Bedienhilfen: " + line) }
+            report("Bedienhilfen: — Ende —")
+        }
+    }
+
+    nonisolated private static func accessibilityLines(pid: pid_t) -> [String] {
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        func text(_ element: AXUIElement, _ name: String) -> String {
+            switch attribute(element, name) {
+            case let s as String: s
+            case let n as NSNumber: n.stringValue
+            default: ""
+            }
+        }
+        let controls: Set<String> = [
+            "AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXDisclosureTriangle",
+            "AXIncrementor",
+        ]
+        let plain: Set<String> = ["AXGroup", "AXUnknown", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", ""]
+        var lines: [String] = []
+        func walk(_ element: AXUIElement, depth: Int) {
+            guard lines.count < 3000 else { return }
+            let role = text(element, kAXRoleAttribute)
+            // the title bar's close/minimise/zoom buttons: named by the system from their kind
+            let subrole = text(element, kAXSubroleAttribute)
+            if ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"].contains(subrole) {
+                lines.append(String(repeating: "  ", count: depth) + "[\(subrole.replacingOccurrences(of: "AX", with: ""))]")
+                return
+            }
+            let label = text(element, kAXDescriptionAttribute)
+            let title = text(element, kAXTitleAttribute)
+            let value = text(element, kAXValueAttribute)
+            let help = text(element, kAXHelpAttribute)
+            let name = label.isEmpty ? title : label
+            var next = depth
+            if !(plain.contains(role) && name.isEmpty) {
+                var line = String(repeating: "  ", count: depth) + "[\(role.replacingOccurrences(of: "AX", with: ""))]"
+                if !name.isEmpty { line += " „\(name)“" }
+                if !value.isEmpty, value != name { line += " Wert „\(value)“" }
+                if !help.isEmpty, help != name { line += " Tooltip „\(help)“" }
+                if controls.contains(role), name.isEmpty { line += "  OHNE NAMEN" }
+                lines.append(line)
+                next = depth + 1
+            }
+            for child in (attribute(element, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                walk(child, depth: next)
+            }
+        }
+        let app = AXUIElementCreateApplication(pid)
+        let windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        // the main window: the one with the most children is good enough (the settings have their own window)
+        guard let main = windows.max(by: { ((attribute($0, kAXChildrenAttribute) as? [AXUIElement])?.count ?? 0)
+            < ((attribute($1, kAXChildrenAttribute) as? [AXUIElement])?.count ?? 0) }) else {
+            return ["kein Fenster gefunden"]
+        }
+        walk(main, depth: 0)
+        return lines
     }
 
     /// A start value that doesn't fit: said on stderr of the Debug build (the script shows it), nothing else happens.

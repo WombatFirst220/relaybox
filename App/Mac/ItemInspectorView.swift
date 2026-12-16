@@ -37,6 +37,8 @@ struct ItemInspectorView: View {
                         Image(systemName: "xmark").font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Schließen")
+                    .help("Schließen")
                 }
 
                 HStack {
@@ -62,6 +64,7 @@ struct ItemInspectorView: View {
                         close()
                     } label: { Image(systemName: "trash") }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Vorhaben löschen")
                     .help("Vorhaben löschen")
                 }
             }
@@ -91,6 +94,7 @@ struct ItemInspectorView: View {
                                     store.runRB(project: proj, args: [pick.cliSlug, item.tag])
                                 }
                                 .buttonStyle(.borderedProminent).controlSize(.small)
+                                .accessibilityLabel("Mit KI bearbeiten")
 
                                 Button {
                                     store.runRB(project: proj, args: ["pruefen", item.tag])
@@ -147,21 +151,30 @@ struct ItemInspectorView: View {
                                         .foregroundStyle(c.checked ? .green : .secondary)
                                 }
                                 .buttonStyle(.borderless)
+                                .accessibilityLabel(c.text)
+                                .accessibilityValue(c.checked ? "erfüllt" : "offen")
+                                .help(c.checked ? "Als offen markieren" : "Als erfüllt abhaken")
                                 Text(c.text).font(.callout)
                                     .strikethrough(c.checked)
+                                    // the button before it already says it
+                                    .accessibilityHidden(true)
                                 Spacer()
                                 Button {
                                     store.mutateItem(item) { $0.criteria.removeAll { $0.id == c.id } }
                                 } label: { Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary) }
                                 .buttonStyle(.borderless)
+                                .accessibilityLabel("Kriterium entfernen")
+                                .help("Kriterium entfernen")
                             }
                         }
                         HStack(spacing: 6) {
                             TextField("Kriterium hinzufügen …", text: $newCriterion)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit(addCriterion)
-                            Button("+", action: addCriterion)
+                            Button(action: addCriterion) { Image(systemName: "plus") }
                                 .disabled(newCriterion.trimmingCharacters(in: .whitespaces).isEmpty)
+                                .accessibilityLabel("Kriterium hinzufügen")
+                                .help("Kriterium hinzufügen")
                         }
                     }
 
@@ -199,7 +212,10 @@ struct ItemInspectorView: View {
                         Text("VERLAUF & NOTIZEN").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         HStack(spacing: 6) {
                             TextField("Notiz …", text: $newNote).textFieldStyle(.roundedBorder).onSubmit(addNote)
-                            Button("+", action: addNote).disabled(newNote.trimmingCharacters(in: .whitespaces).isEmpty)
+                            Button(action: addNote) { Image(systemName: "plus") }
+                                .disabled(newNote.trimmingCharacters(in: .whitespaces).isEmpty)
+                                .accessibilityLabel("Notiz hinzufügen")
+                                .help("Notiz hinzufügen")
                         }
                         ForEach(item.notes.reversed()) { n in
                             noteRow(n)
