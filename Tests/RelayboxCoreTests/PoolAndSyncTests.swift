@@ -42,6 +42,43 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects(), entries)
     }
 
+    func testUnreadableProjectsConfIsNeverOverwritten() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "A"), ProjectEntry(name: "B")])
+        let conf = tmp.appendingPathComponent("projects.conf")
+        let before = try Data(contentsOf: conf)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: conf.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: conf.path) }
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: conf.path), "root reads files without rights")
+
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "Neu"))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("es wurde nichts geändert"), error.localizedDescription)
+        }
+        XCTAssertThrowsError(try pool.removeProject(named: "A"))
+        XCTAssertNotNil(pool.projectsProblem())
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: conf.path)
+        XCTAssertEqual(try Data(contentsOf: conf), before)
+        XCTAssertNil(pool.projectsProblem())
+    }
+
+    func testProjectsConfWithInvalidTextIsNeverOverwritten() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let conf = tmp.appendingPathComponent("projects.conf")
+        let bytes = Data([0x41, 0x09, 0x2D, 0x0A, 0xFF, 0xFE, 0x0A])  // "A\t-\n" + invalid UTF-8
+        try bytes.write(to: conf)
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "Neu")))
+        XCTAssertEqual(try Data(contentsOf: conf), bytes)
+        XCTAssertEqual(pool.projectsProblem(), "Die Projektliste im Pool lässt sich gerade nicht lesen (kein lesbarer Text). Ist der Sync-Ordner fertig geladen?")
+    }
+
+    func testMissingProjectsConfIsAnEmptyList() throws {
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("neu").path, machineName: "m")
+        XCTAssertEqual(try pool.readProjects(), [])
+        XCTAssertNil(pool.projectsProblem())
+        try pool.addProject(ProjectEntry(name: "Erstes"))
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["Erstes"])
+    }
+
     func testPortablePathIsRelativeToProjectsFolderOrHome() {
         let home = NSHomeDirectory()
         let dev = home + "/Developer"

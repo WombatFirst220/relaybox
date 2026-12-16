@@ -48,9 +48,45 @@ public final class TaskPool: Sendable {
 
     // MARK: - Projects (`projects.conf`)
 
+    /// The project list, or nil-tolerant `[]` when it can't be read. Never use this as the base for writing the list
+    /// back – that is what `readProjects()` is for.
     public func loadProjects() -> [ProjectEntry] {
-        guard let raw = try? String(contentsOf: projectsConfURL, encoding: .utf8) else { return [] }
-        return Self.parseProjectsConf(raw)
+        (try? readProjects()) ?? []
+    }
+
+    /// The project list. A missing `projects.conf` is an empty list; one that exists but can't be read (no rights,
+    /// not yet downloaded by the sync service, no valid text) throws `PoolError.unreadable` – writing an empty or
+    /// partial list over it would lose every project.
+    public func readProjects() throws -> [ProjectEntry] {
+        guard FileManager.default.fileExists(atPath: projectsConfURL.path) else { return [] }
+        return Self.parseProjectsConf(try Self.readText(projectsConfURL))
+    }
+
+    /// Why the project list can't be read right now, as a sentence for `rb status` and the app – or nil.
+    public func projectsProblem() -> String? {
+        do {
+            _ = try readProjects()
+            return nil
+        } catch PoolError.unreadable(_, let reason) {
+            return "Die Projektliste im Pool lässt sich gerade nicht lesen (\(reason)). Ist der Sync-Ordner fertig geladen?"
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Reads a pool file as UTF-8 text; failures carry an everyday reason.
+    static func readText(_ url: URL) throws -> String {
+        let fm = FileManager.default
+        let name = url.lastPathComponent
+        guard fm.isReadableFile(atPath: url.path) else { throw PoolError.unreadable(name, "keine Leserechte") }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw PoolError.unreadable(name, error.localizedDescription)
+        }
+        guard let text = String(data: data, encoding: .utf8) else { throw PoolError.unreadable(name, "kein lesbarer Text") }
+        return text
     }
 
     /// Parses `projects.conf`. Two layouts are understood:
@@ -86,10 +122,16 @@ public final class TaskPool: Sendable {
 
     public enum PoolError: LocalizedError, Sendable {
         case legacyPool(String)
+        /// A pool file exists but can't be read (file name, reason) – nothing was written.
+        case unreadable(String, String)
         public var errorDescription: String? {
             switch self {
             case .legacyPool(let p):
                 "\(p) ist ein Pool im älteren roam/Signalbox-Format; seine Projektliste schreibt Relaybox nicht um. Bitte einen neuen Pool setzen und mit `rb pool importieren` übernehmen."
+            case .unreadable("projects.conf", let reason):
+                "Die Projektliste im Pool lässt sich gerade nicht lesen (\(reason)) – es wurde nichts geändert. Ist der Sync-Ordner fertig geladen? Dann nochmal."
+            case .unreadable(let file, let reason):
+                "\(file) im Pool lässt sich gerade nicht lesen (\(reason)) – es wurde nichts geändert. Ist der Sync-Ordner fertig geladen? Dann nochmal."
             }
         }
     }
@@ -108,7 +150,7 @@ public final class TaskPool: Sendable {
     }
 
     public func addProject(_ entry: ProjectEntry) throws {
-        var list = loadProjects()
+        var list = try readProjects()
         if let idx = list.firstIndex(where: { $0.name == entry.name }) {
             list[idx] = entry
         } else {
@@ -118,7 +160,7 @@ public final class TaskPool: Sendable {
     }
 
     public func removeProject(named name: String) throws {
-        var list = loadProjects()
+        var list = try readProjects()
         list.removeAll { $0.name == name }
         try saveProjects(list)
         var org = loadOrganization()

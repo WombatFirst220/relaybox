@@ -127,6 +127,11 @@ enum WorkflowCommands {
             UI.warn("Dieser Pool ist im älteren roam/Signalbox-Format – seine Vorhaben sieht Relaybox nicht.")
             UI.info("Übernehmen: rb pool setzen <neuer Ordner>  und dann  rb pool importieren \"\(ctx.config.poolPath)\"")
         }
+        if let problem = ctx.pool.projectsProblem() {
+            UI.err(problem)
+            print()
+            return 1
+        }
         if ctx.projects.isEmpty {
             UI.warn("Noch keine Projekte eingerichtet. `rb projekt add <Pfad>` oder in der Mac-App hinzufügen.")
             print()
