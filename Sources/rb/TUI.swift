@@ -433,6 +433,8 @@ final class RelayboxTUI {
             case .backspace:
                 if formActiveField == 0, !formTitle.isEmpty { formTitle.removeLast() }
                 else if formActiveField == 1, !formDetails.isEmpty { formDetails.removeLast() }
+            case .clearLine:
+                if formActiveField == 0 { formTitle = "" } else if formActiveField == 1 { formDetails = "" }
             case .enter:
                 if formActiveField == 0 && !formTitle.trimmingCharacters(in: .whitespaces).isEmpty && formDetails.isEmpty {
                     formActiveField = 1
@@ -470,6 +472,7 @@ final class RelayboxTUI {
             switch key {
             case .escape: overlay = .itemDetail
             case .backspace: if !criterionInput.isEmpty { criterionInput.removeLast() }
+            case .clearLine: criterionInput = ""
             case .paste(let text): criterionInput += TerminalKey.fieldText(text, multiline: false)
             case .enter:
                 let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -582,6 +585,7 @@ final class RelayboxTUI {
             case .enter: inputMode = .normal
             case .escape: changeFilter { $0 = filterBeforeEdit }; inputMode = .normal
             case .backspace: if !filterText.isEmpty { changeFilter { $0.removeLast() } }
+            case .clearLine: if !filterText.isEmpty { changeFilter { $0 = "" } }
             case .paste(let text): changeFilter { $0 += TerminalKey.fieldText(text, multiline: false) }
             case .char(let c): changeFilter { $0.append(c) }
             default: break
@@ -590,6 +594,7 @@ final class RelayboxTUI {
             switch key {
             case .escape: inputMode = .normal; commandBuffer = ""
             case .backspace: if !commandBuffer.isEmpty { commandBuffer.removeLast() }
+            case .clearLine: commandBuffer = ""
             case .paste(let text): commandBuffer += TerminalKey.fieldText(text, multiline: false)
             case .enter:
                 let line = commandBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -929,16 +934,16 @@ final class RelayboxTUI {
         // Key bar / input bar
         let barRow = botRow + 1
         if inputMode == .filter {
-            let input = " /\(filterText)_"
-            let hint = "[Enter] übernehmen · [Esc] abbrechen "
-            if input.count + 3 + hint.count <= cols {
-                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(padPlain(input, cols - hint.count))\(pal.muted)\(hint)\(pal.reset)"
+            let hint = "  [Enter] übernehmen · [Esc] abbrechen "
+            if cols - hint.count >= 30 {
+                let field = fieldView(" /", filterText, active: true, width: cols - hint.count)
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(field)\(pal.muted)\(hint)\(pal.reset)"
             } else {
-                // too narrow for the hint: the end of the input stays visible
-                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(padPlain(String(input.suffix(cols)), cols))\(pal.reset)"
+                // too narrow for the hint: the whole line is the field
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(fieldView(" /", filterText, active: true, width: cols))\(pal.reset)"
             }
         } else if inputMode == .command {
-            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc) :\(commandBuffer)_\(pal.reset)\u{1B}[K"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc)\(fieldView(" :", commandBuffer, active: true, width: cols))\(pal.reset)"
         } else if let status {
             let (color, mark) = switch status.kind {
             case .ok: (pal.ok, "✓")
@@ -1029,8 +1034,8 @@ final class RelayboxTUI {
         case .createForm, .editForm:
             let isEdit = overlay == .editForm
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(isEdit ? " Bearbeiten " : " Neu anlegen ", iw, fill: "─"))╮\(pal.reset)")
-            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan)\(padPlain(" Titel: \(formTitle)\(formActiveField == 0 ? "_" : "")", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
-            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(padPlain(" Story: \(formDetails.replacingOccurrences(of: "\n", with: " ⏎ "))\(formActiveField == 1 ? "_" : "")", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan)\(fieldView(" Titel: ", formTitle, active: formActiveField == 0, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(fieldView(" Story: ", formDetails, active: formActiveField == 1, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             if !isEdit && createKindIdx == 2 {
                 boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.acc2)\(padPlain(" [\(formSplitFeature ? "x" : " ")] Direkt mit KI splitten (Leertaste)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
@@ -1052,7 +1057,7 @@ final class RelayboxTUI {
             }
         case .addCriterion:
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Abnahmekriterium hinzufügen ", iw, fill: "─"))╮\(pal.reset)")
-            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(padPlain(" \(criterionInput)_", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(fieldView(" ", criterionInput, active: true, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             boxLines.append("\(pal.acc)╰\(padPlain("─ [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .confirmDelete:
             boxLines.append("\(pal.err)\(pal.bold)╭\(padPlain(" Löschen bestätigen ", iw, fill: "─"))╮\(pal.reset)")
@@ -1076,6 +1081,7 @@ final class RelayboxTUI {
                 " v / a      Vorschl. / Split  p / d     Prüfen / Design",
                 " R          Release (KI)      s / u     Sync / Park",
                 " / / :      Filter / Befehl   r / q     Refresh / Ende",
+                " Strg-U     Eingabefeld leeren",
                 " :archivieren  Projekt archivieren   :archiv  Archiv"
             ] {
                 boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(padPlain(h, iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
@@ -1091,7 +1097,7 @@ final class RelayboxTUI {
     // MARK: - Raw TTY & Key Reading
 
     private enum Key: Equatable {
-        case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character)
+        case up, down, left, right, enter, tab, escape, backspace, ctrlC, clearLine, char(Character)
         /// Pasted text (see `TerminalKey.paste`).
         case paste(String)
         /// Not keys: the window was resized / stdin is closed.
@@ -1108,6 +1114,7 @@ final class RelayboxTUI {
             case .escape: self = .escape
             case .backspace: self = .backspace
             case .ctrlC: self = .ctrlC
+            case .clearLine: self = .clearLine
             case .char(let c): self = .char(c)
             case .paste(let t): self = .paste(t)
             }
@@ -1205,6 +1212,18 @@ final class RelayboxTUI {
     /// (`TerminalText.line`); cut text ends with „…“, except in a frame line (`fill` other than a space).
     private func padPlain(_ s: String, _ width: Int, fill: Character = " ") -> String {
         TerminalText.fit(TerminalText.line(s), width: width, fill: fill, ellipsis: fill == " ")
+    }
+
+    /// An input field in exactly `width` columns: `label`, the text (line breaks as „ ⏎ “, control characters as
+    /// spaces) and, while it is active, the cursor „_“. An active field that is too long hides its start („…“), so
+    /// the place being typed at always shows; an inactive one shows its start (ending with „…“ when cut).
+    private func fieldView(_ label: String, _ text: String, active: Bool, width: Int) -> String {
+        let shown = TerminalText.line(text.replacingOccurrences(of: "\n", with: " ⏎ ")) + (active ? "_" : "")
+        let room = width - TerminalText.width(label) - 1  // columns after „…“
+        guard active, TerminalText.width(label + shown) > width, room > 0 else {
+            return TerminalText.fit(label + shown, width: width)
+        }
+        return TerminalText.fit(label + "…" + TerminalText.suffix(shown, width: room), width: width)
     }
 
     /// The selected row carries „›“ in its first column (also without colour, where the background can't show it).

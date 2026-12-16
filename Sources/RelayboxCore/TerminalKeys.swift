@@ -3,6 +3,8 @@ import Foundation
 /// A key press decoded from the raw bytes of a terminal in raw mode.
 public enum TerminalKey: Equatable, Sendable {
     case up, down, left, right, enter, tab, escape, backspace, ctrlC
+    /// Ctrl-U: empties the active input field (as in a shell).
+    case clearLine
     case char(Character)
     /// Text the terminal marked as pasted (bracketed paste, `ESC [ 200 ~` … `ESC [ 201 ~`); line ends are `\n`.
     /// It is text for an input field, never a series of key commands.
@@ -23,6 +25,7 @@ public enum TerminalKey: Equatable, Sendable {
         case 9: return .tab
         case 10, 13: return .enter
         case 127, 8: return .backspace
+        case 21: return .clearLine
         case 27:
             if let nextBlocking { return decodeEscape(next: next, nextBlocking: nextBlocking) }
             return decodeEscape(next: next, nextBlocking: next)

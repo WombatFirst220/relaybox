@@ -25,6 +25,7 @@ final class TerminalKeyTests: XCTestCase {
         XCTAssertEqual(decode([13]).0, .enter)
         XCTAssertEqual(decode([127]).0, .backspace)
         XCTAssertEqual(decode([3]).0, .ctrlC)
+        XCTAssertEqual(decode([21]).0, .clearLine, "Ctrl-U empties the input field")
         XCTAssertEqual(decode(Array("ä".utf8)).0, .char("ä"))
         XCTAssertEqual(decode(Array("x".utf8)).0, .char("x"))
     }
