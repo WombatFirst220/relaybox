@@ -1339,6 +1339,22 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(ProjectEntry(name: "X", relativePath: dev.path).isInsideProjectsDir(dev.path), "the projects folder itself isn't inside")
     }
 
+    func testGitAddressStartingWithDashIsRefusedBeforeCloning() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let marker = tmp.appendingPathComponent("PWNED")
+        let project = ProjectEntry(name: "Evil", remote: "--upload-pack=touch \(marker.path)")
+        let r = GitSync.sync(project: project, projectsDir: dev.path, machine: "m")
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.message, "Evil: Die Git-Adresse im Pool ist ungültig („--upload-pack=touch \(marker.path)“).")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dev.path), "no folder created")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+
+        // an ordinary address still clones (with `--` before it)
+        let remote = try bareRemote()
+        XCTAssertTrue(GitSync.sync(project: ProjectEntry(name: "Gut", remote: remote.path), projectsDir: dev.path, machine: "m").ok)
+        XCTAssertTrue(GitSync.isGitProject(at: dev.appendingPathComponent("Gut").path))
+    }
+
     func testBacklogMirrorOnlyGoesIntoGitProjects() throws {
         let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
         let plain = tmp.appendingPathComponent("plain")

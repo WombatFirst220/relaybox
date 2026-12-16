@@ -302,6 +302,10 @@ public enum GitSync {
             guard !project.remote.isEmpty, project.remote != "-" else {
                 return result(false, "\(project.name): Liegt nicht lokal und hat keine Git-Adresse.", .other)
             }
+            // a leading `-` would be read as an option of git
+            guard !project.remote.hasPrefix("-") else {
+                return result(false, "\(project.name): Die Git-Adresse im Pool ist ungültig („\(project.remote)“).", .other)
+            }
             // whoever can write the shared pool must not decide where this machine creates folders
             guard project.isInsideProjectsDir(projectsDir) else {
                 return result(false, "\(project.name): Liegt auf diesem Rechner nicht vor. Der Pool nennt dafür einen Ordner "
@@ -310,7 +314,7 @@ public enum GitSync {
             }
             let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
-            let clone = runGit(["clone", project.remote, path], cwd: parent)
+            let clone = runGit(["-c", "protocol.ext.allow=never", "clone", "--", project.remote, path], cwd: parent)
             if !clone.ok {
                 return result(false, "\(project.name): Klonen fehlgeschlagen (\(errorReason(clone.stderr))).", .other)
             }
