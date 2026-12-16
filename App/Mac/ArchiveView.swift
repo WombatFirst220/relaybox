@@ -121,48 +121,109 @@ struct ArchiveView: View {
         return parts.joined(separator: " ")
     }
 
+    /// One archive entry. Everything side by side when it fits on one line (texts unbroken, badges in one row);
+    /// otherwise the buttons move under the text (right-aligned) instead of squeezing it.
     private func row(_ entry: ArchiveEntry) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: entry.isRelayboxProject ? "shippingbox" : "archivebox")
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(entry.name).fontWeight(.semibold)
-                    if entry.name != entry.slug.full {
-                        Text(entry.slug.full).font(.caption).foregroundStyle(.secondary)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                symbol(entry)
+                info(entry)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                actions(entry)
+            }
+            HStack(alignment: .top, spacing: 12) {
+                symbol(entry)
+                VStack(alignment: .leading, spacing: 6) {
+                    info(entry)
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        actions(entry)
                     }
                 }
-                HStack(spacing: 6) {
-                    if let repo = entry.repo {
-                        badge(GitHubCLI.visibilityLabel(repo.visibility), color: .secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func symbol(_ entry: ArchiveEntry) -> some View {
+        Image(systemName: entry.isRelayboxProject ? "shippingbox" : "archivebox")
+            .foregroundStyle(.secondary)
+            .frame(width: 18)
+    }
+
+    /// Name and address, badges, and the grey line (when archived, or last changed and the description). The grey
+    /// line wraps where it is and never decides about the layout (its ideal width counts as 0).
+    @ViewBuilder private func info(_ entry: ArchiveEntry) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if entry.name != entry.slug.full {
+                // name and address side by side – too narrow: the address under the name
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        name(entry)
+                        address(entry)
                     }
-                    if entry.wasPublic {
-                        badge("war öffentlich", color: .orange)
-                    }
-                    if entry.isRelayboxProject {
-                        badge(entry.openItems == 1 ? "1 offenes Vorhaben" : "\(entry.openItems) offene Vorhaben", color: .accentColor)
-                    }
-                    ForEach(entry.warnings, id: \.self) { warning in
-                        badge(warning, color: .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        name(entry)
+                        address(entry)
                     }
                 }
-                if let rec = entry.record {
-                    Text("Archiviert am \(Self.dateFormat.string(from: rec.archivedAt)) auf \(rec.machine)\(rec.category.map { " · Kategorie \($0)" } ?? "")")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if let repo = entry.repo {
-                    let changed = repo.pushedAt.map { "Zuletzt geändert am \(Self.dateFormat.string(from: $0))" } ?? ""
-                    let text = [changed, repo.description].filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !text.isEmpty {
-                        Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
+            } else {
+                name(entry)
+            }
+            // each badge stays on one line; too narrow, the row breaks between badges, not inside them
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { badges(entry) }
+                VStack(alignment: .leading, spacing: 4) { badges(entry) }
+            }
+            if let rec = entry.record {
+                Text("Archiviert am \(Self.dateFormat.string(from: rec.archivedAt)) auf \(rec.machine)\(rec.category.map { " · Kategorie \($0)" } ?? "")")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+            } else if let repo = entry.repo {
+                let changed = repo.pushedAt.map { "Zuletzt geändert am \(Self.dateFormat.string(from: $0))" } ?? ""
+                let text = [changed, repo.description].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !text.isEmpty {
+                    Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
             }
-            Spacer()
+        }
+    }
+
+    private func name(_ entry: ArchiveEntry) -> some View {
+        Text(entry.name).fontWeight(.semibold).lineLimit(2)
+    }
+
+    /// `owner/repo` on one line, shortened in the middle when it doesn't fit.
+    private func address(_ entry: ArchiveEntry) -> some View {
+        Text(entry.slug.full).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle)
+    }
+
+    @ViewBuilder private func badges(_ entry: ArchiveEntry) -> some View {
+        if let repo = entry.repo {
+            badge(GitHubCLI.visibilityLabel(repo.visibility), color: .secondary)
+        }
+        if entry.wasPublic {
+            badge("war öffentlich", color: .orange)
+        }
+        if entry.isRelayboxProject {
+            badge(entry.openItems == 1 ? "1 offenes Vorhaben" : "\(entry.openItems) offene Vorhaben", color: .accentColor)
+        }
+        ForEach(entry.warnings, id: \.self) { warning in
+            badge(warning, color: .orange)
+        }
+    }
+
+    /// Link, folder and the text buttons – never squeezed.
+    @ViewBuilder private func actions(_ entry: ArchiveEntry) -> some View {
+        HStack(alignment: .top, spacing: 8) {
             if let url = entry.repo.flatMap({ URL(string: $0.url) }) {
                 Link(destination: url) { Image(systemName: "arrow.up.right.square") }
                     .accessibilityLabel("Auf GitHub ansehen")
                     .help("Auf GitHub ansehen")
+                    .fixedSize()
             }
             if let folder = entry.leftoverFolder {
                 Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) } label: {
@@ -171,6 +232,7 @@ struct ArchiveView: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Im Finder zeigen")
                 .help("Im Finder zeigen")
+                .fixedSize()
             }
             if entry.canFinishArchiving {
                 Button(entry.stillInProjectList ? "Fertig archivieren …" : "In den Papierkorb …") {
@@ -180,16 +242,19 @@ struct ArchiveView: View {
                 .help(entry.stillInProjectList
                       ? "Das Archivieren ist nicht fertig geworden. Prüft nochmal und macht dort weiter, wo es aufgehört hat."
                       : "Der Ordner liegt noch auf diesem Mac. Prüft, dass nichts verloren geht, und legt ihn in den Papierkorb.")
+                .fixedSize()
             }
             Button("Wieder aktivieren …") { entryToReactivate = entry }
                 .disabled(store.busyMessage != nil)
                 .help("Holt das Projekt zurück in Relaybox und auf diesen Mac.")
+                .fixedSize()
         }
-        .padding(.vertical, 4)
     }
 
     private func badge(_ text: String, color: Color) -> some View {
         TintedPill(text: text, color: color)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
