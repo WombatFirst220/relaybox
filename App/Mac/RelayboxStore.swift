@@ -24,6 +24,8 @@ final class RelayboxStore {
     var isLegacyPool = false
     /// Why the pool's project list can't be read right now (nil: readable). Shown once as a toast when it appears.
     var projectsProblem: String?
+    /// Item files in the pool that can't be read right now (all projects and the inbox). Told once per change.
+    var unreadableItemCount = 0
 
     var pool: TaskPool? {
         config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
@@ -86,12 +88,22 @@ final class RelayboxStore {
         projectsProblem = problem
         projects = pool.loadProjects()
         organization = pool.loadOrganization()
-        inboxItems = pool.loadItems(project: nil).filter { !$0.isDiscarded }
+        let inbox = pool.scanItems(project: nil)
+        inboxItems = inbox.items.filter { !$0.isDiscarded }
+        var unreadable = inbox.unreadable.count
         var map: [String: [WorkItem]] = [:]
         for p in projects {
-            map[p.name] = pool.loadItems(project: p.name).filter { !$0.isDiscarded }
+            let scan = pool.scanItems(project: p.name)
+            map[p.name] = scan.items.filter { !$0.isDiscarded }
+            unreadable += scan.unreadable.count
         }
         itemsByProject = map
+        if unreadable > 0, unreadable != unreadableItemCount {
+            showToast(unreadable == 1
+                ? "1 Vorhaben im Pool ist gerade nicht lesbar (noch nicht fertig synchronisiert?)."
+                : "\(unreadable) Vorhaben im Pool sind gerade nicht lesbar (noch nicht fertig synchronisiert?).")
+        }
+        unreadableItemCount = unreadable
         if selectedProjectName == nil, let first = projects.first {
             selectedProjectName = first.name
         }

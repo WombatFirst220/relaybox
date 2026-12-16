@@ -139,11 +139,16 @@ enum WorkflowCommands {
         }
         for p in ctx.projects {
             let st = GitSync.status(of: p, projectsDir: ctx.config.projectsDir)
-            let open = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
+            let scan = ctx.pool.scanItems(project: p.name)
+            let open = scan.items.filter { !$0.isDiscarded && $0.stage != .done }.count
             let stateStr = !st.existsLocally
                 ? UI.dim(UI.pad("nicht lokal", to: 14))
                 : (st.dirtyCount > 0 ? UI.yellow(UI.pad("\(st.dirtyCount) offen", to: 14)) : UI.green(UI.pad("sauber", to: 14)))
             print("  \(UI.bold(UI.pad(p.name, to: 24))) \(UI.dim(UI.pad("[\(st.branch)]", to: 20))) \(stateStr) \(UI.cyan("\(open) Vorhaben"))")
+            let broken = scan.unreadable.count
+            if broken > 0 {
+                UI.warn("\(broken == 1 ? "1 Vorhaben-Datei" : "\(broken) Vorhaben-Dateien") nicht lesbar (noch nicht fertig synchronisiert?)")
+            }
         }
         print()
         return 0

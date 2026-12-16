@@ -47,6 +47,18 @@ public struct Criterion: Codable, Equatable, Identifiable, Sendable {
         self.text = text
         self.checked = checked
     }
+
+    private enum CodingKeys: String, CodingKey { case id, text, checked }
+
+    /// Tolerant (see `WorkItem.init(from:)`): only `text` is required.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: c.lenient(String.self, .id) ?? UUID().uuidString,
+            text: try c.decode(String.self, forKey: .text),
+            checked: c.lenient(Bool.self, .checked) ?? false
+        )
+    }
 }
 
 public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
@@ -60,6 +72,19 @@ public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
         self.date = date
         self.machine = machine
         self.text = text
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, date, machine, text }
+
+    /// Tolerant (see `WorkItem.init(from:)`): every field has a default.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: c.lenient(String.self, .id) ?? UUID().uuidString,
+            date: c.lenient(Date.self, .date) ?? decoder.fallbackDate,
+            machine: c.lenient(String.self, .machine) ?? "",
+            text: c.lenient(String.self, .text) ?? ""
+        )
     }
 }
 
@@ -109,6 +134,34 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
         self.created = created
         self.updated = updated
         self.isDiscarded = isDiscarded
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, number, project, title, details, stage, isBug, featureID, criteria, notes, attachments, created, updated, isDiscarded
+    }
+
+    /// Tolerant: only `id` and `title` are required. A missing field or one this version doesn't understand (a newer
+    /// version on another machine, a stage like `review` from older pools) gets its default instead of making the
+    /// whole item vanish; dates fall back to the file's modification date (`CodingUserInfoKey.fallbackDate`).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = decoder.fallbackDate
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            number: c.lenient(Int.self, .number),
+            project: c.lenient(String.self, .project),
+            title: try c.decode(String.self, forKey: .title),
+            details: c.lenient(String.self, .details) ?? "",
+            stage: c.lenient(String.self, .stage).map(Stage.normalized) ?? .ideas,
+            isBug: c.lenient(Bool.self, .isBug) ?? false,
+            featureID: c.lenient(String.self, .featureID),
+            criteria: c.lenientList(Criterion.self, .criteria),
+            notes: c.lenientList(ItemNote.self, .notes),
+            attachments: c.lenientList(String.self, .attachments),
+            created: c.lenient(Date.self, .created) ?? fallback,
+            updated: c.lenient(Date.self, .updated) ?? fallback,
+            isDiscarded: c.lenient(Bool.self, .isDiscarded) ?? false
+        )
     }
 
     public var tag: String {
@@ -183,9 +236,60 @@ public struct Feature: Codable, Equatable, Identifiable, Sendable {
         self.isDiscarded = isDiscarded
     }
 
+    private enum CodingKeys: String, CodingKey { case id, number, project, title, details, created, isDiscarded }
+
+    /// Tolerant like `WorkItem`: only `id`, `title` and `project` are required.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            number: c.lenient(Int.self, .number),
+            project: try c.decode(String.self, forKey: .project),
+            title: try c.decode(String.self, forKey: .title),
+            details: c.lenient(String.self, .details) ?? "",
+            created: c.lenient(Date.self, .created) ?? decoder.fallbackDate,
+            isDiscarded: c.lenient(Bool.self, .isDiscarded) ?? false
+        )
+    }
+
     public var tag: String {
         number.map { "F-\($0)" } ?? String(id.prefix(8))
     }
+}
+
+extension CodingUserInfoKey {
+    /// Date for items and notes whose own date is missing or unreadable (the pool sets the file's modification date).
+    public static let fallbackDate = CodingUserInfoKey(rawValue: "relaybox.fallbackDate")!
+}
+
+extension Decoder {
+    var fallbackDate: Date { userInfo[.fallbackDate] as? Date ?? Date() }
+}
+
+extension KeyedDecodingContainer {
+    /// The value, or nil when it is missing, null or of a type/value this version doesn't understand.
+    func lenient<T: Decodable>(_ type: T.Type, _ key: Key) -> T? {
+        (try? decodeIfPresent(type, forKey: key)) ?? nil
+    }
+
+    /// The readable elements of a list; unreadable elements are left out, a missing or broken list is empty.
+    func lenientList<T: Decodable>(_ type: T.Type, _ key: Key) -> [T] {
+        guard var list = try? nestedUnkeyedContainer(forKey: key) else { return [] }
+        var out: [T] = []
+        while !list.isAtEnd {
+            if let value = try? list.decode(type) {
+                out.append(value)
+            } else if (try? list.decode(Skipped.self)) == nil {
+                break
+            }
+        }
+        return out
+    }
+}
+
+/// Consumes one element of an unkeyed container whatever it holds.
+private struct Skipped: Decodable {
+    init(from decoder: Decoder) throws {}
 }
 
 public struct ProjectCategory: Codable, Equatable, Identifiable, Sendable {

@@ -79,6 +79,69 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects().map(\.name), ["Erstes"])
     }
 
+    // MARK: Vorhaben, die sich nicht (ganz) lesen lassen
+
+    private func tasksDir(_ project: String) throws -> URL {
+        let dir = tmp.appendingPathComponent("projects/\(project)/tasks")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testItemWithUnknownStageAndMissingFieldsIsStillRead() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = try tasksDir("demo")
+        let file = dir.appendingPathComponent("abc.json")
+        try #"{"id":"abc","number":2,"project":"demo","title":"Aus neuerer Fassung","stage":"review","zukunft":1,"criteria":[{"text":"gut","checked":true},{"kaputt":1},{"text":"auch gut"}],"notes":[{"text":"Notiz"}]}"#
+            .write(to: file, atomically: true, encoding: .utf8)
+        let fileDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: fileDate], ofItemAtPath: file.path)
+
+        let scan = pool.scanItems(project: "demo")
+        XCTAssertEqual(scan.unreadable, [])
+        let item = try XCTUnwrap(scan.items.first)
+        XCTAssertEqual(item.tag, "V-2")
+        XCTAssertEqual(item.stage, .build, "an unknown stage becomes Bauen")
+        XCTAssertEqual(item.details, "")
+        XCTAssertFalse(item.isDiscarded)
+        XCTAssertEqual(item.criteria.map(\.text), ["gut", "auch gut"], "one broken criterion doesn't take the others along")
+        XCTAssertEqual(item.criteria.first?.checked, true)
+        XCTAssertEqual(item.notes.map(\.text), ["Notiz"])
+        XCTAssertEqual(item.notes.first?.machine, "")
+        XCTAssertEqual(item.created.timeIntervalSince1970, fileDate.timeIntervalSince1970, accuracy: 1)
+        XCTAssertEqual(pool.nextNumber(in: "demo"), 3)
+
+        // saving writes every field
+        try pool.saveItem(item)
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        for key in ["id", "number", "project", "title", "details", "stage", "isBug", "criteria", "notes", "attachments", "created", "updated", "isDiscarded"] {
+            XCTAssertNotNil(json[key], key)
+        }
+        XCTAssertEqual(json["stage"] as? String, "build")
+    }
+
+    func testUnreadableItemFilesAreCountedAndTheirNumbersKept() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = try tasksDir("demo")
+        try pool.createItem(project: "demo", title: "Eins")
+        try Data(#"{"id":"kaputt","number": 7,"title":"halb"#.utf8).write(to: dir.appendingPathComponent("kaputt.json"))
+        try Data().write(to: dir.appendingPathComponent("leer.json"))
+
+        let scan = pool.scanItems(project: "demo")
+        XCTAssertEqual(scan.items.map(\.title), ["Eins"])
+        XCTAssertEqual(scan.unreadable.sorted(), ["kaputt.json", "leer.json"])
+        XCTAssertEqual(scan.looseNumbers, [7])
+
+        let next = try pool.createItem(project: "demo", title: "Neu")
+        XCTAssertEqual(next.tag, "V-8", "the number of an unreadable item isn't given away again")
+        XCTAssertEqual(pool.loadItems(project: "demo").count, 2)
+    }
+
+    func testEscapedNumberInTextIsNotTakenForTheItemNumber() {
+        let data = Data(#"{"title":"Text mit \"number\": 99","number":4"#.utf8)
+        XCTAssertEqual(TaskPool.looseNumber(in: data), 4)
+        XCTAssertNil(TaskPool.looseNumber(in: Data("kein json".utf8)))
+    }
+
     func testPortablePathIsRelativeToProjectsFolderOrHome() {
         let home = NSHomeDirectory()
         let dev = home + "/Developer"

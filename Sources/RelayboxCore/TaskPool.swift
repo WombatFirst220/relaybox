@@ -251,19 +251,58 @@ public final class TaskPool: Sendable {
 
     // MARK: - WorkItems
 
-    public func loadItems(project: String?) -> [WorkItem] {
+    /// What a project's (or the inbox's) item folder holds: the readable items (conflict copies merged), the files
+    /// that can't be read as an item even leniently (cut off, not yet downloaded, no rights), and the numbers that
+    /// can still be made out in those – so a new item never takes a number an unreadable one already has.
+    public struct ItemScan: Sendable {
+        public var items: [WorkItem]
+        public var unreadable: [String]
+        public var looseNumbers: [Int]
+    }
+
+    public func scanItems(project: String?) -> ItemScan {
         let dir = project.map(projectTasksDir) ?? inboxDir
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return []
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+            return ItemScan(items: [], unreadable: [], looseNumbers: [])
         }
         var byID: [String: WorkItem] = [:]
-        for url in files where url.pathExtension == "json" {
-            if let data = try? Data(contentsOf: url),
-               let item = try? Self.decoder.decode(WorkItem.self, from: data) {
+        var unreadable: [String] = []
+        var loose: [Int] = []
+        for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url) else {
+                unreadable.append(url.lastPathComponent)
+                continue
+            }
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let item = Self.decodeItem(data, fileDate: modified) {
                 byID[item.id] = byID[item.id].map { Self.merge($0, item) } ?? item
+            } else {
+                unreadable.append(url.lastPathComponent)
+                if let n = Self.looseNumber(in: data) { loose.append(n) }
             }
         }
-        return byID.values.sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+        let items = byID.values.sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+        return ItemScan(items: items, unreadable: unreadable, looseNumbers: loose)
+    }
+
+    public func loadItems(project: String?) -> [WorkItem] {
+        scanItems(project: project).items
+    }
+
+    static func decodeItem(_ data: Data, fileDate: Date?) -> WorkItem? {
+        let d = decoder
+        d.userInfo[.fallbackDate] = fileDate ?? Date()
+        return try? d.decode(WorkItem.self, from: data)
+    }
+
+    /// The item number written in a file that can't be read as an item (`"number": 7`), if one can be made out.
+    static func looseNumber(in data: Data) -> Int? {
+        let text = String(decoding: data, as: UTF8.self)
+        guard let regex = try? NSRegularExpression(pattern: #"(?<!\\)"number"\s*:\s*([0-9]{1,9})"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return Int(text[range])
     }
 
     /// Two copies of one item (a sync service's conflict copy): the more recently updated one wins, and the notes
@@ -298,9 +337,12 @@ public final class TaskPool: Sendable {
         return all
     }
 
+    /// The next free number. Counts the numbers still recognizable in unreadable files too, but never fails because
+    /// of them (a file that stays broken must not block the project); a double number is healed by
+    /// `renumberDuplicates`.
     public func nextNumber(in project: String?) -> Int {
-        let existing = loadItems(project: project).compactMap(\.number)
-        return (existing.max() ?? 0) + 1
+        let scan = scanItems(project: project)
+        return ((scan.items.compactMap(\.number) + scan.looseNumbers).max() ?? 0) + 1
     }
 
     /// Two machines that create an item before the sync folder caught up both pick the same number. The oldest
@@ -309,7 +351,7 @@ public final class TaskPool: Sendable {
     @discardableResult
     public func renumberDuplicates(project: String?) -> [(from: String, to: String)] {
         let items = loadItems(project: project)  // oldest first
-        var next = (items.compactMap(\.number).max() ?? 0) + 1
+        var next = nextNumber(in: project)
         var seen = Set<Int>()
         var changes: [(from: String, to: String)] = []
         for item in items {
