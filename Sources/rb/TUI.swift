@@ -161,6 +161,8 @@ final class RelayboxTUI {
     private var detailCriterionIdx = 0
     /// `-` was pressed in the detail view: the bottom line asks whether the marked criterion goes.
     private var confirmRemoveCriterion = false
+    /// First visible line of the help (`?`).
+    private var helpScroll = 0
     private var markedItemIDs: Set<String> = []
     private var pendingDelete: [WorkItem] = []
 
@@ -327,7 +329,7 @@ final class RelayboxTUI {
                 }
             case .char("/"): filterBeforeEdit = filterText; inputMode = .filter
             case .char(":"): inputMode = .command; commandBuffer = ""
-            case .char("?"): overlay = .help
+            case .char("?"): helpScroll = 0; overlay = .help
             case .char("s"), .char("S"):
                 runExternal { proj in _ = WorkflowCommands.sync(ctx: ctx, project: proj?.name) }
             case .char("u"), .char("U"):
@@ -398,7 +400,17 @@ final class RelayboxTUI {
         }
         switch overlay {
         case .none: return
-        case .help: overlay = .none
+        case .help:
+            // only Esc, q and ? close; every other key does nothing here
+            switch key {
+            case .escape, .char("q"), .char("?"): overlay = .none
+            case .up, .char("k"): helpScroll = max(0, helpScroll - 1)
+            case .down, .char("j"):
+                let (cols, rows) = termSize()
+                let lines = helpView(cols: cols)
+                helpScroll = min(max(0, lines.count - helpHeight(lines, rows: rows)), helpScroll + 1)
+            default: break
+            }
         case .aiPicker:
             switch key {
             case .escape, .char("q"): overlay = .none
@@ -1038,6 +1050,78 @@ final class RelayboxTUI {
         return out
     }
 
+    // MARK: - Help
+
+    /// The cockpit's help (`?`): section titles start in the first column, keys are indented by two, their meaning
+    /// starts in column 17. No line longer than 72 characters.
+    /// Beim Ändern README › Tasten im Cockpit mitziehen.
+    private static let helpLines: [String] = [
+        "Bewegen",
+        "  ↑ ↓  (j k)     Zeile wählen",
+        "  Tab  ← →       Spalte wechseln, Gruppe auf-/zuklappen",
+        "  Leertaste      Gruppe auf-/zuklappen · Vorhaben markieren",
+        "  /              Liste filtern",
+        "  Esc            Zurück (Filter, Markierung, Spalte)",
+        "Vorhaben",
+        "  n              Neu: Idee, Bug oder Feature",
+        "  o  (i)         Details ansehen",
+        "                 dort: e Bearbeiten · c Kriterium · g Bild anhängen",
+        "                 Leer Abhaken · - Kriterium entfernen",
+        "  f              Als Fertig markieren",
+        "  x              Löschen (mit Rückfrage)",
+        "KI-Sitzungen (starten nur auf Tastendruck)",
+        "  Enter          KI für Projekt oder gewähltes Vorhaben starten",
+        "  v              Ideen vorschlagen lassen",
+        "  a              Vorhaben ausarbeiten lassen",
+        "  p              Von einer zweiten KI prüfen lassen",
+        "  d              Design oder Bild (nur GPT/Gemini)",
+        "  R              Neue Fassung veröffentlichen",
+        "Stand",
+        "  s              Stand holen (rb sync)",
+        "  u              Stand sichern (rb park)",
+        "  r              Anzeige neu laden",
+        "Sonstiges",
+        "  :              rb-Befehl für das gewählte Projekt",
+        "                 z. B. :archivieren, :archiv, :antriebe",
+        "  Strg-U         Eingabefeld leeren",
+        "  ?              Diese Hilfe",
+        "  q              Beenden",
+        "Zeichen",
+        "  ● / ○          Projekt hat geänderte Dateien / keine",
+        "  Zahl           offene Vorhaben des Projekts",
+        "  *              markiert",
+        "  [✓ KI]         geprüft",
+        "  [✗ KI]         zurückgegeben",
+        "  [? ungeprüft]  wartet auf Prüfung"
+    ]
+
+    /// Column where the meaning of a key starts in `helpLines`.
+    private static let helpTextColumn = 17
+
+    /// `helpLines` for this window: a line that is too wide breaks inside its meaning, continued in the same column.
+    private func helpView(cols: Int) -> [(heading: Bool, text: String)] {
+        let room = Self.wideOverlayWidth(cols: cols) - 4  // frame and one space on each side
+        var out: [(heading: Bool, text: String)] = []
+        for line in Self.helpLines {
+            let heading = !line.hasPrefix(" ")
+            guard !heading, TerminalText.width(line) > room, line.count > Self.helpTextColumn else {
+                out.append((heading, line))
+                continue
+            }
+            let indent = String(repeating: " ", count: Self.helpTextColumn)
+            let parts = TerminalText.wrap(String(line.dropFirst(Self.helpTextColumn)), width: room - Self.helpTextColumn)
+            for (i, part) in parts.enumerated() {
+                out.append((false, (i == 0 ? String(line.prefix(Self.helpTextColumn)) : indent) + part))
+            }
+        }
+        return out
+    }
+
+    /// Visible lines of the help: at most `rows - 6` (the box with its frame stays clear of the top and bottom bars).
+    private func helpHeight(_ lines: [(heading: Bool, text: String)], rows: Int) -> Int {
+        max(1, min(lines.count, rows - 6))
+    }
+
     // MARK: - Detail view
 
     /// One line of the detail view: its colour codes, plain text and – on the lines of an acceptance criterion –
@@ -1313,20 +1397,18 @@ final class RelayboxTUI {
             }
             boxLines.append("\(pal.err)╰\(padPlain("─ [j] Löschen · [Enter/Esc] Abbrechen ", iw, fill: "─"))╯\(pal.reset)")
         case .help:
-            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Relaybox Kurztasten ", iw, fill: "─"))╮\(pal.reset)")
-            for h in [
-                " ↑/↓ (j/k)  Navigieren        Tab/←/→   Spalte/Aufklappen",
-                " Enter      KI starten        o         Details & Edit",
-                " n / Space  Neu / Markieren   x / f     Löschen / Fertig",
-                " v / a      Vorschl. / Split  p / d     Prüfen / Design",
-                " R          Release (KI)      s / u     Sync / Park",
-                " / / :      Filter / Befehl   r / q     Refresh / Ende",
-                " Strg-U     Eingabefeld leeren",
-                " :archivieren  Projekt archivieren   :archiv  Archiv"
-            ] {
-                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(padPlain(h, iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            w = Self.wideOverlayWidth(cols: cols)
+            let iw = w - 2
+            let lines = helpView(cols: cols)
+            let viewH = helpHeight(lines, rows: rows)
+            helpScroll = min(max(0, helpScroll), max(0, lines.count - viewH))
+            let marks = (helpScroll > 0 ? " ▲" : "") + (helpScroll + viewH < lines.count ? " ▼" : "")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Tasten im Cockpit\(marks) ", iw, fill: "─"))╮\(pal.reset)")
+            for line in lines[helpScroll..<min(lines.count, helpScroll + viewH)] {
+                let style = line.heading ? "\(pal.acc)\(pal.bold)" : pal.text
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(style) \(padPlain(line.text, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(pal.acc)╰\(padPlain("─ Beliebige Taste zum Schließen ", iw, fill: "─"))╯\(pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [↑↓] Blättern · [Esc] Schließen ", iw, fill: "─"))╯\(pal.reset)")
         case .none: break
         }
         let sr = max(2, (rows - boxLines.count) / 2)
