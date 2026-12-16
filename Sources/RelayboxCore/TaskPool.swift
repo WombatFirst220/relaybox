@@ -189,8 +189,17 @@ public final class TaskPool: Sendable {
         case invalidName(String)
         /// The pool carries `UMGEZOGEN.json` (it was moved to `folder` on some machine) – nothing was written.
         case moved(folder: String)
+        /// A pool file (or folder) the sync service keeps only online so far (name, service) – it was not opened,
+        /// nothing was written.
+        case notLocal(String, OnDemandService)
+        /// Reading a pool file took longer than allowed (name) – it counts as there, but not readable.
+        case timedOut(String)
         public var errorDescription: String? {
             switch self {
+            case .notLocal(let file, _):
+                "„\(file)“ liegt nur online beim Sync-Dienst und ist noch nicht auf diesem Rechner – es wurde nichts geändert."
+            case .timedOut(let file):
+                "„\(file)“ ließ sich nicht rechtzeitig lesen."
             case .moved(let folder):
                 "Dieser Pool ist umgezogen (neuer Ordner: „\(folder)“) – hier wird nichts mehr geändert. Bitte den neuen Ordner verbinden."
             case .invalidName(let name):
