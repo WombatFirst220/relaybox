@@ -538,7 +538,9 @@ public struct RelayboxConfig: Equatable, Sendable {
     /// with a reverse-DNS name that changes with the network, this stays the same – parked refs keep their name.
     public static func defaultMachineName() -> String {
         var buf = [CChar](repeating: 0, count: 256)
-        let raw = gethostname(&buf, buf.count) == 0 ? String(cString: buf) : ProcessInfo.processInfo.hostName
+        let raw = gethostname(&buf, buf.count) == 0
+            ? String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            : ProcessInfo.processInfo.hostName
         let host = raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw
         // dots of the host name become `-` as they always did (parked refs keep their name)
         let clean = sanitizedMachineName(host.replacingOccurrences(of: ".", with: "-"))

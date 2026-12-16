@@ -12,14 +12,33 @@ concurrency:
 jobs:
   test-linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    container: swift:6.0-jammy
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.0-jammy", "swift:6.2-noble"]
+    container: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@v5
       - name: Run Swift tests
         run: swift test
-      - name: Build rb release binary
-        run: swift build -c release
+      # Builds rb exactly as scripts/install-linux.sh ships it (static Swift runtime) and starts it.
+      # HOME stays as the container sets it; the script copies to $HOME/.local/bin.
+      - name: Install script builds a standalone rb
+        run: |
+          ./scripts/install-linux.sh
+          "$HOME/.local/bin/rb" --version
+          "$HOME/.local/bin/rb" hilfe
+      - name: No unexpected shared libraries
+        run: |
+          ldd "$HOME/.local/bin/rb"
+          unexpected="$(ldd "$HOME/.local/bin/rb" | awk '{print $1}' | xargs -n1 basename \
+            | grep -Ev '^(linux-vdso|libc\.|libm\.|libstdc\+\+|libgcc_s|ld-linux)' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "rb needs shared libraries a plain Linux system may not have:"
+            echo "$unexpected"
+            exit 1
+          fi
 
   test-macos:
     runs-on: macos-latest
