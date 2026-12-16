@@ -75,6 +75,8 @@ final class RelayboxStore {
     var debugOpenNewIdea = false
     /// A Debug start value opens „Neues Feature“ on the first board shown (`DebugStart`). Always false in Release.
     var debugOpenNewFeature = false
+    /// A Debug start value opens „Bild erzeugen“ on the first board shown (`DebugStart`). Always false in Release.
+    var debugOpenAssetSheet = false
     /// A Debug start value opens „Neue Kategorie“ (`DebugStart`). Always false in Release.
     var debugOpenNewCategory = false
     /// Project whose „Aus Relaybox entfernen …“ question a Debug start value opens (`DebugStart`). Nil in Release.
@@ -879,6 +881,12 @@ final class RelayboxStore {
             return
         }
         let cmd = TerminalLaunch.commandLine(rbPath: rbBinaryPath(), folder: folder, project: project.name, args: args)
+        #if DEBUG
+        if DebugStart.logsTerminalCommands {
+            DebugStart.logTerminalCommand(cmd)
+            return
+        }
+        #endif
         let script = TerminalLaunch.appleScript(running: cmd)
         Task {
             let result = await Task.detached {

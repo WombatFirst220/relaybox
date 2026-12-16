@@ -14,6 +14,8 @@ struct BoardView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var creatingKind: CreateKind?
     @State private var showSyncPopover = false
+    /// „Bild erzeugen …“ from the menu „Aktionen“ is open.
+    @State private var showAssetSheet = false
     @FocusState private var filterFocused: Bool
 
     enum CreateKind: Identifiable {
@@ -140,6 +142,12 @@ struct BoardView: View {
         #if DEBUG
         .onAppear { applyDebugStart() }
         #endif
+        // one argument: `runRB` quotes each by itself; the AI is the core's design AI (never Claude)
+        .sheet(isPresented: $showAssetSheet) {
+            AssetSheet(projectName: project.name, designDrive: store.organization.cli.effectiveDesign.label) { text in
+                store.runRB(project: project, args: ["bild", text])
+            }
+        }
         .sheet(item: $creatingKind) { kind in
             NewItemSheet(kindTitle: kind.title, projectName: project.name, allowsFeature: kind == .feature) { title, details, split in
                 let created = store.createItem(
@@ -257,6 +265,9 @@ struct BoardView: View {
             Menu {
                 Button { store.runRB(project: project, args: ["vorschlagen"]) } label: {
                     Label("Ideen vorschlagen", systemImage: "sparkles")
+                }
+                Button { showAssetSheet = true } label: {
+                    Label("Bild erzeugen …", systemImage: "photo")
                 }
                 Button { store.runRB(project: project, args: ["pruefen"]) } label: {
                     Label("Mit Zweit-KI prüfen", systemImage: "checkmark.shield")
@@ -691,6 +702,10 @@ struct BoardView: View {
         if store.debugOpenNewFeature {
             store.debugOpenNewFeature = false
             openCreate(.feature)
+        }
+        if store.debugOpenAssetSheet {
+            store.debugOpenAssetSheet = false
+            showAssetSheet = true
         }
     }
     #endif

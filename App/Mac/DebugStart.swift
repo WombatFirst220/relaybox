@@ -17,7 +17,7 @@ import RelayboxCore
 /// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
 /// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `reaktivieren:<Name oder owner/repo>` (in the Archiv) |
 ///   `entfernen:<Projekt>` | `neue-idee` (in the „Eingang“) |
-///   `neues-feature:<Projekt>` | `neue-kategorie` |
+///   `neues-feature:<Projekt>` | `bild:<Projekt>` („Bild erzeugen“) | `neue-kategorie` |
 ///   `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
 ///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
 /// - `RELAYBOX_DEBUG_KLICK` = comma list of clicks:
@@ -49,6 +49,8 @@ import RelayboxCore
 ///   `RELAYBOX_DEBUG_TASTEN` – read in the app itself, no Accessibility permission needed. Controls without a name
 ///   are marked `OHNE NAMEN`. From the start on, every announcement the app asks VoiceOver to say is written as
 ///   `Ansage: <Text>`.
+/// - `RELAYBOX_DEBUG_TERMINAL` = `protokoll` – nothing is started in the Terminal: the command line the app would
+///   run there (`rb …`, `gh auth login …`) is written to stderr as `Terminal: <Befehl>` instead
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -279,7 +281,15 @@ enum DebugStart {
         }
 
         if let sheet = value("RELAYBOX_DEBUG_BLATT") {
-            if sheet.lowercased().hasPrefix("archivieren:") {
+            if sheet.lowercased().hasPrefix("bild:") {
+                let name = String(sheet.dropFirst("bild:".count))
+                if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
+                    store.selectedProjectName = hit.name
+                    store.debugOpenAssetSheet = true
+                } else {
+                    report("RELAYBOX_DEBUG_BLATT: kein Projekt „\(name)“")
+                }
+            } else if sheet.lowercased().hasPrefix("archivieren:") {
                 let name = String(sheet.dropFirst("archivieren:".count))
                 Task { await store.prepareArchive(named: name) }
             } else if sheet.lowercased().hasPrefix("neues-feature:") {
@@ -310,7 +320,7 @@ enum DebugStart {
                 case "neue-kategorie": store.debugOpenNewCategory = true
                 case "einstellungen-pool": store.debugSettingsTab = "pool"
                 case "stand-holen": Task { await store.syncProjects() }
-                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, reaktivieren:<Name>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
+                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, bild:<Projekt>, reaktivieren:<Name>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
                 }
             }
         }
@@ -525,6 +535,16 @@ enum DebugStart {
     }
 
     /// A start value that doesn't fit: said on stderr of the Debug build (the script shows it), nothing else happens.
+    /// `RELAYBOX_DEBUG_TERMINAL=protokoll`: the Terminal launcher only logs its command line.
+    static var logsTerminalCommands: Bool {
+        ProcessInfo.processInfo.environment["RELAYBOX_DEBUG_TERMINAL"]?.lowercased() == "protokoll"
+    }
+
+    /// Writes the command line the Terminal would have run (instead of starting it).
+    static func logTerminalCommand(_ command: String) {
+        report("Terminal: \(command)")
+    }
+
     private static func report(_ text: String) {
         FileHandle.standardError.write(Data("Relaybox (Debug): \(text)\n".utf8))
     }

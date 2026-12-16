@@ -15,8 +15,9 @@
 # Zustände ohne Klick: RELAYBOX_DEBUG_* aus der Umgebung werden an die App durchgereicht (nur Debug-Build, siehe
 # App/Mac/DebugStart.swift), z. B. RELAYBOX_DEBUG_AUSWAHL=archiv scripts/fensterbild.sh archiv.png --gh-attrappe ok
 #
-# Sicher: Die echte Konfiguration (~/.config/relaybox), der echte Pool und die Einstellungen einer installierten
-# Relaybox bleiben unberührt (RELAYBOX_CONFIG/RELAYBOX_POOL/RELAYBOX_PROJECTS zeigen auf den Test-Pool, der
+# Sicher: Nichts startet im Terminal (RELAYBOX_DEBUG_TERMINAL=protokoll: die App meldet den Befehl nur). Die echte
+# Konfiguration (~/.config/relaybox), der echte Pool und die Einstellungen einer installierten Relaybox bleiben
+# unberührt (RELAYBOX_CONFIG/RELAYBOX_POOL/RELAYBOX_PROJECTS zeigen auf den Test-Pool, der
 # Debug-Build hat eine eigene Bundle-ID). GitHub wird nie gefragt: „https://github.com/…“ führt per git-insteadOf auf
 # lokale Bare-Repos, und statt gh antwortet immer die Attrappe aus scripts/pruef-attrappen/ (Standard-Modus ok).
 # Das Terminal braucht die Freigabe „Bildschirmaufnahme“.
@@ -87,6 +88,9 @@ export RELAYBOX_POOL="$POOL" RELAYBOX_PROJECTS="$PROJ" RELAYBOX_CONFIG="$CONFIG"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$WORK/gitconfig"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$REMOTES/.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/"
 export PATH="$ROOT/scripts/pruef-attrappen:$PATH" GH_ATTRAPPE="${GHMODE:-ok}" GH_ATTRAPPE_LOG="$WORK/gh-attrappe.log"
+# Knöpfe, die das Terminal öffnen (KI starten, Bild erzeugen, Im Terminal anmelden …), starten dort nichts: Die App
+# schreibt den Befehl nur ins Protokoll (im echten Terminal liefe er sonst gegen den echten Pool).
+export RELAYBOX_DEBUG_TERMINAL="${RELAYBOX_DEBUG_TERMINAL:-protokoll}"
 printf '[user]\n\tname = Beispiel\n\temail = beispiel@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 
 # ein Git-Projekt mit „origin“ auf github.com/beispiel/<Name> (in Wahrheit ein lokales Bare-Repo)
