@@ -63,6 +63,43 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertNil(pool.projectsProblem())
     }
 
+    func testRemovingUnknownProjectWritesNothing() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation")])
+        try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: ["wetterstation"])] }
+        let conf = tmp.appendingPathComponent("projects.conf")
+        let org = tmp.appendingPathComponent("organize.json")
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        for url in [conf, org] { try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: url.path) }
+        let confBytes = try Data(contentsOf: conf), orgBytes = try Data(contentsOf: org)
+
+        XCTAssertFalse(try pool.removeProject(named: "gibtsnicht"))
+        XCTAssertFalse(try pool.removeProject(named: "Wetterstation"))  // exact name only; the CLI resolves first
+        for url in [conf, org] {
+            let mtime = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+            XCTAssertEqual(mtime, old, url.lastPathComponent)
+        }
+        XCTAssertEqual(try Data(contentsOf: conf), confBytes)
+        XCTAssertEqual(try Data(contentsOf: org), orgBytes)
+    }
+
+    func testRemovedProjectKeepsItsBacklogForLaterReAdding() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation"), ProjectEntry(name: "andere")])
+        try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: ["wetterstation", "andere"])] }
+        let item = try pool.createItem(project: "wetterstation", title: "Sensor tauschen")
+
+        XCTAssertTrue(try pool.removeProject(named: "wetterstation"))
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["andere"])
+        XCTAssertEqual(pool.loadOrganization().categories, [ProjectCategory(name: "K", projects: ["andere"])])
+        let tasks = tmp.appendingPathComponent("projects/wetterstation/tasks")
+        let files = try FileManager.default.contentsOfDirectory(atPath: tasks.path).filter { $0.hasSuffix(".json") }
+        XCTAssertFalse(files.isEmpty)
+
+        try pool.addProject(ProjectEntry(name: "wetterstation"))
+        XCTAssertEqual(pool.loadItems(project: "wetterstation").map(\.id), [item.id])
+    }
+
     func testProjectsConfWithInvalidTextIsNeverOverwritten() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         let conf = tmp.appendingPathComponent("projects.conf")

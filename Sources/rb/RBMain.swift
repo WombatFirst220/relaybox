@@ -215,7 +215,7 @@ struct RBMain {
 
     private static func projectCommand(ctx: CLIContext, args: [String]) -> Int32 {
         let sub = args.first?.lowercased() ?? "list"
-        if sub == "add" || sub == "hinzufuegen" {
+        if sub == "add" || sub == "hinzufuegen" || sub == "hinzufügen" {
             let rawPath = args.count >= 2 ? RelayboxConfig.expandTilde(args[1]) : FileManager.default.currentDirectoryPath
             let url = URL(fileURLWithPath: rawPath).standardizedFileURL
             let name = url.lastPathComponent
@@ -239,15 +239,27 @@ struct RBMain {
                 return 1
             }
         }
-        if sub == "remove" || sub == "entfernen", args.count >= 2 {
+        if sub == "remove" || sub == "entfernen" {
+            guard args.count >= 2 else {
+                UI.err("Nutzung: rb projekt entfernen <Projekt>")
+                return 2
+            }
+            guard let target = ctx.namedProject(args[1]) else { return 1 }
             do {
-                try ctx.pool.removeProject(named: args[1])
-                UI.ok("Projekt \(args[1]) aus Relaybox entfernt (Dateien bleiben erhalten).")
+                guard try ctx.pool.removeProject(named: target.name) else {
+                    UI.err("Projekt „\(UI.t(args[1]))“ nicht gefunden. `rb status` zeigt alle Projekte.")
+                    return 1
+                }
+                UI.ok("Projekt \(UI.bold(UI.t(target.name))) aus Relaybox entfernt – auf allen Rechnern. Ordner und Backlog bleiben erhalten.")
                 return 0
             } catch {
                 UI.err(UI.t(error.localizedDescription))
                 return 1
             }
+        }
+        if sub != "list" {
+            UI.err("Unbekannt: „rb projekt \(UI.t(args[0]))“. Möglich: rb projekt add [Pfad] · rb projekt entfernen <Projekt>")
+            return 2
         }
         return WorkflowCommands.status(ctx: ctx)
     }

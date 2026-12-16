@@ -243,9 +243,13 @@ public final class TaskPool: Sendable {
         try saveProjects(list)
     }
 
-    public func removeProject(named name: String) throws {
+    /// Removes the project entry with exactly this name (and its place in the categories).
+    /// Returns false and writes nothing when no entry has this name.
+    @discardableResult
+    public func removeProject(named name: String) throws -> Bool {
         var list = try readProjects()
         _ = try readOrganizationRaw()  // both files must be readable before either is changed
+        guard list.contains(where: { $0.name == name }) else { return false }
         list.removeAll { $0.name == name }
         try saveProjects(list)
         try updateOrganization { org in
@@ -253,6 +257,7 @@ public final class TaskPool: Sendable {
                 org.categories[i].projects.removeAll { $0 == name }
             }
         }
+        return true
     }
 
     // MARK: - Organization (`organize.json`)
