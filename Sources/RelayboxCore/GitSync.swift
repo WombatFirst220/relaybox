@@ -313,24 +313,70 @@ public enum GitSync {
         }
 
         // 2. the newest parked work of this branch from another machine, if it is ahead of us
-        let list = runGit(["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/relaybox/"], cwd: path)
-        if list.ok {
-            for line in list.stdout.split(separator: "\n").map(String.init) {
-                guard let parsed = parseParkRef(line), parsed.machine != machine, parsed.branch == branch else { continue }
-                // already contained? then nothing to take over
-                if runGit(["merge-base", "--is-ancestor", line, "HEAD"], cwd: path).ok { continue }
-                let ff = runGit(["merge", "--ff-only", line], cwd: path)
-                if ff.ok {
-                    let extra = notes.isEmpty ? "" : " – " + notes.joined(separator: ", ")
-                    return result(true, "\(project.name): Stand von \(parsed.machine) übernommen (\(branch))\(extra).",
-                                  differs.map { .parkDiffers(machine: $0) } ?? .none)
-                }
-                notes.append("Stand von \(parsed.machine) weicht ab – nicht übernommen")
-                if differs == nil { differs = parsed.machine }
-            }
+        let parked = parkedRefs(in: path)
+        func finished(_ head: String) -> SyncResult {
+            let parts = notes + otherBranchHints(parked, machine: machine, branch: branch, in: path)
+            let suffix = parts.isEmpty ? "" : " – " + parts.joined(separator: ", ")
+            return result(true, "\(project.name): \(head)\(suffix).", differs.map { .parkDiffers(machine: $0) } ?? .none)
         }
-        let suffix = notes.isEmpty ? "" : " – " + notes.joined(separator: ", ")
-        return result(true, "\(project.name): Aktuell (\(branch))\(suffix).", differs.map { .parkDiffers(machine: $0) } ?? .none)
+        for entry in parked where entry.machine != machine && entry.branch == branch {
+            // already contained? then nothing to take over
+            if runGit(["merge-base", "--is-ancestor", entry.ref, "HEAD"], cwd: path).ok { continue }
+            let ff = runGit(["merge", "--ff-only", entry.ref], cwd: path)
+            if ff.ok {
+                return finished("Stand von \(entry.machine) übernommen (\(branch))")
+            }
+            notes.append("Stand von \(entry.machine) weicht ab – nicht übernommen")
+            if differs == nil { differs = entry.machine }
+        }
+        return finished("Aktuell (\(branch))")
+    }
+
+    /// A parked ref as `sync` reads it: newest first, with its commit time.
+    struct ParkedRef {
+        let ref: String
+        let machine: String
+        let branch: String
+        let committed: Date
+    }
+
+    /// Every `refs/relaybox/<machine>/<branch>` of this working copy, newest commit first (older flat refs skipped).
+    static func parkedRefs(in dir: String) -> [ParkedRef] {
+        let list = runGit(["for-each-ref", "--sort=-committerdate", "--format=%(refname) %(committerdate:unix)", "refs/relaybox/"],
+                          cwd: dir)
+        guard list.ok else { return [] }
+        return list.stdout.split(separator: "\n").compactMap { line in
+            // a ref name never holds a space, so the time is what follows the last one
+            guard let space = line.lastIndex(of: " ") else { return nil }
+            let ref = String(line[..<space])
+            guard let parsed = parseParkRef(ref) else { return nil }
+            let seconds = TimeInterval(line[line.index(after: space)...]) ?? 0
+            return ParkedRef(ref: ref, machine: parsed.machine, branch: parsed.branch, committed: Date(timeIntervalSince1970: seconds))
+        }
+    }
+
+    /// Parked work younger than this on another branch is pointed out by `sync` – older work would only be noise
+    /// (parked refs are never deleted, and after a squash merge with a deleted branch no other check would ever hit).
+    static let otherBranchHintMaxAge: TimeInterval = 14 * 24 * 60 * 60
+
+    /// Hints for parked work of other machines on another branch than `branch`, which neither HEAD nor that branch on
+    /// the server contains – `sync` never switches or merges it, but to someone who doesn't program it would look lost.
+    static func otherBranchHints(_ parked: [ParkedRef], machine: String, branch: String, in dir: String,
+                                 now: Date = Date()) -> [String] {
+        let found = parked.filter { entry in
+            guard entry.machine != machine, entry.branch != branch,
+                  now.timeIntervalSince(entry.committed) < otherBranchHintMaxAge else { return false }
+            if runGit(["merge-base", "--is-ancestor", entry.ref, "HEAD"], cwd: dir).ok { return false }
+            let server = "refs/remotes/origin/\(entry.branch)"
+            if runGit(["rev-parse", "--verify", "--quiet", server], cwd: dir).ok,
+               runGit(["merge-base", "--is-ancestor", entry.ref, server], cwd: dir).ok { return false }
+            return true
+        }
+        guard !found.isEmpty else { return [] }
+        var hints = found.prefix(3).map { "gesicherte Arbeit von \($0.machine) liegt auf Branch \($0.branch)" }
+        if found.count > 3 { hints[hints.count - 1] += " und \(found.count - 3) weitere" }
+        hints[hints.count - 1] += " (hier ist \(branch) gewählt)"
+        return hints
     }
     #endif
 }

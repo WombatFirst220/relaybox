@@ -679,12 +679,85 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(failedPark.issue, .other)
     }
 
+    func testSyncPointsToParkedWorkOnAnotherBranch() throws {
+        let (project, devA, a, devB, b, _) = try twoClones()
+        try git(["switch", "-q", "-c", "feature/x"], in: a)
+        try "wip".write(to: a.appendingPathComponent("wip"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+
+        let head = try git(["rev-parse", "HEAD"], in: b)
+        let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(res.ok, res.message)
+        XCTAssertEqual(res.issue, .none)
+        XCTAssertTrue(res.message.contains("liegt auf Branch feature/x"), res.message)
+        XCTAssertEqual(res.message, "Demo: Aktuell (main) – gesicherte Arbeit von A liegt auf Branch feature/x (hier ist main gewählt).")
+        XCTAssertFalse(res.message.contains("weicht ab"))
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), head, "nothing switched or merged")
+        XCTAssertEqual(try git(["rev-parse", "--abbrev-ref", "HEAD"], in: b), "main")
+
+        // the branch itself is on the server and holds the parked work → nothing to point out
+        try git(["push", "-q", "origin", "feature/x"], in: a)
+        XCTAssertEqual(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").message, "Demo: Aktuell (main).")
+        try git(["push", "-q", "origin", "--delete", "feature/x"], in: a)
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").message.contains("feature/x"))
+
+        // merged into main on the server → B fast-forwards and the parked work is contained
+        try git(["switch", "-q", "main"], in: a)
+        try git(["merge", "-q", "--ff-only", "feature/x"], in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+        let merged = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(merged.ok, merged.message)
+        XCTAssertEqual(merged.message, "Demo: Aktuell (main).")
+    }
+
+    func testSyncPointsToAtMostThreeOtherBranchesAndSkipsOldWork() throws {
+        let (project, devA, a, devB, _, _) = try twoClones()
+        for name in ["eins", "zwei", "drei", "vier", "fuenf"] {
+            try git(["switch", "-q", "-c", name, "main"], in: a)
+            try name.write(to: a.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+            XCTAssertTrue(parked.ok, parked.message)
+        }
+        let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(res.ok, res.message)
+        XCTAssertEqual(res.message.components(separatedBy: "gesicherte Arbeit von A").count - 1, 3, res.message)
+        XCTAssertTrue(res.message.hasSuffix(" und 2 weitere (hier ist main gewählt)."), res.message)
+
+        // work parked more than 14 days ago is no longer pointed out
+        let (oldProject, oldDevA, oldA, oldDevB, _, _) = try twoClones(in: "alt")
+        try git(["switch", "-q", "-c", "alt"], in: oldA)
+        try "alt".write(to: oldA.appendingPathComponent("alt"), atomically: true, encoding: .utf8)
+        try git(["add", "-A"], in: oldA)
+        let past = Date().addingTimeInterval(-20 * 24 * 60 * 60)
+        try gitWithEnvironment(["GIT_COMMITTER_DATE": "@\(Int(past.timeIntervalSince1970)) +0000"], ["commit", "-qm", "alt"], in: oldA)
+        XCTAssertTrue(GitSync.park(project: oldProject, projectsDir: oldDevA.path, machine: "A").ok)
+        XCTAssertEqual(GitSync.sync(project: oldProject, projectsDir: oldDevB.path, machine: "B").message, "Demo: Aktuell (main).")
+    }
+
+    /// git with extra environment values (e.g. a commit date in the past).
+    private func gitWithEnvironment(_ extra: [String: String], _ args: [String], in dir: URL) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["git"] + args
+        p.currentDirectoryURL = dir
+        var env = ProcessInfo.processInfo.environment
+        for (k, v) in extra { env[k] = v }
+        p.environment = env
+        try p.run()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            throw NSError(domain: "git", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "git \(args)"])
+        }
+    }
+
     /// A bare remote and two clones `A` and `B` of project `Demo` (both clean, on main).
-    private func twoClones() throws -> (project: ProjectEntry, devA: URL, a: URL, devB: URL, b: URL, remote: URL) {
-        let remote = tmp.appendingPathComponent("remote.git")
+    private func twoClones(in sub: String = "") throws -> (project: ProjectEntry, devA: URL, a: URL, devB: URL, b: URL, remote: URL) {
+        let base = sub.isEmpty ? tmp! : tmp.appendingPathComponent(sub)
+        let remote = base.appendingPathComponent("remote.git")
         try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
         try git(["init", "-q", "--bare", "-b", "main"], in: remote)
-        let devA = tmp.appendingPathComponent("A"), devB = tmp.appendingPathComponent("B")
+        let devA = base.appendingPathComponent("A"), devB = base.appendingPathComponent("B")
         let a = devA.appendingPathComponent("Demo")
         try makeRepo(a)
         try git(["remote", "add", "origin", remote.path], in: a)
