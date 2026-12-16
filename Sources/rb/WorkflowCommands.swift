@@ -183,10 +183,11 @@ enum WorkflowCommands {
         let h = StatusRow.headerCells
         let headerLine = [UI.pad(h[0], to: StatusRow.projectWidth), UI.pad(h[1], to: StatusRow.branchWidth),
                           UI.pad(h[2], to: StatusRow.filesWidth), UI.pad(h[3], to: StatusRow.stateWidth), h[4]].joined(separator: " ")
+        // the pool first (it can be slow in a sync folder that still downloads – then a line says so), git after it
+        let scans = UI.whilePoolLoads { ctx.projects.map { ctx.pool.scanItems(project: $0.name) } }
         print("  \(UI.dim(headerLine))")
-        for p in ctx.projects {
+        for (p, scan) in zip(ctx.projects, scans) {
             let st = GitSync.status(of: p, projectsDir: ctx.config.projectsDir)
-            let scan = ctx.pool.scanItems(project: p.name)
             let open = scan.items.filter { !$0.isDiscarded && $0.stage != .done }.count
             let row = StatusRow(project: UI.t(p.name), existsLocally: st.existsLocally, branch: UI.t(st.branch), dirtyCount: st.dirtyCount,
                                 aheadCount: st.aheadCount, behindCount: st.behindCount, hasUpstream: st.hasUpstream, openItems: open)
@@ -225,7 +226,7 @@ enum WorkflowCommands {
 
     static func listIdeas(ctx: CLIContext, project: ProjectEntry?, all: Bool) -> Int32 {
         if all || project == nil {
-            let items = ctx.pool.loadAllItems().filter { !$0.isDiscarded && $0.stage != .done }
+            let items = UI.whilePoolLoads { ctx.pool.loadAllItems() }.filter { !$0.isDiscarded && $0.stage != .done }
             UI.header("Backlog · Alle Projekte", subtitle: "\(items.count) offen")
             if items.isEmpty {
                 print()
@@ -253,7 +254,7 @@ enum WorkflowCommands {
             return 0
         }
         guard let project else { return 1 }
-        let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
+        let items = UI.whilePoolLoads { ctx.pool.loadItems(project: project.name) }.filter { !$0.isDiscarded }
         let path = project.localPath(projectsDir: ctx.config.projectsDir)
         UI.header("Backlog · \(UI.t(project.name))", subtitle: "Branch: \(UI.t(GitSync.gitBranch(in: path)))")
         let building = items.filter { $0.stage == .build }

@@ -745,17 +745,39 @@ final class RelayboxTUI {
     /// Small changes to items only recount the selected project (`reloadItems`).
     private func reloadProjects() {
         movedNotice = PoolMigration.movedMarker(in: ctx.config.poolPath)?.terminalNotice
-        ctx.projects = ctx.pool.loadProjects()
-        categories = ctx.pool.loadOrganization().categories
-        itemCounts = [:]
+        // the pool first (slow while a sync folder still downloads – the bottom line then says so), git after it
+        whilePoolLoads {
+            ctx.projects = ctx.pool.loadProjects()
+            categories = ctx.pool.loadOrganization().categories
+            itemCounts = [:]
+            for p in ctx.projects {
+                itemCounts[p.name] = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
+            }
+        }
         localProjects = []
         for p in ctx.projects {
-            itemCounts[p.name] = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
             let path = p.localPath(projectsDir: ctx.config.projectsDir)
             if FileManager.default.fileExists(atPath: path) { localProjects.insert(p.name) }
             branchCache[p.name] = GitSync.gitBranch(in: path)
             dirtyCache[p.name] = GitSync.gitDirtyCount(in: path)
         }
+    }
+
+    /// Reads the pool with `body`. Takes it longer than two seconds, the bottom line says why one waits
+    /// (`PoolLoadNotice`) and counts the seconds; the next frame draws the line anew. Only on the full screen.
+    private func whilePoolLoads<T>(_ body: () -> T) -> T {
+        guard inRawMode, !tooSmall else { return body() }
+        let (cols, rows) = termSize()
+        // the bottom line is the last row (see `render`); only strings go to the background queue
+        let style = "\(pal.barBG)\(pal.muted)", reset = pal.reset
+        let notice = SlowNotice { seconds in
+            let line = TerminalText.fit(TerminalText.line(PoolLoadNotice.statusLine(seconds: seconds)), width: cols - 1)
+            let frame = "\u{1B}[?2026h\u{1B}[\(rows);1H\(style) \(line)\(reset)\u{1B}[?2026l"
+            let data = Data(frame.utf8)
+            _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+        }
+        defer { notice.stop() }
+        return body()
     }
 
     /// Switches the active pane. The filter belongs to the pane it was typed in, so it is cleared – and the
@@ -802,7 +824,7 @@ final class RelayboxTUI {
         }
         itemsProject = selectedProject?.name
         guard let proj = selectedProject else { items = []; return }
-        items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
+        items = whilePoolLoads { ctx.pool.loadItems(project: proj.name) }.filter { !$0.isDiscarded }
         // the counter behind the project name follows at once (no reading of the other projects, no git)
         itemCounts[proj.name] = items.filter { $0.stage != .done }.count
         markedItemIDs.removeAll()

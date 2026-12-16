@@ -106,6 +106,21 @@ enum UI {
     /// A hint that belongs to an error (`err`): same look as `info`, but on stderr with it.
     static func errHint(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.cyan("•")) \(msg)\n") }
 
+    /// Reads the pool with `body`. Takes it longer than two seconds, a line on stderr says why one waits (a sync folder
+    /// that still downloads), then every ten seconds that it is still reading – only when stderr is a terminal.
+    /// For reading only: nothing that starts git or an AI (they may ask something in the terminal).
+    static func whilePoolLoads<T>(_ body: () -> T) -> T {
+        guard isatty(STDERR_FILENO) != 0 else { return body() }
+        Console.flush()  // what stdout already printed (a header) stands above the line
+        let said = FirstTime()
+        let notice = SlowNotice { seconds in
+            let text = said.take() ? PoolLoadNotice.first : PoolLoadNotice.later(seconds: seconds)
+            Console.writeError("  \(ToErr.cyan("•")) \(ToErr.dim(text))\n")
+        }
+        defer { notice.stop() }
+        return body()
+    }
+
     /// Asks for one line. An empty answer gives `defaultValue`; end of input (no terminal, closed pipe)
     /// gives `eofValue` when set, otherwise also `defaultValue`.
     static func ask(_ prompt: String, defaultValue: String = "", eofValue: String? = nil) -> String {
@@ -127,6 +142,15 @@ enum UI {
         let ans = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ans.isEmpty { return defaultYes }
         return ans == "j" || ans == "ja" || ans == "y" || ans == "yes"
+    }
+}
+
+/// True on the first `take()` only. For `SlowNotice`, whose calls come one after another on one queue.
+final class FirstTime: @unchecked Sendable {
+    private var done = false
+    func take() -> Bool {
+        defer { done = true }
+        return !done
     }
 }
 

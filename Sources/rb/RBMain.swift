@@ -49,7 +49,7 @@ struct RBMain {
             return poolCommand(args: Array(rest.dropFirst()))
         }
 
-        guard let ctx = CLIContext.load() else {
+        guard let ctx = UI.whilePoolLoads({ CLIContext.load() }) else {
             UI.header("Willkommen bei Relaybox", subtitle: "Schnelle Ersteinrichtung")
             UI.info("Noch kein Pool-Ordner eingerichtet (\(ProjectArchive.displayPath(RelayboxConfig.configURL.path))).")
             let detected = PoolMigration.detectSyncFolders()
