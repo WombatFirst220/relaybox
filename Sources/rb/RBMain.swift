@@ -65,7 +65,11 @@ struct RBMain {
         var rest: [String] = []
         var i = 0
         while i < args.count {
-            if (args[i] == "--projekt" || args[i] == "-p"), i + 1 < args.count {
+            if args[i] == "--projekt" || args[i] == "-p" {
+                guard i + 1 < args.count else {
+                    UI.err(CLIArguments.missingProjectName(after: args[i]).message)
+                    return 2
+                }
                 explicitProject = args[i + 1]
                 i += 2
             } else {
@@ -119,8 +123,8 @@ struct RBMain {
 
         case "neu", "new", "idee", "bug":
             let isBug = cmd == "bug" || sub.contains("--bug")
-            let (title, details) = parseTitleAndDetails(sub.filter { $0 != "--bug" })
-            return WorkflowCommands.createIdea(ctx: ctx, project: active, title: title, details: details, isBug: isBug)
+            guard let parsed = checked(CLIArguments.titleAndDetails(sub.filter { $0 != "--bug" })) else { return 2 }
+            return WorkflowCommands.createIdea(ctx: ctx, project: active, title: parsed.title, details: parsed.details, isBug: isBug)
 
         case "zuordnen", "assign":
             let pos = sub.filter { !$0.hasPrefix("-") }
@@ -142,36 +146,40 @@ struct RBMain {
             return WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: drive, itemRef: sub.first)
 
         case "vorschlagen", "propose":
+            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            return WorkflowCommands.proposeIdeas(ctx: ctx, project: proj, driveOverride: flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI))
+            return WorkflowCommands.proposeIdeas(ctx: ctx, project: proj, driveOverride: mit)
 
         case "ausarbeiten", "plan", "refine":
+            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            guard let ref = sub.first(where: { !$0.hasPrefix("-") }) else { UI.err("Nutzung: rb ausarbeiten <V-Nr>"); return 2 }
-            return WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref, driveOverride: flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI))
+            guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { UI.err("Nutzung: rb ausarbeiten <V-Nr>"); return 2 }
+            return WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref, driveOverride: mit)
 
         case "pruefen", "prüfen", "review":
+            guard let reviewer = checked(CLIArguments.driveFlag("--mit", in: sub)),
+                  let dev = checked(CLIArguments.driveFlag("--entwickelt-mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             let auto = sub.contains("--auto")
-            let reviewer = flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI)
-            let dev = flagValue("--entwickelt-mit", in: sub).flatMap(DriveKind.fromCLI)
             let ref = firstPositional(in: sub, valueFlags: ["--mit", "--entwickelt-mit"])
             return WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: ref, autoMergeFlag: auto, reviewerOverride: reviewer, developedWithOverride: dev)
 
         case "design", "entwurf":
+            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { UI.err("Nutzung: rb design <V-Nr> [--mit codex|agy]"); return 2 }
-            return WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI))
+            return WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: mit)
 
         case "bild", "asset":
+            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             let desc = stripFlags(sub, valueFlags: ["--mit"]).joined(separator: " ")
             guard !desc.isEmpty else { UI.err("Nutzung: rb bild \"Beschreibung\" [--mit codex|agy]"); return 2 }
-            return WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI))
+            return WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: mit)
 
         case "release", "veroeffentlichen", "veröffentlichen":
+            guard let override = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            let override = flagValue("--mit", in: sub).flatMap(DriveKind.fromCLI)
             let ver = firstPositional(in: sub, valueFlags: ["--mit"])
             return WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, versionHint: ver, explicitDrive: override)
 
@@ -369,9 +377,14 @@ struct RBMain {
         return nil
     }
 
-    private static func flagValue(_ flag: String, in args: [String]) -> String? {
-        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
-        return args[idx + 1]
+    /// The value of a parse result; on a usage error prints it (stderr) and gives `nil` – the caller returns 2.
+    private static func checked<T>(_ result: Result<T, UsageError>) -> T? {
+        switch result {
+        case .success(let value): return value
+        case .failure(let error):
+            UI.err(error.message)
+            return nil
+        }
     }
 
     private static func firstPositional(in args: [String], valueFlags: [String]) -> String? {
@@ -394,20 +407,6 @@ struct RBMain {
             i += 1
         }
         return out
-    }
-
-    private static func parseTitleAndDetails(_ args: [String]) -> (String, String) {
-        var details = ""
-        var titleParts: [String] = []
-        var i = 0
-        while i < args.count {
-            if (args[i] == "-d" || args[i] == "--details"), i + 1 < args.count {
-                details = args[i + 1]; i += 2
-            } else {
-                titleParts.append(args[i]); i += 1
-            }
-        }
-        return (titleParts.joined(separator: " "), details)
     }
 
     private static func printHelp() {
