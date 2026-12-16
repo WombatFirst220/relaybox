@@ -297,21 +297,27 @@ struct ContentView: View {
 
     private func projectRow(_ project: ProjectEntry) -> some View {
         let open = store.openCount(of: project.name)
-        let dirty = store.gitStatuses[project.name]?.dirtyCount ?? 0
+        let state = projectState(store.gitStatuses[project.name])
+        let openText = openItemsText(open)
         return HStack(spacing: 8) {
-            Circle()
-                .fill(dirty > 0 ? Color.orange : Color.green.opacity(0.7))
-                .frame(width: 7, height: 7)
+            Image(systemName: state.symbol)
+                .font(.caption)
+                .foregroundStyle(state.color)
+                .help(state.text)
             Text(project.name).lineLimit(1)
             Spacer()
-            if open > 0 {
+            if let openText {
                 Text("\(open)")
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                    .help(openText)
             }
         }
+        // VoiceOver reads the whole row as one sentence: name, state, open items
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel([project.name, state.text, openText].compactMap { $0 }.joined(separator: ", "))
         .tag(project.name)
         .contextMenu {
             if !store.organization.categories.isEmpty {

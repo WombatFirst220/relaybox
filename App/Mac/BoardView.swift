@@ -145,6 +145,7 @@ struct BoardView: View {
     /// `drives`: the installed AI CLIs (`AIRunner.installedDrives()`).
     private func header(compact: Bool, nameIdealCap: CGFloat?, drives: [DriveKind]) -> some View {
         let git = store.gitStatuses[project.name]
+        let state = projectState(git)
         return HStack(spacing: 12) {
             HStack(spacing: 8) {
                 Text(String(project.name.prefix(1)).uppercased())
@@ -160,13 +161,13 @@ struct BoardView: View {
 
                 Button { showSyncPopover.toggle() } label: {
                     HStack(spacing: 4) {
-                        Circle()
-                            .fill((git?.dirtyCount ?? 0) > 0 ? Color.orange : Color.green)
-                            .frame(width: 7, height: 7)
+                        Image(systemName: state.symbol)
+                            .font(.caption)
+                            .foregroundStyle(state.color)
                         Text(git?.branch ?? "-")
                             .font(.caption.monospaced())
                         if let d = git?.dirtyCount, d > 0 {
-                            Text("· \(d) offen").font(.caption).foregroundStyle(.orange)
+                            Text("· \(d) geändert").font(.caption).foregroundStyle(.orange)
                         }
                         Image(systemName: "chevron.down").font(.system(size: 8))
                     }
@@ -175,10 +176,12 @@ struct BoardView: View {
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
+                .help(state.text)
+                .accessibilityLabel("Stand: \(state.text)")
                 .popover(isPresented: $showSyncPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Git-Sync · \(project.name)").font(.headline)
-                        Text("Branch: \(git?.branch ?? "-") · \(git?.dirtyCount ?? 0) offene Dateien")
+                        Text("Branch: \(git?.branch ?? "-") · \(state.text)")
                             .font(.caption).foregroundStyle(.secondary)
                         HStack(spacing: 8) {
                             Button("Stand holen") {
