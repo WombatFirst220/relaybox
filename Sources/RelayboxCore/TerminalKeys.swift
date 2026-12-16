@@ -14,7 +14,7 @@ public enum TerminalKey: Equatable, Sendable {
     /// Decodes one key press. `first` is the byte already read; `next` returns the following byte if one arrives
     /// shortly (nil otherwise). Returns nil for input that must be ignored: unknown escape sequences (Delete, Home,
     /// End, PgUp/PgDn, Shift-Tab, F-keys …) and Alt+key – they are consumed whole, so none of their bytes can leak
-    /// out as single-key commands, and none of them counts as Escape (which would quit or close a form).
+    /// out as single-key commands, and none of them counts as Escape (which would leave a field, close a form or step back).
     /// `nextBlocking` reads the body of a bracketed paste and may wait longer than `next` (large pastes arrive in
     /// chunks); without it `next` is used.
     public static func decode(first: UInt8, next: () -> UInt8?, nextBlocking: (() -> UInt8?)? = nil) -> TerminalKey? {

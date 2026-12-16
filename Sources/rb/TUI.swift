@@ -226,7 +226,7 @@ final class RelayboxTUI {
                 if !filterText.isEmpty { changeFilter { $0 = "" } }
                 else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); say(.hint, "Markierung aufgehoben.") }
                 else if activePane == .items { switchPane(to: .projects) }
-                else { return 0 }
+                else { say(.hint, "Beenden mit [q].") }  // Esc only steps back, it never quits
             case .tab:
                 if selectedProject != nil { switchPane(to: activePane == .projects ? .items : .projects) }
             case .left:
@@ -1067,13 +1067,17 @@ final class RelayboxTUI {
         let n = read(STDIN_FILENO, &b, 1)
         if n == 0 { return .eof }
         if n < 0 { return errno == EINTR || errno == EAGAIN ? nil : .eof }
-        let key = TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: 25) },
+        let key = TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: Self.sequenceWaitMs) },
                                      nextBlocking: { Self.readByte(timeoutMs: 1000) })
         if pasteFallback, key == .enter, let rest = Self.readPending(), !rest.isEmpty {
             return .paste(TerminalKey.pasteText([b] + rest))
         }
         return key.map(Key.init)
     }
+
+    /// How long the rest of an escape sequence (arrow key …) may take before the ESC counts as the Escape key.
+    /// Generous, so that over a slow connection an arrow key can't arrive as Escape plus stray letters.
+    private static let sequenceWaitMs: Int32 = 100
 
     /// The bytes already waiting on stdin (without waiting for more), at most `TerminalKey.maxPasteBytes`.
     private static func readPending() -> [UInt8]? {
