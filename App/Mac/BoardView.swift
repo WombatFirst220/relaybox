@@ -42,164 +42,44 @@ struct BoardView: View {
     }
 
     var body: some View {
-        let git = store.gitStatuses[project.name]
-        let drives = AIRunner.installedDrives()
-        let activeDrives = drives.isEmpty ? DriveKind.allCases : drives
-        let defaultDrive = store.organization.cli.develop
-
         VStack(spacing: 0) {
-            // Project Header — mirrors `rb` 1:1
-            HStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Text(String(project.name.prefix(1)).uppercased())
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 26, height: 26)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor))
-                    Text(project.name).font(.title3.weight(.bold)).lineLimit(1)
-
-                    Button { showSyncPopover.toggle() } label: {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill((git?.dirtyCount ?? 0) > 0 ? Color.orange : Color.green)
-                                .frame(width: 7, height: 7)
-                            Text(git?.branch ?? "-")
-                                .font(.caption.monospaced())
-                            if let d = git?.dirtyCount, d > 0 {
-                                Text("· \(d) offen").font(.caption).foregroundStyle(.orange)
-                            }
-                            Image(systemName: "chevron.down").font(.system(size: 8))
-                        }
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
-                    }
-                    .buttonStyle(.plain)
-                    .popover(isPresented: $showSyncPopover, arrowEdge: .bottom) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Git-Sync · \(project.name)").font(.headline)
-                            Text("Branch: \(git?.branch ?? "-") · \(git?.dirtyCount ?? 0) offene Dateien")
-                                .font(.caption).foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                Button("Stand holen") {
-                                    showSyncPopover = false
-                                    Task { await store.syncProjects(projectName: project.name) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                Button("Stand sichern") {
-                                    showSyncPopover = false
-                                    Task { await store.parkProjects(projectName: project.name) }
-                                }
-                            }
-                            .disabled(store.busyMessage != nil)
-                        }
-                        .padding(14)
-                    }
-                }
-
-                Spacer()
-
-                HStack(spacing: 8) {
-                    Menu {
-                        ForEach(activeDrives) { kind in
-                            Button(kind.label) { store.runRB(project: project, args: [kind.cliSlug]) }
-                        }
-                    } label: {
-                        Label("KI starten", systemImage: "terminal")
-                    } primaryAction: {
-                        let pick = activeDrives.contains(defaultDrive) ? defaultDrive : (activeDrives.first ?? .claude)
-                        store.runRB(project: project, args: [pick.cliSlug])
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .fixedSize()
-
-                    Menu {
-                        Button { store.runRB(project: project, args: ["vorschlagen"]) } label: {
-                            Label("Ideen vorschlagen", systemImage: "sparkles")
-                        }
-                        Button { store.runRB(project: project, args: ["pruefen"]) } label: {
-                            Label("Mit Zweit-KI prüfen", systemImage: "checkmark.shield")
-                        }
-                        Button { store.runRB(project: project, args: ["pruefen", "--auto"]) } label: {
-                            Label("Zweit-KI prüfen & autark übernehmen", systemImage: "checkmark.seal")
-                        }
-                        Divider()
-                        Button { store.runRB(project: project, args: ["release"]) } label: {
-                            Label("Neue Fassung veröffentlichen (KI)", systemImage: "shippingbox")
-                        }
-                    } label: {
-                        Label("Aktionen", systemImage: "wand.and.stars")
-                    }
-                    .fixedSize()
-
-                    Menu {
-                        Button("Neue Idee") { openCreate(.idea) }
-                        Button("Neuer Bug") { openCreate(.bug) }
-                        Button("Neues Feature") { openCreate(.feature) }
-                    } label: {
-                        Label("Neu", systemImage: "plus")
-                    } primaryAction: {
-                        openCreate(.idea)
-                    }
-                    .fixedSize()
-
-                    Menu {
-                        if let cfg = store.config {
-                            Button {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.localPath(projectsDir: cfg.projectsDir))])
-                            } label: { Label("Im Finder zeigen", systemImage: "folder") }
-                        }
-                        Button { store.runRB(project: project, args: []) } label: {
-                            Label("Im Terminal (rb) öffnen", systemImage: "rectangle.and.text.magnifyingglass")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                }
+            // Project Header — mirrors `rb` 1:1. Too narrow (e.g. with the inspector open): first the name gets
+            // a minimum and an „…“, then the three menus turn into symbol buttons – nothing is cut off.
+            ViewThatFits(in: .horizontal) {
+                header(compact: false, nameIdealCap: nil)
+                header(compact: false, nameIdealCap: 140)
+                header(compact: true, nameIdealCap: nil)
             }
             .padding(.horizontal, 18).padding(.vertical, 10)
             .background(.bar)
             Divider()
 
-            // Filter & Bulk Bar
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption)
-                    TextField("Filtern …", text: $search).textFieldStyle(.plain).frame(width: 170)
-                    if !search.isEmpty {
-                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                            .buttonStyle(.borderless)
+            // Filter & Bulk Bar – with marked cards and too little room, the mark actions move to a second row
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    searchField
+                    onlyBugsToggle
+                    if !selectedIDs.isEmpty {
+                        Divider().frame(height: 16)
+                        markActions
+                    }
+                    Spacer()
+                    layoutPicker
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        searchField
+                        onlyBugsToggle
+                        Spacer()
+                        layoutPicker
+                    }
+                    if !selectedIDs.isEmpty {
+                        HStack(spacing: 10) {
+                            markActions
+                            Spacer()
+                        }
                     }
                 }
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .controlBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.quaternary))
-
-                Toggle("Nur Bugs", isOn: $onlyBugs).toggleStyle(.button).controlSize(.small)
-
-                if !selectedIDs.isEmpty {
-                    Divider().frame(height: 16)
-                    Text("\(selectedIDs.count) markiert").font(.caption).foregroundStyle(.secondary)
-                    Button("Fertig") {
-                        let targets = filteredItems.filter { selectedIDs.contains($0.id) }
-                        store.mutateItems(targets) { $0.stage = .done }
-                        selectedIDs.removeAll()
-                    }.controlSize(.small)
-                    Button("Löschen", role: .destructive) {
-                        let targets = filteredItems.filter { selectedIDs.contains($0.id) }
-                        store.discardItems(targets)
-                        selectedIDs.removeAll()
-                    }.controlSize(.small)
-                    Button("Auswahl aufheben") { selectedIDs.removeAll() }.controlSize(.small)
-                }
-
-                Spacer()
-
-                Picker("Ansicht", selection: $layout) {
-                    Image(systemName: "rectangle.split.3x1").tag("columns")
-                    Image(systemName: "list.bullet").tag("list")
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
             .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 6)
 
@@ -258,18 +138,202 @@ struct BoardView: View {
         }
     }
 
+    /// The project header. `nameIdealCap`: the name counts with at most this width when `ViewThatFits` measures
+    /// (so a long name doesn't force symbol buttons), `compact`: the three menus show only their symbols.
+    private func header(compact: Bool, nameIdealCap: CGFloat?) -> some View {
+        let git = store.gitStatuses[project.name]
+        return HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Text(String(project.name.prefix(1)).uppercased())
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor))
+                Text(project.name).font(.title3.weight(.bold)).lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(minWidth: 70, idealWidth: nameIdealCap, alignment: .leading)
+                    .layoutPriority(1)
+                    .help(project.name)
+
+                Button { showSyncPopover.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill((git?.dirtyCount ?? 0) > 0 ? Color.orange : Color.green)
+                            .frame(width: 7, height: 7)
+                        Text(git?.branch ?? "-")
+                            .font(.caption.monospaced())
+                        if let d = git?.dirtyCount, d > 0 {
+                            Text("· \(d) offen").font(.caption).foregroundStyle(.orange)
+                        }
+                        Image(systemName: "chevron.down").font(.system(size: 8))
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .popover(isPresented: $showSyncPopover, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Git-Sync · \(project.name)").font(.headline)
+                        Text("Branch: \(git?.branch ?? "-") · \(git?.dirtyCount ?? 0) offene Dateien")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button("Stand holen") {
+                                showSyncPopover = false
+                                Task { await store.syncProjects(projectName: project.name) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Stand sichern") {
+                                showSyncPopover = false
+                                Task { await store.parkProjects(projectName: project.name) }
+                            }
+                        }
+                        .disabled(store.busyMessage != nil)
+                    }
+                    .padding(14)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            actionButtons(compact: compact)
+        }
+    }
+
+    /// „KI starten“, „Aktionen“, „Neu“ and the „…“ menu. Compact: symbols only, the text as tooltip and for VoiceOver.
+    private func actionButtons(compact: Bool) -> some View {
+        let drives = AIRunner.installedDrives()
+        let activeDrives = drives.isEmpty ? DriveKind.allCases : drives
+        let defaultDrive = store.organization.cli.develop
+        return HStack(spacing: 8) {
+            Menu {
+                ForEach(activeDrives) { kind in
+                    Button(kind.label) { store.runRB(project: project, args: [kind.cliSlug]) }
+                }
+            } label: {
+                headerLabel("KI starten", systemImage: "terminal", compact: compact)
+            } primaryAction: {
+                let pick = activeDrives.contains(defaultDrive) ? defaultDrive : (activeDrives.first ?? .claude)
+                store.runRB(project: project, args: [pick.cliSlug])
+            }
+            .buttonStyle(.borderedProminent)
+            .fixedSize()
+            .help("KI starten")
+            .accessibilityLabel("KI starten")
+
+            Menu {
+                Button { store.runRB(project: project, args: ["vorschlagen"]) } label: {
+                    Label("Ideen vorschlagen", systemImage: "sparkles")
+                }
+                Button { store.runRB(project: project, args: ["pruefen"]) } label: {
+                    Label("Mit Zweit-KI prüfen", systemImage: "checkmark.shield")
+                }
+                Button { store.runRB(project: project, args: ["pruefen", "--auto"]) } label: {
+                    Label("Zweit-KI prüfen & autark übernehmen", systemImage: "checkmark.seal")
+                }
+                Divider()
+                Button { store.runRB(project: project, args: ["release"]) } label: {
+                    Label("Neue Fassung veröffentlichen (KI)", systemImage: "shippingbox")
+                }
+            } label: {
+                headerLabel("Aktionen", systemImage: "wand.and.stars", compact: compact)
+            }
+            .fixedSize()
+            .help("Aktionen")
+            .accessibilityLabel("Aktionen")
+
+            Menu {
+                Button("Neue Idee") { openCreate(.idea) }
+                Button("Neuer Bug") { openCreate(.bug) }
+                Button("Neues Feature") { openCreate(.feature) }
+            } label: {
+                headerLabel("Neu", systemImage: "plus", compact: compact)
+            } primaryAction: {
+                openCreate(.idea)
+            }
+            .fixedSize()
+            .help("Neu")
+            .accessibilityLabel("Neu")
+
+            Menu {
+                if let cfg = store.config {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.localPath(projectsDir: cfg.projectsDir))])
+                    } label: { Label("Im Finder zeigen", systemImage: "folder") }
+                }
+                Button { store.runRB(project: project, args: []) } label: {
+                    Label("Im Terminal (rb) öffnen", systemImage: "rectangle.and.text.magnifyingglass")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        }
+    }
+
+    @ViewBuilder private func headerLabel(_ title: String, systemImage: String, compact: Bool) -> some View {
+        if compact {
+            Label(title, systemImage: systemImage).labelStyle(.iconOnly)
+        } else {
+            Label(title, systemImage: systemImage)
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption)
+            TextField("Filtern …", text: $search).textFieldStyle(.plain).frame(width: 170)
+            if !search.isEmpty {
+                Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.borderless)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.quaternary))
+    }
+
+    private var onlyBugsToggle: some View {
+        Toggle("Nur Bugs", isOn: $onlyBugs).toggleStyle(.button).controlSize(.small)
+    }
+
+    @ViewBuilder private var markActions: some View {
+        Text("\(selectedIDs.count) markiert").font(.caption).foregroundStyle(.secondary)
+        Button("Fertig") {
+            let targets = filteredItems.filter { selectedIDs.contains($0.id) }
+            store.mutateItems(targets) { $0.stage = .done }
+            selectedIDs.removeAll()
+        }.controlSize(.small)
+        Button("Löschen", role: .destructive) {
+            let targets = filteredItems.filter { selectedIDs.contains($0.id) }
+            store.discardItems(targets)
+            selectedIDs.removeAll()
+        }.controlSize(.small)
+        Button("Auswahl aufheben") { selectedIDs.removeAll() }.controlSize(.small)
+    }
+
+    private var layoutPicker: some View {
+        Picker("Ansicht", selection: $layout) {
+            Image(systemName: "rectangle.split.3x1").tag("columns")
+            Image(systemName: "list.bullet").tag("list")
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+
     private func stageColumn(_ stage: Stage, color: Color) -> some View {
         let list = filteredItems.filter { $0.stage == stage }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Circle().fill(color).frame(width: 8, height: 8)
                 Text(stage.label.uppercased()).font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                    .lineLimit(1).fixedSize()
                 Text("\(list.count)")
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(color)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(color.opacity(0.14)))
-                Spacer()
+                    .fixedSize()
+                Spacer(minLength: 0)
                 if stage == .ideas {
                     Button { openCreate(.idea) } label: { Image(systemName: "plus.circle.fill").foregroundStyle(color) }
                         .buttonStyle(.borderless)

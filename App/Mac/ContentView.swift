@@ -67,6 +67,7 @@ struct ContentView: View {
                 } else if store.isInboxSelected {
                     HStack(spacing: 0) {
                         InboxView()
+                            .frame(minWidth: Self.boardMinWidth)
                         if let item = store.inspectedItem {
                             Divider()
                             ItemInspectorView(item: item) { store.inspectedItemID = nil }
@@ -77,6 +78,7 @@ struct ContentView: View {
                 } else if let project = store.selectedProject {
                     HStack(spacing: 0) {
                         BoardView(project: project)
+                            .frame(minWidth: Self.boardMinWidth)
                         if let item = store.inspectedItem {
                             Divider()
                             // one inspector per item: switching items ends the old one (and saves its edits)
@@ -108,6 +110,9 @@ struct ContentView: View {
                 }
             }
         }
+        // the window may not get narrower than its content: with an item open (inspector 340 pt) it needs more room;
+        // a window that is narrower when the item opens grows by itself (checked in the real window)
+        .frame(minWidth: showsInspector ? Self.minWidthWithInspector : Self.minWidth, minHeight: 560)
         .toolbar {
             ToolbarItem {
                 if let busy = store.busyMessage {
@@ -171,6 +176,16 @@ struct ContentView: View {
             .padding(20)
             .frame(width: 320)
         }
+    }
+
+    static let minWidth: CGFloat = 880
+    static let minWidthWithInspector: CGFloat = 1040
+    static let boardMinWidth: CGFloat = 420
+
+    /// The inspector is on screen (same cases as in `body`: an item is open and the inbox or a project is shown).
+    private var showsInspector: Bool {
+        guard store.config != nil, store.inspectedItem != nil, !store.isArchiveSelected else { return false }
+        return store.isInboxSelected || store.selectedProject != nil
     }
 
     private var sidebar: some View {

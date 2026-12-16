@@ -11,7 +11,6 @@ struct RelayboxApp: App {
         Window("Relaybox", id: "main") {
             ContentView()
                 .environment(store)
-                .frame(minWidth: 880, minHeight: 560)
         }
         .defaultSize(width: 1100, height: 700)
         .commands {
