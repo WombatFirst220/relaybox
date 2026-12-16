@@ -1193,7 +1193,8 @@ final class RelayboxStore {
             endCancellable()
         }
         let stop = cancelSwitch
-        let (merged, results) = await Task.detached {
+        let allProjects = projectName == nil
+        let (merged, results, cleanups) = await Task.detached {
             // like `rb sync`; in an older-format pool saving throws `legacyPool` – then skip quietly
             let merged = (try? pool.mergeProjectConflictCopies()) ?? []
             var results: [GitSync.SyncResult] = []
@@ -1205,10 +1206,14 @@ final class RelayboxStore {
                 pool.renumberDuplicates(project: p.name)  // like `rb sync`
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
             }
-            return (merged, results)
+            // like `rb sync` over all projects: folders of projects archived elsewhere go to the trash once all is saved
+            let cleanups = allProjects && !stop.isOn ? ProjectArchive.system(config: cfg).cleanUpLeftoverFolders() : []
+            return (merged, results, cleanups)
         }.value
         reload()
-        let mergedLine = merged.isEmpty ? "" : "\n" + TaskPool.projectConflictMergedMessage(merged)
+        let cleanupLines = cleanups.map(\.line)
+        let mergedLine = (merged.isEmpty ? "" : "\n" + TaskPool.projectConflictMergedMessage(merged))
+            + cleanupLines.map { "\n" + $0 }.joined()
         // parked work that differs comes back as ok, but the user has to know about it
         let problems = results.filter { (!$0.ok || $0.issue != .none) && $0.issue != .cancelled }
         let current = results.count - problems.count

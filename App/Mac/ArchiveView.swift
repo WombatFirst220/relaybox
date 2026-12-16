@@ -338,7 +338,7 @@ struct ArchiveConfirmSheet: View {
 
     private var folderText: String {
         plan.folderExists
-            ? "Der Ordner \(ProjectArchive.displayPath(plan.localFolder)) kommt auf diesem Mac in den Papierkorb (nicht gelöscht). Auf anderen Rechnern bleibt er liegen."
+            ? "Der Ordner \(ProjectArchive.displayPath(plan.localFolder)) kommt auf diesem Mac in den Papierkorb (nicht gelöscht). Auf anderen Rechnern beim nächsten „Stand holen“, sobald dort alles gesichert ist."
             : "Auf diesem Mac liegt kein Ordner des Projekts – hier kommt nichts in den Papierkorb."
     }
 

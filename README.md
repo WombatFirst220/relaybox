@@ -160,7 +160,10 @@ mit `gh auth login`.
    Pool. Ein Archiv-Eintrag im Pool (`archive/`) merkt sich Kategorie und frühere Sichtbarkeit – für alle Rechner.
 4. **Ordner:** Nur auf dem Rechner, der archiviert, kommt der Projektordner in den Papierkorb (macOS) bzw. in den
    freedesktop-Papierkorb (Linux, `~/.local/share/Trash`, auf anderen Laufwerken `.Trash-<uid>` im Wurzelordner
-   des Laufwerks). Gelöscht wird nie.
+   des Laufwerks). Gelöscht wird nie. Auf den anderen Rechnern räumt das nächste **Stand holen** über alle
+   Projekte (`rb sync`, Mac-App: **Stand holen**) den Ordner genauso in den Papierkorb – mit derselben Prüfung wie
+   in Schritt 1, vorher mit GitHub abgeglichen. Liegt dort noch etwas Ungesichertes, bleibt der Ordner mit Hinweis
+   liegen (aufräumen dann mit `rb archivieren <Projekt>`, weiterarbeiten mit `rb reaktivieren <Projekt>`).
 
 Geht unterwegs etwas schief (z. B. Papierkorb nicht erreichbar), sagt Relaybox genau, was schon erledigt ist; derselbe
 Befehl macht dort weiter (Mac-App: **Fertig archivieren …** im Archiv). `rb archiv` (Mac-App: **Archiv** in der

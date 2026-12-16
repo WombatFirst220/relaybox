@@ -472,6 +472,57 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(gh.calls.isEmpty)
     }
 
+    func testSyncTrashesTheSavedFolderOfAProjectArchivedElsewhere() throws {
+        let dir = try makeClone()
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo.git", slug: "acme/demo",
+                                                 previousVisibility: "PRIVATE", machine: "anderer"))
+        let done = archiver().cleanUpLeftoverFolders()
+        XCTAssertEqual(done.map(\.name), ["Demo"])
+        XCTAssertTrue(try XCTUnwrap(done.first).wasTrashed)
+        XCTAssertNil(done.first?.hint)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path), "the folder left this machine")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trashDir.appendingPathComponent("Demo").path), "only to the trash")
+        let line = try XCTUnwrap(done.first?.line)
+        XCTAssertTrue(line.hasPrefix("„Demo“ ist archiviert (auf anderer) – der Ordner "), line)
+        XCTAssertTrue(line.hasSuffix(" liegt jetzt im Papierkorb."), line)
+        XCTAssertTrue(gh.calls.isEmpty, "tidying up asks GitHub's CLI nothing")
+        // nothing left: the next sync has nothing to do
+        XCTAssertTrue(archiver().cleanUpLeftoverFolders().isEmpty)
+    }
+
+    func testSyncLeavesAFolderWithUnsavedWorkOfAProjectArchivedElsewhere() throws {
+        let dir = try makeClone()
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo.git", slug: "acme/demo",
+                                                 previousVisibility: "PRIVATE", machine: "anderer"))
+        // a changed file
+        try "neu".write(to: dir.appendingPathComponent("neu.txt"), atomically: true, encoding: .utf8)
+        var done = archiver().cleanUpLeftoverFolders()
+        XCTAssertFalse(try XCTUnwrap(done.first).wasTrashed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+        let line = try XCTUnwrap(done.first?.line)
+        XCTAssertTrue(line.hasPrefix("„Demo“ ist archiviert, der Ordner "), line)
+        XCTAssertTrue(line.contains(" bleibt liegen: "), line)
+        XCTAssertEqual(done.first?.hint, "Aufräumen: rb archivieren Demo  ·  Weiterarbeiten: rb reaktivieren Demo")
+
+        // a commit that GitHub doesn't have
+        try git(["add", "-A"], in: dir)
+        try git(["commit", "-qm", "nur hier"], in: dir)
+        done = archiver().cleanUpLeftoverFolders()
+        XCTAssertFalse(try XCTUnwrap(done.first).wasTrashed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+
+        // the trash refuses: stays, with the reason
+        try git(["push", "-q", "origin", "main"], in: dir)
+        done = archiver(trash: { _ in .left("kein Papierkorb") }).cleanUpLeftoverFolders()
+        XCTAssertEqual(done.first?.outcome, .kept("kein Papierkorb"))
+        XCTAssertTrue(try XCTUnwrap(done.first?.line).hasSuffix(" bleibt liegen: kein Papierkorb."))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+
+        // once everything is on GitHub it goes
+        XCTAssertTrue(try XCTUnwrap(archiver().cleanUpLeftoverFolders().first).wasTrashed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+    }
+
     func testLeftoverFoldersNeedAnExistingGitFolder() throws {
         try pool.saveArchiveRecord(ArchiveRecord(name: "Fehlt", remote: "", slug: "acme/fehlt", previousVisibility: "PRIVATE", machine: "anderer"))
         // a plain folder without git is not one of Relaybox's clones

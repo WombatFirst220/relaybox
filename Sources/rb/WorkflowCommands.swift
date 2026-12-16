@@ -116,6 +116,14 @@ enum WorkflowCommands {
             }
             ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir)
         }
+        // over all projects: folders of projects archived on another machine go to the trash once all is saved
+        if project == nil {
+            for cleanup in ProjectArchive.system(config: ctx.config).cleanUpLeftoverFolders() {
+                UI.announce(cleanup.name)
+                if cleanup.wasTrashed { UI.ok(UI.t(cleanup.line)) } else { UI.warn(UI.t(cleanup.line)) }
+                if let hint = cleanup.hint { UI.info(UI.t(hint)) }
+            }
+        }
         if scopedByFolder { folderScopeHint(project, command: "sync") }
         print()
         return failures == 0 ? 0 : 1

@@ -157,7 +157,7 @@ public struct ArchivePlan: Sendable {
             out.append("Relaybox: „\(project.name)“ ist schon aus der Projektliste genommen.")
         }
         if folderExists {
-            out.append("Ordner: \(ProjectArchive.displayPath(localFolder)) kommt auf diesem Rechner in den Papierkorb; auf anderen Rechnern bleibt er liegen.")
+            out.append("Ordner: \(ProjectArchive.displayPath(localFolder)) kommt auf diesem Rechner in den Papierkorb; auf anderen Rechnern beim nächsten „Stand holen“, sobald dort alles gesichert ist.")
         } else {
             out.append("Ordner: liegt auf diesem Rechner nicht vor – hier kommt nichts in den Papierkorb.")
         }
@@ -263,6 +263,42 @@ public struct LeftoverFolder: Sendable {
     }
 }
 
+/// What „Stand holen“ did with the leftover folder of a project archived on another machine.
+public struct LeftoverCleanup: Sendable {
+    public enum Outcome: Equatable, Sendable {
+        /// In the trash (the new location, when known).
+        case trashed(String?)
+        /// Left where it was: why (one sentence).
+        case kept(String)
+    }
+
+    public let leftover: LeftoverFolder
+    public let outcome: Outcome
+
+    public var name: String { leftover.record.name }
+    public var wasTrashed: Bool { if case .trashed = outcome { return true } else { return false } }
+
+    /// The line `rb sync` and the app show for it.
+    public var line: String {
+        let folder = ProjectArchive.displayPath(leftover.folder)
+        switch outcome {
+        case .trashed:
+            return "„\(name)“ ist archiviert (auf \(leftover.record.machine)) – der Ordner \(folder) liegt jetzt im Papierkorb."
+        case .kept(let why):
+            return "„\(name)“ ist archiviert, der Ordner \(folder) bleibt liegen: \(Self.sentence(why))"
+        }
+    }
+
+    /// What can be done about a kept folder (terminal); nil once it is in the trash.
+    public var hint: String? { wasTrashed ? nil : leftover.hint }
+
+    private static func sentence(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = t.last else { return t }
+        return ".!?".contains(last) ? t : t + "."
+    }
+}
+
 public struct ArchiveListing: Sendable {
     public var entries: [ArchiveEntry]
     /// Why GitHub's list is missing (then only the pool's records are shown).
@@ -314,6 +350,23 @@ public struct ProjectArchive: Sendable {
                 .localPath(projectsDir: projectsDir)
             guard GitSync.isGitProject(at: folder) else { return nil }
             return LeftoverFolder(record: record, folder: folder, dirtyCount: GitSync.gitDirtyCount(in: folder))
+        }
+    }
+
+    /// „Stand holen“ over all projects (`rb sync`, cockpit, app) tidies up after archiving on another machine: each
+    /// leftover folder goes to the trash – only after the same check as archiving itself (fetched from GitHub first:
+    /// no open or set-aside changes, every commit on GitHub). A folder with anything unsaved stays where it is, with
+    /// the reason. Never deletes: the trash only.
+    public func cleanUpLeftoverFolders() -> [LeftoverCleanup] {
+        leftoverFolders().map { leftover in
+            let name = leftover.record.name
+            if let problem = Self.localSafetyProblem(folder: leftover.folder, name: name, slug: leftover.record.githubSlug, fetch: true, repoIsArchived: true) {
+                return LeftoverCleanup(leftover: leftover, outcome: .kept(problem.message))
+            }
+            switch trash(URL(fileURLWithPath: leftover.folder)) {
+            case .trashed(let path): return LeftoverCleanup(leftover: leftover, outcome: .trashed(path))
+            case .left(let why), .leftForGood(let why): return LeftoverCleanup(leftover: leftover, outcome: .kept(why))
+            }
         }
     }
 
