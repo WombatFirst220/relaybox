@@ -3,7 +3,7 @@ import RelayboxCore
 
 @main
 struct RBMain {
-    static let version = "1.0.0"
+    static let version = RelayboxVersion.current
 
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())

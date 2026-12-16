@@ -17,7 +17,7 @@ struct ActionResult: Equatable {
 @Observable
 @MainActor
 final class RelayboxStore {
-    static let appVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+    static let appVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? RelayboxVersion.current
 
     var config: RelayboxConfig?
     var projects: [ProjectEntry] = []

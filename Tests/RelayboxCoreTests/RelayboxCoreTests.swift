@@ -339,6 +339,21 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(clean(host), host)
     }
 
+    /// The version stands in two places by hand: the core (`rb --version`, the update check) and `App/project.yml`
+    /// (`MARKETING_VERSION`, what the app shows and compares). They must never drift apart.
+    func testAppVersionMatchesCore() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let yml = try String(contentsOf: repo.appendingPathComponent("App/project.yml"), encoding: .utf8)
+        let regex = try NSRegularExpression(pattern: #"^\s*MARKETING_VERSION:\s*"([^"]+)"\s*$"#, options: [.anchorsMatchLines])
+        let range = NSRange(yml.startIndex..., in: yml)
+        guard let match = regex.firstMatch(in: yml, range: range), let r = Range(match.range(at: 1), in: yml) else {
+            return XCTFail("App/project.yml enthält keine Zeile MARKETING_VERSION: \"<Fassung>\"")
+        }
+        XCTAssertEqual(String(yml[r]), RelayboxVersion.current,
+                       "MARKETING_VERSION in App/project.yml und RelayboxVersion.current müssen gleich sein")
+    }
+
     func testVersionComparison() {
         XCTAssertTrue(GitHubUpdater.isNewer("1.0.1", than: "1.0.0"))
         XCTAssertTrue(GitHubUpdater.isNewer("1.1.0", than: "1.0.9"))
