@@ -5,7 +5,7 @@ import SwiftUI
 /// gets the trimmed description and starts `rb` in the Terminal.
 ///
 /// Keys: Return creates (the highlighted default button), Esc cancels. „Erzeugen“ stays greyed out while the text is
-/// empty or starts with „-“ (`rb` would read it as an option).
+/// empty. A text starting with „-“ is fine: the caller passes it after `--`, so `rb` never reads it as an option.
 struct AssetSheet: View {
     let projectName: String
     let designDrive: String
@@ -16,8 +16,7 @@ struct AssetSheet: View {
     @FocusState private var focused: Bool
 
     static func canCreate(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && !trimmed.hasPrefix("-")
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
