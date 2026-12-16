@@ -12,6 +12,7 @@ struct BoardView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var creatingKind: CreateKind?
     @State private var showSyncPopover = false
+    @FocusState private var filterFocused: Bool
 
     enum CreateKind: Identifiable {
         case idea, bug, feature
@@ -112,6 +113,13 @@ struct BoardView: View {
         .onChange(of: layout.wrappedValue) { selectedIDs.removeAll() }
         // an item deleted or moved meanwhile (here or by `rb`) is no longer marked
         .onChange(of: store.items(of: project.name).map(\.id)) { _, ids in selectedIDs.formIntersection(ids) }
+        // „Neue Idee“ ⌘N / „Neuer Bug“ ⇧⌘N and „Filtern …“ ⌘F from the menu
+        .onChange(of: store.createRequest) { _, request in
+            guard let request else { return }
+            store.createRequest = nil
+            openCreate(request.kind == .bug ? .bug : .idea)
+        }
+        .onChange(of: store.focusFilterTick) { filterFocused = true }
         #if DEBUG
         .onAppear { applyDebugStart() }
         #endif
@@ -321,6 +329,7 @@ struct BoardView: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption)
             TextField("Filtern …", text: $search).textFieldStyle(.plain).frame(width: 170)
+                .focused($filterFocused)
             if !search.isEmpty {
                 Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.borderless)

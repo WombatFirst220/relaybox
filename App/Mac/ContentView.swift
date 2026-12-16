@@ -8,6 +8,8 @@ struct ContentView: View {
     @AppStorage("collapsedCategories") private var collapsedRaw = ""
     @State private var showNewCategory = false
     @State private var newCategoryName = ""
+    /// The Esc key monitor (`handleEscape`) while the window is on screen.
+    @State private var escapeMonitor: Any?
     /// The project „Aus Relaybox entfernen …“ asks about (nil: no question open).
     @State private var projectToRemove: ProjectEntry?
 
@@ -164,9 +166,9 @@ struct ContentView: View {
             }
             ToolbarItem {
                 Button { store.reload() } label: {
-                    Label("Aktualisieren", systemImage: "arrow.clockwise")
+                    Label("Neu einlesen", systemImage: "arrow.clockwise")
                 }
-                .help("Liest Pool und Git-Status neu ein")
+                .help("Liest Backlog und Projektstände neu ein (⌥⌘R)")
             }
         }
         .alert(store.syncReport?.title ?? "", isPresented: Binding(
@@ -207,6 +209,20 @@ struct ContentView: View {
         } message: { _ in
             Text("Das Projekt verschwindet auf allen deinen Rechnern aus der Projektliste. Der Ordner auf diesem Mac, das Repository und das Backlog im Pool bleiben erhalten. Fügst du den Ordner später wieder hinzu, ist das Backlog wieder da.")
         }
+        .onAppear {
+            guard escapeMonitor == nil else { return }
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                // only plain values cross into the main actor (NSEvent isn't Sendable); monitors run on the main thread
+                let isPlainEscape = event.keyCode == 53 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty
+                let windowNumber = event.windowNumber
+                let used = isPlainEscape && MainActor.assumeIsolated { handleEscape(inWindow: windowNumber) }
+                return used ? nil : event
+            }
+        }
+        .onDisappear {
+            if let monitor = escapeMonitor { NSEvent.removeMonitor(monitor) }
+            escapeMonitor = nil
+        }
         .sheet(isPresented: $showNewCategory) {
             NewCategorySheet(name: $newCategoryName, onCancel: { showNewCategory = false }, onCreate: createCategory)
         }
@@ -225,6 +241,23 @@ struct ContentView: View {
             }
         }
         #endif
+    }
+
+    /// Esc in the main window while the details are open: typing in a field (filter, title, description) only
+    /// leaves the field – so Esc there never closes the details by accident; the next Esc closes them. Sheets,
+    /// alerts, popovers and menus keep their own Esc (they aren't the main window, or a sheet is attached).
+    /// A key monitor rather than `onExitCommand`: that one stays silent once no view has the focus, so the second
+    /// Esc after leaving a field would do nothing. Returns true when Esc was used here.
+    private func handleEscape(inWindow windowNumber: Int) -> Bool {
+        guard showsInspector,
+              let window = NSApp.keyWindow, window.windowNumber == windowNumber,
+              window.identifier?.rawValue == "main", window.attachedSheet == nil else { return false }
+        if window.firstResponder is NSText {
+            window.makeFirstResponder(nil)
+        } else {
+            store.inspectedItemID = nil
+        }
+        return true
     }
 
     static let minWidth: CGFloat = 880

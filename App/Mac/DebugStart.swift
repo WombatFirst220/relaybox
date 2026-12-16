@@ -31,7 +31,11 @@ import RelayboxCore
 /// - `RELAYBOX_DEBUG_TASTEN` = comma list of key presses, sent inside the app (no Accessibility permission needed),
 ///   the first 3 s after the start, then 1 s apart: `text:<Zeichen>` types them; otherwise a key with optional
 ///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `cmd-return`, `cmd-n`, `shift-cmd-n`,
-///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second. Each press is logged on stderr.
+///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second; `menue:<Titel>` chooses that menu item as if clicked
+///   (greyed out: nothing happens). Each step is logged on stderr. Shortcuts with Shift don't arrive as made here
+///   (the menu matches against the real Shift key) – use `menue:` for them.
+/// - `RELAYBOX_DEBUG_MENUE` = `1` – writes the app's menu bar (titles, shortcuts, greyed out or not) to stderr,
+///   2 s after the start and once more after the last key press of `RELAYBOX_DEBUG_TASTEN`
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -188,6 +192,9 @@ enum DebugStart {
             for token in keys.split(separator: ",").map({ String($0).trimmingCharacters(in: .whitespaces) }) {
                 if token.lowercased() == "pause" {
                     steps.append {}
+                } else if token.lowercased().hasPrefix("menue:") {
+                    let title = String(token.dropFirst("menue:".count))
+                    steps.append { chooseMenuItem(title) }
                 } else if token.lowercased().hasPrefix("text:") {
                     let text = String(token.dropFirst("text:".count))
                     steps.append {
@@ -203,12 +210,21 @@ enum DebugStart {
                     report("RELAYBOX_DEBUG_TASTEN: „\(token)“ – unbekannte Taste")
                 }
             }
+            let dumpAfter = value("RELAYBOX_DEBUG_MENUE") != nil
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(3))
                 for step in steps {
                     step()
                     try? await Task.sleep(for: .seconds(1))
                 }
+                if dumpAfter { dumpMenu() }
+            }
+        }
+
+        if value("RELAYBOX_DEBUG_MENUE") != nil {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                dumpMenu()
             }
         }
 
@@ -280,16 +296,62 @@ enum DebugStart {
             report("RELAYBOX_DEBUG_TASTEN: kein Fenster für den Tastendruck")
             return
         }
+        // like a real keyboard: Shift changes the letter in both (`charactersIgnoringModifiers` keeps Shift)
         var shown = chars
         if modifiers.contains(.shift), chars.count == 1, chars.first?.isLetter == true { shown = chars.uppercased() }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: shown, charactersIgnoringModifiers: chars,
+                windowNumber: window.windowNumber, context: nil, characters: shown, charactersIgnoringModifiers: shown,
                 isARepeat: false, keyCode: keyCode
             ) else { continue }
             NSApp.postEvent(event, atStart: false)
         }
+    }
+
+    /// Chooses the menu item titled `title` (any menu of the menu bar) – only when it is enabled, like a click.
+    static func chooseMenuItem(_ title: String) {
+        guard let bar = NSApp.mainMenu else { return }
+        for top in bar.items {
+            guard let menu = top.submenu else { continue }
+            menu.update()
+            if let index = menu.items.firstIndex(where: { $0.title == title }) {
+                let item = menu.items[index]
+                report("Menü gewählt: \(title)" + (item.isEnabled ? "" : " (grau – nichts passiert)"))
+                if item.isEnabled { menu.performActionForItem(at: index) }
+                return
+            }
+        }
+        report("RELAYBOX_DEBUG_TASTEN: kein Menüpunkt „\(title)“")
+    }
+
+    /// The menu bar as text (like an Accessibility excerpt): one line per item with its shortcut, `(grau)` when off.
+    static func dumpMenu() {
+        guard let menu = NSApp.mainMenu else { return report("Menü: keine Menüleiste") }
+        // validate first, so greyed-out items show as they would when the user opens the menu
+        func walk(_ menu: NSMenu, depth: Int) {
+            menu.update()
+            for item in menu.items {
+                if item.isSeparatorItem {
+                    report(String(repeating: "  ", count: depth) + "—")
+                    continue
+                }
+                var key = ""
+                if !item.keyEquivalent.isEmpty {
+                    let m = item.keyEquivalentModifierMask
+                    key = (m.contains(.control) ? "⌃" : "") + (m.contains(.option) ? "⌥" : "") + (m.contains(.shift) ? "⇧" : "")
+                        + (m.contains(.command) ? "⌘" : "")
+                    switch item.keyEquivalent {
+                    case "\r": key += "↩"
+                    case "\u{1b}": key += "Esc"
+                    default: key += item.keyEquivalent.uppercased()
+                    }
+                }
+                report(String(repeating: "  ", count: depth) + "Menü: \(item.title)" + (key.isEmpty ? "" : "  \(key)") + (item.isEnabled ? "" : "  (grau)"))
+                if depth == 0, let sub = item.submenu { walk(sub, depth: 1) }
+            }
+        }
+        walk(menu, depth: 0)
     }
 
     /// A start value that doesn't fit: said on stderr of the Debug build (the script shows it), nothing else happens.

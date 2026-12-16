@@ -38,6 +38,12 @@ struct InboxView: View {
                 }
             }
         }
+        // „Neue Idee“ ⌘N from the menu („Neuer Bug“ is off here: the „Eingang“ only takes ideas)
+        .onChange(of: store.createRequest) { _, request in
+            guard let request else { return }
+            store.createRequest = nil
+            if request.kind == .idea { creating = true }
+        }
         .sheet(isPresented: $creating) {
             NewItemSheet(kindTitle: "Neue Idee", projectName: nil) { title, details, _ in
                 store.createItem(project: nil, title: title, details: details, isBug: false) != nil

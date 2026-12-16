@@ -71,6 +71,40 @@ final class RelayboxStore {
     /// Why the last change of the AI roles wasn't saved (shown in the settings next to them); nil after a save.
     var settingsError: String?
 
+    /// „Neue Idee“ (⌘N) / „Neuer Bug“ (⇧⌘N) from the menu: the board or the „Eingang“ on screen opens its sheet
+    /// and sets this back to nil. A new id per request, so the same kind twice in a row is seen twice.
+    var createRequest: CreateRequest?
+    /// Counts „Filtern …“ (⌘F) from the menu: the board on screen puts the insertion point into its filter field.
+    var focusFilterTick = 0
+
+    struct CreateRequest: Equatable {
+        enum Kind: Equatable { case idea, bug }
+        let kind: Kind
+        let id = UUID()
+    }
+
+    /// „Neue Idee“ can be created where the user looks: a pool, and a project's board or the „Eingang“ on screen
+    /// (not the archive, not without a project).
+    var canCreate: Bool {
+        config != nil && !isArchiveSelected && (isInboxSelected || selectedProject != nil)
+    }
+
+    /// „Neuer Bug“ needs a project: the „Eingang“ only takes ideas.
+    var canCreateBug: Bool { canCreate && !isInboxSelected }
+
+    /// A project's board is on screen (filter and layout commands act on it).
+    var showsBoard: Bool { config != nil && selectedProject != nil }
+
+    /// „Als Spalten“ / „Als Liste“ from the menu: saved like the picker on the board does (a Debug start layout is
+    /// replaced instead, never saved).
+    func setBoardLayout(_ layout: String) {
+        if debugLayout != nil {
+            debugLayout = layout
+        } else {
+            UserDefaults.standard.set(layout, forKey: "boardLayout")
+        }
+    }
+
     var pool: TaskPool? {
         config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
     }
