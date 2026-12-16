@@ -66,3 +66,11 @@ jobs:
           xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Debug \
             -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
           test -x "$RUNNER_TEMP/dd/Build/Products/Debug/Relaybox.app/Contents/MacOS/rb"
+      # the app has many `#if DEBUG` branches: a mistake only the Release build has would otherwise first show in
+      # scripts/release-mac.sh
+      - name: Build Mac app (Release)
+        run: |
+          cd App
+          xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
+          test -x "$RUNNER_TEMP/dd/Build/Products/Release/Relaybox.app/Contents/MacOS/rb"
