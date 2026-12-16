@@ -48,6 +48,9 @@ struct RBMain {
         if rest.first?.lowercased() == "pool" {
             return poolCommand(args: Array(rest.dropFirst()))
         }
+        if ["update", "aktualisieren"].contains(rest.first?.lowercased() ?? "") {
+            return updateCommand()
+        }
         if ["rechner", "machine"].contains(rest.first?.lowercased() ?? "") {
             return machineCommand(args: Array(rest.dropFirst()))
         }
@@ -391,6 +394,27 @@ struct RBMain {
         print("  \(UI.dim("Verbinden: rb pool setzen \(example)"))")
         print("  \(UI.dim("Projekte:  rb pool projekte ~/code"))")
         print()
+        return 0
+    }
+
+    /// `rb update`: asks GitHub (only on this command, never by itself) whether there is a newer version and says how to
+    /// get it. Loads and replaces nothing.
+    private static func updateCommand() -> Int32 {
+        UI.announce("GitHub")
+        switch GitHubUpdater.checkViaGit(currentVersion: version) {
+        case .failure(let problem):
+            UI.err("GitHub war nicht erreichbar (\(UI.t(problem.reason))).")
+            return 1
+        case .success(nil):
+            UI.ok("rb \(version) ist aktuell.")
+        case .success(let newer?):
+            UI.info("Neue Fassung \(UI.bold(UI.t(newer))) verfügbar (installiert: \(version)).")
+            #if os(Linux)
+            print("    Aktualisieren: im Relaybox-Ordner  git pull && ./scripts/install-linux.sh")
+            #else
+            print("    Laden: https://github.com/\(GitHubUpdater.defaultRepo)/releases/latest")
+            #endif
+        }
         return 0
     }
 

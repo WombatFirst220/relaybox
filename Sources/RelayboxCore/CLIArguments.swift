@@ -297,6 +297,9 @@ public enum CLICommands {
                    usage: ["rb rechner [Name]", "rb rechner <Name> --von <alter Name>"],
                    summary: "Namen dieses Rechners zeigen oder ändern; die gesicherten Stände ziehen mit um "
                        + "(--von: Stände eines alten Namens nachträglich übertragen)."),
+        CLICommand(["update", "aktualisieren"],
+                   usage: ["rb update"],
+                   summary: "Bei GitHub nachsehen, ob es eine neuere Fassung gibt (nur auf diesen Befehl hin; lädt nichts)."),
         CLICommand(["install"],
                    usage: ["rb install"],
                    summary: "Befehl rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)."),

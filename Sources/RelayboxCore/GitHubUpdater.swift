@@ -1,6 +1,7 @@
 import Foundation
 
-/// Checks GitHub Releases for newer versions of Relaybox — no private update server required.
+/// Checks GitHub Releases for newer versions of Relaybox — no private update server required. The app asks GitHub's
+/// API (`checkLatest`, Apple systems only); `rb update` asks with git (`checkViaGit`, also under Linux).
 public enum GitHubUpdater {
     public static let defaultRepo = "WombatFirst220/relaybox"
 
@@ -57,6 +58,40 @@ public enum GitHubUpdater {
             pageURL: pageURL,
             downloadURL: dlURL
         )
+    }
+    #endif
+
+    /// The newest release among the tags `git ls-remote --tags --refs` printed (`<id>\trefs/tags/v1.2.0` per line):
+    /// only tags of the form `v<Zahlen>[.<Zahlen>…]` without a suffix count, ordered by `isNewer`. nil when none fits.
+    public static func latestVersion(fromTagList output: String) -> String? {
+        var best: String?
+        for line in output.split(whereSeparator: \.isNewline) {
+            let cols = line.split(separator: "\t")
+            guard cols.count == 2 else { continue }
+            let ref = cols[1].trimmingCharacters(in: .whitespaces)
+            let prefix = "refs/tags/v"
+            guard ref.hasPrefix(prefix) else { continue }
+            let version = String(ref.dropFirst(prefix.count))
+            let numbers = version.split(separator: ".", omittingEmptySubsequences: false)
+            guard numbers.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else { continue }
+            if best.map({ isNewer(version, than: $0) }) ?? true { best = version }
+        }
+        return best
+    }
+
+    #if !os(iOS)
+    /// Asks GitHub with git (no libcurl, also under Linux) for the newest release: `git ls-remote --tags --refs` on the
+    /// public repo, with the time limit of other server calls. Success: the newer version, or nil when `currentVersion`
+    /// is the newest; failure: why GitHub couldn't be asked. git never asks for a login here (a missing repo would
+    /// otherwise make GitHub ask for one).
+    public static func checkViaGit(currentVersion: String, repo: String = defaultRepo) -> Result<String?, GitSync.ServerProblem> {
+        let args = ["ls-remote", "--tags", "--refs", "https://github.com/\(repo).git", "v*"]
+        let r = Shell.run(executable: "/usr/bin/env", arguments: ["GIT_TERMINAL_PROMPT=0", "git"] + args,
+                          cwd: NSTemporaryDirectory(), timeout: GitSync.networkTimeout(for: args))
+        if r.timedOut { return .failure(GitSync.ServerProblem(reason: "keine Antwort")) }
+        guard r.ok else { return .failure(GitSync.ServerProblem(reason: GitSync.errorReason(r.stderr, exitCode: r.exitCode))) }
+        guard let latest = latestVersion(fromTagList: r.stdout), isNewer(latest, than: currentVersion) else { return .success(nil) }
+        return .success(latest)
     }
     #endif
 

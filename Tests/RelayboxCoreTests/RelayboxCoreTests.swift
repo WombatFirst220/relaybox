@@ -307,6 +307,44 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertFalse(GitHubUpdater.isNewer("0.9.9", than: "1.0.0"))
     }
 
+    func testLatestVersionFromTagList() {
+        let list = "abc1\trefs/tags/v1.0.0\nabc2\trefs/tags/v1.2.0\nabc3\trefs/tags/v1.10.0\n"
+            + "abc4\trefs/tags/v2.0.0-beta\nabc5\trefs/tags/sonstiges\nabc6\trefs/tags/v3.x\nabc7\trefs/tags/v\n"
+        XCTAssertEqual(GitHubUpdater.latestVersion(fromTagList: list), "1.10.0")
+        XCTAssertEqual(GitHubUpdater.latestVersion(fromTagList: "abc\trefs/tags/v1.0.0"), "1.0.0")
+        XCTAssertNil(GitHubUpdater.latestVersion(fromTagList: ""))
+        XCTAssertNil(GitHubUpdater.latestVersion(fromTagList: "abc\trefs/tags/v2.0.0-rc1\n"))
+    }
+
+    /// `rb update` asks with git: GitHub is redirected to a local bare repo here (never the real one).
+    func testCheckViaGitFindsTheNewerTag() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let repo = tmp.appendingPathComponent("gh/beispiel/relaybox.git"), work = tmp.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        func git(_ args: [String], _ dir: URL) {
+            let r = GitSync.runGit(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"] + args,
+                                   cwd: dir.path)
+            XCTAssertTrue(r.ok, "git \(args): \(r.stderr)")
+        }
+        git(["init", "-q", "--bare"], repo)
+        git(["init", "-q"], work)
+        git(["commit", "-q", "--allow-empty", "-m", "x"], work)
+        for tag in ["v1.0.0", "v1.1.0", "v1.2.0-beta"] { git(["tag", tag], work) }
+        git(["push", "-q", repo.path, "--tags"], work)
+        env.set("GIT_CONFIG_COUNT", "1")
+        env.set("GIT_CONFIG_KEY_0", "url.\(tmp.appendingPathComponent("gh").path)/.insteadOf")
+        env.set("GIT_CONFIG_VALUE_0", "https://github.com/")
+
+        XCTAssertEqual(try GitHubUpdater.checkViaGit(currentVersion: "1.0.0", repo: "beispiel/relaybox").get(), "1.1.0")
+        XCTAssertNil(try GitHubUpdater.checkViaGit(currentVersion: "1.1.0", repo: "beispiel/relaybox").get())
+        guard case .failure(let problem) = GitHubUpdater.checkViaGit(currentVersion: "1.0.0", repo: "beispiel/fehlt") else {
+            return XCTFail("a missing repo is an error")
+        }
+        XCTAssertFalse(problem.reason.isEmpty)
+    }
+
     func testVersionComparisonWithPreReleases() {
         // the finished version is newer than its pre-release; a pre-release is only offered to pre-release users
         XCTAssertTrue(GitHubUpdater.isNewer("1.1.0", than: "1.1.0-beta"))

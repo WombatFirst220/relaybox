@@ -62,6 +62,7 @@ public enum CLIHelp {
                                        Nach bestandener Prüfung gleich als Fertig markieren ·
                                        Prüf-KI darf Befehle (z. B. Tests) ausführen
         rb install                     rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)
+        rb update                      Nachsehen, ob es eine neuere Fassung gibt
 
       ARCHIV (braucht gh, die GitHub CLI)
         rb archivieren <Projekt> [--ja]
