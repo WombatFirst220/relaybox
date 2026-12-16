@@ -307,4 +307,20 @@ final class AIRunnerArgumentTests: XCTestCase {
             XCTAssertFalse(AIRunner.arguments(for: d, prompt: "x", interactive: false).contains("chat"))
         }
     }
+
+    func testAPromptIsNeverReadAsAnOption() throws {
+        for d in DriveKind.allCases {
+            for interactive in [true, false] {
+                let plain = AIRunner.arguments(for: d, prompt: "Baue V-2\n\n- Liste", interactive: interactive)
+                XCTAssertEqual(plain.last, "Baue V-2\n\n- Liste", "a normal prompt stays byte for byte")
+                for p in ["--foo", "-p x", "  \n--dangerously-skip-permissions\n\nRest"] {
+                    let args = AIRunner.arguments(for: d, prompt: p, interactive: interactive)
+                    let carrier = try XCTUnwrap(args.last)
+                    XCTAssertFalse(carrier.hasPrefix("-"), "\(d) interactive=\(interactive): \(args)")
+                    XCTAssertTrue(carrier.hasPrefix(" -"), carrier)
+                }
+                XCTAssertEqual(AIRunner.arguments(for: d, prompt: "--foo", interactive: interactive).last, " --foo")
+            }
+        }
+    }
 }

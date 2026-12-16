@@ -52,8 +52,12 @@ public enum AIRunner {
     /// - interactive: start a session that keeps running, optionally with a first prompt.
     /// - one-shot (`interactive: false`): answer `prompt` and exit (print mode).
     /// Antigravity (`agy`) has no `chat` subcommand: `-i` starts with a first prompt, `-p` prints one answer.
+    /// A prompt that starts with `-` (after leading spaces/line breaks) gets one space in front, so no CLI can read
+    /// a free task like `rb claude "--dangerously-skip-permissions"` as one of its options.
     public static func arguments(for drive: DriveKind, prompt: String?, interactive: Bool) -> [String] {
-        let prompt = prompt ?? ""
+        let raw = prompt ?? ""
+        let trimmed = String(raw.drop(while: { $0.isWhitespace }))
+        let prompt = trimmed.hasPrefix("-") ? " " + trimmed : raw
         if interactive {
             guard !prompt.isEmpty else { return [] }
             switch drive {
