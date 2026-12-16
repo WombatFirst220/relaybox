@@ -31,6 +31,15 @@ public enum RelayboxPaths {
 
     /// The configuration folder of this process (see `configDir(environment:)`).
     public static var configDir: URL { configDir(environment: ProcessInfo.processInfo.environment) }
+
+    /// `path` for display, with the home folder shortened to `~` (`/Users/anna/Developer` → `~/Developer`); paths
+    /// outside it stay as they are.
+    public static func tildePath(_ path: String, home: String = RelayboxPaths.home) -> String {
+        guard home.count > 1 else { return path }
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
 }
 
 /// Whether a folder is in a search path such as `$PATH` – so `rb install` can say when `rb` would not be found.

@@ -30,6 +30,10 @@ import RelayboxCore
 ///   - `uebernehmen:<Ordner>` – „In neuen Pool übernehmen …“ with this folder picked, 2 s after the step before
 ///     (writes the configuration: only with `RELAYBOX_CONFIG` set and without `RELAYBOX_POOL`, which would hide the
 ///     new pool – otherwise nothing is clicked)
+///   - `rechner:<Name>` – opens the settings (tab „pool“), types the name under „Dieser Rechner“ and clicks „Ändern“
+///   - `projekte-ordner:<Ordner>` – opens the settings (tab „pool“) and picks this folder with „Ändern …“ next to
+///     „Projekte-Ordner“ (greyed out with `RELAYBOX_PROJECTS` set: then only the result line says so)
+///     (both write the configuration: only with `RELAYBOX_CONFIG` set – otherwise nothing is clicked)
 /// - `RELAYBOX_DEBUG_TASTEN` = comma list of key presses, sent inside the app (no Accessibility permission needed),
 ///   the first 3 s after the start, then 1 s apart: `text:<Zeichen>` types them; otherwise a key with optional
 ///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `space`, `hoch`/`runter`/`links`/`rechts`
@@ -189,10 +193,18 @@ enum DebugStart {
                         continue
                     }
                     steps.append { Task { await store.importLegacyPool(into: folder) } }
+                } else if lower.hasPrefix("rechner:") || lower.hasPrefix("projekte-ordner:") {
+                    // „Ändern“ in Einstellungen › Pool & Rechner › Dieser Rechner – writes the configuration
+                    guard env["RELAYBOX_CONFIG"] != nil else {
+                        report("RELAYBOX_DEBUG_KLICK=\(click) nur mit RELAYBOX_CONFIG – nichts geklickt")
+                        continue
+                    }
+                    store.debugSettingsClick = click
+                    if store.debugSettingsTab == nil { store.debugSettingsTab = "pool" }
                 } else if lower == "widerrufen" {
                     steps.append { store.undoDiscard() }
                 } else {
-                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>], widerrufen, idee-anlegen:<Titel>, entfernen:<Projekt> oder uebernehmen:<Ordner>")
+                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>], widerrufen, idee-anlegen:<Titel>, entfernen:<Projekt>, uebernehmen:<Ordner>, rechner:<Name> oder projekte-ordner:<Ordner>")
                 }
             }
             if !steps.isEmpty {

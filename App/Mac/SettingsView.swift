@@ -8,6 +8,10 @@ struct SettingsView: View {
     /// Results of the last actions here – the main window's toast isn't visible from the settings.
     @State private var cliResult: ActionResult?
     @State private var poolResult: ActionResult?
+    @State private var machineResult: ActionResult?
+    @State private var projectsResult: ActionResult?
+    /// The name typed in „Dieser Rechner“ – filled with the current name when the settings appear and after a rename.
+    @State private var machineDraft = ""
 
     var body: some View {
         @Bindable var store = store
@@ -124,8 +128,59 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Dieser Rechner & Updates") {
-                    LabeledContent("Rechnername") { Text(store.config?.machineName ?? RelayboxConfig.defaultMachineName()) }
+                Section("Dieser Rechner") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("Name")
+                            Spacer()
+                            TextField("Name", text: $machineDraft)
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 200)
+                                .onSubmit { if canRename { rename() } }
+                            Button("Ändern") { rename() }
+                                .disabled(!canRename)
+                        }
+                        Text("Unter diesem Namen sichert „Stand sichern“ deine Arbeit. Jeder Rechner braucht einen eigenen Namen.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if store.busyMessage == RelayboxStore.renamingMessage {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text(RelayboxStore.renamingMessage).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else if let machineResult {
+                            resultLine(machineResult)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("Projekte-Ordner")
+                            Spacer()
+                            Text(store.config.map { RelayboxPaths.tildePath($0.projectsDir) } ?? "nicht eingerichtet")
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button("Ändern …") {
+                                pickFolder(title: "Ordner wählen", startingAt: store.config?.projectsDir) {
+                                    projectsResult = store.setProjectsFolder($0)
+                                }
+                            }
+                            .disabled(store.config == nil || store.projectsFolderFromEnvironment)
+                        }
+                        Text("Hier liegen deine Projekte auf diesem Mac; hierhin holt Relaybox Projekte von anderen Rechnern.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if store.projectsFolderFromEnvironment {
+                            Text("Für diesen Start von außen vorgegeben.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let projectsResult { resultLine(projectsResult) }
+                    }
+                }
+
+                Section("Updates") {
                     LabeledContent("Version") { Text(RelayboxStore.appVersion) }
                     HStack {
                         Button("Auf GitHub nach Updates suchen") { Task { await store.checkForUpdates() } }
@@ -139,19 +194,48 @@ struct SettingsView: View {
             .tabItem { Label("Pool & Ablage", systemImage: "externaldrive") }
             .tag("pool")
         }
-        .frame(width: 560, height: 480)
+        .frame(width: 560, height: 660)
         .onAppear {
+            machineDraft = store.currentMachineName
             // a Debug start value (`DebugStart`) chooses the tab once
             if let start = store.debugSettingsTab {
                 tab = start
                 store.debugSettingsTab = nil
             }
             #if DEBUG
-            if store.debugSettingsClick == "rb-installieren" {
+            if let click = store.debugSettingsClick {
                 store.debugSettingsClick = nil
-                cliResult = store.installCLISymlink()
+                if click == "rb-installieren" {
+                    cliResult = store.installCLISymlink()
+                } else if click.lowercased().hasPrefix("rechner:") {
+                    let name = String(click.dropFirst("rechner:".count))
+                    machineDraft = name
+                    rename(to: name)
+                } else if click.lowercased().hasPrefix("projekte-ordner:") {
+                    let folder = String(click.dropFirst("projekte-ordner:".count))
+                    projectsResult = store.projectsFolderFromEnvironment
+                        ? ActionResult(ok: false, text: "Für diesen Start von außen vorgegeben – nicht geklickt.")
+                        : store.setProjectsFolder(folder)
+                }
             }
             #endif
+        }
+    }
+
+    /// „Ändern“ next to the name: something typed that differs from the current name, and nothing else running.
+    private var canRename: Bool {
+        let typed = machineDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !typed.isEmpty && typed != store.currentMachineName && store.busyMessage == nil
+    }
+
+    private func rename(to typed: String? = nil) {
+        machineResult = nil
+        let typed = typed ?? machineDraft
+        Task {
+            let result = await store.renameMachine(to: typed)
+            machineResult = result
+            // after a rename: the name as it is used now (cleaned up); a refused name stays typed to correct it
+            if result.ok { machineDraft = store.currentMachineName }
         }
     }
 

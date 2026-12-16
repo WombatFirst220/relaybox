@@ -692,6 +692,15 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertNil(RelayboxConfig.configVariableProblem)
     }
 
+    func testTildePathShortensOnlyTheHomeFolder() {
+        XCTAssertEqual(RelayboxPaths.tildePath("/tmp/h/Developer", home: "/tmp/h"), "~/Developer")
+        XCTAssertEqual(RelayboxPaths.tildePath("/tmp/h", home: "/tmp/h"), "~")
+        // a folder whose name only starts like the home folder stays as it is
+        XCTAssertEqual(RelayboxPaths.tildePath("/tmp/hallo/Developer", home: "/tmp/h"), "/tmp/hallo/Developer")
+        XCTAssertEqual(RelayboxPaths.tildePath("/srv/projekte", home: "/tmp/h"), "/srv/projekte")
+        XCTAssertEqual(RelayboxPaths.tildePath("/srv/projekte", home: "/"), "/srv/projekte")
+    }
+
     func testHomeAndConfigFolderFollowTheEnvironment() {
         XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h"]), "/tmp/h")
         XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h/"]), "/tmp/h")

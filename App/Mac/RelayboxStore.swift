@@ -565,6 +565,112 @@ final class RelayboxStore {
         }
     }
 
+    // MARK: - This Mac (name and projects folder)
+
+    static let renamingMessage = "Benenne Rechner um …"
+
+    /// This Mac's name as „Stand sichern“ uses it: from the configuration – or, without a pool yet, from its file
+    /// (`MACHINE=`) or the host name.
+    var currentMachineName: String {
+        if let config { return config.machineName }
+        let fileName = RelayboxConfig.loadFile()["MACHINE"].map(RelayboxConfig.sanitizedMachineName) ?? ""
+        return fileName.isEmpty ? RelayboxConfig.defaultMachineName() : fileName
+    }
+
+    /// The projects folder is given from outside for this start (`RELAYBOX_PROJECTS`): the settings can't change it.
+    var projectsFolderFromEnvironment: Bool {
+        ProcessInfo.processInfo.environment["RELAYBOX_PROJECTS"] != nil
+    }
+
+    /// Like `rb rechner <Name>`: gives this Mac a new name and moves the parked states of its projects along
+    /// (`MachineRename`, in the background – the git servers are asked). The result is said in app words.
+    func renameMachine(to name: String) async -> ActionResult {
+        guard busyMessage == nil else {
+            return ActionResult(ok: false, text: "Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+        }
+        busyMessage = Self.renamingMessage
+        defer { busyMessage = nil }
+        let outcome: Result<MachineRename.Report, PoolListProblem> = await Task.detached {
+            // like `rb rechner`: without a pool there are no projects, but the name can still be set
+            let loaded = RelayboxConfig.load()
+            let fileName = RelayboxConfig.loadFile()["MACHINE"].map(RelayboxConfig.sanitizedMachineName) ?? ""
+            let cfg = loaded ?? RelayboxConfig(poolPath: "", projectsDir: "", machineName: fileName)
+            var list: [ProjectEntry] = []
+            if let loaded, loaded.poolFolderExists {
+                let pool = TaskPool(poolPath: loaded.poolPath, machineName: loaded.machineName)
+                // without the list nobody knows which states to move: change nothing
+                if let problem = pool.projectsProblem() { return .failure(PoolListProblem(text: problem)) }
+                list = pool.loadProjects()
+            }
+            return .success(MachineRename.run(config: cfg, projects: list, newName: name))
+        }.value
+        switch outcome {
+        case .failure(let problem):
+            return ActionResult(ok: false, text: "\(problem.text) Es wurde nichts geändert.")
+        case .success(let report):
+            reload()
+            return Self.renameResult(report)
+        }
+    }
+
+    /// The pool's project list can't be read (its message): a rename changes nothing then.
+    private struct PoolListProblem: Error { let text: String }
+
+    /// The line under „Ändern“ after a rename (`MachineRename.Report`), without terminal commands.
+    nonisolated static func renameResult(_ report: MachineRename.Report) -> ActionResult {
+        switch report.problem {
+        case .emptyName?:
+            return ActionResult(ok: false, text: "Der Name darf nicht leer sein.")
+        case .nameTaken(let project)?:
+            return ActionResult(ok: false, text: "Unter dem Namen „\(report.name)“ liegen schon gesicherte Stände (Projekt \(project)) – "
+                + "heißt ein anderer Rechner so? Bitte einen anderen Namen wählen. Es wurde nichts geändert.")
+        case .saveFailed(let reason)?:
+            return ActionResult(ok: false, text: "Konnte den Namen nicht speichern (\(reason)). Es wurde nichts geändert.")
+        case .notOwnName?:
+            // only `rb rechner … --von` gives this; the app never passes an old name
+            return ActionResult(ok: false, text: "Es wurde nichts geändert.")
+        case nil:
+            break
+        }
+        if report.unchanged {
+            return ActionResult(ok: true, text: "Dieser Mac heißt schon „\(report.name)“.")
+        }
+        let moved = report.projects.reduce(0) { sum, p in
+            if case .moved(let n) = p.outcome { return sum + n }
+            return sum
+        }
+        var lines = ["Dieser Mac heißt jetzt „\(report.name)“. "
+            + (moved == 1 ? "1 gesicherter Stand wurde auf den neuen Namen übertragen."
+                          : "\(moved) gesicherte Stände wurden auf den neuen Namen übertragen.")]
+        for p in report.projects {
+            switch p.outcome {
+            case .failed(let reason):
+                // „Server nicht erreichbar (<englischer git-Text>)“: the app says only the first part
+                let short = reason.components(separatedBy: " (").first ?? reason
+                lines.append("\(p.name): \(short) – der Stand bleibt unter „\(report.previous)“ liegen.")
+            case .moved where p.notOurs > 0:
+                lines.append("\(p.name): " + (p.notOurs == 1
+                    ? "1 gesicherter Stand stammt nicht aus diesem Ordner und bleibt unter „\(report.previous)“."
+                    : "\(p.notOurs) gesicherte Stände stammen nicht aus diesem Ordner und bleiben unter „\(report.previous)“."))
+            default:
+                break
+            }
+        }
+        return ActionResult(ok: !report.hasFailures, text: lines.joined(separator: "\n"))
+    }
+
+    /// Like `rb projekte-ordner <Pfad>`: where the projects lie on this Mac (and where projects of other machines are
+    /// fetched to). Only `PROJECTS=` of the configuration changes; no project is moved.
+    func setProjectsFolder(_ path: String) -> ActionResult {
+        do {
+            let written = try PoolMigration.setProjectsDir(path)
+            reload()
+            return ActionResult(ok: true, text: "Projekte-Ordner: \(RelayboxPaths.tildePath(written))")
+        } catch {
+            return .failed(error)
+        }
+    }
+
     func addProject(folder: URL) {
         guard let pool, let cfg = config else { return }
         let path = folder.standardizedFileURL.path

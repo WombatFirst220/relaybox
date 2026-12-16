@@ -100,6 +100,8 @@ rb --version                    Fassung anzeigen
 
 Projekte außerhalb des Projekte-Ordners holt `rb sync` auf einem neuen Rechner nicht von selbst: dort einmal selbst
 klonen (oder mit `rb projekt add <Pfad>` neu aufnehmen). Vorhandene Ordner benutzt Relaybox wie gewohnt.
+Rechnername und Projekte-Ordner lassen sich auch in der Mac-App ändern: **Einstellungen › Pool & Ablage › Dieser
+Rechner**.
 
 **Farben:** Das Cockpit nutzt seine vollen Farben nur, wenn das Terminal `COLORTERM=truecolor` (oder `24bit`) meldet,
 sonst die 16 Grundfarben – das ist über SSH oft der Fall, weil `COLORTERM` dort meist nicht mitkommt. Mit
