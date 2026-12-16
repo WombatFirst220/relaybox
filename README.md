@@ -245,6 +245,8 @@ xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release b
 
 Wie man Relaybox für Tests von der eigenen Einrichtung trennt, steht unter [Wo liegt was?](#wo-liegt-was).
 
+Eine Fassung veröffentlichen: [`docs/release.md`](docs/release.md).
+
 ## Lizenz
 
 [MIT](LICENSE)
