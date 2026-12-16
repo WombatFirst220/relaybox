@@ -173,8 +173,9 @@ final class RelayboxTUI {
     /// The filter as it was before `/`: Esc in the filter field brings it back.
     private var filterBeforeEdit = ""
     private var commandBuffer = ""
-    /// Kind of a status line message: success (green „✓“), hint (yellow „!“) or error (red „✗“).
-    private enum StatusKind { case ok, hint, error }
+    /// Kind of a status line message: success (green „✓“), hint (yellow „!“), error (red „✗“) or – while reading –
+    /// progress (dimmed, no mark).
+    private enum StatusKind { case ok, hint, error, progress }
     /// The message in the bottom line; it lasts until the next key press (then the key bar is back).
     private var status: (kind: StatusKind, text: String)?
     /// The pool moved away (`UMGEZOGEN.json`): shown in the head bar instead of branch and machine.
@@ -190,11 +191,13 @@ final class RelayboxTUI {
     /// `:q` was entered.
     private var quitRequested = false
 
+    /// The project to start in (`rb <Projekt>`, the current folder's project).
+    private let initialProject: String?
+
+    /// Reads nothing yet: the pool and git are read in `run()`, once the screen can say „Lade Projekte …“.
     init(ctx: CLIContext, initialProject: ProjectEntry?) {
         self.ctx = ctx
-        reloadMeta()  // categories first: the row of a project depends on them
-        loadState(preferredProject: initialProject?.name)
-        reloadItems()
+        self.initialProject = initialProject?.name
     }
 
     private func loadState(preferredProject: String?) {
@@ -233,6 +236,10 @@ final class RelayboxTUI {
         TerminalGuard.install()
         enterTUI()
         defer { leaveTUI(); saveState() }
+        reloadAll {
+            reloadProjects()  // categories first: the row of a project depends on them
+            loadState(preferredProject: initialProject)
+        }
 
         while true {
             syncSelection()
@@ -330,7 +337,7 @@ final class RelayboxTUI {
                     if !targets.isEmpty {
                         markedItemIDs.removeAll()
                         ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
-                        reloadMeta(); reloadItems()
+                        reloadItems()
                         if saved { say(.ok, "\(targets.count) Vorhaben als Fertig markiert.") }
                     }
                 }
@@ -377,7 +384,7 @@ final class RelayboxTUI {
                     }
                 }
             case .char("r"):
-                reloadMeta(); reloadItems(); say(.ok, "Aktualisiert.")
+                reloadAll(); say(.ok, "Aktualisiert.")
             case .char("R"):
                 openAIPicker(forRelease: true)
             default: break
@@ -514,7 +521,7 @@ final class RelayboxTUI {
             case .char("f"), .char("F"):
                 let saved = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
-                reloadMeta(); reloadItems(); overlay = .none
+                reloadItems(); overlay = .none
                 if saved { say(.ok, "\(item.tag) als Fertig markiert.") }
             case .char("x"), .char("X"):
                 pendingDelete = [item]; overlay = .confirmDelete
@@ -545,7 +552,7 @@ final class RelayboxTUI {
                 let saved = poolWrite(done) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
-                reloadMeta(); reloadItems()
+                reloadItems()
                 if saved { say(.ok, done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht.") }
             default:
                 pendingDelete = []; overlay = .none
@@ -586,7 +593,7 @@ final class RelayboxTUI {
                 return try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: false)
             }) {
                 ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
-                reloadMeta(); reloadItems(); overlay = .none
+                reloadItems(); overlay = .none
                 if formSplitFeature {
                     runExternal { _ in _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: created.tag) }
                 } else {
@@ -598,7 +605,7 @@ final class RelayboxTUI {
                 try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: kind == .bug)
             }) {
                 ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
-                reloadMeta(); reloadItems(); overlay = .none
+                reloadItems(); overlay = .none
                 say(.ok, "\(created.tag) angelegt.")
             }
         }
@@ -653,7 +660,7 @@ final class RelayboxTUI {
         leaveTUI()
         if isRel { _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind) }
         else { _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false) }
-        enterTUI(); reloadMeta(); reloadItems()
+        enterTUI(); reloadAll()
         say(.ok, isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label).")
     }
 
@@ -705,12 +712,27 @@ final class RelayboxTUI {
         Console.flush()
         _ = readLine()
         enterTUI()
-        reloadMeta(); reloadItems()
+        reloadAll()
     }
 
     // MARK: - Data
 
-    private func reloadMeta() {
+    /// Reads every project anew – list, categories, counters and git (start, `r`, back from outside the cockpit).
+    /// It can take a while with many projects, so the bottom line says „Lade Projekte …“ meanwhile. `load` is the
+    /// reading (default: `reloadProjects`); the items of the selected project follow.
+    private func reloadAll(_ load: () -> Void) {
+        say(.progress, "Lade Projekte …")
+        render()
+        status = nil
+        load()
+        reloadItems()
+    }
+
+    private func reloadAll() { reloadAll { reloadProjects() } }
+
+    /// The full read: project list, categories, open items of every project, branch and changed files (git).
+    /// Small changes to items only recount the selected project (`reloadItems`).
+    private func reloadProjects() {
         movedNotice = PoolMigration.movedMarker(in: ctx.config.poolPath)?.terminalNotice
         ctx.projects = ctx.pool.loadProjects()
         categories = ctx.pool.loadOrganization().categories
@@ -768,6 +790,8 @@ final class RelayboxTUI {
         itemsProject = selectedProject?.name
         guard let proj = selectedProject else { items = []; return }
         items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
+        // the counter behind the project name follows at once (no reading of the other projects, no git)
+        itemCounts[proj.name] = items.filter { $0.stage != .done }.count
         markedItemIDs.removeAll()
         selectedItemRowIdx = min(selectedItemRowIdx, max(0, itemRows().count - 1))
     }
@@ -1063,8 +1087,10 @@ final class RelayboxTUI {
             case .ok: (pal.ok, "✓")
             case .hint: (pal.warn, "!")
             case .error: (pal.err, "✗")
+            case .progress: (pal.muted, "")
             }
-            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain("\(mark) \(status.text)", cols - 1))\(pal.reset)"
+            let line = mark.isEmpty ? status.text : "\(mark) \(status.text)"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain(line, cols - 1))\(pal.reset)"
         } else if !markedItemIDs.isEmpty {
             // as long as items are marked, the line says so (from the state, so it is never out of date)
             let line = "\(markedItemIDs.count) markiert · [x] Löschen · [f] Fertig · [Esc] Aufheben"
