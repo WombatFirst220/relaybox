@@ -404,10 +404,17 @@ enum WorkflowCommands {
             let note = ItemNote(machine: ctx.config.machineName, text: "[entwickelt-mit:\(chosenKind.cliSlug)] Sitzung gestartet")
             stageBefore = picked.stage
             sessionNoteID = note.id
-            let item = (try? ctx.pool.update(id: picked.id, project: picked.project) {
-                $0.stage = .build
-                $0.notes.append(note)
-            }) ?? picked
+            // A pool that can't be written (moved away, file not readable) would lose the session's state: stop first.
+            let item: WorkItem
+            do {
+                item = try ctx.pool.update(id: picked.id, project: picked.project) {
+                    $0.stage = .build
+                    $0.notes.append(note)
+                } ?? picked
+            } catch {
+                UI.err("\(picked.tag): \(UI.t(error.localizedDescription))")
+                return 1
+            }
             selectedItem = item
 
             var lines = ["Bearbeite Vorhaben \(item.tag): \(item.title)"]
@@ -433,14 +440,21 @@ enum WorkflowCommands {
         // 126/127: the AI never ran – nothing was built, so the item goes back to how it was.
         if code == 126 || code == 127 {
             if let item = selectedItem {
+                var restored = true
                 if let stageBefore, let sessionNoteID {
-                    _ = try? ctx.pool.update(id: item.id, project: item.project) {
-                        $0.notes.removeAll { $0.id == sessionNoteID }
-                        $0.stage = stageBefore
+                    do {
+                        _ = try ctx.pool.update(id: item.id, project: item.project) {
+                            $0.notes.removeAll { $0.id == sessionNoteID }
+                            $0.stage = stageBefore
+                        }
+                    } catch {
+                        restored = false
+                        UI.err("\(chosenKind.label) konnte nicht gestartet werden – \(item.tag) ließ sich nicht zurücksetzen: "
+                            + UI.t(error.localizedDescription))
                     }
                 }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
-                UI.err("\(chosenKind.label) konnte nicht gestartet werden – \(item.tag) bleibt unverändert.")
+                if restored { UI.err("\(chosenKind.label) konnte nicht gestartet werden – \(item.tag) bleibt unverändert.") }
             } else {
                 UI.err("\(chosenKind.label) konnte nicht gestartet werden.")
             }
@@ -471,7 +485,12 @@ enum WorkflowCommands {
             } else if next != "3" {
                 // The session may have run for hours: re-read the item so changes made meanwhile aren't lost.
                 let note = ItemNote(machine: ctx.config.machineName, text: "[ungeprueft] Fertig gebaut mit \(chosenKind.label) – wartet auf Zweit-KI-Prüfung")
-                _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.notes.append(note) }
+                do {
+                    _ = try ctx.pool.update(id: item.id, project: item.project) { $0.notes.append(note) }
+                } catch {
+                    UI.err("\(item.tag): nicht als fertig markiert – \(UI.t(error.localizedDescription))")
+                    return 1
+                }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.ok("\(item.tag) als fertig (ungeprüft) markiert.")
             }
@@ -615,6 +634,11 @@ enum WorkflowCommands {
             UI.err(msg)
             return 1
         }
+        // the verdict goes into the pool: when it can't be written there, don't spend a review on it
+        if let item = targetItem, let problem = ctx.pool.writeProblem() {
+            UI.err("\(item.tag): \(UI.t(problem))")
+            return 1
+        }
         let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
         UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(UI.t(project.name)) · entwickelt mit \(devSlugs)")
         let mayRunCommands = org.cli.reviewMayRunCommands
@@ -673,9 +697,15 @@ enum WorkflowCommands {
                 let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung bestanden (ob Tests liefen, hat der Prüfer nicht gesagt)" : cleanSummary)")
                 // Only --auto or the setting finish without asking; without a terminal (EOF) nothing is closed.
                 let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true, onEOF: false)
-                let updated = try? ctx.pool.update(id: item.id, project: item.project) {
-                    $0.notes.append(note)
-                    if shouldFinish { $0.stage = .done }
+                let updated: WorkItem?
+                do {
+                    updated = try ctx.pool.update(id: item.id, project: item.project) {
+                        $0.notes.append(note)
+                        if shouldFinish { $0.stage = .done }
+                    }
+                } catch {
+                    UI.err("\(item.tag): Prüfung bestanden, aber nicht gespeichert – \(UI.t(error.localizedDescription))")
+                    return 1
                 }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 if shouldFinish {
@@ -689,9 +719,14 @@ enum WorkflowCommands {
                 }
             } else {
                 let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:zurueck:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary)")
-                _ = try? ctx.pool.update(id: item.id, project: item.project) {
-                    $0.stage = .build
-                    $0.notes.append(note)
+                do {
+                    _ = try ctx.pool.update(id: item.id, project: item.project) {
+                        $0.stage = .build
+                        $0.notes.append(note)
+                    }
+                } catch {
+                    UI.err("\(item.tag): Zurückgegeben von \(reviewer.cliSlug), aber nicht gespeichert – \(UI.t(error.localizedDescription))")
+                    return 1
                 }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
                 UI.err("\(item.tag): Zurückgegeben von \(reviewer.cliSlug).")

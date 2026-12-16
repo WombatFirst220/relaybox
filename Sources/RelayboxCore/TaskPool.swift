@@ -214,6 +214,17 @@ public final class TaskPool: Sendable {
         if let marker = PoolMigration.movedMarker(in: rootURL.path) { throw PoolError.moved(folder: marker.folder) }
     }
 
+    /// Why nothing can be written to this pool right now (it moved away – `UMGEZOGEN.json`), or nil. Lets a caller
+    /// stop before work whose result couldn't be saved (an AI session, a review).
+    public func writeProblem() -> String? {
+        do {
+            try refuseIfMoved()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     public func saveProjects(_ projects: [ProjectEntry]) throws {
         try refuseIfMoved()
         // Older tools read `name folder remote` – our layout would scramble every entry for them.

@@ -283,12 +283,12 @@ final class RelayboxTUI {
                     statusMessage = Self.chooseItemFirst
                 } else if let proj = selectedProject {
                     let targets = bulkOrCurrent().filter { $0.stage != .done }
-                    for it in targets { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
+                    let saved = poolWrite(targets) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                     if !targets.isEmpty {
                         markedItemIDs.removeAll()
                         ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
                         reloadMeta(); reloadItems()
-                        statusMessage = "\(targets.count) Vorhaben als Fertig markiert."
+                        if saved { statusMessage = "\(targets.count) Vorhaben als Fertig markiert." }
                     }
                 }
             case .char("/"): inputMode = .filter
@@ -430,9 +430,10 @@ final class RelayboxTUI {
                 case .failure(let e): statusMessage = e.localizedDescription
                 }
             case .char("f"), .char("F"):
-                _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done }
+                let saved = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
-                reloadMeta(); reloadItems(); overlay = .none; statusMessage = "\(item.tag) als Fertig markiert."
+                reloadMeta(); reloadItems(); overlay = .none
+                if saved { statusMessage = "\(item.tag) als Fertig markiert." }
             case .char("x"), .char("X"):
                 pendingDelete = [item]; overlay = .confirmDelete
             default: break
@@ -445,7 +446,7 @@ final class RelayboxTUI {
             case .enter:
                 let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !t.isEmpty, let item = selectedItem {
-                    _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.criteria.append(Criterion(text: t)) }
+                    _ = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.criteria.append(Criterion(text: t)) } }
                     if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                     reloadItems()
                 }
@@ -458,11 +459,11 @@ final class RelayboxTUI {
             switch key {
             case .char("j"), .char("J"), .char("y"), .char("Y"):
                 let done = pendingDelete
-                for it in done { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
+                let saved = poolWrite(done) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
                 reloadMeta(); reloadItems()
-                statusMessage = done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht."
+                if saved { statusMessage = done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht." }
             default:
                 pendingDelete = []; overlay = .none
                 statusMessage = "Nichts gelöscht."
@@ -475,7 +476,9 @@ final class RelayboxTUI {
         guard !t.isEmpty else { statusMessage = "Titel darf nicht leer sein."; return }
         if isEdit, let item = selectedItem {
             let details = formDetails.trimmingCharacters(in: .whitespacesAndNewlines)
-            _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.title = t; $0.details = details }
+            // not saved: the form stays open with the text, the reason is in the status line
+            guard poolWrite([item], { it in try ctx.pool.update(id: it.id, project: it.project) { $0.title = t; $0.details = details } })
+            else { return }
             if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
             reloadItems(); overlay = .itemDetail; statusMessage = "\(item.tag) gespeichert."
             return
@@ -483,8 +486,10 @@ final class RelayboxTUI {
         guard let proj = selectedProject else { overlay = .none; return }
         let kind = CreateKind(rawValue: createKindIdx) ?? .idea
         if kind == .feature {
-            _ = try? ctx.pool.createFeature(project: proj.name, title: t, details: formDetails)
-            if let created = try? ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: false) {
+            if let created = poolCreate({
+                _ = try ctx.pool.createFeature(project: proj.name, title: t, details: formDetails)
+                return try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: false)
+            }) {
                 ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
                 reloadMeta(); reloadItems(); overlay = .none
                 if formSplitFeature {
@@ -494,11 +499,35 @@ final class RelayboxTUI {
                 }
             }
         } else {
-            if let created = try? ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: kind == .bug) {
+            if let created = poolCreate({
+                try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: kind == .bug)
+            }) {
                 ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
                 reloadMeta(); reloadItems(); overlay = .none
                 statusMessage = "\(created.tag) angelegt."
             }
+        }
+    }
+
+    /// Writes `change` for every item; at the first failure (pool moved away, file not readable) the reason goes into
+    /// the status line and false comes back – the caller then doesn't report success.
+    private func poolWrite(_ items: [WorkItem], _ change: (WorkItem) throws -> WorkItem?) -> Bool {
+        do {
+            for it in items { _ = try change(it) }
+            return true
+        } catch {
+            statusMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Creates something in the pool; on failure nil comes back and the reason is in the status line.
+    private func poolCreate<T>(_ create: () throws -> T) -> T? {
+        do {
+            return try create()
+        } catch {
+            statusMessage = error.localizedDescription
+            return nil
         }
     }
 
