@@ -53,6 +53,8 @@ rb claude|codex|agy|copilot     KI direkt im Projektordner starten (danach zurü
 rb vorschlagen                  KI schlägt neue Ideen aus dem Code vor
 rb ausarbeiten <V-Nr>           Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
 rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Änderungen
+                                (--auto: bei bestandener Prüfung gleich als Fertig markieren; ohne Terminal
+                                wird nie ungefragt abgeschlossen)
                                 (Tests nur, wenn die KI dort Befehle ausführen darf – sonst sagt sie es)
 rb design <V-Nr>                UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
 rb bild "Beschreibung"          Bild/Asset erstellen (nur GPT/Codex oder Gemini/agy)

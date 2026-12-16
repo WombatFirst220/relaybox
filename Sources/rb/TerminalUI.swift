@@ -80,9 +80,14 @@ enum UI {
         return line.isEmpty ? defaultValue : line
     }
 
-    static func confirm(_ prompt: String, defaultYes: Bool = false) -> Bool {
+    /// Yes/no question. An empty answer (Enter) gives `defaultYes`; end of input (no terminal, closed pipe)
+    /// gives `onEOF` when set, otherwise also `defaultYes`.
+    static func confirm(_ prompt: String, defaultYes: Bool = false, onEOF: Bool? = nil) -> Bool {
         let hint = defaultYes ? "J/n" : "j/N"
-        let ans = ask("\(prompt) [\(hint)]").lowercased()
+        print("  \(bold("\(prompt) [\(hint)]")): ", terminator: "")
+        Console.flush()
+        guard let raw = readLine() else { return onEOF ?? defaultYes }
+        let ans = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ans.isEmpty { return defaultYes }
         return ans == "j" || ans == "ja" || ans == "y" || ans == "yes"
     }

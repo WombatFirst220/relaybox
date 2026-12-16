@@ -573,13 +573,22 @@ enum WorkflowCommands {
             // The review may have taken a long time: write only the verdict onto a freshly read item.
             if passed {
                 let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung bestanden (ob Tests liefen, hat der Prüfer nicht gesagt)" : cleanSummary)")
-                let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true)
-                _ = try? ctx.pool.update(id: item.id, project: item.project) {
+                // Only --auto or the setting finish without asking; without a terminal (EOF) nothing is closed.
+                let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true, onEOF: false)
+                let updated = try? ctx.pool.update(id: item.id, project: item.project) {
                     $0.notes.append(note)
                     if shouldFinish { $0.stage = .done }
                 }
                 ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
-                UI.ok("\(item.tag): Zweitprüfung bestanden (\(reviewer.cliSlug)).")
+                if shouldFinish {
+                    UI.ok("\(item.tag): Zweitprüfung bestanden (\(reviewer.cliSlug)) – als Fertig markiert.")
+                } else {
+                    UI.ok("\(item.tag): Zweitprüfung bestanden (\(reviewer.cliSlug)).")
+                    let stage = updated?.stage ?? item.stage
+                    if stage != .done {
+                        UI.info("\(item.tag) bleibt in „\(stage.label)“ – abschließen mit: rb fertig \(item.tag)")
+                    }
+                }
             } else {
                 let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:zurueck:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary)")
                 _ = try? ctx.pool.update(id: item.id, project: item.project) {
