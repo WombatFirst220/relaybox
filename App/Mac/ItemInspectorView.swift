@@ -78,7 +78,13 @@ struct ItemInspectorView: View {
 
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
-                                Menu {
+                                SplitMenuButton(menuName: "Andere KI wählen", prominent: true) {
+                                    store.runRB(project: proj, args: [store.preferredDrive.cliSlug, item.tag])
+                                } label: {
+                                    Label("Mit KI bearbeiten", systemImage: "terminal")
+                                        .help(local ? "Mit \(store.preferredDrive.label) bearbeiten (\(item.tag))"
+                                                    : RelayboxStore.notLocalHelp)
+                                } menu: {
                                     ForEach(store.offeredDrives) { k in
                                         Button(k.label) { store.runRB(project: proj, args: [k.cliSlug, item.tag]) }
                                     }
@@ -86,15 +92,8 @@ struct ItemInspectorView: View {
                                         Divider()
                                         Text(RelayboxStore.noDriveFoundNote)
                                     }
-                                } label: {
-                                    Label("Mit KI bearbeiten", systemImage: "terminal")
-                                } primaryAction: {
-                                    store.runRB(project: proj, args: [store.preferredDrive.cliSlug, item.tag])
                                 }
-                                .buttonStyle(.borderedProminent).controlSize(.small)
-                                .accessibilityLabel("Mit KI bearbeiten")
-                                .help(local ? "Mit \(store.preferredDrive.label) bearbeiten (\(item.tag))"
-                                            : RelayboxStore.notLocalHelp)
+                                .controlSize(.small)
 
                                 Button {
                                     store.runRB(project: proj, args: ["pruefen", item.tag])

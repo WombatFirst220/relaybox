@@ -252,21 +252,20 @@ struct BoardView: View {
     private func actionButtons(compact: Bool) -> some View {
         let local = store.isLocal(project)
         return HStack(spacing: 8) {
-            Menu {
+            SplitMenuButton(menuName: "Andere KI wählen", prominent: true) {
+                store.runRB(project: project, args: [store.preferredDrive.cliSlug])
+            } label: {
+                headerLabel("KI starten", systemImage: "terminal", compact: compact)
+                    .help(local ? "\(store.preferredDrive.label) starten" : RelayboxStore.notLocalHelp)
+                    .accessibilityLabel("KI starten")
+            } menu: {
                 ForEach(store.offeredDrives) { kind in
                     Button(kind.label) { store.runRB(project: project, args: [kind.cliSlug]) }
                 }
                 noDriveFoundNote
-            } label: {
-                headerLabel("KI starten", systemImage: "terminal", compact: compact)
-            } primaryAction: {
-                store.runRB(project: project, args: [store.preferredDrive.cliSlug])
             }
-            .buttonStyle(.borderedProminent)
             .fixedSize()
             .disabled(!local)
-            .help(local ? "\(store.preferredDrive.label) starten" : RelayboxStore.notLocalHelp)
-            .accessibilityLabel("KI starten")
 
             Menu {
                 Button { store.runRB(project: project, args: ["vorschlagen"]) } label: {
@@ -293,18 +292,18 @@ struct BoardView: View {
             .help(local ? "Aktionen" : RelayboxStore.notLocalHelp)
             .accessibilityLabel("Aktionen")
 
-            Menu {
+            SplitMenuButton(menuName: "Idee, Bug oder Feature anlegen") {
+                openCreate(.idea)
+            } label: {
+                headerLabel("Neu", systemImage: "plus", compact: compact)
+                    .help("Neue Idee")
+                    .accessibilityLabel("Neu")
+            } menu: {
                 Button("Neue Idee") { openCreate(.idea) }
                 Button("Neuer Bug") { openCreate(.bug) }
                 Button("Neues Feature") { openCreate(.feature) }
-            } label: {
-                headerLabel("Neu", systemImage: "plus", compact: compact)
-            } primaryAction: {
-                openCreate(.idea)
             }
             .fixedSize()
-            .help("Neu")
-            .accessibilityLabel("Neu")
 
             Menu {
                 if let cfg = store.config {
