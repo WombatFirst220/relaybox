@@ -45,10 +45,12 @@ struct BoardView: View {
         VStack(spacing: 0) {
             // Project Header — mirrors `rb` 1:1. Too narrow (e.g. with the inspector open): first the name gets
             // a minimum and an „…“, then the three menus turn into symbol buttons – nothing is cut off.
+            // looked up once per update, not in each of the three variants (≈ 40 file lookups each)
+            let drives = AIRunner.installedDrives()
             ViewThatFits(in: .horizontal) {
-                header(compact: false, nameIdealCap: nil)
-                header(compact: false, nameIdealCap: 140)
-                header(compact: true, nameIdealCap: nil)
+                header(compact: false, nameIdealCap: nil, drives: drives)
+                header(compact: false, nameIdealCap: 140, drives: drives)
+                header(compact: true, nameIdealCap: nil, drives: drives)
             }
             .padding(.horizontal, 18).padding(.vertical, 10)
             .background(.bar)
@@ -140,7 +142,8 @@ struct BoardView: View {
 
     /// The project header. `nameIdealCap`: the name counts with at most this width when `ViewThatFits` measures
     /// (so a long name doesn't force symbol buttons), `compact`: the three menus show only their symbols.
-    private func header(compact: Bool, nameIdealCap: CGFloat?) -> some View {
+    /// `drives`: the installed AI CLIs (`AIRunner.installedDrives()`).
+    private func header(compact: Bool, nameIdealCap: CGFloat?, drives: [DriveKind]) -> some View {
         let git = store.gitStatuses[project.name]
         return HStack(spacing: 12) {
             HStack(spacing: 8) {
@@ -196,13 +199,12 @@ struct BoardView: View {
 
             Spacer(minLength: 8)
 
-            actionButtons(compact: compact)
+            actionButtons(compact: compact, drives: drives)
         }
     }
 
     /// „KI starten“, „Aktionen“, „Neu“ and the „…“ menu. Compact: symbols only, the text as tooltip and for VoiceOver.
-    private func actionButtons(compact: Bool) -> some View {
-        let drives = AIRunner.installedDrives()
+    private func actionButtons(compact: Bool, drives: [DriveKind]) -> some View {
         let activeDrives = drives.isEmpty ? DriveKind.allCases : drives
         let defaultDrive = store.organization.cli.develop
         return HStack(spacing: 8) {
