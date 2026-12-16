@@ -61,4 +61,110 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(CLIArguments.missingProjectName(after: "-p").message,
                        "Nach -p fehlt der Projektname, z. B.: rb -p <Projekt> ideen")
     }
+
+    // MARK: - Options (rb <Befehl> --help, unknown options, --)
+
+    private func command(_ word: String) throws -> CLICommand {
+        try XCTUnwrap(CLICommands.find(word))
+    }
+
+    private func check(_ args: [String], _ word: String) throws -> Result<CLIArguments.OptionCheck, UsageError> {
+        CLIArguments.checkOptions(args, for: try command(word), typed: word)
+    }
+
+    func testHelpAnywhereBeforeSeparator() throws {
+        XCTAssertEqual(try check(["--help"], "neu").get(), .help)
+        XCTAssertEqual(try check(["Titel", "-h"], "neu").get(), .help)
+        XCTAssertEqual(try check(["wetter", "--help"], "sync").get(), .help)
+        XCTAssertEqual(try check(["--help"], "status").get(), .help)
+        XCTAssertEqual(try check(["setzen", "x", "--help"], "pool").get(), .help)
+        // help wins over an unknown option next to it
+        XCTAssertEqual(try check(["--bugg", "--help"], "neu").get(), .help)
+        // after -- it's text; as the value of -d it's the description
+        XCTAssertEqual(try check(["--", "--help"], "neu").get(), .proceed)
+        XCTAssertEqual(try check(["Titel", "-d", "--help"], "neu").get(), .proceed)
+    }
+
+    func testUnknownOptionIsRejected() throws {
+        XCTAssertEqual(error(try check(["--bugg", "x"], "neu")),
+                       "Unbekannte Option „--bugg“ für rb neu. Hilfe: rb neu --help")
+        XCTAssertEqual(error(try check(["V-3", "--auto"], "show")),
+                       "Unbekannte Option „--auto“ für rb show. Hilfe: rb show --help")
+        // the word the user typed is named, not the main word
+        XCTAssertEqual(error(try check(["-x"], "idee")),
+                       "Unbekannte Option „-x“ für rb idee. Hilfe: rb idee --help")
+        XCTAssertEqual(error(try check(["--alle"], "status")),
+                       "Unbekannte Option „--alle“ für rb status. Hilfe: rb status --help")
+        XCTAssertEqual(error(try check(["setzen", "/x", "--projekte", "/y"], "pool")),
+                       "Unbekannte Option „--projekte“ für rb pool. Hilfe: rb pool --help")
+    }
+
+    func testKnownOptionsPass() throws {
+        XCTAssertEqual(try check(["Titel", "-d", "Text", "--bug"], "neu").get(), .proceed)
+        XCTAssertEqual(try check(["--details", "Text", "Titel"], "bug").get(), .proceed)
+        XCTAssertEqual(try check(["V-3", "--auto", "--mit", "codex", "--entwickelt-mit", "claude"], "pruefen").get(), .proceed)
+        XCTAssertEqual(try check(["--alle"], "ideen").get(), .proceed)
+        XCTAssertEqual(try check(["-a"], "park").get(), .proceed)
+        XCTAssertEqual(try check(["demo", "-y"], "archivieren").get(), .proceed)
+        XCTAssertEqual(try check(["\"Logo\"", "--mit", "agy"], "bild").get(), .proceed)
+        // a description starting with an option-like word is the value of -d, not an option
+        XCTAssertEqual(try check(["Titel", "-d", "-x als Kurzform"], "neu").get(), .proceed)
+    }
+
+    func testDashWordsThatAreText() throws {
+        XCTAssertFalse(CLIArguments.looksLikeOption("-"))
+        XCTAssertFalse(CLIArguments.looksLikeOption("–"))
+        XCTAssertFalse(CLIArguments.looksLikeOption("-10"))
+        XCTAssertFalse(CLIArguments.looksLikeOption("--"))
+        XCTAssertFalse(CLIArguments.looksLikeOption("--1"))
+        XCTAssertTrue(CLIArguments.looksLikeOption("-x"))
+        XCTAssertTrue(CLIArguments.looksLikeOption("--wort"))
+        XCTAssertTrue(CLIArguments.looksLikeOption("-x als Kurzform"))
+        XCTAssertEqual(try check(["Export", "-", "CSV"], "neu").get(), .proceed)
+        XCTAssertEqual(try check(["-10", "Grad"], "neu").get(), .proceed)
+        XCTAssertEqual(try CLIArguments.titleAndDetails(["Export", "-", "CSV"]).get().title, "Export - CSV")
+        XCTAssertEqual(try CLIArguments.titleAndDetails(["-10", "Grad"]).get().title, "-10 Grad")
+    }
+
+    func testSeparatorEndsOptions() throws {
+        XCTAssertEqual(try check(["--", "-x als Kurzform"], "neu").get(), .proceed)
+        XCTAssertEqual(try CLIArguments.titleAndDetails(["--", "-x als Kurzform"]).get().title, "-x als Kurzform")
+        XCTAssertEqual(try CLIArguments.titleAndDetails(["--", "--help"]).get().title, "--help")
+        // --bug and -d count before --, after it they are title words
+        let mixed = try CLIArguments.titleAndDetails(["--bug", "-d", "Text", "--", "--bug", "-d"]).get()
+        XCTAssertEqual(mixed.title, "--bug -d")
+        XCTAssertEqual(mixed.details, "Text")
+        XCTAssertTrue(CLIArguments.has("--bug", in: ["--bug", "--", "x"]))
+        XCTAssertFalse(CLIArguments.has("--bug", in: ["--", "--bug"]))
+        XCTAssertEqual(CLIArguments.positionals(["--mit", "agy", "Logo", "-", "rot", "--", "-x"], valueOptions: ["--mit"]),
+                       ["Logo", "-", "rot", "-x"])
+        XCTAssertEqual(CLIArguments.positionals(["--auto", "V-3"]), ["V-3"])
+    }
+
+    func testProjectOptionIsTakenOut() throws {
+        let split = try CLIArguments.splitProjectOption(["-p", "demo", "neu", "Titel"]).get()
+        XCTAssertEqual(split.project, "demo")
+        XCTAssertEqual(split.rest, ["neu", "Titel"])
+        let afterSeparator = try CLIArguments.splitProjectOption(["neu", "--", "-p", "x"]).get()
+        XCTAssertNil(afterSeparator.project)
+        XCTAssertEqual(afterSeparator.rest, ["neu", "--", "-p", "x"])
+        XCTAssertEqual(error(CLIArguments.splitProjectOption(["ideen", "--projekt"])),
+                       "Nach --projekt fehlt der Projektname, z. B.: rb -p <Projekt> ideen")
+    }
+
+    func testEveryCommandHasUsage() {
+        var seen: Set<String> = []
+        for c in CLICommands.all {
+            XCTAssertFalse(c.usage.isEmpty, c.name)
+            XCTAssertFalse(c.summary.isEmpty, c.name)
+            for line in c.usage { XCTAssertTrue(line.hasPrefix("rb "), line) }
+            for w in c.words {
+                XCTAssertTrue(seen.insert(w).inserted, "Wort doppelt: \(w)")
+                XCTAssertEqual(w, w.lowercased())
+            }
+        }
+        XCTAssertEqual(CLICommands.find("Prüfen")?.name, "pruefen")
+        XCTAssertEqual(CLICommands.find("codex")?.name, "claude")
+        XCTAssertNil(CLICommands.find("wetterstation"))
+    }
 }

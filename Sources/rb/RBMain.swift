@@ -11,35 +11,41 @@ struct RBMain {
         exit(code)
     }
 
-    /// Every command word the switch in `run` understands; such a word is never taken as a project name.
-    static let commands: Set<String> = [
-        "sync", "pull", "holen", "park", "sichern", "status", "st", "projekt", "project",
-        "ideen", "backlog", "ls", "liste", "neu", "new", "idee", "bug", "show", "zeigen", "info", "fertig", "done", "zuordnen", "assign",
-        "claude", "codex", "agy", "antigravity", "copilot", "start", "vorschlagen", "propose",
-        "ausarbeiten", "plan", "refine", "pruefen", "prüfen", "review", "design", "entwurf", "bild", "asset",
-        "release", "veroeffentlichen", "veröffentlichen", "antriebe", "drives",
-        "archivieren", "archiv", "reaktivieren"
-    ]
-
     static func run(args: [String]) -> Int32 {
-        if let first = args.first, ["hilfe", "help", "-h", "--help"].contains(first.lowercased()) {
-            printHelp()
-            return 0
-        }
         if let first = args.first, ["--version", "-v", "version"].contains(first.lowercased()) {
             print("relaybox \(version)")
             return 0
+        }
+        guard let split = checked(CLIArguments.splitProjectOption(args)) else { return 2 }
+        let explicitProject = split.project
+        let rest = split.rest
+        if let first = rest.first, ["hilfe", "help", "-h", "--help"].contains(first.lowercased()) {
+            printHelp()
+            return 0
+        }
+        // options are checked before anything is read: `rb sync --help` works without a pool, a typo starts nothing
+        if let first = rest.first, let command = CLICommands.find(first) {
+            switch CLIArguments.checkOptions(Array(rest.dropFirst()), for: command, typed: first.lowercased()) {
+            case .success(.help):
+                printUsage(command)
+                return 0
+            case .success(.proceed):
+                break
+            case .failure(let error):
+                UI.err(error.message)
+                return 2
+            }
         }
         // a typo in a script must never make rb read or write the real configuration
         if let problem = RelayboxConfig.configVariableProblem {
             UI.err(problem)
             return 2
         }
-        if args.first == "install" {
+        if rest.first?.lowercased() == "install" {
             return installSymlink()
         }
-        if args.first == "pool" {
-            return poolCommand(args: Array(args.dropFirst()))
+        if rest.first?.lowercased() == "pool" {
+            return poolCommand(args: Array(rest.dropFirst()))
         }
 
         guard let ctx = CLIContext.load() else {
@@ -66,23 +72,6 @@ struct RBMain {
             return 1
         }
 
-        var explicitProject: String?
-        var rest: [String] = []
-        var i = 0
-        while i < args.count {
-            if args[i] == "--projekt" || args[i] == "-p" {
-                guard i + 1 < args.count else {
-                    UI.err(CLIArguments.missingProjectName(after: args[i]).message)
-                    return 2
-                }
-                explicitProject = args[i + 1]
-                i += 2
-            } else {
-                rest.append(args[i])
-                i += 1
-            }
-        }
-
         // `-p` names a project explicitly: it must fit exactly one – never fall back to the current folder.
         let active: ProjectEntry?
         if let explicitProject {
@@ -100,7 +89,7 @@ struct RBMain {
         let sub = Array(rest.dropFirst())
 
         // `rb <Projekt>` jumps into the cockpit – but only for words that aren't commands (`rb sync` must sync).
-        if explicitProject == nil, sub.isEmpty, !commands.contains(cmd) {
+        if explicitProject == nil, sub.isEmpty, !CLICommands.words.contains(cmd) {
             let hits = ctx.matchProjects(rest[0])
             if hits.count == 1 { return RelayboxTUI(ctx: ctx, initialProject: hits[0]).run() }
             if hits.count > 1 {
@@ -111,10 +100,10 @@ struct RBMain {
 
         switch cmd {
         case "sync", "pull", "holen":
-            return WorkflowCommands.sync(ctx: ctx, project: sub.first ?? active?.name)
+            return WorkflowCommands.sync(ctx: ctx, project: CLIArguments.positionals(sub).first ?? active?.name)
 
         case "park", "sichern":
-            return WorkflowCommands.park(ctx: ctx, project: sub.first ?? active?.name)
+            return WorkflowCommands.park(ctx: ctx, project: CLIArguments.positionals(sub).first ?? active?.name)
 
         case "status", "st":
             return WorkflowCommands.status(ctx: ctx)
@@ -123,32 +112,32 @@ struct RBMain {
             return projectCommand(ctx: ctx, args: sub)
 
         case "ideen", "backlog", "ls", "liste":
-            let all = sub.contains("--alle") || sub.contains("-a")
+            let all = CLIArguments.has(anyOf: ["--alle", "-a"], in: sub)
             return WorkflowCommands.listIdeas(ctx: ctx, project: active, all: all)
 
         case "neu", "new", "idee", "bug":
-            let isBug = cmd == "bug" || sub.contains("--bug")
-            guard let parsed = checked(CLIArguments.titleAndDetails(sub.filter { $0 != "--bug" })) else { return 2 }
+            let isBug = cmd == "bug" || CLIArguments.has("--bug", in: sub)
+            guard let parsed = checked(CLIArguments.titleAndDetails(sub)) else { return 2 }
             return WorkflowCommands.createIdea(ctx: ctx, project: active, title: parsed.title, details: parsed.details, isBug: isBug)
 
         case "zuordnen", "assign":
-            let pos = sub.filter { !$0.hasPrefix("-") }
-            guard pos.count >= 2 else { UI.err("Nutzung: rb zuordnen <V-Nr> <Projekt>  (Idee aus dem Eingang einem Projekt geben)"); return 2 }
+            let pos = CLIArguments.positionals(sub)
+            guard pos.count >= 2 else { return usageError(cmd) }
             guard let target = ctx.namedProject(pos[1]) else { return 1 }
             return WorkflowCommands.assignInboxItem(ctx: ctx, ref: pos[0], to: target)
 
         case "show", "zeigen", "info":
-            guard let ref = sub.first else { UI.err("Nutzung: rb show <V-Nr>"); return 2 }
+            guard let ref = CLIArguments.positionals(sub).first else { return usageError(cmd) }
             return WorkflowCommands.showItem(ctx: ctx, project: active, ref: ref)
 
         case "fertig", "done":
-            guard let ref = sub.first else { UI.err("Nutzung: rb fertig <V-Nr>"); return 2 }
+            guard let ref = CLIArguments.positionals(sub).first else { return usageError(cmd) }
             return WorkflowCommands.markDone(ctx: ctx, project: active, ref: ref)
 
         case "claude", "codex", "agy", "antigravity", "copilot", "start":
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             let drive = (cmd == "start") ? nil : DriveKind.fromCLI(cmd)
-            return WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: drive, itemRef: sub.first)
+            return WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: drive, itemRef: CLIArguments.positionals(sub).first)
 
         case "vorschlagen", "propose":
             guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
@@ -158,28 +147,28 @@ struct RBMain {
         case "ausarbeiten", "plan", "refine":
             guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { UI.err("Nutzung: rb ausarbeiten <V-Nr>"); return 2 }
+            guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { return usageError(cmd) }
             return WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref, driveOverride: mit)
 
         case "pruefen", "prüfen", "review":
             guard let reviewer = checked(CLIArguments.driveFlag("--mit", in: sub)),
                   let dev = checked(CLIArguments.driveFlag("--entwickelt-mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            let auto = sub.contains("--auto")
+            let auto = CLIArguments.has("--auto", in: sub)
             let ref = firstPositional(in: sub, valueFlags: ["--mit", "--entwickelt-mit"])
             return WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: ref, autoMergeFlag: auto, reviewerOverride: reviewer, developedWithOverride: dev)
 
         case "design", "entwurf":
             guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { UI.err("Nutzung: rb design <V-Nr> [--mit codex|agy]"); return 2 }
+            guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { return usageError(cmd) }
             return WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: mit)
 
         case "bild", "asset":
             guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            let desc = stripFlags(sub, valueFlags: ["--mit"]).joined(separator: " ")
-            guard !desc.isEmpty else { UI.err("Nutzung: rb bild \"Beschreibung\" [--mit codex|agy]"); return 2 }
+            let desc = CLIArguments.positionals(sub, valueOptions: ["--mit"]).joined(separator: " ")
+            guard !desc.isEmpty else { return usageError(cmd) }
             return WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: mit)
 
         case "release", "veroeffentlichen", "veröffentlichen":
@@ -193,10 +182,9 @@ struct RBMain {
 
         case "archivieren":
             // destructive: only a project named here or with -p (the cockpit's `:archivieren`), never the current folder
-            let yes = sub.contains { ["--ja", "-j", "--yes", "-y"].contains($0) }
-            guard let name = sub.first(where: { !$0.hasPrefix("-") }) ?? (explicitProject != nil ? active?.name : nil) else {
-                UI.err("Nutzung: rb archivieren <Projekt> [--ja]")
-                return 2
+            let yes = CLIArguments.has(anyOf: ["--ja", "-j", "--yes", "-y"], in: sub)
+            guard let name = CLIArguments.positionals(sub).first ?? (explicitProject != nil ? active?.name : nil) else {
+                return usageError(cmd)
             }
             return ArchiveCommands.archive(ctx: ctx, name: name, skipConfirmation: yes)
 
@@ -204,10 +192,7 @@ struct RBMain {
             return ArchiveCommands.list(ctx: ctx)
 
         case "reaktivieren":
-            guard let query = sub.first(where: { !$0.hasPrefix("-") }) else {
-                UI.err("Nutzung: rb reaktivieren <Name|owner/repo>  (rb archiv zeigt alle archivierten Repos)")
-                return 2
-            }
+            guard let query = CLIArguments.positionals(sub).first else { return usageError(cmd) }
             return ArchiveCommands.reactivate(ctx: ctx, query: query)
 
         default:
@@ -404,26 +389,24 @@ struct RBMain {
         }
     }
 
-    private static func firstPositional(in args: [String], valueFlags: [String]) -> String? {
-        var i = 0
-        while i < args.count {
-            if valueFlags.contains(args[i]) { i += 2; continue }
-            if args[i].hasPrefix("-") { i += 1; continue }
-            return args[i]
-        }
-        return nil
+    private static func firstPositional(in args: [String], valueFlags: Set<String>) -> String? {
+        CLIArguments.positionals(args, valueOptions: valueFlags).first
     }
 
-    private static func stripFlags(_ args: [String], valueFlags: [String]) -> [String] {
-        var out: [String] = []
-        var i = 0
-        while i < args.count {
-            if valueFlags.contains(args[i]) { i += 2; continue }
-            if args[i].hasPrefix("-") { i += 1; continue }
-            out.append(args[i])
-            i += 1
+    /// `rb <Befehl> --help`: how to call the command and what it does (stdout).
+    private static func printUsage(_ command: CLICommand) {
+        for (i, line) in command.usage.enumerated() {
+            print("  \(i == 0 ? "Nutzung: " : "         ")\(line)")
         }
-        return out
+        print("  \(command.summary)")
+    }
+
+    /// A call that lacks what the command needs: its usage on stderr, exit code 2.
+    private static func usageError(_ word: String) -> Int32 {
+        guard let command = CLICommands.find(word) else { return 2 }
+        UI.err("Nutzung: \(command.usage.joined(separator: "  ·  "))")
+        UI.errHint("Mehr dazu: rb \(word) --help")
+        return 2
     }
 
     private static func printHelp() {

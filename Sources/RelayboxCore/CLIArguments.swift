@@ -29,14 +29,21 @@ public enum CLIArguments {
         return .success(kind)
     }
 
-    /// Title and description of `rb neu "Titel" [-d "Text"]`: the words that aren't `-d`/`--details` and its value
-    /// form the title. `-d`/`--details` as the last word (no text after it) is an error.
+    /// Title and description of `rb neu "Titel" [-d "Text"] [--bug]`: the words that aren't `-d`/`--details` and its
+    /// value (or `--bug`) form the title. `-d`/`--details` as the last word (no text after it) is an error.
+    /// After `--` every word belongs to the title (`rb neu -- "-x als Kurzform"`).
     public static func titleAndDetails(_ args: [String]) -> Result<(title: String, details: String), UsageError> {
         var details = ""
         var titleParts: [String] = []
         var i = 0
         while i < args.count {
-            if args[i] == "-d" || args[i] == "--details" {
+            if args[i] == endOfOptions {
+                titleParts += args[(i + 1)...]
+                break
+            }
+            if args[i] == "--bug" {
+                i += 1
+            } else if args[i] == "-d" || args[i] == "--details" {
                 guard i + 1 < args.count else {
                     return .failure(UsageError("Nach \(args[i]) fehlt der Beschreibungstext, z. B.: rb neu \"Titel\" -d \"Text\""))
                 }
@@ -53,5 +60,209 @@ public enum CLIArguments {
     /// `-p`/`--projekt` without a name after it (last argument).
     public static func missingProjectName(after flag: String) -> UsageError {
         UsageError("Nach \(flag) fehlt der Projektname, z. B.: rb -p <Projekt> ideen")
+    }
+
+    // MARK: - Options
+
+    /// Ends the options of a command: everything after it is text, even `--help` or `-x`.
+    public static let endOfOptions = "--"
+
+    /// Whether a word is meant as an option: `-x` or `--wort` – a dash followed by a letter. A lone „-“ or „–“
+    /// and numbers like „-10“ are text.
+    public static func looksLikeOption(_ word: String) -> Bool {
+        let chars = Array(word)
+        if chars.count >= 3, chars[0] == "-", chars[1] == "-" { return chars[2].isLetter }
+        return chars.count >= 2 && chars[0] == "-" && chars[1].isLetter
+    }
+
+    /// What a command call asks for once its options are checked.
+    public enum OptionCheck: Equatable, Sendable {
+        /// `--help`/`-h` somewhere before `--`: show the command's usage, nothing else.
+        case help
+        /// Only options the command knows: go on.
+        case proceed
+    }
+
+    /// Checks the words after a command (`typed`, as the user wrote it) against the options `command` knows.
+    /// The value after a value option (`-d "Text"`, `--mit codex`) is never checked; `--` ends the options.
+    public static func checkOptions(_ args: [String], for command: CLICommand, typed: String) -> Result<OptionCheck, UsageError> {
+        var unknown: String?
+        var i = 0
+        while i < args.count {
+            let word = args[i]
+            if word == endOfOptions { break }
+            if word == "--help" || word == "-h" { return .success(.help) }
+            if command.valueOptions.contains(word) {
+                i += 2
+                continue
+            }
+            if looksLikeOption(word), !command.options.contains(word), unknown == nil { unknown = word }
+            i += 1
+        }
+        if let unknown {
+            return .failure(UsageError("Unbekannte Option „\(TerminalText.line(unknown))“ für rb \(typed). Hilfe: rb \(typed) --help"))
+        }
+        return .success(.proceed)
+    }
+
+    /// The words that aren't options: value options take their value with them, everything after `--` counts.
+    /// Words with a dash that aren't options („-10“, „-“) stay.
+    public static func positionals(_ args: [String], valueOptions: Set<String> = []) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            let word = args[i]
+            if word == endOfOptions {
+                out += args[(i + 1)...]
+                break
+            }
+            if valueOptions.contains(word) { i += 2; continue }
+            if !looksLikeOption(word) { out.append(word) }
+            i += 1
+        }
+        return out
+    }
+
+    /// Whether `option` is given before a `--`.
+    public static func has(_ option: String, in args: [String]) -> Bool {
+        has(anyOf: [option], in: args)
+    }
+
+    /// Whether one of `options` is given before a `--`.
+    public static func has(anyOf options: Set<String>, in args: [String]) -> Bool {
+        args.prefix { $0 != endOfOptions }.contains { options.contains($0) }
+    }
+
+    /// Takes `-p <Projekt>`/`--projekt <Projekt>` out of a call (only before `--`). A flag without a name after it
+    /// is an error.
+    public static func splitProjectOption(_ args: [String]) -> Result<(project: String?, rest: [String]), UsageError> {
+        var project: String?
+        var rest: [String] = []
+        var i = 0
+        while i < args.count {
+            if args[i] == endOfOptions {
+                rest += args[i...]
+                break
+            }
+            if args[i] == "--projekt" || args[i] == "-p" {
+                guard i + 1 < args.count else { return .failure(missingProjectName(after: args[i])) }
+                project = args[i + 1]
+                i += 2
+            } else {
+                rest.append(args[i])
+                i += 1
+            }
+        }
+        return .success((project, rest))
+    }
+}
+
+/// One command of `rb`: the words that call it, the options it understands and its short help.
+public struct CLICommand: Sendable {
+    /// The main word, e.g. `neu`.
+    public let name: String
+    /// Every word that calls it, the main word first.
+    public let words: [String]
+    /// Options without a value, e.g. `--bug`.
+    public let options: Set<String>
+    /// Options followed by a value, e.g. `-d "Text"`.
+    public let valueOptions: Set<String>
+    /// How to call it, one form per line, each starting with `rb`.
+    public let usage: [String]
+    /// What it does, one sentence.
+    public let summary: String
+
+    init(_ words: [String], options: Set<String> = [], valueOptions: Set<String> = [], usage: [String], summary: String) {
+        self.name = words[0]
+        self.words = words
+        self.options = options
+        self.valueOptions = valueOptions
+        self.usage = usage
+        self.summary = summary
+    }
+}
+
+/// All commands of `rb` with their options and short help (`rb <Befehl> --help`).
+public enum CLICommands {
+    public static let all: [CLICommand] = [
+        CLICommand(["sync", "pull", "holen"], options: ["--alle", "-a"],
+                   usage: ["rb sync [Projekt]"],
+                   summary: "Neuesten Stand holen (im Projektordner nur dieses Projekt, sonst alle)."),
+        CLICommand(["park", "sichern"], options: ["--alle", "-a"],
+                   usage: ["rb park [Projekt]"],
+                   summary: "Offene Arbeit für die anderen Rechner sichern (im Projektordner nur dieses Projekt, sonst alle)."),
+        CLICommand(["status", "st"],
+                   usage: ["rb status"],
+                   summary: "Alle Projekte: Branch, geänderte Dateien und offene Vorhaben."),
+        CLICommand(["projekt", "project"],
+                   usage: ["rb projekt add [Pfad]", "rb projekt entfernen <Projekt>"],
+                   summary: "Git-Projekt in Relaybox aufnehmen oder aus Relaybox nehmen (Ordner und Backlog bleiben)."),
+        CLICommand(["ideen", "backlog", "ls", "liste"], options: ["--alle", "-a"],
+                   usage: ["rb ideen [--alle]"],
+                   summary: "Offene Vorhaben des Projekts zeigen (--alle: alle Projekte und Eingang)."),
+        CLICommand(["neu", "new", "idee", "bug"], options: ["--bug"], valueOptions: ["-d", "--details"],
+                   usage: ["rb neu \"Titel\" [-d \"Text\"] [--bug]", "rb neu -- \"-Titel mit Bindestrich\""],
+                   summary: "Neue Idee anlegen (im Projektordner oder mit -p <Projekt>; sonst im Eingang)."),
+        CLICommand(["show", "zeigen", "info"],
+                   usage: ["rb show <V-Nr>"],
+                   summary: "Beschreibung, Kriterien, Anhänge und Prüfergebnis eines Vorhabens zeigen."),
+        CLICommand(["fertig", "done"],
+                   usage: ["rb fertig <V-Nr>"],
+                   summary: "Vorhaben als Fertig markieren."),
+        CLICommand(["zuordnen", "assign"],
+                   usage: ["rb zuordnen <V-Nr> <Projekt>"],
+                   summary: "Idee aus dem Eingang einem Projekt geben."),
+        CLICommand(["start"],
+                   usage: ["rb start [V-Nr|\"Auftrag\"]"],
+                   summary: "KI auswählen und im Projektordner starten (danach zurück in rb)."),
+        CLICommand(["claude", "codex", "agy", "antigravity", "copilot"],
+                   usage: ["rb claude|codex|agy|copilot [V-Nr|\"Auftrag\"]"],
+                   summary: "Diese KI direkt im Projektordner starten (danach zurück in rb)."),
+        CLICommand(["vorschlagen", "propose"], valueOptions: ["--mit"],
+                   usage: ["rb vorschlagen [--mit <KI>]"],
+                   summary: "KI schlägt Ideen fürs Backlog vor."),
+        CLICommand(["ausarbeiten", "plan", "refine"], valueOptions: ["--mit"],
+                   usage: ["rb ausarbeiten <V-Nr> [--mit <KI>]"],
+                   summary: "Idee ausarbeiten, bei Bedarf in Feature und Vorhaben teilen."),
+        CLICommand(["pruefen", "prüfen", "review"], options: ["--auto"], valueOptions: ["--mit", "--entwickelt-mit"],
+                   usage: ["rb pruefen [V-Nr] [--auto] [--mit <KI>] [--entwickelt-mit <KI>]"],
+                   summary: "Zweit-KI eines anderen Herstellers prüft die Änderungen (--auto: bei bestandener Prüfung gleich als Fertig markieren)."),
+        CLICommand(["design", "entwurf"], valueOptions: ["--mit"],
+                   usage: ["rb design <V-Nr> [--mit codex|agy]"],
+                   summary: "UI-Entwurf erstellen (nur codex oder agy)."),
+        CLICommand(["bild", "asset"], valueOptions: ["--mit"],
+                   usage: ["rb bild \"Beschreibung\" [--mit codex|agy]"],
+                   summary: "Bild oder Asset erstellen (nur codex oder agy)."),
+        CLICommand(["release", "veroeffentlichen", "veröffentlichen"], valueOptions: ["--mit"],
+                   usage: ["rb release [Version] [--mit <KI>]"],
+                   summary: "Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)."),
+        CLICommand(["antriebe", "drives"],
+                   usage: ["rb antriebe", "rb antriebe setzen bauen|planen|pruefen|design claude|codex|agy|copilot",
+                           "rb antriebe setzen auto-merge|pruef-befehle an|aus"],
+                   summary: "KI-Rollen und Regeln anzeigen oder ändern."),
+        CLICommand(["archivieren"], options: ["--ja", "-j", "--yes", "-y"],
+                   usage: ["rb archivieren <Projekt> [--ja]"],
+                   summary: "Projekt archivieren: auf GitHub privat schalten und archivieren, aus Relaybox nehmen (fragt vorher, außer mit --ja)."),
+        CLICommand(["archiv"],
+                   usage: ["rb archiv"],
+                   summary: "Alle archivierten GitHub-Repos anzeigen (Relaybox-Projekte markiert)."),
+        CLICommand(["reaktivieren"],
+                   usage: ["rb reaktivieren <Name|owner/repo>"],
+                   summary: "Archiviertes Projekt wieder aktivieren (rb archiv zeigt alle archivierten Repos)."),
+        CLICommand(["pool"],
+                   usage: ["rb pool", "rb pool setzen <Pfad>", "rb pool umziehen <Zielpfad>", "rb pool importieren <Pfad>"],
+                   summary: "Pool-Ordner anzeigen, diesen Rechner verbinden, den Pool umziehen oder einen älteren übernehmen."),
+        CLICommand(["install"],
+                   usage: ["rb install"],
+                   summary: "Befehl rb nach ~/.local/bin bringen."),
+    ]
+
+    /// Every word that calls a command; such a word is never taken as a project name.
+    public static let words: Set<String> = Set(all.flatMap(\.words))
+
+    /// The command a word calls (any case), or nil.
+    public static func find(_ word: String) -> CLICommand? {
+        let low = word.lowercased()
+        return all.first { $0.words.contains(low) }
     }
 }
