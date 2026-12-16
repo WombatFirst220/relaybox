@@ -18,11 +18,13 @@ public enum CLIArguments {
     /// - Unknown name: „Unbekannte KI „quatsch“ bei --mit.“
     /// Aliases (`gpt`, `gemini`, …) are accepted as in `DriveKind.fromCLI`.
     public static func driveFlag(_ flag: String, in args: [String]) -> Result<DriveKind?, UsageError> {
-        guard let idx = args.firstIndex(of: flag) else { return .success(nil) }
-        guard idx + 1 < args.count, !args[idx + 1].hasPrefix("-") else {
+        // after `--` everything is text (`rb bild -- "--mit Farbe"`)
+        let options = args.prefix { $0 != endOfOptions }
+        guard let idx = options.firstIndex(of: flag) else { return .success(nil) }
+        guard idx + 1 < options.endIndex, !options[idx + 1].hasPrefix("-") else {
             return .failure(UsageError("Nach \(flag) fehlt die KI. Erlaubt: \(driveNames)."))
         }
-        let raw = args[idx + 1]
+        let raw = options[idx + 1]
         guard let kind = DriveKind.fromCLI(raw) else {
             return .failure(UsageError("Unbekannte KI „\(raw)“ bei \(flag). Erlaubt: \(driveNames)."))
         }
@@ -42,7 +44,7 @@ public enum CLIArguments {
 
     /// Title and description of `rb neu "Titel" [-d "Text"] [--bug]`: the words that aren't `-d`/`--details` and its
     /// value (or `--bug`) form the title. `-d`/`--details` as the last word (no text after it) is an error.
-    /// After `--` every word belongs to the title (`rb neu -- "-x als Kurzform"`).
+    /// After `--` every word belongs to the title (`rb neu -- "-x"`).
     public static func titleAndDetails(_ args: [String]) -> Result<(title: String, details: String), UsageError> {
         var details = ""
         var titleParts: [String] = []
@@ -78,9 +80,10 @@ public enum CLIArguments {
     /// Ends the options of a command: everything after it is text, even `--help` or `-x`.
     public static let endOfOptions = "--"
 
-    /// Whether a word is meant as an option: `-x` or `--wort` – a dash followed by a letter. A lone „-“ or „–“
-    /// and numbers like „-10“ are text.
+    /// Whether a word is meant as an option: `-x` or `--wort` – a dash followed by a letter. A lone „-“ or „–“,
+    /// numbers like „-10“ and a quoted text of several words („-Fehler beim Login“) are text.
     public static func looksLikeOption(_ word: String) -> Bool {
+        guard !word.contains(where: \.isWhitespace) else { return false }
         let chars = Array(word)
         if chars.count >= 3, chars[0] == "-", chars[1] == "-" { return chars[2].isLetter }
         return chars.count >= 2 && chars[0] == "-" && chars[1].isLetter
@@ -238,7 +241,7 @@ public enum CLICommands {
                    usage: ["rb ideen [--alle]"],
                    summary: "Offene Vorhaben des Projekts zeigen (--alle: alle Projekte und Eingang)."),
         CLICommand(["neu", "new", "idee", "bug"], options: ["--bug"], valueOptions: ["-d", "--details"],
-                   usage: ["rb neu \"Titel\" [-d \"Text\"] [--bug]", "rb neu -- \"-Titel mit Bindestrich\""],
+                   usage: ["rb neu \"Titel\" [-d \"Text\"] [--bug]", "rb neu -- \"-Titel\""],
                    summary: "Neue Idee anlegen (im Projektordner oder mit -p <Projekt>; sonst im Eingang)."),
         CLICommand(["show", "zeigen", "info"],
                    usage: ["rb show <V-Nr>"],

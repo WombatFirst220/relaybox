@@ -140,7 +140,13 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertFalse(CLIArguments.looksLikeOption("--1"))
         XCTAssertTrue(CLIArguments.looksLikeOption("-x"))
         XCTAssertTrue(CLIArguments.looksLikeOption("--wort"))
-        XCTAssertTrue(CLIArguments.looksLikeOption("-x als Kurzform"))
+        // a quoted text of several words is never an option, even with a dash in front
+        XCTAssertFalse(CLIArguments.looksLikeOption("-x als Kurzform"))
+        XCTAssertFalse(CLIArguments.looksLikeOption("-Fehler beim Login"))
+        XCTAssertEqual(try check(["-Fehler beim Login"], "neu").get(), .proceed)
+        XCTAssertEqual(try CLIArguments.titleAndDetails(["-Fehler beim Login"]).get().title, "-Fehler beim Login")
+        XCTAssertEqual(try check(["-Logo in Blau, rund"], "bild").get(), .proceed)
+        XCTAssertEqual(CLIArguments.positionals(["-Logo in Blau, rund"], valueOptions: ["--mit"]), ["-Logo in Blau, rund"])
         XCTAssertEqual(try check(["Export", "-", "CSV"], "neu").get(), .proceed)
         XCTAssertEqual(try check(["-10", "Grad"], "neu").get(), .proceed)
         XCTAssertEqual(try CLIArguments.titleAndDetails(["Export", "-", "CSV"]).get().title, "Export - CSV")
@@ -160,6 +166,11 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(CLIArguments.positionals(["--mit", "agy", "Logo", "-", "rot", "--", "-x"], valueOptions: ["--mit"]),
                        ["Logo", "-", "rot", "-x"])
         XCTAssertEqual(CLIArguments.positionals(["--auto", "V-3"]), ["V-3"])
+        // what the app passes for „Bild erzeugen …“: `rb bild -- <Text>` – the text is never read as an option
+        XCTAssertEqual(try check(["--", "--help"], "bild").get(), .proceed)
+        XCTAssertEqual(try check(["--", "-Logo"], "bild").get(), .proceed)
+        XCTAssertNil(try CLIArguments.driveFlag("--mit", in: ["--", "--mit", "Farbe"]).get())
+        XCTAssertEqual(CLIArguments.positionals(["--", "--mit", "Farbe"], valueOptions: ["--mit"]), ["--mit", "Farbe"])
     }
 
     func testProjectOptionIsTakenOut() throws {
