@@ -135,6 +135,11 @@ struct RBMain {
             guard let ref = CLIArguments.positionals(sub).first else { return usageError(cmd) }
             return WorkflowCommands.showItem(ctx: ctx, project: active, ref: ref)
 
+        case "kriterium", "kriterien":
+            let pos = CLIArguments.positionals(sub)
+            guard let ref = pos.first else { return usageError(cmd) }
+            return WorkflowCommands.criterionCommand(ctx: ctx, project: active, ref: ref, args: Array(pos.dropFirst()))
+
         case "fertig", "done":
             guard let ref = CLIArguments.positionals(sub).first else { return usageError(cmd) }
             return WorkflowCommands.markDone(ctx: ctx, project: active, ref: ref)

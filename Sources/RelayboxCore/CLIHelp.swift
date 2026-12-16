@@ -28,6 +28,8 @@ public enum CLIHelp {
         rb ideen [--alle]              Offene Vorhaben des Projekts (--alle: alle Projekte und Eingang)
         rb neu "Titel" [-d "Text"]     Neue Idee anlegen (Bug: rb bug "Titel")
         rb show <V-Nr>                 Beschreibung, Kriterien, Anhänge & Prüfergebnis anzeigen
+        rb kriterium <V-Nr> […]        Abnahmekriterien zeigen, anlegen (neu), abhaken (ab)
+                                       und entfernen
         rb fertig <V-Nr>               Vorhaben als Fertig markieren
         rb zuordnen <V-Nr> <Projekt>   Idee aus dem Eingang einem Projekt geben
 

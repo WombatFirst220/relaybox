@@ -329,6 +329,94 @@ enum WorkflowCommands {
         return 0
     }
 
+    /// `rb kriterium <V-Nr> [neu "Text" | ab <Nr> | entfernen <Nr>]`: lists the acceptance criteria (numbered from 1),
+    /// adds one, ticks one or takes the tick away, removes one. Numbers are positions at the time of the call.
+    static func criterionCommand(ctx: CLIContext, project: ProjectEntry?, ref: String, args: [String]) -> Int32 {
+        let usage = "Nutzung: rb kriterium <V-Nr> [neu \"Text\" | ab <Nr> | entfernen <Nr>]"
+        let action = args.first?.lowercased()
+        let known: Set<String> = ["neu", "new", "ab", "abhaken", "entfernen", "remove"]
+        if let action, !known.contains(action) || args.count < 2 {
+            UI.err(usage)
+            return 2
+        }
+        if let action, ["ab", "abhaken", "entfernen", "remove"].contains(action), args.count > 2 {
+            UI.err(usage)
+            return 2
+        }
+        let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
+        guard let item = resolveItem(ctx, ref, in: items, command: "kriterium", trailing: args) else { return 1 }
+
+        guard let action else {
+            UI.section("\(item.tag) · \(UI.t(item.title))", note: "Abnahmekriterien")
+            if item.criteria.isEmpty {
+                print("  Noch keine Abnahmekriterien. Anlegen: rb kriterium \(item.tag) neu \"Text\"")
+            }
+            let digits = String(item.criteria.count).count
+            for (i, c) in item.criteria.enumerated() {
+                let nr = String(i + 1)
+                print("  \(String(repeating: " ", count: digits - nr.count))\(nr) \(c.checked ? UI.green("✓") : UI.dim("○")) \(UI.t(c.text))")
+            }
+            print()
+            return 0
+        }
+
+        /// Saves `change` on a freshly read item and brings `.relaybox/backlog.md` up to date; nil after a message.
+        func save(_ change: (inout WorkItem) -> Void) -> WorkItem? {
+            do {
+                guard let saved = try ctx.pool.update(id: item.id, project: item.project, change) else {
+                    UI.err("\(item.tag) gibt es nicht mehr.")
+                    return nil
+                }
+                if let owner = ctx.projects.first(where: { $0.name == item.project }) {
+                    ctx.pool.syncBacklogFile(project: owner, projectsDir: ctx.config.projectsDir)
+                }
+                return saved
+            } catch {
+                UI.err(UI.t(error.localizedDescription))
+                return nil
+            }
+        }
+
+        if action == "neu" || action == "new" {
+            let text = args.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { UI.err(usage); return 2 }
+            guard let saved = save({ $0.criteria.append(Criterion(text: text)) }) else { return 1 }
+            UI.ok("Kriterium \(saved.criteria.count) angelegt.")
+            return 0
+        }
+
+        // ab / entfernen: the number names the criterion as listed now; it is found again by its id when saving
+        let typed = args[1]
+        guard let n = Int(typed), n >= 1, n <= item.criteria.count else {
+            UI.err(item.criteria.isEmpty
+                ? "Kriterium \(UI.t(typed)) gibt es nicht – \(item.tag) hat noch keine Abnahmekriterien."
+                : "Kriterium \(UI.t(typed)) gibt es nicht (1–\(item.criteria.count)).")
+            return 1
+        }
+        let id = item.criteria[n - 1].id
+        var found = false
+        if action == "ab" || action == "abhaken" {
+            var checked = false
+            guard save({ w in
+                guard let i = w.criteria.firstIndex(where: { $0.id == id }) else { return }
+                w.criteria[i].checked.toggle()
+                checked = w.criteria[i].checked
+                found = true
+            }) != nil else { return 1 }
+            guard found else { UI.err("Kriterium \(n) gibt es inzwischen nicht mehr."); return 1 }
+            UI.ok("Kriterium \(n): \(checked ? "erfüllt" : "offen").")
+        } else {
+            guard save({ w in
+                let before = w.criteria.count
+                w.criteria.removeAll { $0.id == id }
+                found = w.criteria.count < before
+            }) != nil else { return 1 }
+            guard found else { UI.err("Kriterium \(n) gibt es inzwischen nicht mehr."); return 1 }
+            UI.ok("Kriterium \(n) entfernt.")
+        }
+        return 0
+    }
+
     static func markDone(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
         // Item numbers are per project: without a project every project's V-1 is a candidate.
         let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
