@@ -179,11 +179,12 @@ struct ItemInspectorView: View {
                         } else {
                             ForEach(item.attachments, id: \.self) { file in
                                 HStack {
-                                    Image(systemName: "photo").foregroundStyle(.secondary)
+                                    Image(systemName: Self.isImage(file) ? "photo" : "doc")
+                                        .foregroundStyle(.secondary)
                                     Text(file).font(.caption).lineLimit(1)
                                     Spacer()
                                     if let url = store.pool?.attachmentURL(filename: file, of: item) {
-                                        Button("Öffnen") { NSWorkspace.shared.open(url) }.controlSize(.mini)
+                                        attachmentButton(url)
                                     }
                                 }
                             }
@@ -241,6 +242,29 @@ struct ItemInspectorView: View {
         case .none:
             EmptyView()
         }
+    }
+
+    /// Images get the photo symbol; PDFs and everything else the document symbol.
+    private static func isImage(_ file: String) -> Bool {
+        TaskPool.isViewableAttachment(filename: file) && (file as NSString).pathExtension.lowercased() != "pdf"
+    }
+
+    /// „Öffnen“ only for images and PDFs; any other file (it could be a program from the shared pool) is just shown
+    /// in the Finder. Disabled while the file hasn't arrived on this Mac yet.
+    @ViewBuilder
+    private func attachmentButton(_ url: URL) -> some View {
+        let present = FileManager.default.fileExists(atPath: url.path)
+        let viewable = store.attachmentIsViewable(url)
+        Button(viewable ? "Öffnen" : "Im Finder zeigen") {
+            if viewable {
+                NSWorkspace.shared.open(url)
+            } else {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        }
+        .controlSize(.mini)
+        .disabled(!present)
+        .help(present ? "" : "Die Datei ist auf diesem Mac noch nicht angekommen.")
     }
 
     private func load() {

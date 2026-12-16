@@ -472,6 +472,15 @@ final class RelayboxStore {
         mutateItems(targets) { $0.isDiscarded = true }
     }
 
+    /// Whether „Öffnen“ may hand an attachment to its app: only images and PDFs, judged by the file a symlink points
+    /// to, and only when that file lies inside the item's attachment folder (both paths resolved).
+    func attachmentIsViewable(_ url: URL) -> Bool {
+        let folder = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        let target = url.resolvingSymlinksInPath().standardizedFileURL
+        guard target.path.hasPrefix(folder + "/") else { return false }
+        return TaskPool.isViewableAttachment(filename: target.lastPathComponent)
+    }
+
     func attachClipboardScreenshot(to item: WorkItem) {
         guard let pool else { return }
         let pb = NSPasteboard.general

@@ -185,6 +185,15 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadItems(project: "demo").count, 1)
     }
 
+    func testOnlyImagesAndPDFsCountAsViewableAttachments() {
+        for name in ["a.png", "X.PNG", "doc.pdf", "f.JPeG", "g.gif", "h.heic", "i.tiff", "j.webp", "screenshot-20261216-091500.png"] {
+            XCTAssertTrue(TaskPool.isViewableAttachment(filename: name), name)
+        }
+        for name in ["x.command", "x.app", "x.terminal", "x.workflow", "x.sh", "png", "x.png.command", "x", ".png", ""] {
+            XCTAssertFalse(TaskPool.isViewableAttachment(filename: name), name)
+        }
+    }
+
     func testArchiveRecordsWithInvalidNamesAreSkipped() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         try pool.saveArchiveRecord(ArchiveRecord(name: "Gut", remote: "-", slug: "o/gut", previousVisibility: "PRIVATE", machine: "m"))

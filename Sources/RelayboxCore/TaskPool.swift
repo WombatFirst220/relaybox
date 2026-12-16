@@ -715,6 +715,16 @@ public final class TaskPool: Sendable {
         return attachmentsDir(for: item).appendingPathComponent(filename)
     }
 
+    /// File endings the Mac app opens directly from an item's attachments: images and PDFs. Anything else in the
+    /// shared pool (`.command`, `.app`, `.terminal`, `.workflow` …) would run on a click – it is only shown in the
+    /// Finder. Only the ending counts (no UniformTypeIdentifiers, so this builds on Linux too), any case.
+    public static let viewableAttachmentExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "tiff", "webp", "pdf"]
+
+    public static func isViewableAttachment(filename: String) -> Bool {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        return !ext.isEmpty && viewableAttachmentExtensions.contains(ext)
+    }
+
     /// Throws `PoolError.invalidName` unless `name` is usable as one path part in the pool.
     static func checkName(_ name: String) throws {
         guard PoolPath.isSafeComponent(name) else { throw PoolError.invalidName(name) }
