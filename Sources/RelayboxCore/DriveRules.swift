@@ -50,9 +50,10 @@ public enum DriveRules {
         case google
     }
 
-    /// The model vendors a drive may run on. GitHub Copilot is no vendor of its own: its CLI runs Anthropic models
-    /// (Claude, the default) or OpenAI models, so it counts as both – it can never review Claude or Codex work,
-    /// and work built with it can only be reviewed by Gemini (agy).
+    /// The model vendors a drive may run on. GitHub Copilot is no vendor of its own: its CLI runs models of several
+    /// vendors (Anthropic by default, OpenAI, Google and others), and Relaybox never sees which one was chosen.
+    /// So Copilot never reviews (`canReview`), and for work built with it `rb pruefen` asks which vendor built
+    /// (`--entwickelt-mit`). Without that answer it counts as Anthropic and OpenAI.
     public static func families(of kind: DriveKind) -> Set<ProviderFamily> {
         switch kind {
         case .claude: [.anthropic]
@@ -69,8 +70,10 @@ public enum DriveRules {
         families(of: kind).isSubset(of: [.openai, .google])
     }
 
-    /// Enforces that the reviewing drive shares no provider family with the developing drive.
+    /// Enforces that the reviewing drive shares no provider family with the developing drive. Copilot never reviews:
+    /// its vendor depends on the model chosen in its CLI, which Relaybox can't see.
     public static func canReview(reviewer: DriveKind, developedWith: DriveKind?) -> Bool {
+        guard reviewer != .copilot else { return false }
         guard let dev = developedWith else { return true }
         return families(of: reviewer).isDisjoint(with: families(of: dev))
     }
@@ -80,7 +83,7 @@ public enum DriveRules {
     }
 
     /// The order in which a reviewer is picked when none is configured (or the configured one isn't allowed).
-    static let reviewerPreference: [DriveKind] = [.codex, .agy, .claude, .copilot]
+    static let reviewerPreference: [DriveKind] = [.codex, .agy, .claude]
 
     /// Picks a valid reviewer drive: prefers `configured` if valid, otherwise falls back cleanly.
     public static func defaultReviewer(forDevelopedWith dev: DriveKind?, configured: DriveKind?) -> DriveKind {
@@ -93,9 +96,9 @@ public enum DriveRules {
     // MARK: Several builders
 
     /// Work several AIs built on (one after another since the last passed review): the reviewer must share a vendor
-    /// with none of them. An empty list means „unknown“ – any reviewer may check.
+    /// with none of them. An empty list means „unknown“ – any reviewer but Copilot may check.
     public static func canReview(reviewer: DriveKind, developedWith devs: [DriveKind]) -> Bool {
-        devs.allSatisfy { canReview(reviewer: reviewer, developedWith: $0) }
+        reviewer != .copilot && devs.allSatisfy { canReview(reviewer: reviewer, developedWith: $0) }
     }
 
     public static func allowedReviewDrives(developedWith devs: [DriveKind]) -> [DriveKind] {
@@ -135,6 +138,7 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     ) {
         self.develop = develop
         self.plan = plan
+        // never Copilot, never the builder's vendor
         self.review = DriveRules.defaultReviewer(forDevelopedWith: develop, configured: review)
         self.design = DriveRules.sanitizedDesignDrive(design)
         self.autoMergeAfterGreenReview = autoMergeAfterGreenReview

@@ -8,7 +8,7 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 - **Null Rechner-Kopplung:** Rechner kennen sich nicht untereinander (kein SSH, kein Tailscale, kein zentraler Server). Code reist über Git (`refs/relaybox/<Rechner>/<Branch>`; `rb sync` spult nur denselben Branch vor), das Backlog über den eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
 - **Mac-App = 1:1 Spiegel der CLI (`rb`):** Keine doppelte Logik. Die Mac-App (`App/Mac/`) nutzt `RelayboxCore` für Pool/Sync/Ansicht und startet KI-Workflows direkt über das eingebettete `rb`-Binary.
 - **Harte Antriebsregeln (`Sources/RelayboxCore/DriveRules.swift`):**
-  - **Kreuz-Prüfung:** Der Prüfer darf niemals aus derselben Herstellerfamilie stammen wie der Entwicklungs-Antrieb.
+  - **Kreuz-Prüfung:** Der Prüfer darf niemals aus derselben Herstellerfamilie stammen wie der Entwicklungs-Antrieb. GitHub Copilot kann mit Modellen mehrerer Hersteller laufen, deren Wahl Relaybox nicht sieht: Copilot prüft deshalb nie, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe des Herstellers (`--entwickelt-mit claude|codex|agy`).
   - **Design & Assets:** Ausschließlich GPT (`codex`) oder Gemini (`agy`), niemals Claude.
 - **Release per KI-Übergabe:** `rb release [Version]` übergibt den Release-Ablauf vollständig an die gewählte KI-Sitzung im Projektordner.
 

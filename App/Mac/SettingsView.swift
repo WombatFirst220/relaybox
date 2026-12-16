@@ -41,6 +41,11 @@ struct SettingsView: View {
                     )) {
                         ForEach(allowedReviewers) { Text($0.label).tag($0) }
                     }
+                    if store.organization.cli.develop == .copilot {
+                        Text("Copilot kann mit Modellen mehrerer Hersteller laufen – beim Prüfen fragt Relaybox nach dem Hersteller.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
 
                     Picker("Design & Assets (nur GPT / Gemini)", selection: Binding(
                         get: { store.organization.cli.effectiveDesign },

@@ -12,19 +12,29 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertFalse(DriveRules.canReview(reviewer: .agy, developedWith: .agy))
     }
 
-    func testCopilotRunsClaudeOrGPTSoItNeverCrossReviewsThem() {
-        // Copilot's CLI runs Anthropic (default) or OpenAI models: no independent review of/for Claude or Codex
-        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .claude))
-        XCTAssertFalse(DriveRules.canReview(reviewer: .claude, developedWith: .copilot))
-        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .codex))
-        XCTAssertFalse(DriveRules.canReview(reviewer: .codex, developedWith: .copilot))
-        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: .copilot))
-        XCTAssertTrue(DriveRules.canReview(reviewer: .agy, developedWith: .copilot))
-        XCTAssertTrue(DriveRules.canReview(reviewer: .copilot, developedWith: .agy))
-        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: .copilot), [.agy])
+    func testCopilotNeverReviewsAndIsNoReviewerForAnyone() {
+        // Copilot's CLI runs models of several vendors and Relaybox can't see which: it never reviews
+        for dev in DriveKind.allCases {
+            XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: dev), "copilot reviewing \(dev)")
+            XCTAssertFalse(DriveRules.allowedReviewDrives(developedWith: dev).contains(.copilot))
+            XCTAssertNotEqual(DriveRules.defaultReviewer(forDevelopedWith: dev, configured: .copilot), .copilot)
+        }
+        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: nil))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .copilot, developedWith: []))
+        XCTAssertFalse(DriveRules.allowedReviewDrives(developedWith: nil).contains(.copilot))
+        XCTAssertFalse(DriveRules.allowedReviewDrives(developedWith: [.agy]).contains(.copilot))
+        XCTAssertNil(DriveRules.defaultReviewer(forDevelopedWith: [.claude, .codex, .agy], configured: .copilot))
         XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: .claude), [.codex, .agy])
-        XCTAssertEqual(DriveRules.defaultReviewer(forDevelopedWith: .copilot, configured: .codex), .agy)
+        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: .agy), [.claude, .codex])
         XCTAssertEqual(DriveRules.defaultReviewer(forDevelopedWith: .claude, configured: .copilot), .codex)
+        // without the vendor named, work built with Copilot counts as Anthropic and OpenAI
+        XCTAssertFalse(DriveRules.canReview(reviewer: .claude, developedWith: .copilot))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .codex, developedWith: .copilot))
+        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: .copilot), [.agy])
+        // a stored Copilot reviewer is replaced by an allowed one
+        XCTAssertNotEqual(CLIDriveConfig(develop: .claude, review: .copilot).review, .copilot)
+        XCTAssertEqual(CLIDriveConfig(develop: .claude, review: .copilot).review, .codex)
+        XCTAssertEqual(CLIDriveConfig(develop: .agy, review: .copilot).review, .codex)
     }
 
     func testCrossReviewCountsEveryBuilderSinceTheLastPassedReview() {

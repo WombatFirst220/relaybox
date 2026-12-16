@@ -511,9 +511,20 @@ enum WorkflowCommands {
             guard let hit = resolveItem(ctx, itemRef, in: items) else { return 1 }
             targetItem = hit
         }
+        if reviewerOverride == .copilot {
+            UI.err(copilotCannotReview)
+            return 2
+        }
         // every AI that built since the last passed review counts – `--entwickelt-mit` replaces the list by one AI
         let builtWith = targetItem?.developerDrives ?? []
         let devDrives = developedWithOverride.map { [$0] } ?? (builtWith.isEmpty ? [org.cli.develop] : builtWith)
+        // Copilot may have run any vendor's model: only the user can say whose work a reviewer would check
+        if devDrives.contains(.copilot) {
+            let subject = targetItem.map { "\($0.tag) wurde" } ?? "Die letzten Änderungen wurden"
+            let call = (["rb pruefen"] + (targetItem.map { [$0.tag] } ?? []) + ["--entwickelt-mit claude|codex|agy"]).joined(separator: " ")
+            UI.err("\(subject) mit GitHub Copilot gebaut. Copilot kann mit Modellen mehrerer Hersteller laufen – bitte angeben, welcher Hersteller gebaut hat: \(call)")
+            return 2
+        }
         let devSlugs = devDrives.map(\.cliSlug).joined(separator: ", ")
         let devLabels = devDrives.map(\.label).joined(separator: ", ")
 
@@ -633,6 +644,8 @@ enum WorkflowCommands {
         return passed ? 0 : 1
     }
 
+    static let copilotCannotReview = "GitHub Copilot kann nicht prüfen: Die Copilot-CLI kann mit Modellen mehrerer Hersteller laufen, und Relaybox sieht nicht, mit welchem. Erlaubt: claude, codex, agy (anderer Hersteller als gebaut)."
+
     static func runDesign(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind?) -> Int32 {
         if let d = driveOverride, !DriveRules.isAllowedForDesign(d) {
             UI.err("Design-Regel: \(d.label) ist für Design/Assets gesperrt. Erlaubt sind nur GPT (codex) oder Gemini (agy).")
@@ -682,6 +695,10 @@ enum WorkflowCommands {
                 case "bauen", "develop": change = { $0.cli.develop = kind }
                 case "planen", "plan": change = { $0.cli.plan = kind }
                 case "pruefen", "prüfen", "review":
+                    guard kind != .copilot else {
+                        UI.err(copilotCannotReview)
+                        return 2
+                    }
                     guard DriveRules.canReview(reviewer: kind, developedWith: org.cli.develop) else {
                         UI.err("Prüfer darf nicht vom selben Hersteller wie der Bau-Antrieb (\(org.cli.develop.label)) sein.")
                         return 2
