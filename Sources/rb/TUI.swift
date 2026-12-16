@@ -143,6 +143,8 @@ final class RelayboxTUI {
     private var itemCounts: [String: Int] = [:]
     private var branchCache: [String: String] = [:]
     private var dirtyCache: [String: Int] = [:]
+    /// Projects whose folder exists on this machine (read with the rest in `reloadProjects`).
+    private var localProjects: Set<String> = []
 
     private var overlay: Overlay = .none
     private var aiPickerDrives: [DriveKind] = []
@@ -746,9 +748,11 @@ final class RelayboxTUI {
         ctx.projects = ctx.pool.loadProjects()
         categories = ctx.pool.loadOrganization().categories
         itemCounts = [:]
+        localProjects = []
         for p in ctx.projects {
             itemCounts[p.name] = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
             let path = p.localPath(projectsDir: ctx.config.projectsDir)
+            if FileManager.default.fileExists(atPath: path) { localProjects.insert(p.name) }
             branchCache[p.name] = GitSync.gitBranch(in: path)
             dirtyCache[p.name] = GitSync.gitDirtyCount(in: path)
         }
@@ -932,6 +936,17 @@ final class RelayboxTUI {
 
     // MARK: - Render
 
+    /// The project folder in the header: branch and changed files, or why there are none.
+    /// A branch wider than `branchWidth` columns ends with „…“.
+    private func folderState(_ p: ProjectEntry, branchWidth: Int = .max) -> String {
+        guard localProjects.contains(p.name) else { return "noch nicht auf diesem Rechner" }
+        var branch = branchCache[p.name] ?? "-"
+        guard branch != "-" else { return "noch kein Stand" }
+        if TerminalText.width(branch) > branchWidth { branch = TerminalText.fit(branch, width: branchWidth) }
+        let n = dirtyCache[p.name] ?? 0
+        return "\(branch) · " + (n == 0 ? "keine Änderungen" : n == 1 ? "1 Datei geändert" : "\(n) Dateien geändert")
+    }
+
     private func render() {
         let (cols, rows) = termSize()
         tooSmall = cols < Self.minCols || rows < Self.minRows
@@ -946,8 +961,18 @@ final class RelayboxTUI {
         var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[?7l"
         if needsClear { out += "\u{1B}[0m\u{1B}[2J"; needsClear = false }
         // Top header bar
-        let rightMeta = TerminalText.line(proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName)
         let topLeft = " ◆ relaybox"
+        // the header never runs over the window's edge: a long branch name is cut first („…“), then the whole text
+        let metaRoom = max(1, cols - topLeft.count - 3)
+        func meta(branchWidth: Int) -> String {
+            TerminalText.line(proj.map { "\(folderState($0, branchWidth: branchWidth)) · \(ctx.config.machineName)" } ?? ctx.config.machineName)
+        }
+        var rightMeta = meta(branchWidth: .max)
+        if TerminalText.width(rightMeta) > metaRoom, let proj {
+            let over = TerminalText.width(rightMeta) - metaRoom
+            rightMeta = meta(branchWidth: max(8, TerminalText.width(TerminalText.line(branchCache[proj.name] ?? "")) - over))
+            if TerminalText.width(rightMeta) > metaRoom { rightMeta = TerminalText.fit(rightMeta, width: metaRoom) }
+        }
         if let movedNotice {
             out += "\u{1B}[1;1H\(pal.barBG)\(pal.acc)\(pal.bold)\(topLeft)\(pal.reset)\(pal.barBG)\(pal.warn)"
                 + padPlain("  ! \(movedNotice)", max(0, cols - topLeft.count)) + pal.reset
@@ -978,6 +1003,9 @@ final class RelayboxTUI {
                     let lead = active ? "› " : "  "
                     let plain = "PROJEKTE (\(ctx.projects.count))"
                     var title = lead + plain
+                    // what the number behind each project means, where it fits
+                    let explained = title + " · offene Vorhaben"
+                    if TerminalText.width(explained + pMarks) <= leftW { title = explained }
                     if active, !filterText.isEmpty {
                         let room = leftW - pMarks.count
                         title = FilterLabel.fit(before: "\(lead)\(plain) · ", filter: filterText, after: "", width: room)
