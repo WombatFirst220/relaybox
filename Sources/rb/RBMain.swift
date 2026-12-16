@@ -95,7 +95,7 @@ struct RBMain {
             let hits = ctx.matchProjects(rest[0])
             if hits.count == 1 { return RelayboxTUI(ctx: ctx, initialProject: hits[0]).run() }
             if hits.count > 1 {
-                UI.err("„\(rest[0])“ passt auf mehrere Projekte: \(hits.map(\.name).joined(separator: ", ")).")
+                UI.err("„\(rest[0])“ passt auf mehrere Projekte: \(UI.t(hits.map(\.name).joined(separator: ", "))).")
                 return 2
             }
         }
@@ -227,7 +227,7 @@ struct RBMain {
                 UI.ok("Projekt \(UI.bold(name)) hinzugefügt (\(url.path)).")
                 return 0
             } catch {
-                UI.err(error.localizedDescription)
+                UI.err(UI.t(error.localizedDescription))
                 return 1
             }
         }
@@ -237,7 +237,7 @@ struct RBMain {
                 UI.ok("Projekt \(args[1]) aus Relaybox entfernt (Dateien bleiben erhalten).")
                 return 0
             } catch {
-                UI.err(error.localizedDescription)
+                UI.err(UI.t(error.localizedDescription))
                 return 1
             }
         }
@@ -262,7 +262,7 @@ struct RBMain {
                 UI.ok("Pool gesetzt auf: \(RelayboxConfig.expandTilde(args[1]))")
                 return 0
             } catch {
-                UI.err(error.localizedDescription)
+                UI.err(UI.t(error.localizedDescription))
                 return 1
             }
         }
@@ -281,7 +281,7 @@ struct RBMain {
                 }
                 return 0
             } catch {
-                UI.err(error.localizedDescription)
+                UI.err(UI.t(error.localizedDescription))
                 return 1
             }
         }
@@ -304,7 +304,7 @@ struct RBMain {
                 UI.info("Der alte Pool bleibt unverändert. Ein zweiter Lauf holt nur Neueres nach und überschreibt nichts, was hier geändert wurde.")
                 return 0
             } catch {
-                UI.err(error.localizedDescription)
+                UI.err(UI.t(error.localizedDescription))
                 return 1
             }
         }
@@ -341,7 +341,7 @@ struct RBMain {
             UI.ok("Befehl `rb` eingerichtet: \(target.path) → \(exe)")
             return 0
         } catch {
-            UI.err(error.localizedDescription)
+            UI.err(UI.t(error.localizedDescription))
             return 1
         }
     }

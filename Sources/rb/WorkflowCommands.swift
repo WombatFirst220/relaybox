@@ -27,7 +27,7 @@ struct CLIContext {
         if hits.isEmpty {
             UI.err("Projekt „\(query)“ nicht gefunden. `rb status` zeigt alle Projekte.")
         } else {
-            UI.err("Projekt „\(query)“ ist nicht eindeutig: \(hits.map(\.name).joined(separator: ", ")).")
+            UI.err("Projekt „\(query)“ ist nicht eindeutig: \(UI.t(hits.map(\.name).joined(separator: ", "))).")
         }
         return nil
     }
@@ -52,7 +52,7 @@ enum WorkflowCommands {
         let path = project.localPath(projectsDir: ctx.config.projectsDir)
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { return path }
-        UI.err("\(project.name) liegt auf diesem Rechner nicht unter \(path). Erst holen: rb sync \(project.name)")
+        UI.err(UI.t("\(project.name) liegt auf diesem Rechner nicht unter \(path). Erst holen: rb sync \(project.name)"))
         return nil
     }
 
@@ -66,10 +66,10 @@ enum WorkflowCommands {
         case .ambiguous(let hits):
             UI.err("„\(ref)“ ist nicht eindeutig – es passen \(hits.count) Vorhaben:")
             for h in hits {
-                print("    \(UI.cyan(UI.pad(h.tag, to: 7))) \(UI.pad(h.project ?? "Eingang", to: 18)) \(h.title) \(UI.dim("(id \(h.id.prefix(8)))"))")
+                print("    \(UI.cyan(UI.pad(h.tag, to: 7))) \(UI.pad(UI.t(h.project ?? "Eingang"), to: 18)) \(UI.t(h.title)) \(UI.dim("(id \(UI.t(String(h.id.prefix(8)))))"))")
             }
             let projects = Set(hits.map { $0.project ?? "Eingang" })
-            UI.info(projects.count > 1 ? "Projekt mit -p <Projekt> angeben." : "Mit der id angeben, z. B. rb show \(hits[0].id.prefix(8)).")
+            UI.info(projects.count > 1 ? "Projekt mit -p <Projekt> angeben." : "Mit der id angeben, z. B. rb show \(UI.t(String(hits[0].id.prefix(8)))).")
         }
         return nil
     }
@@ -92,15 +92,15 @@ enum WorkflowCommands {
         UI.header("Stand holen (Git-Sync)", subtitle: "Rechner: \(ctx.config.machineName)")
         // in an older-format pool saving throws `legacyPool` – then skip quietly
         if let back = try? ctx.pool.mergeProjectConflictCopies(), !back.isEmpty {
-            UI.info(TaskPool.projectConflictMergedMessage(back))
+            UI.info(UI.t(TaskPool.projectConflictMergedMessage(back)))
         }
         var failures = 0
         for p in targets {
             let res = GitSync.sync(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
-            if res.ok { UI.ok(res.message) } else { UI.warn(res.message); failures += 1 }
-            if let hint = res.techHint { UI.info(hint) }
+            if res.ok { UI.ok(UI.t(res.message)) } else { UI.warn(UI.t(res.message)); failures += 1 }
+            if let hint = res.techHint { UI.info(UI.t(hint)) }
             for change in ctx.pool.renumberDuplicates(project: p.name) {
-                UI.info("\(p.name): \(change.from) war doppelt vergeben (zwei Rechner gleichzeitig) – das jüngere heißt jetzt \(change.to).")
+                UI.info(UI.t("\(p.name): \(change.from) war doppelt vergeben (zwei Rechner gleichzeitig) – das jüngere heißt jetzt \(change.to)."))
             }
             ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir)
         }
@@ -120,8 +120,8 @@ enum WorkflowCommands {
             let path = p.localPath(projectsDir: ctx.config.projectsDir)
             guard FileManager.default.fileExists(atPath: path) else { continue }
             let res = GitSync.park(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
-            if res.ok { UI.ok(res.message) } else { UI.warn(res.message); failures += 1 }
-            if let hint = res.techHint { UI.info(hint) }
+            if res.ok { UI.ok(UI.t(res.message)) } else { UI.warn(UI.t(res.message)); failures += 1 }
+            if let hint = res.techHint { UI.info(UI.t(hint)) }
         }
         print()
         return failures == 0 ? 0 : 1
@@ -134,10 +134,10 @@ enum WorkflowCommands {
             UI.info("Übernehmen: rb pool setzen <neuer Ordner>  und dann  rb pool importieren \"\(ctx.config.poolPath)\"")
         }
         if let moved = PoolMigration.movedMarker(in: ctx.config.poolPath) {
-            UI.warn(moved.terminalNotice)
+            UI.warn(UI.t(moved.terminalNotice))
         }
         if let problem = ctx.pool.projectsProblem() {
-            UI.err(problem)
+            UI.err(UI.t(problem))
             print()
             return 1
         }
@@ -155,7 +155,7 @@ enum WorkflowCommands {
             let stateStr = !st.existsLocally
                 ? UI.dim(UI.pad("nicht lokal", to: 14))
                 : (st.dirtyCount > 0 ? UI.yellow(UI.pad("\(st.dirtyCount) offen", to: 14)) : UI.green(UI.pad("sauber", to: 14)))
-            print("  \(UI.bold(UI.pad(p.name, to: 24))) \(UI.dim(UI.pad("[\(st.branch)]", to: 20))) \(stateStr) \(UI.cyan("\(open) Vorhaben"))")
+            print("  \(UI.bold(UI.pad(UI.t(p.name), to: 24))) \(UI.dim(UI.pad("[\(UI.t(st.branch))]", to: 20))) \(stateStr) \(UI.cyan("\(open) Vorhaben"))")
             let broken = scan.unreadable.count
             if broken > 0 {
                 UI.warn("\(broken == 1 ? "1 Vorhaben-Datei" : "\(broken) Vorhaben-Dateien") nicht lesbar (noch nicht fertig synchronisiert?)")
@@ -171,8 +171,8 @@ enum WorkflowCommands {
         guard !leftovers.isEmpty else { return }
         print()
         for l in leftovers {
-            UI.warn(l.notice)
-            UI.info(l.hint)
+            UI.warn(UI.t(l.notice))
+            UI.info(UI.t(l.hint))
         }
     }
 
@@ -185,7 +185,7 @@ enum WorkflowCommands {
             let grouped = Dictionary(grouping: items) { $0.project ?? "Eingang" }
             for proj in grouped.keys.sorted() {
                 let list = grouped[proj] ?? []
-                UI.section(proj, count: list.count)
+                UI.section(UI.t(proj), count: list.count)
                 for item in list { printRow(item) }
             }
             print()
@@ -194,7 +194,7 @@ enum WorkflowCommands {
         guard let project else { return 1 }
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         let path = project.localPath(projectsDir: ctx.config.projectsDir)
-        UI.header("Backlog · \(project.name)", subtitle: "Branch: \(GitSync.gitBranch(in: path))")
+        UI.header("Backlog · \(UI.t(project.name))", subtitle: "Branch: \(UI.t(GitSync.gitBranch(in: path)))")
         let building = items.filter { $0.stage == .build }
         let ideas = items.filter { $0.stage == .ideas }
         if !building.isEmpty {
@@ -212,13 +212,13 @@ enum WorkflowCommands {
         let tag = item.isBug ? UI.red(UI.pad(item.tag, to: 7)) : UI.cyan(UI.pad(item.tag, to: 7))
         let badge: String = {
             switch item.reviewBadge {
-            case .passed(let r, _): " " + UI.green("[✓ \(r)]")
-            case .rejected(let r, _): " " + UI.red("[✗ \(r)]")
+            case .passed(let r, _): " " + UI.green("[✓ \(UI.t(r))]")
+            case .rejected(let r, _): " " + UI.red("[✗ \(UI.t(r))]")
             case .unreviewed: " " + UI.yellow("[? ungeprüft]")
             case .none: ""
             }
         }()
-        print("  \(tag) \(item.title)\(badge)")
+        print("  \(tag) \(UI.t(item.title))\(badge)")
     }
 
     static func createIdea(ctx: CLIContext, project: ProjectEntry?, title: String, details: String, isBug: Bool) -> Int32 {
@@ -230,10 +230,10 @@ enum WorkflowCommands {
         do {
             let item = try ctx.pool.createItem(project: project?.name, title: clean, details: details, stage: .ideas, isBug: isBug)
             if let project { ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir) }
-            UI.ok("\(item.tag) angelegt in \(UI.bold(project?.name ?? "Eingang")): \(item.title)")
+            UI.ok("\(item.tag) angelegt in \(UI.bold(UI.t(project?.name ?? "Eingang"))): \(UI.t(item.title))")
             return 0
         } catch {
-            UI.err(error.localizedDescription)
+            UI.err(UI.t(error.localizedDescription))
             return 1
         }
     }
@@ -241,26 +241,26 @@ enum WorkflowCommands {
     static func showItem(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
         let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
         guard let item = resolveItem(ctx, ref, in: items) else { return 1 }
-        UI.header("\(item.tag) · \(item.title)", subtitle: "\(item.project ?? "Eingang") · \(item.stage.label)")
+        UI.header("\(item.tag) · \(UI.t(item.title))", subtitle: "\(UI.t(item.project ?? "Eingang")) · \(item.stage.label)")
         switch item.reviewBadge {
-        case .passed(let r, let s): UI.ok("Zweitprüfung bestanden (\(r))\(s.isEmpty ? "" : ": \(s)")")
-        case .rejected(let r, let s): UI.err("Zweitprüfung zurückgegeben (\(r))\(s.isEmpty ? "" : ": \(s)")")
+        case .passed(let r, let s): UI.ok(UI.t("Zweitprüfung bestanden (\(r))\(s.isEmpty ? "" : ": \(s)")"))
+        case .rejected(let r, let s): UI.err(UI.t("Zweitprüfung zurückgegeben (\(r))\(s.isEmpty ? "" : ": \(s)")"))
         case .unreviewed: UI.warn("Fertig gebaut – wartet auf Zweit-KI-Prüfung")
         case .none: break
         }
         if !item.details.isEmpty {
             print()
-            for l in item.details.components(separatedBy: .newlines) { print("  \(l)") }
+            for l in item.details.components(separatedBy: .newlines) { print("  \(UI.tb(l))") }
         }
         if !item.criteria.isEmpty {
             UI.section("Abnahmekriterien", count: item.criteria.count)
             for c in item.criteria {
-                print("  \(c.checked ? UI.green("✓") : UI.dim("○")) \(c.text)")
+                print("  \(c.checked ? UI.green("✓") : UI.dim("○")) \(UI.t(c.text))")
             }
         }
         if !item.attachments.isEmpty {
             UI.section("Anhänge", count: item.attachments.count)
-            for a in item.attachments { print("  \(UI.cyan("•")) \(a)") }
+            for a in item.attachments { print("  \(UI.cyan("•")) \(UI.t(a))") }
         }
         print()
         return 0
@@ -275,10 +275,10 @@ enum WorkflowCommands {
             if let owner = ctx.projects.first(where: { $0.name == item.project }) {
                 ctx.pool.syncBacklogFile(project: owner, projectsDir: ctx.config.projectsDir)
             }
-            UI.ok("\(item.tag) (\(item.project ?? "Eingang")) als Fertig markiert: \(item.title)")
+            UI.ok(UI.t("\(item.tag) (\(item.project ?? "Eingang")) als Fertig markiert: \(item.title)"))
             return 0
         } catch {
-            UI.err(error.localizedDescription)
+            UI.err(UI.t(error.localizedDescription))
             return 1
         }
     }
@@ -293,10 +293,10 @@ enum WorkflowCommands {
                 return 1
             }
             ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
-            UI.ok("\(item.tag) aus dem Eingang ist jetzt \(moved.tag) in \(UI.bold(project.name)): \(moved.title)")
+            UI.ok("\(item.tag) aus dem Eingang ist jetzt \(moved.tag) in \(UI.bold(UI.t(project.name))): \(UI.t(moved.title))")
             return 0
         } catch {
-            UI.err("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)")
+            UI.err(UI.t("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)"))
             return 1
         }
     }
@@ -316,7 +316,7 @@ enum WorkflowCommands {
         if let explicitDrive {
             chosenKind = explicitDrive
         } else {
-            UI.section("Mit welcher KI möchtest du in \(project.name) arbeiten?")
+            UI.section("Mit welcher KI möchtest du in \(UI.t(project.name)) arbeiten?")
             for (i, k) in installed.enumerated() {
                 let mark = k == org.cli.develop ? UI.dim(" (Standard)") : ""
                 print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))\(mark)")
@@ -354,7 +354,7 @@ enum WorkflowCommands {
         } else if askForItem {
             let open = items.filter { $0.stage != .done }
             if !open.isEmpty {
-                let pick = UI.ask("Vorhaben oder Auftrag (z. B. \(open[0].tag), Enter für frei)")
+                let pick = UI.ask("Vorhaben oder Auftrag (z. B. \(UI.t(open[0].tag)), Enter für frei)")
                 if !pick.isEmpty {
                     guard take(pick, from: open) else { return 1 }
                 }
@@ -390,8 +390,8 @@ enum WorkflowCommands {
             prompt = "\(fp)\n\n\(backlogHint)"
         }
 
-        UI.header("Starte \(chosenKind.label)", subtitle: "\(project.name) · \(cwd)")
-        if let item = selectedItem { UI.info("Vorhaben: \(item.tag) – \(item.title)") }
+        UI.header("Starte \(chosenKind.label)", subtitle: UI.t("\(project.name) · \(cwd)"))
+        if let item = selectedItem { UI.info("Vorhaben: \(item.tag) – \(UI.t(item.title))") }
         print("  \(UI.dim("Nach dem Beenden landest du automatisch wieder in rb."))")
         print()
 
@@ -419,15 +419,15 @@ enum WorkflowCommands {
             let dirty = GitSync.gitDirtyCount(in: cwd)
             if dirty > 0 {
                 UI.warn("Im Arbeitsordner liegen noch \(dirty) uncommittete Dateien.")
-                if UI.confirm("Änderungen jetzt lokal committen (`\(item.tag): \(item.title)`)?", defaultYes: true) {
+                if UI.confirm("Änderungen jetzt lokal committen (`\(item.tag): \(UI.t(item.title))`)?", defaultYes: true) {
                     _ = GitSync.runGit(["add", "-A"] + GitSync.pathspecWithoutBacklog, cwd: cwd)
                     let cm = GitSync.runGit(["commit", "-m", "\(item.tag): \(item.title)"], cwd: cwd)
                     if cm.ok { UI.ok("Lokal committet.") }
-                    else { UI.warn("Commit fehlgeschlagen: \(cm.stderr.trimmingCharacters(in: .whitespacesAndNewlines))") }
+                    else { UI.warn("Commit fehlgeschlagen: \(UI.t(cm.stderr.trimmingCharacters(in: .whitespacesAndNewlines)))") }
                 }
             }
             print()
-            print("  \(UI.bold("\(item.tag) (\(item.title)) – wie weiter?"))")
+            print("  \(UI.bold("\(item.tag) (\(UI.t(item.title))) – wie weiter?"))")
             print("  \(UI.cyan("[1]")) Fertig gebaut – \(UI.yellow("noch ungeprüft")) \(UI.dim("(Standard · Enter)"))")
             print("  \(UI.cyan("[2]")) Jetzt mit Zweit-KI prüfen & übernehmen")
             print("  \(UI.cyan("[3]")) Noch in Arbeit lassen")
@@ -460,7 +460,7 @@ enum WorkflowCommands {
         if let explicitDrive {
             chosen = explicitDrive
         } else {
-            UI.section("Mit welcher KI möchtest du eine neue Fassung von \(project.name) veröffentlichen?")
+            UI.section("Mit welcher KI möchtest du eine neue Fassung von \(UI.t(project.name)) veröffentlichen?")
             for (i, k) in installed.enumerated() {
                 print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))")
             }
@@ -479,7 +479,7 @@ enum WorkflowCommands {
         Relaybox führt keine eigenen Release-Schritte aus – du übernimmst alles.
         Das aktuelle Projekt-Backlog findest du in `.relaybox/backlog.md`.
         """
-        UI.header("Neue Fassung veröffentlichen · \(chosen.label)", subtitle: "\(project.name) · \(cwd)")
+        UI.header("Neue Fassung veröffentlichen · \(chosen.label)", subtitle: UI.t("\(project.name) · \(cwd)"))
         print("  \(UI.dim("Die KI übernimmt den gesamten Release-Prozess. Danach landest du wieder in rb."))")
         print()
         return AIRunner.launchInteractive(drive: chosen, cwd: cwd, initialPrompt: prompt)
@@ -491,7 +491,7 @@ enum WorkflowCommands {
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
-        UI.header("Ideen vorschlagen · \(drive.label)", subtitle: project.name)
+        UI.header("Ideen vorschlagen · \(drive.label)", subtitle: UI.t(project.name))
         let prompt = """
         Sieh dir dieses Projekt und das offene Backlog in `.relaybox/backlog.md` an.
         Schlage 4 konkrete, sinnvolle Ideen oder Verbesserungen für das Backlog vor (auf Deutsch, Alltagssprache) und besprich mit mir, welche wir anlegen wollen.
@@ -506,7 +506,7 @@ enum WorkflowCommands {
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
-        UI.header("Ausarbeiten & Splitten · \(item.tag)", subtitle: "\(project.name) · \(drive.label)")
+        UI.header("Ausarbeiten & Splitten · \(item.tag)", subtitle: "\(UI.t(project.name)) · \(drive.label)")
         let prompt = """
         Arbeite Vorhaben \(item.tag) („\(item.title)“) gemeinsam mit mir aus.
         Bisherige Beschreibung: \(item.details.isEmpty ? "(leer)" : item.details)
@@ -584,7 +584,7 @@ enum WorkflowCommands {
             return 1
         }
         let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
-        UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(project.name) · entwickelt mit \(devSlugs)")
+        UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(UI.t(project.name)) · entwickelt mit \(devSlugs)")
 
         let prompt = """
         Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devLabels)).
@@ -601,7 +601,7 @@ enum WorkflowCommands {
         let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt)
         let output = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         print()
-        print(output)
+        print(UI.tb(output))
         print()
 
         let verdict = ReviewVerdict.parse(output)
@@ -610,7 +610,7 @@ enum WorkflowCommands {
             let firstError = res.stderr.components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .first { !$0.isEmpty }
-                .map { " " + String($0.prefix(300)) } ?? ""
+                .map { " " + UI.t(String($0.prefix(300))) } ?? ""
             UI.err("Prüfung nicht durchgeführt: \(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)).\(firstError)")
             return 1
         }
@@ -622,7 +622,7 @@ enum WorkflowCommands {
             return 1
         }
         guard ReviewVerdict.sameFolder(workFolder, cwd) else {
-            UI.err("Prüfung nicht durchgeführt: \(reviewer.label) hat nicht in diesem Projekt gearbeitet, sondern in \(workFolder).\(unchanged)")
+            UI.err("Prüfung nicht durchgeführt: \(reviewer.label) hat nicht in diesem Projekt gearbeitet, sondern in \(UI.t(workFolder)).\(unchanged)")
             UI.errHint("\(reviewer.label) kennt diesen Ordner noch nicht: einmal `rb \(reviewer.cliSlug)` in diesem Projekt starten, den Ordner dort freigeben, die Sitzung beenden – dann nochmal prüfen.")
             return 1
         }
@@ -682,7 +682,7 @@ enum WorkflowCommands {
         default: guard resolveItem(ctx, ref, in: items) != nil else { return 1 }
         }
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
+        UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(UI.t(project.name)) · nur GPT/Gemini")
         let prompt = "Erstelle einen klaren, modernen UI-Entwurf für \(item.map { "\($0.tag): \($0.title) (\($0.details))" } ?? ref) im Stil dieses Projekts."
         return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
     }
@@ -694,7 +694,7 @@ enum WorkflowCommands {
         }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(project.name) · nur GPT/Gemini")
+        UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(UI.t(project.name)) · nur GPT/Gemini")
         let prompt = "Erstelle das folgende Bild/Asset und lege es sauber im Projekt ab: \(description)"
         return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
     }
@@ -751,7 +751,7 @@ enum WorkflowCommands {
             do {
                 try ctx.pool.updateOrganization(change)
             } catch {
-                UI.err("Konnte Antriebe nicht speichern: \(error.localizedDescription)")
+                UI.err(UI.t("Konnte Antriebe nicht speichern: \(error.localizedDescription)"))
                 return 1
             }
             UI.ok("Antriebe gespeichert.")

@@ -538,8 +538,9 @@ public final class TaskPool: Sendable {
         let item = WorkItem(
             number: nextNumber(in: project),
             project: project,
-            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-            details: details.trimmingCharacters(in: .whitespacesAndNewlines),
+            // no control characters in the pool (and in `.relaybox/backlog.md`): they would reach terminals unfiltered
+            title: TerminalText.line(title).trimmingCharacters(in: .whitespacesAndNewlines),
+            details: TerminalText.block(details).trimmingCharacters(in: .whitespacesAndNewlines),
             stage: stage,
             isBug: isBug,
             featureID: featureID,

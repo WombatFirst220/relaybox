@@ -15,9 +15,9 @@ enum ArchiveCommands {
             return 1
         }
         UI.section("Das passiert")
-        for line in plan.summary { print("  \(UI.cyan("•")) \(line)") }
+        for line in plan.summary { print("  \(UI.cyan("•")) \(UI.t(line))") }
         print()
-        if !skipConfirmation, !UI.confirm("„\(plan.project.name)“ jetzt archivieren?") {
+        if !skipConfirmation, !UI.confirm("„\(UI.t(plan.project.name))“ jetzt archivieren?") {
             UI.info("Abgebrochen – nichts geändert.")
             return 1
         }
@@ -29,9 +29,9 @@ enum ArchiveCommands {
             return 1
         }
         print()
-        for line in report.lines { UI.ok(line) }
-        for problem in report.problems { UI.warn(problem) }
-        if report.complete { UI.info(UI.dim("Zurückholen: rb reaktivieren \(plan.project.name)")) }
+        for line in report.lines { UI.ok(UI.t(line)) }
+        for problem in report.problems { UI.warn(UI.t(problem)) }
+        if report.complete { UI.info(UI.dim("Zurückholen: rb reaktivieren \(UI.t(plan.project.name))")) }
         print()
         return report.complete ? 0 : 1
     }
@@ -41,8 +41,8 @@ enum ArchiveCommands {
         let onGitHub = listing.entries.filter { $0.isArchivedOnGitHub == true }.count
         UI.header("Archiv", subtitle: listing.githubProblem == nil ? "\(onGitHub) archivierte Repos auf GitHub" : "nur die Einträge im Pool")
         if let problem = listing.githubProblem {
-            UI.warn(problem.message)
-            if !problem.hint.isEmpty { UI.info(problem.hint) }
+            UI.warn(UI.t(problem.message))
+            if !problem.hint.isEmpty { UI.info(UI.t(problem.hint)) }
         }
         let ours = listing.entries.filter(\.isRelayboxProject)
         let others = listing.entries.filter { !$0.isRelayboxProject }
@@ -60,11 +60,11 @@ enum ArchiveCommands {
                 if e.wasPublic { facts.append(UI.yellow("war öffentlich")) }
                 facts.append(e.openItems == 1 ? "1 offenes Vorhaben im Pool" : "\(e.openItems) offene Vorhaben im Pool")
                 if let rec = e.record {
-                    facts.append("archiviert \(df.string(from: rec.archivedAt)) auf \(rec.machine)")
-                    if let cat = rec.category { facts.append("Kategorie \(cat)") }
+                    facts.append("archiviert \(df.string(from: rec.archivedAt)) auf \(UI.t(rec.machine))")
+                    if let cat = rec.category { facts.append("Kategorie \(UI.t(cat))") }
                 }
-                for w in e.warnings { facts.append(UI.yellow(w)) }
-                print("  \(UI.bold(UI.pad(e.name, to: 22))) \(UI.dim(UI.pad(e.slug.full, to: 30))) \(facts.joined(separator: UI.dim(" · ")))")
+                for w in e.warnings { facts.append(UI.yellow(UI.t(w))) }
+                print("  \(UI.bold(UI.pad(UI.t(e.name), to: 22))) \(UI.dim(UI.pad(e.slug.full, to: 30))) \(facts.joined(separator: UI.dim(" · ")))")
             }
         }
         if !others.isEmpty {
@@ -74,16 +74,16 @@ enum ArchiveCommands {
                 if let repo = e.repo {
                     facts.append(GitHubCLI.visibilityLabel(repo.visibility))
                     if let pushed = repo.pushedAt { facts.append("zuletzt geändert \(df.string(from: pushed))") }
-                    if !repo.description.isEmpty { facts.append(UI.dim(String(repo.description.prefix(60)))) }
+                    if !repo.description.isEmpty { facts.append(UI.dim(UI.t(String(repo.description.prefix(60))))) }
                 }
                 print("  \(UI.bold(UI.pad(e.slug.full, to: 53))) \(facts.joined(separator: UI.dim(" · ")))")
             }
         }
         print()
         for e in ours where e.canFinishArchiving {
-            UI.info(e.stillInProjectList
+            UI.info(UI.t(e.stillInProjectList
                 ? "„\(e.name)“: Archivieren nicht abgeschlossen – fertig machen mit rb archivieren \(e.name) (oder zurück mit rb reaktivieren \(e.name))"
-                : "„\(e.name)“: der Ordner liegt noch auf diesem Rechner – in den Papierkorb mit rb archivieren \(e.name)")
+                : "„\(e.name)“: der Ordner liegt noch auf diesem Rechner – in den Papierkorb mit rb archivieren \(e.name)"))
         }
         if !listing.entries.isEmpty { UI.info(UI.dim("Wieder aktivieren: rb reaktivieren <Name|owner/repo>")) }
         print()
@@ -99,18 +99,18 @@ enum ArchiveCommands {
             explain(error)
             return 1
         }
-        for line in report.lines { UI.ok(line) }
-        for problem in report.problems { UI.warn(problem) }
+        for line in report.lines { UI.ok(UI.t(line)) }
+        for problem in report.problems { UI.warn(UI.t(problem)) }
         print()
         return report.complete ? 0 : 1
     }
 
     private static func explain(_ error: Error) {
         if let e = error as? ArchiveError {
-            UI.err(e.message)
-            if !e.hint.isEmpty { UI.info(e.hint) }
+            UI.err(UI.t(e.message))
+            if !e.hint.isEmpty { UI.info(UI.t(e.hint)) }
         } else {
-            UI.err(error.localizedDescription)
+            UI.err(UI.t(error.localizedDescription))
         }
     }
 }

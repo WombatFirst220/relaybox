@@ -118,4 +118,33 @@ final class ShellWordsTests: XCTestCase {
         XCTAssertEqual(ShellWords.split(#"neu "offen"#), ["neu", "offen"], "unterminated quote takes the rest")
         XCTAssertEqual(ShellWords.split(#"a "C:\pfad""#), ["a", #"C:\pfad"#])
     }
+
+    func testTerminalTextDropsControlCharactersButKeepsVisibleText() {
+        let line = TerminalText.line("a\u{1b}]0;x\u{07}b\nc")
+        XCTAssertFalse(line.unicodeScalars.contains { $0.value == 0x1B || $0.value == 0x07 || $0 == "\n" }, line)
+        XCTAssertEqual(line, "a ]0;x b c")
+        XCTAssertEqual(TerminalText.line("a\tb\u{7f}c\u{9b}d"), "a b c d")
+
+        let block = TerminalText.block("Zeile 1\n\tEingerückt\u{9b}2J\u{7f}\u{1b}[2J")
+        XCTAssertEqual(block, "Zeile 1\n\tEingerückt 2J  [2J")
+        XCTAssertFalse(block.unicodeScalars.contains { $0.value == 0x9B || $0.value == 0x7F || $0.value == 0x1B })
+
+        // visible text stays byte for byte: umlauts, dashes, emoji, bidi characters
+        for s in ["Größe – „Ä“ ✓ 🚀 ß", "Ende\u{202E}rückwärts", ""] {
+            XCTAssertEqual(TerminalText.line(s), s)
+            XCTAssertEqual(TerminalText.block(s), s)
+        }
+    }
+
+    func testNewItemsAreStoredWithoutControlCharacters() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-tt-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pool = TaskPool(poolPath: dir.path, machineName: "m")
+        try pool.addProject(ProjectEntry(name: "demo", remote: ""))
+        let item = try pool.createItem(project: "demo", title: "Titel \u{1b}]0;GEKAPERT\u{07} Ende", details: "Zeile\n\tmit \u{1b}[2J")
+        XCTAssertEqual(item.title, "Titel  ]0;GEKAPERT  Ende")
+        XCTAssertEqual(item.details, "Zeile\n\tmit  [2J")
+        XCTAssertEqual(pool.loadItems(project: "demo").first?.title, item.title)
+    }
 }

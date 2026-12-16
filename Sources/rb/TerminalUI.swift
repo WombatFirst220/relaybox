@@ -19,6 +19,11 @@ enum UI {
         useColor ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text
     }
 
+    /// Pool/git/AI text in a one-line spot, without control characters (`TerminalText.line`).
+    static func t(_ s: String) -> String { TerminalText.line(s) }
+    /// Pool/git/AI text that may span lines: control characters go, line breaks and tabs stay (`TerminalText.block`).
+    static func tb(_ s: String) -> String { TerminalText.block(s) }
+
     static func bold(_ s: String) -> String { ansi("1", s) }
     static func dim(_ s: String) -> String { ansi("2", s) }
     static func cyan(_ s: String) -> String { ansi("36", s) }

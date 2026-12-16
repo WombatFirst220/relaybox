@@ -120,6 +120,30 @@ public enum TerminalKey: Equatable, Sendable {
     }
 }
 
+/// Text from the pool, git, `gh` or an AI made safe for the terminal: control characters (C0 U+0000–U+001F, DEL
+/// U+007F, C1 U+0080–U+009F) could set the window title, clear the screen or overwrite the clipboard (OSC 52).
+/// Each becomes one space; everything visible (umlauts, dashes, emoji) stays as it is. Relaybox's own color codes
+/// are added after this, never passed through it.
+public enum TerminalText {
+    /// A one-line field (title, name, criterion, attachment, message): every control character becomes a space.
+    public static func line(_ s: String) -> String { clean(s, keepBreaks: false) }
+
+    /// A multi-line field (description, note, review output): like `line`, but `\n` and `\t` stay.
+    public static func block(_ s: String) -> String { clean(s, keepBreaks: true) }
+
+    private static func isControl(_ v: UInt32) -> Bool { v < 0x20 || (0x7F...0x9F).contains(v) }
+
+    private static func clean(_ s: String, keepBreaks: Bool) -> String {
+        guard s.unicodeScalars.contains(where: { isControl($0.value) }) else { return s }
+        var out = String.UnicodeScalarView()
+        for scalar in s.unicodeScalars {
+            if keepBreaks, scalar == "\n" || scalar == "\t" { out.append(scalar); continue }
+            out.append(isControl(scalar.value) ? " " : scalar)
+        }
+        return String(out)
+    }
+}
+
 /// Scrolling of a list that is taller than its pane.
 public enum ScrollWindow {
     /// The first visible row so that `selected` stays visible, moving as little as possible from `current`.

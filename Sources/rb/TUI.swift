@@ -712,7 +712,7 @@ final class RelayboxTUI {
         var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[?7l"
         if needsClear { out += "\u{1B}[0m\u{1B}[2J"; needsClear = false }
         // Top header bar
-        let rightMeta = proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName
+        let rightMeta = TerminalText.line(proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName)
         let topLeft = " ◆ relaybox"
         if let movedNotice {
             out += "\u{1B}[1;1H\(Pal.barBG)\(Pal.acc)\(Pal.bold)\(topLeft)\(Pal.reset)\(Pal.barBG)\(Pal.warn)"
@@ -762,7 +762,7 @@ final class RelayboxTUI {
 
             let rightStr: String = {
                 if r == 0 {
-                    let title = (proj.map { "BACKLOG · \($0.name)" } ?? "BACKLOG") + iMarks
+                    let title = (proj.map { "BACKLOG · \(TerminalText.line($0.name))" } ?? "BACKLOG") + iMarks
                     let h = activePane == .items ? "\(Pal.acc)\(Pal.bold)› \(title)" : "\(Pal.muted)  \(title)"
                     return fit(h, visibleWidth: rightW, plain: "  \(title)")
                 }
@@ -1036,7 +1036,8 @@ final class RelayboxTUI {
     }
 
     private func padPlain(_ s: String, _ width: Int, fill: String = " ") -> String {
-        let clean = String(s.unicodeScalars.filter { $0.value >= 32 && $0.value < 0x1F000 })
+        // control characters become spaces (`TerminalText.line`); emoji planes stay out (their width is unknown)
+        let clean = String(TerminalText.line(s).unicodeScalars.filter { $0.value < 0x1F000 })
         if clean.count >= width { return String(clean.prefix(width)) }
         return clean + String(repeating: fill, count: width - clean.count)
     }
