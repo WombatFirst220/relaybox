@@ -251,7 +251,8 @@ struct ContentView: View {
     private var sidebar: some View {
         @Bindable var store = store
         return List(selection: $store.selectedProjectName) {
-            if !store.inboxItems.isEmpty || store.isInboxSelected {
+            // always there once a pool is set: ideas can be kept before any project exists
+            if store.config != nil {
                 Section {
                     HStack(spacing: 8) {
                         Image(systemName: "tray").foregroundStyle(.secondary)
@@ -266,7 +267,7 @@ struct ContentView: View {
                         }
                     }
                     .tag(RelayboxStore.inboxSelection)
-                    .help("Ideen ohne Projekt, z. B. mit „rb neu“ außerhalb eines Projektordners angelegt")
+                    .help("Ideen, die noch zu keinem Projekt gehören")
                 }
             }
             if store.organization.categories.isEmpty {

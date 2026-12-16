@@ -56,6 +56,10 @@ final class RelayboxStore {
     var debugSettingsTab: String?
     /// Settings button a Debug start value clicks once the settings appear (`DebugStart`). Always nil in a Release build.
     var debugSettingsClick: String?
+    /// A Debug start value opens „Neue Idee“ in the „Eingang“ (`DebugStart`). Always false in Release.
+    var debugOpenNewIdea = false
+    /// A Debug start value opens „Neues Feature“ on the first board shown (`DebugStart`). Always false in Release.
+    var debugOpenNewFeature = false
     /// Project whose „Aus Relaybox entfernen …“ question a Debug start value opens (`DebugStart`). Nil in Release.
     var debugRemoveProject: String?
     /// Items (`V-1`, `B-2`) a Debug start value marks on the first board shown (`DebugStart`). Always nil in Release.

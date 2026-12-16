@@ -1,10 +1,11 @@
 import RelayboxCore
 import SwiftUI
 
-/// The „Eingang“: ideas without a project (e.g. `rb neu "…"` outside a project folder) – mirrors
+/// The „Eingang“: ideas without a project (here with „Neue Idee“, or `rb neu "…"` outside a project folder) – mirrors
 /// `rb ideen` (group „Eingang“) and `rb zuordnen <V-Nr> <Projekt>`.
 struct InboxView: View {
     @Environment(RelayboxStore.self) private var store
+    @State private var creating = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -13,6 +14,8 @@ struct InboxView: View {
                 Text("Eingang").font(.title3.weight(.bold))
                 Text("Ideen ohne Projekt").font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                Button { creating = true } label: { Label("Neue Idee", systemImage: "plus") }
+                    .help("Eine Idee festhalten, die noch zu keinem Projekt gehört")
             }
             .padding(.horizontal, 18).padding(.vertical, 10)
             .background(.bar)
@@ -22,14 +25,33 @@ struct InboxView: View {
                 ContentUnavailableView {
                     Label("Eingang ist leer", systemImage: "tray")
                 } description: {
-                    Text("Hier landen Ideen, die mit `rb neu` außerhalb eines Projektordners angelegt wurden.")
+                    Text("Halte hier Ideen fest, die noch zu keinem Projekt gehören. Später ordnest du sie einem Projekt zu.")
+                } actions: {
+                    Button("Neue Idee") { creating = true }
+                        .buttonStyle(.borderedProminent)
                 }
+                // fill the rest, or the header slides down to the middle of the window
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(store.inboxItems) { item in
                     row(item)
                 }
             }
         }
+        .sheet(isPresented: $creating) {
+            NewItemSheet(kindTitle: "Neue Idee", projectName: nil) { title, details, _ in
+                store.createItem(project: nil, title: title, details: details, isBug: false) != nil
+            }
+        }
+        #if DEBUG
+        .onAppear {
+            // a Debug start value (`DebugStart`) opens the sheet once, without a click
+            if store.debugOpenNewIdea {
+                store.debugOpenNewIdea = false
+                creating = true
+            }
+        }
+        #endif
     }
 
     private func row(_ item: WorkItem) -> some View {

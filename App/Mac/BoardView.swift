@@ -11,9 +11,6 @@ struct BoardView: View {
     @AppStorage("boardLayout") private var savedLayout = "columns"
     @State private var selectedIDs: Set<String> = []
     @State private var creatingKind: CreateKind?
-    @State private var newTitle = ""
-    @State private var newDetails = ""
-    @State private var splitFeatureWithAI = true
     @State private var showSyncPopover = false
 
     enum CreateKind: Identifiable {
@@ -119,42 +116,21 @@ struct BoardView: View {
         .onAppear { applyDebugStart() }
         #endif
         .sheet(item: $creatingKind) { kind in
-            VStack(alignment: .leading, spacing: 12) {
-                Text("\(kind.title) · \(project.name)").font(.headline)
-                TextField("Titel", text: $newTitle).textFieldStyle(.roundedBorder)
-                Text("Story / Beschreibung (optional)").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $newDetails)
-                    .frame(height: 100)
-                    .padding(4)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
-                if kind == .feature {
-                    Toggle("Direkt danach durch KI in Einzelvorhaben splitten", isOn: $splitFeatureWithAI)
+            NewItemSheet(kindTitle: kind.title, projectName: project.name, allowsFeature: kind == .feature) { title, details, split in
+                let created = store.createItem(
+                    project: project.name,
+                    title: title,
+                    details: details,
+                    isBug: kind == .bug,
+                    isFeature: kind == .feature
+                )
+                // not saved: the sheet (and the typed text) stays open; the store shows why
+                guard let created else { return false }
+                if split {
+                    store.runRB(project: project, args: ["ausarbeiten", created.tag])
                 }
-                HStack {
-                    Spacer()
-                    Button("Abbrechen") { creatingKind = nil }
-                    Button("Anlegen") {
-                        let created = store.createItem(
-                            project: project.name,
-                            title: newTitle,
-                            details: newDetails,
-                            isBug: kind == .bug,
-                            isFeature: kind == .feature
-                        )
-                        // not saved: keep the sheet (and the typed text) open; the store shows why
-                        guard let created else { return }
-                        let shouldSplit = (kind == .feature && splitFeatureWithAI)
-                        creatingKind = nil
-                        if shouldSplit {
-                            store.runRB(project: project, args: ["ausarbeiten", created.tag])
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(newTitle.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
+                return true
             }
-            .padding(20)
-            .frame(width: 420)
         }
     }
 
@@ -539,10 +515,14 @@ struct BoardView: View {
             store.debugFilter = nil
             search = filter
         }
+        if store.debugOpenNewFeature {
+            store.debugOpenNewFeature = false
+            openCreate(.feature)
+        }
     }
     #endif
 
     private func openCreate(_ kind: CreateKind) {
-        newTitle = ""; newDetails = ""; splitFeatureWithAI = true; creatingKind = kind
+        creatingKind = kind
     }
 }

@@ -14,13 +14,16 @@ import RelayboxCore
 /// - `RELAYBOX_DEBUG_WECHSEL` = `<Projekt>,<Projekt>` (or `eingang`) – every 2 s after the start the sidebar switches
 ///   to the next one (shows what stays and what is reset when the user picks another project)
 /// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
-/// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `entfernen:<Projekt>` | `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
+/// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `entfernen:<Projekt>` | `neue-idee` (in the „Eingang“) |
+///   `neues-feature:<Projekt>` |
+///   `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
 ///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
 /// - `RELAYBOX_DEBUG_KLICK` = comma list of clicks:
 ///   - `rb-installieren` – opens the settings (tab „ki“) and clicks „rb … installieren“ there
 ///     (writes `$HOME/.local/bin/rb`: only with a scratch `HOME` – with the account's real home nothing is clicked)
 ///   - `loeschen:V-1+V-3` – deletes these items of the selection (as the trash button / „Löschen“ does), 2 s after start
 ///   - `widerrufen` – „Widerrufen“ in the toast, 2 s after the step before
+///   - `idee-anlegen:<Titel>` – „Anlegen“ in „Neue Idee · Eingang“ with this title
 ///   - `entfernen:<Projekt>` – „Entfernen“ in the question „… aus Relaybox entfernen?“ (takes it off the test pool)
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
@@ -146,10 +149,14 @@ enum DebugStart {
                         store.debugRemoveProject = nil
                         store.removeProject(hit.name)
                     }
+                } else if lower.hasPrefix("idee-anlegen:") {
+                    // what „Anlegen“ in „Neue Idee · Eingang“ does
+                    let title = String(click.dropFirst("idee-anlegen:".count))
+                    steps.append { store.createItem(project: nil, title: title, details: "", isBug: false) }
                 } else if lower == "widerrufen" {
                     steps.append { store.undoDiscard() }
                 } else {
-                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>], widerrufen oder entfernen:<Projekt>")
+                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>], widerrufen, idee-anlegen:<Titel> oder entfernen:<Projekt>")
                 }
             }
             if !steps.isEmpty {
@@ -166,6 +173,14 @@ enum DebugStart {
             if sheet.lowercased().hasPrefix("archivieren:") {
                 let name = String(sheet.dropFirst("archivieren:".count))
                 Task { await store.prepareArchive(named: name) }
+            } else if sheet.lowercased().hasPrefix("neues-feature:") {
+                let name = String(sheet.dropFirst("neues-feature:".count))
+                if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
+                    store.selectedProjectName = hit.name
+                    store.debugOpenNewFeature = true
+                } else {
+                    report("RELAYBOX_DEBUG_BLATT: kein Projekt „\(name)“")
+                }
             } else if sheet.lowercased().hasPrefix("entfernen:") {
                 let name = String(sheet.dropFirst("entfernen:".count))
                 if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -176,9 +191,12 @@ enum DebugStart {
             } else {
                 switch sheet.lowercased() {
                 case "einstellungen-ki": store.debugSettingsTab = "ki"
+                case "neue-idee":
+                    store.selectedProjectName = RelayboxStore.inboxSelection
+                    store.debugOpenNewIdea = true
                 case "einstellungen-pool": store.debugSettingsTab = "pool"
                 case "stand-holen": Task { await store.syncProjects() }
-                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, entfernen:<Projekt>, einstellungen-ki, einstellungen-pool oder stand-holen")
+                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, einstellungen-ki, einstellungen-pool oder stand-holen")
                 }
             }
         }
