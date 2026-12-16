@@ -80,10 +80,18 @@ final class PoolAndSyncTests: XCTestCase {
         oder
         ERGEBNIS: ZURUECK Test für Leerlauf fehlt
         """
-        XCTAssertEqual(ReviewVerdict.parse(echoed), ReviewVerdict(passed: false, summary: "Test für Leerlauf fehlt"))
-        XCTAssertEqual(ReviewVerdict.parse("Alles gut.\n**ERGEBNIS: OK – Tests grün**"), ReviewVerdict(passed: true, summary: "Tests grün"))
-        XCTAssertEqual(ReviewVerdict.parse("**ERGEBNIS:** OK sauber"), ReviewVerdict(passed: true, summary: "sauber"))
+        XCTAssertEqual(ReviewVerdict.parse(echoed), ReviewVerdict(outcome: .rejected, summary: "Test für Leerlauf fehlt"))
+        XCTAssertEqual(ReviewVerdict.parse("Alles gut.\n**ERGEBNIS: OK – Tests grün**"), ReviewVerdict(outcome: .passed, summary: "Tests grün"))
+        XCTAssertEqual(ReviewVerdict.parse("**ERGEBNIS:** OK sauber"), ReviewVerdict(outcome: .passed, summary: "sauber"))
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ZURÜCK fehlt"), ReviewVerdict(passed: false, summary: "fehlt"))
         XCTAssertFalse(ReviewVerdict.parse("keine klare Antwort").passed)
+    }
+
+    func testReviewVerdictWithoutResultIsUnclear() {
+        XCTAssertEqual(ReviewVerdict.parse("").outcome, .unclear)
+        XCTAssertEqual(ReviewVerdict.parse("Text ohne Ergebnis").outcome, .unclear)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: vielleicht").outcome, .unclear)
+        XCTAssertFalse(ReviewVerdict.parse("ERGEBNIS: vielleicht").passed)
     }
 
     // MARK: legacy pool import

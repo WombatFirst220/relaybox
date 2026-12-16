@@ -128,9 +128,28 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
 
 /// Reads the reviewer's verdict: the *last* line starting with `ERGEBNIS:` decides, so an echoed instruction
 /// („ERGEBNIS: OK … oder ERGEBNIS: ZURUECK …“) earlier in the output can't count as a pass.
+/// Without such a line – or with a word other than `OK`/`ZURUECK` after it – the outcome is `.unclear`:
+/// the review didn't yield a verdict and must not change the item.
 public struct ReviewVerdict: Equatable, Sendable {
-    public let passed: Bool
+    public enum Outcome: Sendable, Equatable {
+        case passed
+        case rejected
+        case unclear
+    }
+
+    public let outcome: Outcome
     public let summary: String
+
+    public var passed: Bool { outcome == .passed }
+
+    public init(outcome: Outcome, summary: String) {
+        self.outcome = outcome
+        self.summary = summary
+    }
+
+    public init(passed: Bool, summary: String) {
+        self.init(outcome: passed ? .passed : .rejected, summary: summary)
+    }
 
     public static func parse(_ output: String) -> ReviewVerdict {
         let line = output.components(separatedBy: .newlines)
@@ -139,13 +158,13 @@ public struct ReviewVerdict: Equatable, Sendable {
                     .trimmingCharacters(in: CharacterSet(charactersIn: "_ \t#>-"))
             }
             .last { $0.uppercased().hasPrefix("ERGEBNIS:") }
-        guard let line else { return ReviewVerdict(passed: false, summary: "Kein klares Ergebnis der Prüfung") }
+        guard let line else { return ReviewVerdict(outcome: .unclear, summary: "Kein klares Ergebnis der Prüfung") }
         let rest = line.dropFirst("ERGEBNIS:".count).trimmingCharacters(in: .whitespaces)
         let upper = rest.uppercased()
-        for (word, ok) in [("OK", true), ("ZURUECK", false), ("ZURÜCK", false)] where upper.hasPrefix(word) {
+        for (word, outcome) in [("OK", Outcome.passed), ("ZURUECK", .rejected), ("ZURÜCK", .rejected)] where upper.hasPrefix(word) {
             let summary = rest.dropFirst(word.count).trimmingCharacters(in: CharacterSet(charactersIn: " :–-"))
-            return ReviewVerdict(passed: ok, summary: summary)
+            return ReviewVerdict(outcome: outcome, summary: summary)
         }
-        return ReviewVerdict(passed: false, summary: rest)
+        return ReviewVerdict(outcome: .unclear, summary: rest)
     }
 }

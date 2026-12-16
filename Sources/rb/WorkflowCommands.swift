@@ -489,6 +489,20 @@ enum WorkflowCommands {
         }
 
         guard let cwd = localFolder(ctx, project) else { return 1 }
+        guard AIRunner.findBinary(reviewer.binaryName) != nil else {
+            var msg = "\(reviewer.label) (`\(reviewer.binaryName)`) ist auf diesem Rechner nicht installiert."
+            let installed = AIRunner.installedDrives()
+            let others = DriveRules.allowedReviewDrives(developedWith: devDrive).filter { $0 != reviewer && installed.contains($0) }
+            if !others.isEmpty {
+                var call = ["rb pruefen"]
+                if let tag = targetItem?.tag { call.append(tag) }
+                if let dev = developedWithOverride { call.append("--entwickelt-mit \(dev.cliSlug)") }
+                call.append("--mit \(others.map(\.cliSlug).joined(separator: "|"))")
+                msg += " Andere Prüf-KI wählen: \(call.joined(separator: " "))"
+            }
+            UI.err(msg)
+            return 1
+        }
         let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
         UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(project.name) · entwickelt mit \(devDrive.cliSlug)")
 
@@ -511,10 +525,21 @@ enum WorkflowCommands {
         print()
 
         let verdict = ReviewVerdict.parse(output)
-        let passed = res.ok && verdict.passed
+        // A crashed, missing or logged-out reviewer gives no verdict: leave the item exactly as it is.
         if !res.ok {
-            UI.err("\(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)). \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))")
+            let firstError = res.stderr.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty }
+                .map { " " + String($0.prefix(300)) } ?? ""
+            UI.err("Prüfung nicht durchgeführt: \(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)).\(firstError)")
+            return 1
         }
+        if verdict.outcome == .unclear {
+            let unchanged = targetItem.map { " \($0.tag) bleibt unverändert." } ?? ""
+            UI.err("Prüfung ohne Ergebnis: \(reviewer.label) hat keine Zeile „ERGEBNIS: OK“ oder „ERGEBNIS: ZURUECK“ geliefert.\(unchanged)")
+            return 1
+        }
+        let passed = verdict.passed
         let cleanSummary = verdict.summary
 
         if let item = targetItem {
