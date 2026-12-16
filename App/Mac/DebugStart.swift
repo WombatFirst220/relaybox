@@ -645,6 +645,12 @@ enum DebugStart {
         ProcessInfo.processInfo.environment["RELAYBOX_DEBUG_TERMINAL"]?.lowercased() == "protokoll"
     }
 
+    /// Writes the program chosen under „Sitzungen öffnen in“, when it isn't Terminal (before the command line).
+    /// With `choices`: every program offered there, once they are found.
+    static func logTerminalProgram(_ name: String, choices: Bool = false) {
+        report((choices ? "Terminal-Programme zur Wahl: " : "Terminal-Programm: ") + name)
+    }
+
     /// Writes the command line the Terminal would have run (instead of starting it).
     static func logTerminalCommand(_ command: String) {
         report("Terminal: \(command)")

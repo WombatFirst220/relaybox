@@ -20,6 +20,7 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 ### macOS (App + `rb` CLI)
 1. Lade die aktuelle `Relaybox-x.y.z.zip` von den [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases) herunter und ziehe `Relaybox.app` nach `/Programme`.
 2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & Terminal** auf **`rb` installieren**.
+3. KI-Sitzungen öffnet die App in Terminal; ein anderes Terminal-Programm (z. B. iTerm2) wählst du unter **Einstellungen › KI & Terminal › Sitzungen öffnen in**.
 
 ### Linux (Terminal-Cockpit `rb`)
 Voraussetzung: Swift 6 Toolchain + `git`.

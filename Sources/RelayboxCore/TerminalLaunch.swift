@@ -33,6 +33,21 @@ public enum TerminalLaunch {
         """
     }
 
+    /// Ob ein Programm `.command`-Dateien ausführt (ein Terminal-Programm) und sie nicht nur anzeigt oder bearbeitet.
+    /// `documentTypes` ist `CFBundleDocumentTypes` aus seiner `Info.plist`. Gefragt nach Programmen, die eine
+    /// `.command`-Datei öffnen können, nennt macOS auch Textprogramme (TextEdit, Word, Xcode …), die jede Textdatei
+    /// nehmen: Zählt nur, wer die Endung `command` selbst nennt, den Typ `com.apple.terminal.shell-script` oder die
+    /// Rolle „Shell“.
+    public static func runsCommandFiles(documentTypes: [[String: Any]]) -> Bool {
+        documentTypes.contains { type in
+            let extensions = (type["CFBundleTypeExtensions"] as? [String]) ?? []
+            let contentTypes = (type["LSItemContentTypes"] as? [String]) ?? []
+            return extensions.contains { $0.lowercased() == "command" }
+                || contentTypes.contains("com.apple.terminal.shell-script")
+                || (type["CFBundleTypeRole"] as? String) == "Shell"
+        }
+    }
+
     /// Inhalt einer `.command`-Datei, die `command` in einer Login-Shell des Nutzers ausführt und sich beim Start
     /// selbst löscht.
     public static func commandFile(running command: String) -> String {

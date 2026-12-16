@@ -55,6 +55,19 @@ final class RelayboxStore {
     /// Key of „Beim Start nach einer neuen Fassung suchen“ (`UserDefaults`, missing: on).
     static let checkUpdatesOnStartKey = "checkUpdatesOnStart"
 
+    /// A program that can run `rb` for the app („Sitzungen öffnen in“): Terminal or another terminal program.
+    struct TerminalChoice: Identifiable, Hashable {
+        let name: String
+        let bundleID: String
+        let url: URL
+        var id: String { bundleID }
+    }
+    /// Key of „Sitzungen öffnen in“ (`UserDefaults`: the bundle ID; missing: Terminal).
+    static let terminalAppKey = "terminalApp"
+    nonisolated static let appleTerminalID = "com.apple.Terminal"
+    /// Terminal first, then every other installed program that runs `.command` files (read once at the start).
+    var terminalChoices: [TerminalChoice] = []
+
     /// Whether the app asks GitHub at its start: switched on in the settings, never in a test run (`RELAYBOX_POOL`
     /// set) and never in a Debug build.
     nonisolated static func asksForUpdatesAtStart(setting: Bool?, environment: [String: String]) -> Bool {
@@ -176,6 +189,17 @@ final class RelayboxStore {
         #else
         reload()
         #endif
+        Task {
+            terminalChoices = await Task.detached { Self.findTerminalChoices() }.value
+            #if DEBUG
+            if DebugStart.logsTerminalCommands { DebugStart.logTerminalProgram(terminalChoices.map(\.name).joined(separator: ", "), choices: true) }
+            #endif
+            // the program chosen earlier is gone: back to Terminal
+            if let chosen = UserDefaults.standard.string(forKey: Self.terminalAppKey),
+               !terminalChoices.contains(where: { $0.bundleID == chosen }) {
+                UserDefaults.standard.removeObject(forKey: Self.terminalAppKey)
+            }
+        }
         if Self.asksForUpdatesAtStart(setting: UserDefaults.standard.object(forKey: Self.checkUpdatesOnStartKey) as? Bool,
                                       environment: ProcessInfo.processInfo.environment) {
             Task { await checkForUpdates() }
@@ -1183,32 +1207,72 @@ final class RelayboxStore {
         runInTerminal(TerminalLaunch.commandLine(rbPath: rbBinaryPath(), folder: folder, project: project.name, args: args))
     }
 
-    /// Runs a fixed command line in a new Terminal window (e.g. the login of the GitHub CLI): through Apple Events,
-    /// otherwise a `.command` file, as a last resort the clipboard.
+    /// The installed programs that run `.command` files, Terminal first: macOS is asked which programs open such a
+    /// file (an empty one in the temp folder, deleted again); text programs that only show it are left out.
+    nonisolated static func findTerminalChoices() -> [TerminalChoice] {
+        let probe = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-probe-\(UUID().uuidString).command")
+        guard FileManager.default.createFile(atPath: probe.path, contents: Data()) else { return [] }
+        defer { try? FileManager.default.removeItem(at: probe) }
+        var choices: [TerminalChoice] = []
+        for url in NSWorkspace.shared.urlsForApplications(toOpen: probe) {
+            guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier,
+                  !choices.contains(where: { $0.bundleID == id }) else { continue }
+            let types = (bundle.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]]) ?? []
+            guard id == appleTerminalID || TerminalLaunch.runsCommandFiles(documentTypes: types) else { continue }
+            let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+            choices.append(TerminalChoice(name: name, bundleID: id, url: url))
+        }
+        if !choices.contains(where: { $0.bundleID == appleTerminalID }),
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appleTerminalID) {
+            choices.append(TerminalChoice(name: "Terminal", bundleID: appleTerminalID, url: url))
+        }
+        return choices.sorted { a, b in a.bundleID == appleTerminalID && b.bundleID != appleTerminalID }
+    }
+
+    /// The program chosen under „Sitzungen öffnen in“, when it isn't Terminal and is still installed (nil: Terminal).
+    private func chosenOtherTerminal() -> (name: String, url: URL)? {
+        guard let id = UserDefaults.standard.string(forKey: Self.terminalAppKey), id != Self.appleTerminalID,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        let name = terminalChoices.first { $0.bundleID == id }?.name ?? url.deletingPathExtension().lastPathComponent
+        return (name, url)
+    }
+
+    /// Runs a fixed command line in a new terminal window (e.g. the login of the GitHub CLI). In Terminal through
+    /// Apple Events, otherwise a `.command` file; in another program chosen in the settings through a `.command` file
+    /// opened with it. If that fails: a `.command` file in the default program, as a last resort the clipboard.
     func runInTerminal(_ cmd: String) {
+        let other = chosenOtherTerminal()
         #if DEBUG
         if DebugStart.logsTerminalCommands {
+            if let other { DebugStart.logTerminalProgram(other.name) }
             DebugStart.logTerminalCommand(cmd)
             return
         }
         #endif
-        let script = TerminalLaunch.appleScript(running: cmd)
         Task {
-            let result = await Task.detached {
-                Shell.run(executable: "/usr/bin/osascript", arguments: ["-e", script])
-            }.value
-            guard !result.ok else { return }
-            // Apple Events refused (e.g. no automation permission) or Terminal missing: open a .command file
-            // instead, which needs no Apple Events; as a last resort hand the command over via the clipboard.
-            if openCommandFile(cmd) { return }
+            if let other {
+                if await openCommandFile(cmd, with: other.url) { return }
+            } else {
+                let script = TerminalLaunch.appleScript(running: cmd)
+                let result = await Task.detached {
+                    Shell.run(executable: "/usr/bin/osascript", arguments: ["-e", script])
+                }.value
+                if result.ok { return }
+            }
+            // Apple Events refused (e.g. no automation permission), Terminal or the chosen program missing: open a
+            // .command file in the default program, which needs no Apple Events; as a last resort hand the command
+            // over via the clipboard.
+            if await openCommandFile(cmd) { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(cmd, forType: .string)
             showToast("Terminal ließ sich nicht öffnen – der Befehl liegt in der Zwischenablage.")
         }
     }
 
-    /// Opens `cmd` in the user's default terminal app through a self-deleting `.command` file.
-    private func openCommandFile(_ cmd: String) -> Bool {
+    /// Opens `cmd` through a self-deleting `.command` file: with `app`, otherwise in the default program for such files.
+    private func openCommandFile(_ cmd: String, with app: URL? = nil) async -> Bool {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-\(UUID().uuidString).command")
         do {
             try TerminalLaunch.commandFile(running: cmd).write(to: url, atomically: true, encoding: .utf8)
@@ -1217,12 +1281,21 @@ final class RelayboxStore {
             try? FileManager.default.removeItem(at: url)
             return false
         }
-        guard NSWorkspace.shared.open(url) else {
-            // no terminal app took the file: it never ran (and so never deleted itself)
-            try? FileManager.default.removeItem(at: url)
-            return false
+        let opened: Bool
+        if let app {
+            opened = await withCheckedContinuation { done in
+                NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { running, error in
+                    done.resume(returning: running != nil && error == nil)
+                }
+            }
+        } else {
+            opened = NSWorkspace.shared.open(url)
         }
-        return true
+        if !opened {
+            // no program took the file: it never ran (and so never deleted itself)
+            try? FileManager.default.removeItem(at: url)
+        }
+        return opened
     }
 
     /// Links `~/.local/bin/rb` to the `rb` inside this app; the settings show the result under the button.

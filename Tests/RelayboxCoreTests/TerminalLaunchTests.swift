@@ -68,6 +68,22 @@ final class TerminalLaunchTests: XCTestCase {
         }
     }
 
+    /// Only programs that run `.command` files count as terminal programs – not every text editor that opens them.
+    func testRunsCommandFilesOnlyForTerminalPrograms() {
+        // as in the Info.plist of Terminal.app, of a third-party terminal and of text programs
+        let terminal: [[String: Any]] = [["CFBundleTypeRole": "Shell", "LSItemContentTypes": ["com.apple.terminal.shell-script"]]]
+        let otherTerminal: [[String: Any]] = [["CFBundleTypeRole": "Editor", "CFBundleTypeExtensions": ["Command", "tool", "sh"]],
+                                              ["CFBundleTypeRole": "Viewer", "LSItemContentTypes": ["public.data"]]]
+        let textEdit: [[String: Any]] = [["CFBundleTypeRole": "Editor", "LSItemContentTypes": ["public.plain-text"]],
+                                         ["CFBundleTypeRole": "Viewer", "LSItemContentTypes": ["public.data"]]]
+        let codeEditor: [[String: Any]] = [["CFBundleTypeRole": "Editor", "LSItemContentTypes": ["public.shell-script", "public.script"]]]
+        XCTAssertTrue(TerminalLaunch.runsCommandFiles(documentTypes: terminal))
+        XCTAssertTrue(TerminalLaunch.runsCommandFiles(documentTypes: otherTerminal))
+        XCTAssertFalse(TerminalLaunch.runsCommandFiles(documentTypes: textEdit))
+        XCTAssertFalse(TerminalLaunch.runsCommandFiles(documentTypes: codeEditor))
+        XCTAssertFalse(TerminalLaunch.runsCommandFiles(documentTypes: []))
+    }
+
     #if os(macOS)
     /// AppleScript gives the masked command line back unchanged (`return "…"` starts no terminal).
     func testAppleScriptKeepsTheCommandLine() {

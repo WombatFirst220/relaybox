@@ -13,6 +13,7 @@ struct SettingsView: View {
     /// The name typed in „Dieser Rechner“ – filled with the current name when the settings appear and after a rename.
     @State private var machineDraft = ""
     @AppStorage(RelayboxStore.checkUpdatesOnStartKey) private var checkOnStart = true
+    @AppStorage(RelayboxStore.terminalAppKey) private var terminalApp = RelayboxStore.appleTerminalID
 
     var body: some View {
         @Bindable var store = store
@@ -27,6 +28,14 @@ struct SettingsView: View {
                         cliResult = store.installCLISymlink()
                     }
                     if let cliResult { resultLine(cliResult) }
+                    Picker("Sitzungen öffnen in", selection: $terminalApp) {
+                        // until the programs are found (and if none is): Terminal, as before
+                        if store.terminalChoices.isEmpty {
+                            Text("Terminal").tag(RelayboxStore.appleTerminalID)
+                        }
+                        ForEach(store.terminalChoices) { Text($0.name).tag($0.bundleID) }
+                    }
+                    .help("Das Programm, in dem „KI starten“ und die anderen Aktionen ihre Sitzung öffnen")
                 }
 
                 Section {
