@@ -68,6 +68,9 @@ final class RelayboxStore {
     var debugMarks: [String]?
     /// Filter text a Debug start value puts into the first board shown (`DebugStart`). Always nil in Release.
     var debugFilter: String?
+    /// Archive entry (name or owner/repo) whose „… wieder aktivieren?“ question a Debug start value opens once the
+    /// archive is loaded (`DebugStart`). Always nil in Release.
+    var debugReactivate: String?
     /// Why the last change of the AI roles wasn't saved (shown in the settings next to them); nil after a save.
     var settingsError: String?
 
@@ -548,7 +551,12 @@ final class RelayboxStore {
     }
 
     func reactivate(_ entry: ArchiveEntry) async {
-        guard let archiver = archiver(), busyMessage == nil else { return }
+        guard let archiver = archiver() else { return }
+        guard busyMessage == nil else {
+            // confirmed in the question while something else started meanwhile: nothing happened yet
+            showToast("Relaybox ist gerade beschäftigt – bitte gleich nochmal.")
+            return
+        }
         busyMessage = "Aktiviere „\(entry.name)“ wieder …"
         defer { busyMessage = nil }
         let query = entry.slug.full

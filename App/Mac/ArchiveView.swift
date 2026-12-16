@@ -6,6 +6,8 @@ import SwiftUI
 /// and `rb reaktivieren`.
 struct ArchiveView: View {
     @Environment(RelayboxStore.self) private var store
+    /// The entry whose „… wieder aktivieren?“ question is open.
+    @State private var entryToReactivate: ArchiveEntry?
 
     private static let dateFormat: DateFormatter = {
         let df = DateFormatter()
@@ -80,7 +82,43 @@ struct ArchiveView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task { await store.loadArchive() }
+        .task {
+            await store.loadArchive()
+            #if DEBUG
+            // a Debug start value (`DebugStart`) opens the question for this entry, without a click
+            if let wanted = store.debugReactivate?.lowercased() {
+                store.debugReactivate = nil
+                entryToReactivate = store.archiveListing?.entries.first {
+                    $0.name.lowercased() == wanted || $0.slug.full.lowercased() == wanted
+                }
+            }
+            #endif
+        }
+        .confirmationDialog(
+            "„\(entryToReactivate?.name ?? "")“ wieder aktivieren?",
+            isPresented: Binding(get: { entryToReactivate != nil }, set: { if !$0 { entryToReactivate = nil } }),
+            titleVisibility: .visible,
+            presenting: entryToReactivate
+        ) { entry in
+            Button("Wieder aktivieren") { Task { await store.reactivate(entry) } }
+                .keyboardShortcut(.defaultAction)
+            Button("Abbrechen", role: .cancel) {}
+        } message: { entry in
+            Text(reactivateMessage(entry))
+        }
+    }
+
+    /// What „Wieder aktivieren“ does – the same steps as `ProjectArchive.reactivate` (the visibility never changes).
+    private func reactivateMessage(_ entry: ArchiveEntry) -> String {
+        var parts = [
+            entry.isArchivedOnGitHub == false
+                ? "Auf GitHub ist es schon nicht mehr archiviert."
+                : "Auf GitHub wird die Archivierung aufgehoben.",
+            "Das Projekt kommt zurück in die Projektliste (auf allen deinen Rechnern) und wird auf diesen Mac geholt.",
+        ]
+        if entry.wasPublic { parts.append("Es bleibt auf GitHub privat – vor dem Archivieren war es öffentlich.") }
+        if !entry.isRelayboxProject { parts.append("Dieses Repository war bisher kein Relaybox-Projekt.") }
+        return parts.joined(separator: " ")
     }
 
     private func row(_ entry: ArchiveEntry) -> some View {
@@ -141,11 +179,9 @@ struct ArchiveView: View {
                       ? "Das Archivieren ist nicht fertig geworden. Prüft nochmal und macht dort weiter, wo es aufgehört hat."
                       : "Der Ordner liegt noch auf diesem Mac. Prüft, dass nichts verloren geht, und legt ihn in den Papierkorb.")
             }
-            Button("Wieder aktivieren") { Task { await store.reactivate(entry) } }
+            Button("Wieder aktivieren …") { entryToReactivate = entry }
                 .disabled(store.busyMessage != nil)
-                .help(entry.wasPublic
-                      ? "Holt das Projekt zurück. Auf GitHub bleibt es privat – vor dem Archivieren war es öffentlich."
-                      : "Holt das Projekt zurück in Relaybox und auf diesen Mac. Auf GitHub ändert sich die Sichtbarkeit nicht.")
+                .help("Holt das Projekt zurück in Relaybox und auf diesen Mac.")
         }
         .padding(.vertical, 4)
     }

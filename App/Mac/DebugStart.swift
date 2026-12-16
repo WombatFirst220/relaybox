@@ -14,7 +14,8 @@ import RelayboxCore
 /// - `RELAYBOX_DEBUG_WECHSEL` = `<Projekt>,<Projekt>` (or `eingang`) – every 2 s after the start the sidebar switches
 ///   to the next one (shows what stays and what is reset when the user picks another project)
 /// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
-/// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `entfernen:<Projekt>` | `neue-idee` (in the „Eingang“) |
+/// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `reaktivieren:<Name oder owner/repo>` (in the Archiv) |
+///   `entfernen:<Projekt>` | `neue-idee` (in the „Eingang“) |
 ///   `neues-feature:<Projekt>` | `neue-kategorie` |
 ///   `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
 ///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
@@ -240,6 +241,10 @@ enum DebugStart {
                 } else {
                     report("RELAYBOX_DEBUG_BLATT: kein Projekt „\(name)“")
                 }
+            } else if sheet.lowercased().hasPrefix("reaktivieren:") {
+                // the question „… wieder aktivieren?“ of this archive entry (name or owner/repo), in the Archiv
+                store.selectedProjectName = RelayboxStore.archiveSelection
+                store.debugReactivate = String(sheet.dropFirst("reaktivieren:".count))
             } else if sheet.lowercased().hasPrefix("entfernen:") {
                 let name = String(sheet.dropFirst("entfernen:".count))
                 if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -256,7 +261,7 @@ enum DebugStart {
                 case "neue-kategorie": store.debugOpenNewCategory = true
                 case "einstellungen-pool": store.debugSettingsTab = "pool"
                 case "stand-holen": Task { await store.syncProjects() }
-                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
+                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, reaktivieren:<Name>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
                 }
             }
         }
