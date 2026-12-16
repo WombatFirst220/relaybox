@@ -179,7 +179,8 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
 
 /// Reads the reviewer's verdict: the *last* line starting with `ERGEBNIS:` decides, so an echoed instruction
 /// („ERGEBNIS: OK … oder ERGEBNIS: ZURUECK …“) earlier in the output can't count as a pass.
-/// Without such a line – or with a word other than `OK`/`ZURUECK` after it – the outcome is `.unclear`:
+/// Without such a line – or with a word other than `OK`/`ZURUECK` after it (standing on its own: `OKAY` is no `OK`) –
+/// the outcome is `.unclear`:
 /// the review didn't yield a verdict and must not change the item.
 public struct ReviewVerdict: Equatable, Sendable {
     public enum Outcome: Sendable, Equatable {
@@ -265,7 +266,9 @@ public struct ReviewVerdict: Equatable, Sendable {
         guard let line else { return ReviewVerdict(outcome: .unclear, summary: "Kein klares Ergebnis der Prüfung") }
         let rest = line.dropFirst("ERGEBNIS:".count).trimmingCharacters(in: .whitespaces)
         let upper = rest.uppercased()
-        for (word, outcome) in [("OK", Outcome.passed), ("ZURUECK", .rejected), ("ZURÜCK", .rejected)] where upper.hasPrefix(word) {
+        // the verdict word stands on its own: „OKAY ist das nicht“ is no pass
+        for (word, outcome) in [("OK", Outcome.passed), ("ZURUECK", .rejected), ("ZURÜCK", .rejected)]
+        where upper.hasPrefix(word) && (upper.dropFirst(word.count).first.map { !$0.isLetter && !$0.isNumber } ?? true) {
             let summary = rest.dropFirst(word.count).trimmingCharacters(in: CharacterSet(charactersIn: " :–-"))
             return ReviewVerdict(outcome: outcome, summary: summary)
         }

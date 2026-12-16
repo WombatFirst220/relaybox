@@ -375,6 +375,22 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(ReviewVerdict.parse("keine klare Antwort").passed)
     }
 
+    func testReviewVerdictWordMustStandOnItsOwn() {
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OKAY ist das nicht, Tests rot").outcome, .unclear)
+        XCTAssertFalse(ReviewVerdict.parse("ERGEBNIS: OKAY ist das nicht, Tests rot").passed)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK1 passt").outcome, .unclear)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ZURUECKGEGEBEN").outcome, .unclear)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK"), ReviewVerdict(outcome: .passed, summary: ""))
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK.").outcome, .passed)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK – passt"), ReviewVerdict(outcome: .passed, summary: "passt"))
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: OK: passt"), ReviewVerdict(outcome: .passed, summary: "passt"))
+        XCTAssertEqual(ReviewVerdict.parse("**ERGEBNIS:** OK passt"), ReviewVerdict(outcome: .passed, summary: "passt"))
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ok passt").outcome, .passed)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ZURUECK, weil Tests fehlen").outcome, .rejected)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: ZURÜCK").outcome, .rejected)
+        XCTAssertEqual(ReviewVerdict.parse("ERGEBNIS: zurück – Test fehlt"), ReviewVerdict(outcome: .rejected, summary: "Test fehlt"))
+    }
+
     func testReviewVerdictWithoutResultIsUnclear() {
         XCTAssertEqual(ReviewVerdict.parse("").outcome, .unclear)
         XCTAssertEqual(ReviewVerdict.parse("Text ohne Ergebnis").outcome, .unclear)
