@@ -506,8 +506,11 @@ final class RelayboxStore {
         }.value
         reload()
         let mergedLine = merged.isEmpty ? "" : "\n" + TaskPool.projectConflictMergedMessage(merged)
-        // "weicht ab – nicht übernommen" comes back as ok, but the user has to know about it
-        let problems = results.filter { !$0.ok || $0.message.contains("weicht ab") }
+        // parked work that differs comes back as ok, but the user has to know about it
+        let problems = results.filter { res in
+            if case .parkDiffers = res.issue { return true }
+            return !res.ok
+        }
         let current = results.count - problems.count
         if problems.isEmpty {
             showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.\(mergedLine)")

@@ -641,9 +641,42 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(s2.ok, s2.message)
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), try git(["rev-parse", "HEAD"], in: a))
 
+        XCTAssertEqual(s2.issue, .none)
+        XCTAssertEqual(s2.project, "Demo")
+
         // dirty working copy blocks sync
         try "x".write(to: b.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
-        XCTAssertFalse(GitSync.sync(project: project, projectsDir: devB.path, machine: "B").ok)
+        let blocked = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertFalse(blocked.ok)
+        XCTAssertEqual(blocked.issue, .dirty)
+        XCTAssertEqual(blocked.message, "Demo: Offene lokale Änderungen – bitte erst mit `rb park` sichern.")
+        XCTAssertNil(blocked.techHint)
+    }
+
+    func testSyncNamesDivergedUpstream() throws {
+        let (project, _, a, devB, b, _) = try twoClones()
+        try commit("a.txt", "von A", in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+        try commit("b.txt", "von B", in: b)
+        let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertFalse(res.ok)
+        XCTAssertEqual(res.issue, .diverged)
+        XCTAssertEqual(res.message, "Demo: main und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
+    }
+
+    func testSyncNamesParkedWorkThatDiffers() throws {
+        let (project, devA, a, devB, b, _) = try twoClones()
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "A").ok)
+        try commit("b.txt", "von B", in: b)  // local commit, not pushed: A's parked work can't be fast-forwarded
+        let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
+        XCTAssertTrue(res.ok, res.message)
+        XCTAssertEqual(res.issue, .parkDiffers(machine: "A"))
+        XCTAssertEqual(res.message, "Demo: Aktuell (main) – Stand von A weicht ab – nicht übernommen.")
+
+        let failedPark = GitSync.park(project: ProjectEntry(name: "Fehlt"), projectsDir: devB.path, machine: "B")
+        XCTAssertFalse(failedPark.ok)
+        XCTAssertEqual(failedPark.issue, .other)
     }
 
     /// A bare remote and two clones `A` and `B` of project `Demo` (both clean, on main).

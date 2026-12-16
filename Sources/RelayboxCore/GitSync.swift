@@ -16,6 +16,37 @@ public enum GitSync {
         }
     }
 
+    /// Why a `sync`/`park` ended the way it did – for callers that word things themselves (the app) instead of showing
+    /// `message`.
+    public enum SyncIssue: Sendable, Equatable {
+        case none
+        /// open local changes stopped `sync` (the user should save them first)
+        case dirty
+        /// the branch and its upstream went apart; no fast-forward possible
+        case diverged
+        /// parked work of `machine` on the same branch can't be fast-forwarded (reported, not taken over)
+        case parkDiffers(machine: String)
+        case other
+    }
+
+    /// The result of `sync`/`park`. `message` is the finished sentence `rb` prints; `techHint` an optional extra line
+    /// for the terminal only (git commands).
+    public struct SyncResult: Sendable {
+        public var ok: Bool
+        public var message: String
+        public var issue: SyncIssue
+        public var techHint: String?
+        public var project: String
+
+        public init(ok: Bool, message: String, issue: SyncIssue, techHint: String? = nil, project: String) {
+            self.ok = ok
+            self.message = message
+            self.issue = issue
+            self.techHint = techHint
+            self.project = project
+        }
+    }
+
     public struct ProjectGitStatus: Sendable {
         public let project: String
         public let existsLocally: Bool
@@ -142,18 +173,21 @@ public enum GitSync {
     }
 
     /// Parks current open work on `refs/relaybox/<machine>/<branch>` so any other machine can pick it up.
-    public static func park(project: ProjectEntry, projectsDir: String, machine: String) -> (ok: Bool, message: String) {
+    public static func park(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
+        func failed(_ message: String) -> SyncResult {
+            SyncResult(ok: false, message: message, issue: .other, project: project.name)
+        }
         let path = project.localPath(projectsDir: projectsDir)
         guard FileManager.default.fileExists(atPath: path) else {
-            return (false, "\(project.name): liegt nicht lokal unter \(path).")
+            return failed("\(project.name): liegt nicht lokal unter \(path).")
         }
         let branch = gitBranch(in: path)
         guard branch != "-", branch != "HEAD" else {
-            return (false, "\(project.name): Kein Branch ausgecheckt (losgelöster Stand) – bitte erst einen Branch wählen.")
+            return failed("\(project.name): Kein Branch ausgecheckt (losgelöster Stand) – bitte erst einen Branch wählen.")
         }
         // `git add -A` would mark every conflict as solved and the commit would close the merge with conflict markers
         if hasUnmergedPaths(in: path) {
-            return (false, "\(project.name): Hier läuft gerade ein Zusammenführen mit ungelösten Konflikten – bitte erst "
+            return failed("\(project.name): Hier läuft gerade ein Zusammenführen mit ungelösten Konflikten – bitte erst "
                 + "abschließen oder abbrechen, dann nochmal sichern. Es wurde nichts geändert.")
         }
         let dirty = gitDirtyCount(in: path)
@@ -161,7 +195,7 @@ public enum GitSync {
             _ = runGit(["add", "-A"] + pathspecWithoutBacklog, cwd: path)
             let commit = runGit(["commit", "-m", "relaybox: Stand gesichert (\(machine))"], cwd: path)
             if !commit.ok {
-                return (false, "\(project.name): Konnte Stand nicht sichern (\(firstLine(commit.stderr + commit.stdout))).")
+                return failed("\(project.name): Konnte Stand nicht sichern (\(firstLine(commit.stderr + commit.stdout))).")
             }
         }
         // Relaybox 1.0.0 parked on the flat ref refs/relaybox/<machine>; it would block refs/relaybox/<machine>/<branch>.
@@ -172,19 +206,21 @@ public enum GitSync {
         }
         let ref = parkRef(machine: machine, branch: branch)
         if foreignParkedCommit(ref: ref, branch: branch, in: path) != nil {
-            return (false, "\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
+            return failed("\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
                 + "den dieser Rechner nicht kennt – heißen zwei Rechner gleich? Bitte einem der beiden einen eigenen Namen geben "
                 + "(MACHINE= in ~/.config/relaybox/config), dann nochmal. Es wurde nichts überschrieben. "
                 + "War es dieser Rechner selbst (Ordner neu geholt)? Dann erst „Stand holen“.")
         }
         let push = runGit(["push", "--force", "origin", "HEAD:\(ref)"], cwd: path)
         if !push.ok {
-            return (false, "\(project.name): Push fehlgeschlagen (\(firstLine(push.stderr))).")
+            return failed("\(project.name): Push fehlgeschlagen (\(firstLine(push.stderr))).")
         }
         if let pushed = commitID("HEAD", in: path) {
             _ = runGit(["config", "--local", parkedConfigKey(branch: branch), pushed], cwd: path)
         }
-        return (true, "\(project.name): Stand gesichert (\(dirty > 0 ? "\(dirty) Dateien" : "aktueller Commit")) → \(branch) auf \(machine)")
+        let saved = dirty > 0 ? "\(dirty) Dateien" : "aktueller Commit"
+        return SyncResult(ok: true, message: "\(project.name): Stand gesichert (\(saved)) → \(branch) auf \(machine)",
+                          issue: .none, project: project.name)
     }
 
     /// True while files with unsolved conflicts (a merge, cherry-pick or revert that stopped) are in the working copy.
@@ -225,33 +261,36 @@ public enum GitSync {
     }
 
     /// Pulls latest `origin` + parked work of the *same branch* from other machines into the local checkout.
-    public static func sync(project: ProjectEntry, projectsDir: String, machine: String) -> (ok: Bool, message: String) {
+    public static func sync(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
+        func result(_ ok: Bool, _ message: String, _ issue: SyncIssue) -> SyncResult {
+            SyncResult(ok: ok, message: message, issue: issue, project: project.name)
+        }
         let path = project.localPath(projectsDir: projectsDir)
         let fm = FileManager.default
         if !fm.fileExists(atPath: path) {
             guard !project.remote.isEmpty, project.remote != "-" else {
-                return (false, "\(project.name): Liegt nicht lokal und hat keine Git-Adresse.")
+                return result(false, "\(project.name): Liegt nicht lokal und hat keine Git-Adresse.", .other)
             }
             let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
             let clone = runGit(["clone", project.remote, path], cwd: parent)
             if !clone.ok {
-                return (false, "\(project.name): Klonen fehlgeschlagen (\(errorReason(clone.stderr))).")
+                return result(false, "\(project.name): Klonen fehlgeschlagen (\(errorReason(clone.stderr))).", .other)
             }
         }
 
         if gitDirtyCount(in: path) > 0 {
-            return (false, "\(project.name): Offene lokale Änderungen – bitte erst mit `rb park` sichern.")
+            return result(false, "\(project.name): Offene lokale Änderungen – bitte erst mit `rb park` sichern.", .dirty)
         }
 
         let fetch = runGit(["fetch", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"], cwd: path)
         if !fetch.ok {
-            return (false, "\(project.name): Abholen fehlgeschlagen (\(firstLine(fetch.stderr))).")
+            return result(false, "\(project.name): Abholen fehlgeschlagen (\(firstLine(fetch.stderr))).", .other)
         }
 
         let branch = gitBranch(in: path)
         guard branch != "-", branch != "HEAD" else {
-            return (true, "\(project.name): Losgelöster Stand – nur abgeholt, nichts vorgespult.")
+            return result(true, "\(project.name): Losgelöster Stand – nur abgeholt, nichts vorgespult.", .none)
         }
 
         // A mirror that an older version let into the repository doesn't count as a change (see gitDirtyCount), but a
@@ -261,12 +300,13 @@ public enum GitSync {
         }
 
         var notes: [String] = []
+        var differs: String?  // the first machine whose parked work couldn't be taken over
         // 1. origin/<branch>
         let upstream = runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd: path)
         if upstream.ok {
             let ff = runGit(["merge", "--ff-only", "@{u}"], cwd: path)
             if !ff.ok {
-                return (false, "\(project.name): \(branch) und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
+                return result(false, "\(project.name): \(branch) und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).", .diverged)
             }
         } else {
             notes.append("kein Upstream")
@@ -282,13 +322,15 @@ public enum GitSync {
                 let ff = runGit(["merge", "--ff-only", line], cwd: path)
                 if ff.ok {
                     let extra = notes.isEmpty ? "" : " – " + notes.joined(separator: ", ")
-                    return (true, "\(project.name): Stand von \(parsed.machine) übernommen (\(branch))\(extra).")
+                    return result(true, "\(project.name): Stand von \(parsed.machine) übernommen (\(branch))\(extra).",
+                                  differs.map { .parkDiffers(machine: $0) } ?? .none)
                 }
                 notes.append("Stand von \(parsed.machine) weicht ab – nicht übernommen")
+                if differs == nil { differs = parsed.machine }
             }
         }
         let suffix = notes.isEmpty ? "" : " – " + notes.joined(separator: ", ")
-        return (true, "\(project.name): Aktuell (\(branch))\(suffix).")
+        return result(true, "\(project.name): Aktuell (\(branch))\(suffix).", differs.map { .parkDiffers(machine: $0) } ?? .none)
     }
     #endif
 }
