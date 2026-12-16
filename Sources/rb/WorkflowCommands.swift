@@ -303,6 +303,30 @@ enum WorkflowCommands {
 
     // MARK: - Launch AI directly in project folder
 
+    enum DrivePick: Equatable {
+        case chosen(DriveKind)
+        case cancelled
+        case invalid
+    }
+
+    /// Asks which installed AI to use. The preferred one (the build AI) is marked „(Standard)“ and is what Enter
+    /// picks – if it is installed, otherwise the first. `0`/`q` cancels; a number or a name picks; anything else
+    /// is reported as „Ungültige Auswahl.“
+    static func pickDrive(installed: [DriveKind], preferred: DriveKind, title: String) -> DrivePick {
+        UI.section(title)
+        for (i, k) in installed.enumerated() {
+            let mark = k == preferred ? UI.dim(" (Standard)") : ""
+            print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))\(mark)")
+        }
+        let defaultValue = String((installed.firstIndex(of: preferred) ?? 0) + 1)
+        let raw = UI.ask("Auswahl", defaultValue: defaultValue)
+        if raw == "0" || raw.lowercased() == "q" { return .cancelled }
+        if let idx = Int(raw), idx >= 1, idx <= installed.count { return .chosen(installed[idx - 1]) }
+        if let parsed = DriveKind.fromCLI(raw), installed.contains(parsed) { return .chosen(parsed) }
+        UI.err("Ungültige Auswahl.")
+        return .invalid
+    }
+
     static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil, askForItem: Bool = true) -> Int32 {
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let org = ctx.pool.loadOrganization()
@@ -316,20 +340,11 @@ enum WorkflowCommands {
         if let explicitDrive {
             chosenKind = explicitDrive
         } else {
-            UI.section("Mit welcher KI möchtest du in \(UI.t(project.name)) arbeiten?")
-            for (i, k) in installed.enumerated() {
-                let mark = k == org.cli.develop ? UI.dim(" (Standard)") : ""
-                print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))\(mark)")
-            }
-            let raw = UI.ask("Auswahl", defaultValue: "1")
-            if raw == "0" || raw.lowercased() == "q" { return 0 }
-            if let idx = Int(raw), idx >= 1, idx <= installed.count {
-                chosenKind = installed[idx - 1]
-            } else if let parsed = DriveKind.fromCLI(raw), installed.contains(parsed) {
-                chosenKind = parsed
-            } else {
-                UI.err("Ungültige Auswahl.")
-                return 2
+            switch pickDrive(installed: installed, preferred: org.cli.develop,
+                             title: "Mit welcher KI möchtest du in \(UI.t(project.name)) arbeiten?") {
+            case .chosen(let kind): chosenKind = kind
+            case .cancelled: return 0
+            case .invalid: return 2
             }
         }
         guard installed.contains(chosenKind) else {
@@ -460,14 +475,12 @@ enum WorkflowCommands {
         if let explicitDrive {
             chosen = explicitDrive
         } else {
-            UI.section("Mit welcher KI möchtest du eine neue Fassung von \(UI.t(project.name)) veröffentlichen?")
-            for (i, k) in installed.enumerated() {
-                print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))")
+            switch pickDrive(installed: installed, preferred: org.cli.develop,
+                             title: "Mit welcher KI möchtest du eine neue Fassung von \(UI.t(project.name)) veröffentlichen?") {
+            case .chosen(let kind): chosen = kind
+            case .cancelled: return 0
+            case .invalid: return 2
             }
-            let raw = UI.ask("Auswahl", defaultValue: "1")
-            if raw == "0" || raw.lowercased() == "q" { return 0 }
-            if let idx = Int(raw), idx >= 1, idx <= installed.count { chosen = installed[idx - 1] }
-            else { chosen = org.cli.develop }
         }
 
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
