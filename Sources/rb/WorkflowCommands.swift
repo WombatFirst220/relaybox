@@ -227,11 +227,27 @@ enum WorkflowCommands {
         if all || project == nil {
             let items = ctx.pool.loadAllItems().filter { !$0.isDiscarded && $0.stage != .done }
             UI.header("Backlog · Alle Projekte", subtitle: "\(items.count) offen")
-            let grouped = Dictionary(grouping: items) { $0.project ?? "Eingang" }
-            for proj in grouped.keys.sorted() {
+            if items.isEmpty {
+                print()
+                print("  \(UI.dim("Nichts offen. Neue Idee: rb neu \"Titel\"  (im Projektordner oder mit -p <Projekt>, sonst landet sie im Eingang)"))")
+                print()
+                return 0
+            }
+            // Projects alphabetically, the inbox (no project) last; per group, items being built come first.
+            let grouped = Dictionary(grouping: items.filter { $0.project != nil }) { $0.project ?? "" }
+            let names = grouped.keys.sorted { $0.lowercased() == $1.lowercased() ? $0 < $1 : $0.lowercased() < $1.lowercased() }
+            func buildingFirst(_ list: [WorkItem]) -> [WorkItem] {
+                list.filter { $0.stage == .build } + list.filter { $0.stage != .build }
+            }
+            for proj in names {
                 let list = grouped[proj] ?? []
                 UI.section(UI.t(proj), count: list.count)
-                for item in list { printRow(item) }
+                for item in buildingFirst(list) { printRow(item, showStage: true) }
+            }
+            let inbox = items.filter { $0.project == nil }
+            if !inbox.isEmpty {
+                UI.section("Eingang", count: inbox.count, note: "zuordnen mit rb zuordnen <V-Nr> <Projekt>")
+                for item in buildingFirst(inbox) { printRow(item, showStage: true) }
             }
             print()
             return 0
@@ -253,7 +269,8 @@ enum WorkflowCommands {
         return 0
     }
 
-    static func printRow(_ item: WorkItem) {
+    /// One item line. `showStage` adds a dimmed „ · in Arbeit“ to items being built (for lists that mix stages).
+    static func printRow(_ item: WorkItem, showStage: Bool = false) {
         let tag = item.isBug ? UI.red(UI.pad(item.tag, to: 7)) : UI.cyan(UI.pad(item.tag, to: 7))
         let badge: String = {
             switch item.reviewBadge {
@@ -263,7 +280,8 @@ enum WorkflowCommands {
             case .none: ""
             }
         }()
-        print("  \(tag) \(UI.t(item.title))\(badge)")
+        let stage = showStage && item.stage == .build ? UI.dim(" · in Arbeit") : ""
+        print("  \(tag) \(UI.t(item.title))\(stage)\(badge)")
     }
 
     static func createIdea(ctx: CLIContext, project: ProjectEntry?, title: String, details: String, isBug: Bool) -> Int32 {

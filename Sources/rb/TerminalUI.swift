@@ -79,10 +79,12 @@ enum UI {
         print("  \(dim(String(repeating: "─", count: 64)))")
     }
 
-    static func section(_ title: String, count: Int? = nil) {
+    /// Section title with an optional count „(n)“ and an optional dimmed note after „ · “.
+    static func section(_ title: String, count: Int? = nil, note: String? = nil) {
         print()
         let c = count.map { dim(" (\($0))") } ?? ""
-        print("  \(bold(title))\(c)")
+        let n = note.map { dim(" · \($0)") } ?? ""
+        print("  \(bold(title))\(c)\(n)")
     }
 
     static func ok(_ msg: String) { print("  \(green("✓")) \(msg)") }
