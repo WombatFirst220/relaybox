@@ -173,6 +173,10 @@ final class RelayboxTUI {
     private var inRawMode = false
     /// The window was resized: wipe the screen before the next frame.
     private var needsClear = false
+    /// The window is smaller than `minCols` × `minRows`: only the „too small“ note is drawn, only q/Ctrl-C work.
+    private var tooSmall = false
+    private static let minCols = 60
+    private static let minRows = 12
     /// `:q` was entered.
     private var quitRequested = false
 
@@ -226,6 +230,11 @@ final class RelayboxTUI {
             guard let key = readKey(pasteFallback: acceptsText) else { continue }
             if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
             if key == .resize { needsClear = true; continue }
+            if tooSmall {
+                // nothing to see, so nothing to act on – except quitting
+                if key == .char("q") || key == .ctrlC { return 0 }
+                continue
+            }
             status = nil  // a message lasts until the next key press; the key is then handled as usual
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal {
@@ -782,6 +791,8 @@ final class RelayboxTUI {
 
     private func render() {
         let (cols, rows) = termSize()
+        tooSmall = cols < Self.minCols || rows < Self.minRows
+        if tooSmall { renderTooSmall(cols: cols, rows: rows); return }
         let leftW = min(max(26, cols / 4), 34)
         let rightW = max(20, cols - leftW - 3)
         let bodyH = max(6, rows - 4)
@@ -805,7 +816,7 @@ final class RelayboxTUI {
         // Top border
         out += "\u{1B}[2;1H\(pal.bg)\(pal.border)╭" + String(repeating: "─", count: leftW) + "┬" + String(repeating: "─", count: rightW) + "╮\(pal.reset)"
 
-        let previewH = 4
+        let previewH = rows < 16 ? 2 : 4  // a low window keeps more room for the list
         let listH = max(2, bodyH - previewH)
         // keep the selection on screen: row r of a pane shows entry scroll + r - 1
         projectScroll = ScrollWindow.offset(current: projectScroll, selected: selectedRowIdx, count: pRows.count, visible: bodyH - 1)
@@ -946,6 +957,36 @@ final class RelayboxTUI {
 
         if overlay != .none { out += renderOverlay(cols: cols, rows: rows) }
         out += "\u{1B}[?2026l"
+        let data = Data(out.utf8)
+        _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+    }
+
+    /// Instead of a broken frame: „Fenster zu klein für Relaybox.“ and the size needed, centred (wrapped if even
+    /// that is too wide). The next normal frame starts on a wiped screen.
+    private func renderTooSmall(cols: Int, rows: Int) {
+        // words that stay together on one line
+        let atoms = [
+            ["Fenster", "zu", "klein", "für", "Relaybox."],
+            ["Bitte", "auf", "mindestens", "\(Self.minCols) × \(Self.minRows)", "vergrößern", "(jetzt \(cols) × \(rows))."]
+        ]
+        var lines: [(text: String, bold: Bool)] = []
+        for (n, words) in atoms.enumerated() {
+            var line = ""
+            for w in words {
+                if !line.isEmpty, line.count + 1 + w.count > cols { lines.append((line, n == 0)); line = "" }
+                line += line.isEmpty ? w : " \(w)"
+            }
+            if !line.isEmpty { lines.append((line, n == 0)) }
+        }
+        var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[0m\u{1B}[2J"
+        let top = max(0, (rows - lines.count) / 2)
+        for (i, line) in lines.enumerated() where top + i < rows {
+            let text = String(line.text.prefix(cols))
+            let left = max(0, (cols - text.count) / 2)
+            out += "\u{1B}[\(top + i + 1);\(left + 1)H\(line.bold ? pal.bold : pal.muted)\(text)\(pal.reset)"
+        }
+        out += "\u{1B}[?2026l"
+        needsClear = true
         let data = Data(out.utf8)
         _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
     }
@@ -1151,12 +1192,13 @@ final class RelayboxTUI {
         return read(STDIN_FILENO, &b, 1) == 1 ? b : nil
     }
 
+    /// The window size; 80 × 24 only when the terminal doesn't tell (a small window stays small: see `tooSmall`).
     private func termSize() -> (Int, Int) {
         var ws = winsize()
-        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0, ws.ws_col > 20, ws.ws_row > 10 {
+        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0, ws.ws_col > 0, ws.ws_row > 0 {
             return (Int(ws.ws_col), Int(ws.ws_row))
         }
-        return (100, 30)
+        return (80, 24)
     }
 
     private func padPlain(_ s: String, _ width: Int, fill: String = " ") -> String {
