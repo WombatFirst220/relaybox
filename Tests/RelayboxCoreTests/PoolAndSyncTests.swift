@@ -1121,11 +1121,77 @@ final class PoolAndSyncTests: XCTestCase {
         // B fetches (A's commit object is now known there) but skips refs of its own name
         let synced = GitSync.sync(project: project, projectsDir: devB.path, machine: "gleich")
         XCTAssertTrue(synced.ok, synced.message)
+        XCTAssertTrue(synced.message.contains("den dieser Ordner nicht kennt"), synced.message)
+        XCTAssertFalse(synced.message.contains("aktualisiert ihn"), "never promise what park then refuses")
         try "von B".write(to: b.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
         let second = GitSync.park(project: project, projectsDir: devB.path, machine: "gleich")
         XCTAssertFalse(second.ok, second.message)
         XCTAssertTrue(second.message.contains("heißen zwei Rechner gleich"), second.message)
         XCTAssertEqual(try git(["rev-parse", ref], in: remote), parkedByA)
+    }
+
+    /// Parked by a version that didn't remember the commit yet (or the key got lost), then rewritten and pushed:
+    /// the parked commit is still in HEAD's reflog, so it counts as this machine's own – sync and park agree.
+    func testOwnParkedStateWithoutRememberedIdCanBeParkedOverAfterARewrite() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "a", branch: "main")
+        try "zwischen".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "a").ok)
+        try git(["config", "--local", "--unset", "relaybox.main.parked"], in: a)
+        try git(["reset", "-q", "--soft", "HEAD~1"], in: a)
+        try git(["commit", "-qm", "fertig"], in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+
+        let synced = GitSync.sync(project: project, projectsDir: devA.path, machine: "a")
+        XCTAssertTrue(synced.message.contains("überholt; „Stand sichern“ aktualisiert ihn"), synced.message)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "a")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), try git(["rev-parse", "HEAD"], in: a))
+    }
+
+    /// A folder cloned anew doesn't know the machine's old parked commit: park keeps it, and sync and park say how to
+    /// get it without git (another name – then it is picked up like another machine's).
+    func testFreshCloneOfTheSameMachineIsToldHowToGoOn() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let ref = GitSync.parkRef(machine: "a", branch: "main")
+        try "zwischen".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "a").ok)
+        let parkedBefore = try git(["rev-parse", ref], in: remote)
+
+        let devC = tmp.appendingPathComponent("C")
+        let synced = GitSync.sync(project: project, projectsDir: devC.path, machine: "a")
+        XCTAssertTrue(synced.ok, synced.message)
+        XCTAssertTrue(synced.message.contains("den dieser Ordner nicht kennt"), synced.message)
+        let c = devC.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: c)
+        try git(["config", "user.email", "test@example.invalid"], in: c)
+        try "neu".write(to: c.appendingPathComponent("c.txt"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devC.path, machine: "a")
+        XCTAssertFalse(parked.ok, parked.message)
+        XCTAssertTrue(parked.message.contains("neuen Namen geben"), parked.message)
+        XCTAssertFalse(parked.message.contains("Dann erst „Stand holen“"), parked.message)
+        XCTAssertEqual(try git(["rev-parse", ref], in: remote), parkedBefore)
+
+        // under another name the old state is fetched like any other machine's (the refused park kept its local
+        // commit – dropped here, so the old state can be fast-forwarded)
+        try git(["reset", "-q", "--hard", "origin/main"], in: c)
+        let takenOver = GitSync.sync(project: project, projectsDir: devC.path, machine: "a-neu")
+        XCTAssertTrue(takenOver.ok, takenOver.message)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: c), parkedBefore)
+    }
+
+    /// A parked commit that a branch on the server contains can be overwritten: nothing gets lost.
+    func testParkedCommitContainedInAServerBranchIsNoForeignWork() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "gleich").ok)
+        try git(["push", "-q", "origin", "HEAD:refs/heads/seite"], in: a)
+        XCTAssertTrue(GitSync.sync(project: project, projectsDir: devB.path, machine: "gleich").ok)
+        try "von B".write(to: b.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-parse", GitSync.parkRef(machine: "gleich", branch: "main")], in: remote),
+                       try git(["rev-parse", "HEAD"], in: b))
     }
 
     func testParkingTwiceWithAmendInBetweenIsFine() throws {

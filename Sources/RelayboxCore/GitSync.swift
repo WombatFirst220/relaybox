@@ -330,7 +330,8 @@ public enum GitSync {
             return failed("\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
                 + "den dieser Rechner nicht kennt – heißen zwei Rechner gleich? Bitte einem der beiden einen eigenen Namen geben "
                 + "(MACHINE= in \(ProjectArchive.displayPath(RelayboxConfig.configURL.path))), dann nochmal. Es wurde nichts überschrieben. "
-                + "War es dieser Rechner selbst (Ordner neu geholt)? Dann erst „Stand holen“.")
+                + "War es dieser Rechner selbst (Ordner neu geholt)? Dann ebenso: diesem Rechner einen neuen Namen geben und "
+                + "„Stand holen“ – der alte Stand wird dann wie der eines anderen Rechners abgeholt.")
         }
         let pushArgs = ["push", "--force", "origin", "HEAD:\(ref)"]
         let push = runGit(pushArgs, cwd: path)
@@ -366,10 +367,10 @@ public enum GitSync {
         return r.ok && !id.isEmpty ? id : nil
     }
 
-    /// The commit on the server's park ref that this working copy didn't park itself and doesn't contain – a second
-    /// machine with the same name parked there, and a force push would throw its work away. nil when the ref is empty,
-    /// holds what this working copy parked last, is contained in HEAD, or the server can't be asked (the push then
-    /// reports that). `timedOut` when the server didn't answer in time (then `id` is nil and parking must stop).
+    /// The commit on the server's park ref that this working copy doesn't know as its own – a second machine with the
+    /// same name parked there, and a force push would throw its work away. nil when the ref is empty, the commit is
+    /// known here (`knowsParkedCommit`), or the server can't be asked (the push then reports that). `timedOut` when the
+    /// server didn't answer in time (then `id` is nil and parking must stop).
     static func foreignParkedCommit(ref: String, branch: String, in dir: String) -> (id: String?, timedOut: Bool) {
         let remote = runGit(["ls-remote", "origin", ref], cwd: dir)
         guard remote.ok else { return (nil, remote.timedOut) }
@@ -377,11 +378,24 @@ public enum GitSync {
             .map { $0.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) } }
             .first { $0.count == 2 && $0[1] == ref }
         guard let id = hit?[0], !id.isEmpty else { return (nil, false) }
+        return knowsParkedCommit(id, branch: branch, in: dir) ? (nil, false) : (id, false)
+    }
+
+    /// True when overwriting the parked commit `id` loses nothing of another machine: this working copy parked it last
+    /// (remembered in the config), contains it, had it checked out itself (HEAD's reflog – a parked commit later
+    /// rewritten by amend, squash or reset, also one parked by a version that didn't remember it yet), or a branch on
+    /// the server contains it. A fetch never writes HEAD's reflog, so a same-named machine's commit isn't taken for
+    /// one of ours after `sync`. Every check fails as well when the object isn't known here at all.
+    static func knowsParkedCommit(_ id: String, branch: String, in dir: String) -> Bool {
         let remembered = runGit(["config", "--local", "--get", parkedConfigKey(branch: branch)], cwd: dir)
-        if remembered.ok, remembered.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == id { return (nil, false) }
-        // fails as well when the object isn't known here at all
-        if runGit(["merge-base", "--is-ancestor", id, "HEAD"], cwd: dir).ok { return (nil, false) }
-        return (id, false)
+        if remembered.ok, remembered.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == id { return true }
+        if runGit(["merge-base", "--is-ancestor", id, "HEAD"], cwd: dir).ok { return true }
+        let reflog = runGit(["reflog", "show", "--format=%H", "HEAD", "--"], cwd: dir)
+        if reflog.ok, reflog.stdout.split(separator: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == id }) {
+            return true
+        }
+        let onServer = runGit(["for-each-ref", "--count=1", "--contains", id, "--format=%(refname)", "refs/remotes/origin/"], cwd: dir)
+        return onServer.ok && !onServer.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Pulls latest `origin` + parked work of the *same branch* from other machines into the local checkout.
@@ -462,8 +476,14 @@ public enum GitSync {
             if !ff.ok {
                 return result(false, "\(project.name): \(branch) und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).", .diverged)
             }
-            if ownParkIsOutdated(machine: machine, branch: branch, in: path) {
+            switch ownParkState(machine: machine, branch: branch, in: path) {
+            case .outdated:
                 notes.append("der früher gesicherte Stand dieses Rechners ist überholt; „Stand sichern“ aktualisiert ihn")
+            case .unknown:
+                notes.append("unter dem Namen „\(machine)“ liegt ein gesicherter Stand, den dieser Ordner nicht kennt – "
+                    + "„Stand sichern“ überschreibt ihn nicht (heißen zwei Rechner gleich? Dann einem einen eigenen Namen geben)")
+            case .fine:
+                break
             }
         } else {
             notes.append("kein Upstream")
@@ -495,16 +515,28 @@ public enum GitSync {
         return finished("Aktuell (\(branch))")
     }
 
-    /// True when this machine's own parked state of `branch` is left behind: it isn't contained in HEAD, while HEAD is
-    /// completely on the server (and the working copy clean) – the work went up as other commits (amend, squash), and
-    /// other machines are told the parked state „weicht ab“ until it is parked again. Never pushes anything itself.
-    static func ownParkIsOutdated(machine: String, branch: String, in dir: String) -> Bool {
+    enum OwnParkState: Equatable {
+        case fine
+        /// This machine's own parked state of the branch is left behind: not contained in HEAD, while HEAD is completely
+        /// on the server (and the working copy clean) – the work went up as other commits (amend, squash), and other
+        /// machines are told the parked state „weicht ab“ until it is parked again.
+        case outdated
+        /// The ref of this machine's name holds a commit this working copy doesn't know (`knowsParkedCommit`): a
+        /// same-named machine, or this machine before its folder was cloned anew. `park` refuses to overwrite it.
+        case unknown
+    }
+
+    /// How this machine's own parked state of `branch` (as fetched) relates to the working copy. Never pushes anything.
+    static func ownParkState(machine: String, branch: String, in dir: String) -> OwnParkState {
         let ref = parkRef(machine: machine, branch: branch)
-        guard runGit(["rev-parse", "--verify", "--quiet", ref], cwd: dir).ok,
-              !runGit(["merge-base", "--is-ancestor", ref, "HEAD"], cwd: dir).ok else { return false }
+        let id = runGit(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], cwd: dir)
+        let commit = id.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard id.ok, !commit.isEmpty,
+              !runGit(["merge-base", "--is-ancestor", commit, "HEAD"], cwd: dir).ok else { return .fine }
+        guard knowsParkedCommit(commit, branch: branch, in: dir) else { return .unknown }
         let unpushed = runGit(["rev-list", "--count", "@{u}..HEAD"], cwd: dir)
-        guard unpushed.ok, unpushed.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "0" else { return false }
-        return (try? dirtyState(in: dir).get()) == 0
+        guard unpushed.ok, unpushed.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "0" else { return .fine }
+        return (try? dirtyState(in: dir).get()) == 0 ? .outdated : .fine
     }
 
     /// A parked ref as `sync` reads it: newest first, with its commit time.
