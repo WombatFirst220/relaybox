@@ -385,10 +385,13 @@ public struct RelayboxConfig: Equatable, Sendable {
     public var projectsDir: String
     public var machineName: String
 
+    /// `machineName` is cleaned up (`sanitizedMachineName`), so `save()` writes a name that works as a ref; nothing left
+    /// of it gives the default name.
     public init(poolPath: String, projectsDir: String, machineName: String = RelayboxConfig.defaultMachineName()) {
         self.poolPath = poolPath
         self.projectsDir = projectsDir
-        self.machineName = machineName
+        let clean = Self.sanitizedMachineName(machineName)
+        self.machineName = clean.isEmpty ? Self.defaultMachineName() : clean
     }
 
     /// True when the pool path is an existing folder. A sync folder that isn't set up (or a drive that isn't
@@ -407,11 +410,25 @@ public struct RelayboxConfig: Equatable, Sendable {
     public static func defaultMachineName() -> String {
         var buf = [CChar](repeating: 0, count: 256)
         let raw = gethostname(&buf, buf.count) == 0 ? String(cString: buf) : ProcessInfo.processInfo.hostName
-        let host = (raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        let clean = String(host.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
+        let host = raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw
+        // dots of the host name become `-` as they always did (parked refs keep their name)
+        let clean = sanitizedMachineName(host.replacingOccurrences(of: ".", with: "-"))
         return clean.isEmpty ? "machine" : clean
+    }
+
+    /// The machine name as it goes into `refs/relaybox/<machine>/<branch>`: letters, digits, `-`, `_` and `.` stay,
+    /// everything else (spaces, `/`, …) becomes `-`; `..` becomes `-`, leading and trailing dots go, and an ending
+    /// `.lock` becomes `-lock` – all things git refuses in a ref (or, with `/`, a name no other machine could read
+    /// back). Empty when nothing is left. „Mac von Anna“ → `Mac-von-Anna`, `buero/mac` → `buero-mac`.
+    public static func sanitizedMachineName(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var name = String(String.UnicodeScalarView(trimmed.unicodeScalars.map { allowed.contains($0) ? $0 : "-" }))
+        while name.contains("..") { name = name.replacingOccurrences(of: "..", with: "-") }
+        while name.hasPrefix(".") { name.removeFirst() }
+        while name.hasSuffix(".") { name.removeLast() }
+        if name.hasSuffix(".lock") { name = String(name.dropLast(".lock".count)) + "-lock" }
+        return name
     }
 
     public static func load() -> RelayboxConfig? {
@@ -434,7 +451,7 @@ public struct RelayboxConfig: Equatable, Sendable {
         let pool = envPool.map(expandTilde) ?? map["POOL"] ?? ""
         guard !pool.isEmpty else { return nil }
         let projects = envProjects.map(expandTilde) ?? map["PROJECTS"] ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path
-        let machine = map["MACHINE"].flatMap { $0.isEmpty ? nil : $0 } ?? defaultMachineName()
+        let machine = map["MACHINE"].map(sanitizedMachineName).flatMap { $0.isEmpty ? nil : $0 } ?? defaultMachineName()
         return RelayboxConfig(poolPath: pool, projectsDir: projects, machineName: machine)
     }
 

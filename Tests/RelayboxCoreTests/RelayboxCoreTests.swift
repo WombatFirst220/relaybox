@@ -165,6 +165,39 @@ final class RelayboxCoreTests: XCTestCase {
         _ = dst
     }
 
+    func testMachineNameFromTheConfigIsCleanedUpForTheRef() {
+        let clean = RelayboxConfig.sanitizedMachineName
+        XCTAssertEqual(clean("Mac von Anna"), "Mac-von-Anna")
+        XCTAssertEqual(clean("buero/mac"), "buero-mac")
+        XCTAssertEqual(clean("  "), "")
+        XCTAssertEqual(clean("mac_mini-2"), "mac_mini-2")
+        XCTAssertEqual(clean("mac.mini"), "mac.mini")
+        XCTAssertEqual(clean("  mac  "), "mac")
+        let odd = clean(".x..y.lock")
+        XCTAssertFalse(odd.hasPrefix("."), odd)
+        XCTAssertFalse(odd.contains(".."), odd)
+        XCTAssertFalse(odd.hasSuffix(".lock"), odd)
+        XCTAssertFalse(odd.isEmpty)
+        XCTAssertEqual(clean("x.lock."), "x-lock")
+        XCTAssertEqual(clean("..."), "-")
+        XCTAssertEqual(clean("."), "")
+        XCTAssertEqual(clean("a~b^c:d?e*f[g\\h@{i"), "a-b-c-d-e-f-g-h--i")
+
+        let parsed = GitSync.parseParkRef(GitSync.parkRef(machine: clean("buero/mac"), branch: "feature/x"))
+        XCTAssertEqual(parsed?.machine, "buero-mac")
+        XCTAssertEqual(parsed?.branch, "feature/x")
+
+        // the config keeps (and so saves) the clean name; nothing left gives the default name
+        XCTAssertEqual(RelayboxConfig(poolPath: "/p", projectsDir: "/d", machineName: "Mac von Anna").machineName, "Mac-von-Anna")
+        XCTAssertEqual(RelayboxConfig(poolPath: "/p", projectsDir: "/d", machineName: " / ").machineName, "-")
+        XCTAssertEqual(RelayboxConfig(poolPath: "/p", projectsDir: "/d", machineName: " . ").machineName,
+                       RelayboxConfig.defaultMachineName())
+        let host = RelayboxConfig.defaultMachineName()
+        XCTAssertFalse(host.isEmpty)
+        XCTAssertFalse(host.contains("."), "the default name keeps turning dots into -")
+        XCTAssertEqual(clean(host), host)
+    }
+
     func testVersionComparison() {
         XCTAssertTrue(GitHubUpdater.isNewer("1.0.1", than: "1.0.0"))
         XCTAssertTrue(GitHubUpdater.isNewer("1.1.0", than: "1.0.9"))
