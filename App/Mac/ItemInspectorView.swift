@@ -196,16 +196,13 @@ struct ItemInspectorView: View {
 
                     // Notes
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("NOTIZEN").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("VERLAUF & NOTIZEN").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         HStack(spacing: 6) {
                             TextField("Notiz …", text: $newNote).textFieldStyle(.roundedBorder).onSubmit(addNote)
                             Button("+", action: addNote).disabled(newNote.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                         ForEach(item.notes.reversed()) { n in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(n.text).font(.caption)
-                                Text(n.machine).font(.caption2).foregroundStyle(.tertiary)
-                            }
+                            noteRow(n)
                         }
                     }
                 }
@@ -297,6 +294,33 @@ struct ItemInspectorView: View {
         guard !t.isEmpty else { return }
         store.mutateItem(item) { $0.criteria.append(Criterion(text: t)) }
         newCriterion = ""
+    }
+
+    /// One entry of „Verlauf & Notizen“: the markers `rb` writes in everyday words with a symbol, free notes as
+    /// written; below date, time and the machine it came from.
+    private func noteRow(_ n: ItemNote) -> some View {
+        let symbol: (name: String, color: Color)? = switch n.kind {
+        case .plain: nil
+        case .sessionStarted: ("terminal", .secondary)
+        case .unreviewed: ("questionmark.circle", .orange)
+        case .reviewPassed: ("checkmark.seal.fill", .green)
+        case .reviewRejected: ("xmark.octagon.fill", .red)
+        }
+        let when = n.date.formatted(date: .numeric, time: .shortened)
+        return VStack(alignment: .leading, spacing: 2) {
+            if let symbol {
+                Label {
+                    Text(n.displayText)
+                } icon: {
+                    Image(systemName: symbol.name).foregroundStyle(symbol.color)
+                }
+                .font(.caption)
+            } else {
+                Text(n.displayText).font(.caption)
+            }
+            Text(n.machine.isEmpty ? when : "\(when) · \(n.machine)")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
     }
 
     private func addNote() {

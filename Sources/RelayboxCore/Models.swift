@@ -88,6 +88,62 @@ public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// What a note in an item's history is: free text, or one of the markers `rb` writes. The markers stay as they are in
+/// the pool (other machines and older versions read them); only the display translates them.
+public enum NoteKind: Equatable, Sendable {
+    /// Free text – also every marker this version doesn't know (e.g. from a newer version).
+    case plain
+    /// `[entwickelt-mit:<KI>] …` – a build session started (nil: an AI this version doesn't know).
+    case sessionStarted(DriveKind?)
+    /// `[ungeprueft] …` – built, the second AI hasn't reviewed it yet.
+    case unreviewed
+    /// `[pruefung:ok:<KI>] …` – the review passed (`reviewer` as written, e.g. `codex`).
+    case reviewPassed(reviewer: String)
+    /// `[pruefung:zurueck:<KI>] …` – the review sent it back.
+    case reviewRejected(reviewer: String)
+}
+
+public extension ItemNote {
+    /// The marker of this note and the text after it (trimmed) – the one place where markers are parsed.
+    var marker: (kind: NoteKind, rest: String) {
+        /// `prefix` ending in „:“ takes a value up to the next „]“; ending in „]“, none.
+        func tagged(_ prefix: String) -> (value: String, rest: String)? {
+            guard text.hasPrefix(prefix) else { return nil }
+            let start = text.index(text.startIndex, offsetBy: prefix.count)
+            if prefix.hasSuffix("]") {
+                return ("", String(text[start...]).trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            guard let end = text[start...].firstIndex(of: "]") else { return nil }
+            return (String(text[start..<end]), String(text[text.index(after: end)...]).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let t = tagged("[entwickelt-mit:") { return (.sessionStarted(DriveKind.fromCLI(t.value)), t.rest) }
+        if let t = tagged("[pruefung:ok:") { return (.reviewPassed(reviewer: t.value), t.rest) }
+        if let t = tagged("[pruefung:zurueck:") { return (.reviewRejected(reviewer: t.value), t.rest) }
+        if let t = tagged("[ungeprueft]") { return (.unreviewed, t.rest) }
+        return (.plain, text)
+    }
+
+    var kind: NoteKind { marker.kind }
+
+    /// The note in everyday words: markers become „Sitzung mit Claude Code gestartet“, „Fertig gebaut – noch nicht
+    /// geprüft“, „Prüfung bestanden (ChatGPT (Codex)): …“ and „Prüfung: zurückgegeben (…): …“; free text stays.
+    var displayText: String {
+        let (kind, rest) = marker
+        func name(_ raw: String) -> String { DriveKind.fromCLI(raw)?.label ?? raw }
+        func withRest(_ head: String) -> String { rest.isEmpty ? head : "\(head): \(rest)" }
+        switch kind {
+        case .plain: return text
+        case .sessionStarted(let drive):
+            // an unknown AI keeps the name the marker gives
+            let raw = text.dropFirst("[entwickelt-mit:".count).prefix { $0 != "]" }
+            return "Sitzung mit \(drive?.label ?? String(raw)) gestartet"
+        case .unreviewed: return "Fertig gebaut – noch nicht geprüft"
+        case .reviewPassed(let reviewer): return withRest("Prüfung bestanden (\(name(reviewer)))")
+        case .reviewRejected(let reviewer): return withRest("Prüfung: zurückgegeben (\(name(reviewer)))")
+        }
+    }
+}
+
 public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var number: Int?
@@ -177,15 +233,15 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     public var developerDrives: [DriveKind] {
         var rounds: [[DriveKind]] = [[]]
         for n in notes {
-            if n.text.hasPrefix("[pruefung:ok:") {
+            switch n.kind {
+            case .reviewPassed:
                 rounds.append([])
+            case .sessionStarted(let kind?):
+                rounds[rounds.count - 1].removeAll { $0 == kind }
+                rounds[rounds.count - 1].append(kind)
+            default:
                 continue
             }
-            guard n.text.hasPrefix("[entwickelt-mit:"),
-                  let end = n.text.firstIndex(of: "]"),
-                  let kind = DriveKind.fromCLI(String(n.text[n.text.index(n.text.startIndex, offsetBy: "[entwickelt-mit:".count)..<end])) else { continue }
-            rounds[rounds.count - 1].removeAll { $0 == kind }
-            rounds[rounds.count - 1].append(kind)
         }
         return rounds.last { !$0.isEmpty } ?? []
     }
@@ -197,27 +253,37 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     public var reviewBadge: ReviewBadge {
         var sawNewerSession = false
         for n in notes.reversed() {
-            if n.text.hasPrefix("[entwickelt-mit:") {
+            let (kind, rest) = n.marker
+            switch kind {
+            case .sessionStarted:
                 sawNewerSession = true
+            case .plain:
                 continue
-            }
-            let isVerdict = n.text.hasPrefix("[pruefung:ok:") || n.text.hasPrefix("[pruefung:zurueck:") || n.text.hasPrefix("[ungeprueft]")
-            if isVerdict && sawNewerSession { return .unreviewed }
-            if n.text.hasPrefix("[pruefung:ok:"), let end = n.text.firstIndex(of: "]") {
-                let rev = String(n.text[n.text.index(n.text.startIndex, offsetBy: "[pruefung:ok:".count)..<end])
-                let summary = String(n.text[n.text.index(after: end)...]).trimmingCharacters(in: .whitespaces)
-                return .passed(reviewer: rev, summary: summary)
-            }
-            if n.text.hasPrefix("[pruefung:zurueck:"), let end = n.text.firstIndex(of: "]") {
-                let rev = String(n.text[n.text.index(n.text.startIndex, offsetBy: "[pruefung:zurueck:".count)..<end])
-                let summary = String(n.text[n.text.index(after: end)...]).trimmingCharacters(in: .whitespaces)
-                return .rejected(reviewer: rev, summary: summary)
-            }
-            if n.text.hasPrefix("[ungeprueft]") {
+            case _ where sawNewerSession:
+                // a verdict older than the newest build session
+                return .unreviewed
+            case .reviewPassed(let reviewer):
+                return .passed(reviewer: reviewer, summary: rest)
+            case .reviewRejected(let reviewer):
+                return .rejected(reviewer: reviewer, summary: rest)
+            case .unreviewed:
                 return .unreviewed
             }
         }
         return .none
+    }
+
+    /// The note the review state (`reviewBadge`) comes from; nil without one, or when a build session came after it
+    /// (the state is then „wartet auf Prüfung“ and the old verdict is just history).
+    public var reviewBadgeNoteID: String? {
+        for n in notes.reversed() {
+            switch n.kind {
+            case .sessionStarted: return nil
+            case .reviewPassed, .reviewRejected, .unreviewed: return n.id
+            case .plain: continue
+            }
+        }
+        return nil
     }
 }
 

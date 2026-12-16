@@ -175,6 +175,45 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(badge([ok, "siehe [entwickelt-mit:x]"]), .passed(reviewer: "codex", summary: "Alles gruen"))
     }
 
+    func testNoteMarkersInEverydayWords() {
+        func note(_ text: String) -> ItemNote { ItemNote(machine: "test-mac", text: text) }
+        let session = note("[entwickelt-mit:claude] Sitzung gestartet")
+        XCTAssertEqual(session.kind, .sessionStarted(.claude))
+        XCTAssertEqual(session.displayText, "Sitzung mit Claude Code gestartet")
+        let unreviewed = note("[ungeprueft] Fertig gebaut mit Claude Code – wartet auf Zweit-KI-Prüfung")
+        XCTAssertEqual(unreviewed.kind, .unreviewed)
+        XCTAssertEqual(unreviewed.displayText, "Fertig gebaut – noch nicht geprüft")
+        let passed = note("[pruefung:ok:codex] Tests laufen")
+        XCTAssertEqual(passed.kind, .reviewPassed(reviewer: "codex"))
+        XCTAssertEqual(passed.displayText, "Prüfung bestanden (ChatGPT (Codex)): Tests laufen")
+        let rejected = note("[pruefung:zurueck:codex] Test fehlt")
+        XCTAssertEqual(rejected.kind, .reviewRejected(reviewer: "codex"))
+        XCTAssertEqual(rejected.displayText, "Prüfung: zurückgegeben (ChatGPT (Codex)): Test fehlt")
+        let free = note("Erst die Achsen prüfen.")
+        XCTAssertEqual(free.kind, .plain)
+        XCTAssertEqual(free.displayText, "Erst die Achsen prüfen.")
+        // without a text after the marker: no dangling colon
+        XCTAssertEqual(note("[pruefung:ok:agy]").displayText, "Prüfung bestanden (Antigravity (Gemini))")
+        // an AI or marker this version doesn't know keeps its name, an unclosed marker is free text
+        XCTAssertEqual(note("[entwickelt-mit:neue-ki] Sitzung gestartet").kind, .sessionStarted(nil))
+        XCTAssertEqual(note("[entwickelt-mit:neue-ki] Sitzung gestartet").displayText, "Sitzung mit neue-ki gestartet")
+        XCTAssertEqual(note("[pruefung:ok:neue-ki] Gut").displayText, "Prüfung bestanden (neue-ki): Gut")
+        XCTAssertEqual(note("[neue-marke:x] Text").kind, .plain)
+        XCTAssertEqual(note("[neue-marke:x] Text").displayText, "[neue-marke:x] Text")
+        XCTAssertEqual(note("[pruefung:ok:codex ohne Ende").kind, .plain)
+        XCTAssertEqual(note("siehe [entwickelt-mit:claude]").kind, .plain)
+    }
+
+    func testReviewBadgeNoteIsTheVerdictShown() {
+        var item = WorkItem(project: "Demo", title: "Dark Mode")
+        let ok = ItemNote(machine: "m", text: "[pruefung:ok:codex] Gut")
+        item.notes = [ItemNote(machine: "m", text: "frei"), ok, ItemNote(machine: "m", text: "danach frei")]
+        XCTAssertEqual(item.reviewBadgeNoteID, ok.id)
+        item.notes.append(ItemNote(machine: "m", text: "[entwickelt-mit:claude] Sitzung gestartet"))
+        XCTAssertNil(item.reviewBadgeNoteID)
+        XCTAssertEqual(item.developerDrives, [.claude])
+    }
+
     /// A pool with nested and hidden files in a fresh temp folder, and a configuration of its own that points at it.
     private func migrationFixture() throws -> (base: URL, src: URL, files: [String: String]) {
         let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-mig-\(UUID().uuidString)")

@@ -1452,55 +1452,26 @@ final class RelayboxTUI {
             add("Anhänge: \(it.attachments.joined(separator: ", "))", pal.cyan)
         }
         // the verdict shown at the top isn't repeated here
-        let shownVerdict = Self.badgeNoteID(it)
+        let shownVerdict = it.reviewBadgeNoteID
         let notes = it.notes.enumerated()
             .filter { $0.element.id != shownVerdict && !$0.element.text.trimmingCharacters(in: .whitespaces).isEmpty }
             .sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset > $1.offset }
             .map(\.element)
         if !notes.isEmpty {
             blank()
-            add("Notizen", "\(pal.acc)\(pal.bold)")
+            add("Verlauf & Notizen", "\(pal.acc)\(pal.bold)")
             for n in notes {
                 let day = Calendar.current.dateComponents([.day, .month], from: n.date)
                 let date = String(format: "%02d.%02d.", day.day ?? 0, day.month ?? 0)
                 let who = n.machine.isEmpty ? date : "\(date) \(n.machine)"
                 // the first line carries date and machine, the rest is indented
-                let wrapped = TerminalText.wrap(TerminalText.block("\(who): \(Self.noteText(n.text))"), width: width - 2)
+                let wrapped = TerminalText.wrap(TerminalText.block("\(who): \(n.displayText)"), width: width - 2)
                 for (i, line) in wrapped.enumerated() {
                     out.append(DetailLine(style: i == 0 ? pal.muted : pal.text, text: (i == 0 ? "" : "  ") + line))
                 }
             }
         }
         return out
-    }
-
-    /// The note that the review state at the top of the detail view comes from (see `WorkItem.reviewBadge`); nil if
-    /// a build session came after it (the state is then „wartet auf Prüfung“, the old verdict shows as a note).
-    private static func badgeNoteID(_ it: WorkItem) -> String? {
-        for n in it.notes.reversed() {
-            if n.text.hasPrefix("[entwickelt-mit:") { return nil }
-            if n.text.hasPrefix("[pruefung:ok:") || n.text.hasPrefix("[pruefung:zurueck:") || n.text.hasPrefix("[ungeprueft]") {
-                return n.id
-            }
-        }
-        return nil
-    }
-
-    /// A note in everyday words: the markers Relaybox writes become „Gebaut mit claude“, „Geprüft (codex): …“ and so on.
-    private static func noteText(_ text: String) -> String {
-        func tagged(_ prefix: String) -> (value: String, rest: String)? {
-            guard text.hasPrefix(prefix), let end = text.firstIndex(of: "]") else { return nil }
-            let value = String(text[text.index(text.startIndex, offsetBy: prefix.count)..<end])
-            return (value, String(text[text.index(after: end)...]).trimmingCharacters(in: .whitespaces))
-        }
-        if let t = tagged("[entwickelt-mit:") { return "Gebaut mit \(t.value)" }
-        if let t = tagged("[pruefung:ok:") { return "Geprüft (\(t.value))" + (t.rest.isEmpty ? "" : ": \(t.rest)") }
-        if let t = tagged("[pruefung:zurueck:") { return "Zurückgegeben (\(t.value))" + (t.rest.isEmpty ? "" : ": \(t.rest)") }
-        if text.hasPrefix("[ungeprueft]") {
-            let rest = text.dropFirst("[ungeprueft]".count).trimmingCharacters(in: .whitespaces)
-            return rest.isEmpty ? "Fertig gebaut – wartet auf Zweit-KI-Prüfung" : rest
-        }
-        return text
     }
 
     /// The picker's title says what the AI starts for: the release, the focused item (its title cut with „…“ so the
