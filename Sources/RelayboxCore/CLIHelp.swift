@@ -22,7 +22,7 @@ public enum CLIHelp {
       STAND ZWISCHEN RECHNERN (ohne Rechner-Kopplung)
         rb sync [Projekt|--alle]       Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
         rb park [Projekt|--alle]       Offene Arbeit für die anderen Rechner sichern
-        rb status                      Alle Projekte: Branch, geänderte Dateien, offene Vorhaben
+        rb status                      Alle Projekte: Branch, geänderte Dateien, Stand, offene Vorhaben
 
       PROJEKT-BACKLOG
         rb ideen [--alle]              Offene Vorhaben des Projekts (--alle: alle Projekte und Eingang)

@@ -58,6 +58,8 @@ public enum GitSync {
         public let dirtyCount: Int
         public let aheadCount: Int
         public let behindCount: Int
+        /// The branch has an upstream (`@{u}`); without one ahead/behind are 0 and mean nothing.
+        public let hasUpstream: Bool
         public let remoteRelays: [String]
     }
 
@@ -191,7 +193,7 @@ public enum GitSync {
     public static func status(of project: ProjectEntry, projectsDir: String) -> ProjectGitStatus {
         let path = project.localPath(projectsDir: projectsDir)
         guard !project.hasUnsafePath, FileManager.default.fileExists(atPath: path) else {
-            return ProjectGitStatus(project: project.name, existsLocally: false, branch: "-", dirtyCount: 0, aheadCount: 0, behindCount: 0, remoteRelays: [])
+            return ProjectGitStatus(project: project.name, existsLocally: false, branch: "-", dirtyCount: 0, aheadCount: 0, behindCount: 0, hasUpstream: false, remoteRelays: [])
         }
         let branch = gitBranch(in: path)
         let dirty = gitDirtyCount(in: path)
@@ -207,7 +209,7 @@ public enum GitSync {
         }
         let refs = runGit(["for-each-ref", "--format=%(refname:short)", "refs/relaybox/"], cwd: path)
         let relays = refs.ok ? refs.stdout.split(separator: "\n").map(String.init) : []
-        return ProjectGitStatus(project: project.name, existsLocally: true, branch: branch, dirtyCount: dirty, aheadCount: ahead, behindCount: behind, remoteRelays: relays)
+        return ProjectGitStatus(project: project.name, existsLocally: true, branch: branch, dirtyCount: dirty, aheadCount: ahead, behindCount: behind, hasUpstream: ab.ok, remoteRelays: relays)
     }
 
     /// The ref a machine parks a branch on: `refs/relaybox/<machine>/<branch>`.

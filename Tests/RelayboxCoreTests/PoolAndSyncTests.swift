@@ -1549,6 +1549,31 @@ final class PoolAndSyncTests: XCTestCase {
         return remote
     }
 
+    /// `rb status` „Stand“: ahead/behind against the upstream, and whether there is one at all.
+    func testStatusKnowsUpstreamAndAhead() throws {
+        let remote = try bareRemote()
+        let dev = tmp.appendingPathComponent("dev")
+        try FileManager.default.createDirectory(at: dev, withIntermediateDirectories: true)
+        try git(["clone", "-q", remote.path, dev.appendingPathComponent("Demo").path], in: tmp)
+        let demo = dev.appendingPathComponent("Demo")
+        try git(["config", "user.name", "Test"], in: demo)
+        try git(["config", "user.email", "test@example.invalid"], in: demo)
+        let project = ProjectEntry(name: "Demo", remote: remote.path)
+        var st = GitSync.status(of: project, projectsDir: dev.path)
+        XCTAssertTrue(st.hasUpstream)
+        XCTAssertEqual(st.aheadCount, 0)
+        try commit("neu", "x", in: demo)
+        st = GitSync.status(of: project, projectsDir: dev.path)
+        XCTAssertEqual(st.aheadCount, 1)
+        XCTAssertEqual(StatusRow.stateText(ahead: st.aheadCount, behind: st.behindCount, hasUpstream: st.hasUpstream), "1 voraus")
+
+        try makeRepo(dev.appendingPathComponent("Lokal"))
+        let local = GitSync.status(of: ProjectEntry(name: "Lokal"), projectsDir: dev.path)
+        XCTAssertTrue(local.existsLocally)
+        XCTAssertFalse(local.hasUpstream)
+        XCTAssertFalse(GitSync.status(of: ProjectEntry(name: "Fehlt"), projectsDir: dev.path).hasUpstream)
+    }
+
     func testPathWithDotDotFromThePoolIsInvalid() throws {
         let remote = try bareRemote()
         let dev = tmp.appendingPathComponent("dev")

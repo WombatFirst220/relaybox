@@ -52,6 +52,9 @@ enum UI {
         return s + String(repeating: " ", count: width - visible)
     }
 
+    /// Cuts plain text (no colour codes) to `width` characters, ending with „…“ when longer.
+    static func fit(_ s: String, to width: Int) -> String { TerminalText.fit(s, to: width) }
+
     static func visibleCount(_ s: String) -> Int {
         var count = 0
         var inEscape = false
@@ -67,10 +70,12 @@ enum UI {
         return count
     }
 
-    static func header(_ title: String, subtitle: String = "") {
+    /// Title line, optional dimmed `note` line below it, then a rule.
+    static func header(_ title: String, subtitle: String = "", note: String? = nil) {
         print()
         let sub = subtitle.isEmpty ? "" : "  \(dim("·"))  \(dim(subtitle))"
         print("  \(bold(cyan(title)))\(sub)")
+        if let note { print("  \(dim(note))") }
         print("  \(dim(String(repeating: "─", count: 64)))")
     }
 

@@ -155,7 +155,8 @@ enum WorkflowCommands {
     }
 
     static func status(ctx: CLIContext) -> Int32 {
-        UI.header("Relaybox Status", subtitle: "Rechner: \(ctx.config.machineName) · Pool: \(ctx.config.poolPath)")
+        UI.header("Relaybox Status", subtitle: "Rechner: \(UI.t(ctx.config.machineName))",
+                  note: "Pool: \(UI.t(ProjectArchive.displayPath(ctx.config.poolPath)))")
         if LegacyPoolImport.isLegacyPool(ctx.config.poolPath) {
             UI.warn("Dieser Pool ist im älteren roam/Signalbox-Format – seine Vorhaben sieht Relaybox nicht.")
             UI.info("Übernehmen: rb pool setzen <neuer Ordner>  und dann  rb pool importieren \"\(ctx.config.poolPath)\"")
@@ -175,14 +176,27 @@ enum WorkflowCommands {
             print()
             return 0
         }
+        let h = StatusRow.headerCells
+        let headerLine = [UI.pad(h[0], to: StatusRow.projectWidth), UI.pad(h[1], to: StatusRow.branchWidth),
+                          UI.pad(h[2], to: StatusRow.filesWidth), UI.pad(h[3], to: StatusRow.stateWidth), h[4]].joined(separator: " ")
+        print("  \(UI.dim(headerLine))")
         for p in ctx.projects {
             let st = GitSync.status(of: p, projectsDir: ctx.config.projectsDir)
             let scan = ctx.pool.scanItems(project: p.name)
             let open = scan.items.filter { !$0.isDiscarded && $0.stage != .done }.count
-            let stateStr = !st.existsLocally
-                ? UI.dim(UI.pad("nicht lokal", to: 14))
-                : (st.dirtyCount > 0 ? UI.yellow(UI.pad("\(st.dirtyCount) offen", to: 14)) : UI.green(UI.pad("sauber", to: 14)))
-            print("  \(UI.bold(UI.pad(UI.t(p.name), to: 24))) \(UI.dim(UI.pad("[\(UI.t(st.branch))]", to: 20))) \(stateStr) \(UI.cyan("\(open) Vorhaben"))")
+            let row = StatusRow(project: UI.t(p.name), existsLocally: st.existsLocally, branch: UI.t(st.branch), dirtyCount: st.dirtyCount,
+                                aheadCount: st.aheadCount, behindCount: st.behindCount, hasUpstream: st.hasUpstream, openItems: open)
+            let cells: String
+            if row.existsLocally {
+                let files = UI.pad(row.files, to: StatusRow.filesWidth)
+                let state = UI.pad(row.state, to: StatusRow.stateWidth)
+                let stateColored = row.stateNeedsAttention ? UI.yellow(state) : (row.state == "aktuell" ? UI.green(state) : UI.dim(state))
+                cells = "\(row.filesChanged ? UI.yellow(files) : UI.green(files)) \(stateColored)"
+            } else {
+                cells = UI.dim(UI.pad("nicht auf diesem Rechner", to: StatusRow.filesWidth + 1 + StatusRow.stateWidth))
+            }
+            let project = UI.bold(UI.pad(row.project, to: StatusRow.projectWidth))
+            print("  \(project) \(UI.dim(UI.pad(row.branch, to: StatusRow.branchWidth))) \(cells) \(UI.cyan(row.items))")
             let broken = scan.unreadable.count
             if broken > 0 {
                 UI.warn("\(broken == 1 ? "1 Vorhaben-Datei" : "\(broken) Vorhaben-Dateien") nicht lesbar (noch nicht fertig synchronisiert?)")

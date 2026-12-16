@@ -211,7 +211,7 @@ public enum CLICommands {
                    summary: "Offene Arbeit für die anderen Rechner sichern – im Projektordner nur dieses Projekt, sonst alle (--alle: immer alle)."),
         CLICommand(["status", "st"],
                    usage: ["rb status"],
-                   summary: "Alle Projekte: Branch, geänderte Dateien und offene Vorhaben."),
+                   summary: "Alle Projekte: Branch, geänderte Dateien, Stand (voraus/zurück seit dem letzten Holen) und offene Vorhaben."),
         CLICommand(["projekt", "project"],
                    usage: ["rb projekt add [Pfad]", "rb projekt entfernen <Projekt>"],
                    summary: "Git-Projekt in Relaybox aufnehmen oder aus Relaybox nehmen (Ordner und Backlog bleiben)."),
