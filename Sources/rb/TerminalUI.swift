@@ -53,20 +53,22 @@ enum UI {
         static func red(_ s: String) -> String { ansi("31", s, enabled: useColorErr) }
     }
 
-    /// Pads to a visible width. Colored strings (ANSI escapes) are never cut, so a reset code can't get lost.
+    /// Pads to a visible width in terminal columns (`TerminalText.width`). Colored strings (ANSI escapes) are never cut,
+    /// so a reset code can't get lost.
     static func pad(_ s: String, to width: Int) -> String {
-        let visible = visibleCount(s)
+        let visible = visibleWidth(s)
         if visible >= width {
-            return s.contains("\u{1B}") ? s : String(s.prefix(width))
+            return s.contains("\u{1B}") ? s : TerminalText.prefix(s, width: width)
         }
         return s + String(repeating: " ", count: width - visible)
     }
 
-    /// Cuts plain text (no colour codes) to `width` characters, ending with „…“ when longer.
+    /// Cuts plain text (no colour codes) to `width` columns, ending with „…“ when longer.
     static func fit(_ s: String, to width: Int) -> String { TerminalText.fit(s, to: width) }
 
-    static func visibleCount(_ s: String) -> Int {
-        var count = 0
+    /// Columns of `s` without its colour codes.
+    static func visibleWidth(_ s: String) -> Int {
+        var plain = ""
         var inEscape = false
         for ch in s {
             if inEscape {
@@ -74,10 +76,10 @@ enum UI {
             } else if ch == "\u{1B}" {
                 inEscape = true
             } else {
-                count += 1
+                plain.append(ch)
             }
         }
-        return count
+        return TerminalText.width(plain)
     }
 
     /// Title line, optional dimmed `note` line below it, then a rule.

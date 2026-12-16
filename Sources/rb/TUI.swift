@@ -809,7 +809,7 @@ final class RelayboxTUI {
             out += "\u{1B}[1;1H\(pal.barBG)\(pal.acc)\(pal.bold)\(topLeft)\(pal.reset)\(pal.barBG)\(pal.warn)"
                 + padPlain("  ! \(movedNotice)", max(0, cols - topLeft.count)) + pal.reset
         } else {
-            let padTop = max(1, cols - topLeft.count - rightMeta.count - 1)
+            let padTop = max(1, cols - topLeft.count - TerminalText.width(rightMeta) - 1)
             out += "\u{1B}[1;1H\(pal.barBG)\(pal.acc)\(pal.bold)\(topLeft)\(pal.reset)\(pal.barBG)" + String(repeating: " ", count: padTop) + "\(pal.muted)\(rightMeta) \(pal.reset)"
         }
 
@@ -973,7 +973,7 @@ final class RelayboxTUI {
         for (n, words) in atoms.enumerated() {
             var line = ""
             for w in words {
-                if !line.isEmpty, line.count + 1 + w.count > cols { lines.append((line, n == 0)); line = "" }
+                if !line.isEmpty, TerminalText.width(line) + 1 + TerminalText.width(w) > cols { lines.append((line, n == 0)); line = "" }
                 line += line.isEmpty ? w : " \(w)"
             }
             if !line.isEmpty { lines.append((line, n == 0)) }
@@ -981,8 +981,8 @@ final class RelayboxTUI {
         var out = "\u{1B}[?2026h\u{1B}[?25l\u{1B}[0m\u{1B}[2J"
         let top = max(0, (rows - lines.count) / 2)
         for (i, line) in lines.enumerated() where top + i < rows {
-            let text = String(line.text.prefix(cols))
-            let left = max(0, (cols - text.count) / 2)
+            let text = TerminalText.prefix(line.text, width: cols)
+            let left = max(0, (cols - TerminalText.width(text)) / 2)
             out += "\u{1B}[\(top + i + 1);\(left + 1)H\(line.bold ? pal.bold : pal.muted)\(text)\(pal.reset)"
         }
         out += "\u{1B}[?2026l"
@@ -1201,11 +1201,10 @@ final class RelayboxTUI {
         return (80, 24)
     }
 
-    private func padPlain(_ s: String, _ width: Int, fill: String = " ") -> String {
-        // control characters become spaces (`TerminalText.line`); emoji planes stay out (their width is unknown)
-        let clean = String(TerminalText.line(s).unicodeScalars.filter { $0.value < 0x1F000 })
-        if clean.count >= width { return String(clean.prefix(width)) }
-        return clean + String(repeating: fill, count: width - clean.count)
+    /// Plain text in exactly `width` columns (`TerminalText.fit`): control characters become spaces
+    /// (`TerminalText.line`); cut text ends with „…“, except in a frame line (`fill` other than a space).
+    private func padPlain(_ s: String, _ width: Int, fill: Character = " ") -> String {
+        TerminalText.fit(TerminalText.line(s), width: width, fill: fill, ellipsis: fill == " ")
     }
 
     /// The selected row carries „›“ in its first column (also without colour, where the background can't show it).
@@ -1224,7 +1223,7 @@ final class RelayboxTUI {
         var lines: [String] = []
         var line = ""
         for w in words {
-            if !line.isEmpty, line.count + 1 + w.count > width - 2 { lines.append(line); line = "" }
+            if !line.isEmpty, TerminalText.width(line) + 1 + TerminalText.width(String(w)) > width - 2 { lines.append(line); line = "" }
             line += line.isEmpty ? String(w) : " \(w)"
         }
         if !line.isEmpty { lines.append(line) }

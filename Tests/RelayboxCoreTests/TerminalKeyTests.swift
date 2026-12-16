@@ -149,6 +149,39 @@ final class ShellWordsTests: XCTestCase {
     }
 }
 
+final class TerminalWidthTests: XCTestCase {
+    func testWidthCountsScreenColumns() {
+        XCTAssertEqual(TerminalText.width("abc"), 3)
+        XCTAssertEqual(TerminalText.width("äöü–…"), 5)
+        XCTAssertEqual(TerminalText.width("天気"), 4, "East Asian wide characters take two columns")
+        XCTAssertEqual(TerminalText.width("🌧️"), 2, "emoji with variation selector")
+        XCTAssertEqual(TerminalText.width("🌧"), 2)
+        XCTAssertEqual(TerminalText.width("☀️"), 2, "a narrow symbol plus U+FE0F is shown as emoji")
+        XCTAssertEqual(TerminalText.width("e\u{301}"), 1, "combining accent")
+        XCTAssertEqual(TerminalText.width("👨\u{200D}👩\u{200D}👧"), 2, "family emoji joined with ZWJ")
+        XCTAssertEqual(TerminalText.width("한국"), 4)
+        XCTAssertEqual(TerminalText.width(""), 0)
+    }
+
+    func testFitKeepsWideCharactersWholeAndEndsWithEllipsis() {
+        let cut = TerminalText.fit("天気予報", width: 5)
+        XCTAssertEqual(TerminalText.width(cut), 5)
+        XCTAssertEqual(cut, "天気…")
+        // a wide character that doesn't fit is not halved: the gap is filled
+        XCTAssertEqual(TerminalText.fit("天気予報", width: 4), "天… ")
+        XCTAssertEqual(TerminalText.fit("ab", width: 4, fill: "─"), "ab──")
+        XCTAssertEqual(TerminalText.fit("abcdef", width: 4, fill: "─", ellipsis: false), "abcd")
+        XCTAssertEqual(TerminalText.fit("Emoji 🌧️ im Titel", width: 20), "Emoji 🌧️ im Titel   ")
+        XCTAssertEqual(TerminalText.fit("abc", width: 0), "")
+        XCTAssertEqual(TerminalText.prefix("a天b", width: 2), "a")
+        XCTAssertEqual(TerminalText.suffix("a天b", width: 2), "b")
+        XCTAssertEqual(TerminalText.suffix("a天b", width: 3), "天b")
+        // the „at most“ form used by `rb status`
+        XCTAssertEqual(TerminalText.fit("天気予報", to: 5), "天気…")
+        XCTAssertEqual(TerminalText.fit("abc", to: 5), "abc")
+    }
+}
+
 final class TerminalColorTests: XCTestCase {
     func testColorFollowsNoColorAndDumbTerminalConventions() {
         XCTAssertTrue(TerminalColor.allowed(environment: [:]))

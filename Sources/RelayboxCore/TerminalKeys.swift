@@ -144,6 +144,78 @@ public enum TerminalText {
     }
 }
 
+/// Widths in terminal columns (not characters): East Asian wide characters and emoji take 2 columns; combining marks,
+/// variation selectors and zero-width joiners take none. Tables of our own (no `wcwidth`, no ICU), so macOS and Linux
+/// agree. Terminals differ for some emoji – this is the common case.
+extension TerminalText {
+    /// Columns of plain text (no colour codes).
+    public static func width(_ s: String) -> Int {
+        s.reduce(0) { $0 + width(of: $1) }
+    }
+
+    /// Columns of one grapheme cluster: the sum of its scalars, at most 2; with the emoji selector U+FE0F always 2.
+    public static func width(of ch: Character) -> Int {
+        var sum = 0
+        for scalar in ch.unicodeScalars {
+            if scalar.value == 0xFE0F { return 2 }
+            sum += scalarWidth(scalar)
+        }
+        return min(2, sum)
+    }
+
+    private static let wideRanges: [ClosedRange<UInt32>] = [
+        0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFE30...0xFE4F,
+        0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x1F300...0x1FAFF, 0x20000...0x3FFFD
+    ]
+
+    private static func scalarWidth(_ scalar: Unicode.Scalar) -> Int {
+        let v = scalar.value
+        if (0xFE00...0xFE0F).contains(v) || (0x200B...0x200D).contains(v) { return 0 }
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .enclosingMark, .format: return 0
+        default: break
+        }
+        return wideRanges.contains { $0.contains(v) } ? 2 : 1
+    }
+
+    /// The longest start of `s` that fits into `width` columns (a wide character is never halved).
+    public static func prefix(_ s: String, width: Int) -> String {
+        var out = ""
+        var used = 0
+        for ch in s {
+            let w = Self.width(of: ch)
+            if used + w > width { break }
+            out.append(ch)
+            used += w
+        }
+        return out
+    }
+
+    /// The longest end of `s` that fits into `width` columns (a wide character is never halved).
+    public static func suffix(_ s: String, width: Int) -> String {
+        var out: [Character] = []
+        var used = 0
+        for ch in s.reversed() {
+            let w = Self.width(of: ch)
+            if used + w > width { break }
+            out.append(ch)
+            used += w
+        }
+        return String(out.reversed())
+    }
+
+    /// Plain text in exactly `width` columns: shorter text is filled up with `fill`, longer text is cut – with
+    /// `ellipsis` it ends with „…“. Where a wide character doesn't fit any more, `fill` takes its place.
+    public static func fit(_ s: String, width: Int, fill: Character = " ", ellipsis: Bool = true) -> String {
+        guard width > 0 else { return "" }
+        let full = self.width(s)
+        if full <= width { return s + String(repeating: fill, count: width - full) }
+        let head = prefix(s, width: ellipsis ? width - 1 : width)
+        let body = ellipsis ? head + "…" : head
+        return body + String(repeating: fill, count: max(0, width - self.width(body)))
+    }
+}
+
 /// Scrolling of a list that is taller than its pane.
 public enum ScrollWindow {
     /// The first visible row so that `selected` stays visible, moving as little as possible from `current`.
@@ -259,14 +331,15 @@ public enum KeyBar {
 
 /// The note „Filter „…““ in a pane header of the cockpit.
 public enum FilterLabel {
-    /// `before` + „Filter „<filter>““ + `after` in at most `width` characters: if it is too long, the filter text is
+    /// `before` + „Filter „<filter>““ + `after` in at most `width` columns: if it is too long, the filter text is
     /// shortened with „…“ (at least one character of it stays). nil if even that doesn't fit.
     public static func fit(before: String, filter: String, after: String, width: Int) -> String? {
         let full = "\(before)Filter „\(filter)“\(after)"
-        if full.count <= width { return full }
-        let fixed = before.count + "Filter „…“".count + after.count
+        if TerminalText.width(full) <= width { return full }
+        let fixed = TerminalText.width(before) + "Filter „…“".count + TerminalText.width(after)
         let keep = width - fixed
-        guard keep >= 1, keep < filter.count else { return nil }
-        return "\(before)Filter „\(filter.prefix(keep))…“\(after)"
+        let head = TerminalText.prefix(filter, width: keep)
+        guard keep >= 1, !head.isEmpty, keep < TerminalText.width(filter) else { return nil }
+        return "\(before)Filter „\(head)…“\(after)"
     }
 }

@@ -50,10 +50,10 @@ public struct StatusRow: Equatable, Sendable {
 }
 
 extension TerminalText {
-    /// Cuts plain text (no colour codes) to at most `width` characters: longer text ends with „…“.
+    /// Cuts plain text (no colour codes) to at most `width` columns: longer text ends with „…“.
     public static func fit(_ s: String, to width: Int) -> String {
         guard width > 0 else { return "" }
-        guard s.count > width else { return s }
-        return String(s.prefix(width - 1)) + "…"
+        guard self.width(s) > width else { return s }
+        return prefix(s, width: width - 1) + "…"
     }
 }
