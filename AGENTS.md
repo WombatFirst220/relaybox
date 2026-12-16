@@ -21,7 +21,7 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 
 ## Pflichtregeln für Änderungen
 
-- **Öffentliches Open-Source-Repo (MIT):** Niemals Tokens, Schlüssel, Team-IDs, IPs, Hostnamen oder persönliche Pfade einchecken.
+- **Öffentliches Open-Source-Repo (MIT):** Niemals Tokens, Schlüssel, Team-IDs, IPs, Hostnamen oder persönliche Pfade einchecken. Commits nur mit der GitHub-noreply-Adresse des Kontos (`git config user.email` im Klon setzen), nie mit einer privaten Adresse.
 - **Sprache der Oberfläche:** Deutsch, klare Alltagssprache.
 - **Vor jedem Commit prüfen:**
   - `swift test` muss grün sein.
