@@ -69,11 +69,14 @@ enum UI {
     static func warn(_ msg: String) { print("  \(yellow("!")) \(msg)") }
     static func err(_ msg: String) { Console.flush(); Console.writeError("  \(red("✗")) \(msg)\n") }
 
-    static func ask(_ prompt: String, defaultValue: String = "") -> String {
+    /// Asks for one line. An empty answer gives `defaultValue`; end of input (no terminal, closed pipe)
+    /// gives `eofValue` when set, otherwise also `defaultValue`.
+    static func ask(_ prompt: String, defaultValue: String = "", eofValue: String? = nil) -> String {
         let def = defaultValue.isEmpty ? "" : " \(dim("[\(defaultValue)]"))"
         print("  \(bold(prompt))\(def): ", terminator: "")
         Console.flush()
-        let line = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let raw = readLine() else { return eofValue ?? defaultValue }
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? defaultValue : line
     }
 

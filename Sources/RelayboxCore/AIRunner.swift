@@ -120,7 +120,9 @@ public enum AIRunner {
         var pid: pid_t = 0
         let status = posix_spawn(&pid, executable, nil, nil, cArgs, cEnv)
         guard status == 0 else {
-            return status
+            // Report every failed start the same way the shell does (126 = found but could not be run),
+            // not as a raw errno that callers would mistake for the AI's own exit code.
+            return 126
         }
         var waitStatus: Int32 = 0
         while waitpid(pid, &waitStatus, 0) < 0 && errno == EINTR {}

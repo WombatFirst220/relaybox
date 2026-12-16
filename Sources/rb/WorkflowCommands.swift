@@ -300,6 +300,10 @@ enum WorkflowCommands {
                 return 2
             }
         }
+        guard installed.contains(chosenKind) else {
+            UI.err("\(chosenKind.label) (`\(chosenKind.binaryName)`) ist auf diesem Rechner nicht installiert.")
+            return 1
+        }
 
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var selectedItem: WorkItem?
@@ -329,8 +333,13 @@ enum WorkflowCommands {
 
         var prompt: String? = freePrompt
         let backlogHint = "Das vollständige Projekt-Backlog findest du in `.relaybox/backlog.md` (oder per `rb ideen`)."
+        // Remembered so a start that fails can take back the stage and the session note.
+        var stageBefore: Stage?
+        var sessionNoteID: String?
         if let picked = selectedItem {
             let note = ItemNote(machine: ctx.config.machineName, text: "[entwickelt-mit:\(chosenKind.cliSlug)] Sitzung gestartet")
+            stageBefore = picked.stage
+            sessionNoteID = note.id
             let item = (try? ctx.pool.update(id: picked.id, project: picked.project) {
                 $0.stage = .build
                 $0.notes.append(note)
@@ -357,6 +366,23 @@ enum WorkflowCommands {
         let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt)
         print()
 
+        // 126/127: the AI never ran – nothing was built, so the item goes back to how it was.
+        if code == 126 || code == 127 {
+            if let item = selectedItem {
+                if let stageBefore, let sessionNoteID {
+                    _ = try? ctx.pool.update(id: item.id, project: item.project) {
+                        $0.notes.removeAll { $0.id == sessionNoteID }
+                        $0.stage = stageBefore
+                    }
+                }
+                ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+                UI.err("\(chosenKind.label) konnte nicht gestartet werden – \(item.tag) bleibt unverändert.")
+            } else {
+                UI.err("\(chosenKind.label) konnte nicht gestartet werden.")
+            }
+            return code
+        }
+
         if let item = selectedItem {
             let dirty = GitSync.gitDirtyCount(in: cwd)
             if dirty > 0 {
@@ -373,7 +399,8 @@ enum WorkflowCommands {
             print("  \(UI.cyan("[1]")) Fertig gebaut – \(UI.yellow("noch ungeprüft")) \(UI.dim("(Standard · Enter)"))")
             print("  \(UI.cyan("[2]")) Jetzt mit Zweit-KI prüfen & übernehmen")
             print("  \(UI.cyan("[3]")) Noch in Arbeit lassen")
-            let next = UI.ask("Auswahl", defaultValue: "1").lowercased()
+            // No answer possible (end of input): leave the item in progress rather than marking it built.
+            let next = UI.ask("Auswahl", defaultValue: "1", eofValue: "3").lowercased()
             if next == "2" {
                 return reviewAndMerge(ctx: ctx, project: project, itemRef: item.tag, autoMergeFlag: false, reviewerOverride: nil, developedWithOverride: chosenKind)
             } else if next != "3" {
