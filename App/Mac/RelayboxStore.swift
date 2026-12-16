@@ -599,16 +599,8 @@ final class RelayboxStore {
             showToast("„\(project.name)“ liegt auf diesem Mac nicht vor – erst „Stand holen“.")
             return
         }
-        let rb = shellQuote(rbBinaryPath())
-        let fullArgs = ["-p", project.name] + args
-        let cmd = "cd \(shellQuote(folder)) && " + ([rb] + fullArgs.map(shellQuote)).joined(separator: " ")
-        let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = """
-        tell application "Terminal"
-            activate
-            do script "\(escaped)"
-        end tell
-        """
+        let cmd = TerminalLaunch.commandLine(rbPath: rbBinaryPath(), folder: folder, project: project.name, args: args)
+        let script = TerminalLaunch.appleScript(running: cmd)
         Task {
             let result = await Task.detached {
                 Shell.run(executable: "/usr/bin/osascript", arguments: ["-e", script])
@@ -626,14 +618,19 @@ final class RelayboxStore {
     /// Opens `cmd` in the user's default terminal app through a self-deleting `.command` file.
     private func openCommandFile(_ cmd: String) -> Bool {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-\(UUID().uuidString).command")
-        let body = "#!/bin/sh\nrm -f \"$0\"\nexec \"${SHELL:-/bin/zsh}\" -l -c \(shellQuote(cmd))\n"
         do {
-            try body.write(to: url, atomically: true, encoding: .utf8)
+            try TerminalLaunch.commandFile(running: cmd).write(to: url, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         } catch {
+            try? FileManager.default.removeItem(at: url)
             return false
         }
-        return NSWorkspace.shared.open(url)
+        guard NSWorkspace.shared.open(url) else {
+            // no terminal app took the file: it never ran (and so never deleted itself)
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+        return true
     }
 
     func installCLISymlink() {
@@ -670,9 +667,5 @@ final class RelayboxStore {
             try? await Task.sleep(for: .seconds(3.5))
             if toastMessage == msg { toastMessage = nil }
         }
-    }
-
-    private func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
