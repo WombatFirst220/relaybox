@@ -198,7 +198,15 @@ struct RBMain {
             return ArchiveCommands.reactivate(ctx: ctx, query: query)
 
         default:
-            UI.err("Unbekannter Befehl „rb \(cmd)“. `rb hilfe` zeigt alle Möglichkeiten.")
+            // `rb <Projekt> <Befehl>` is close to `rb <Projekt>` (cockpit): name the call that was meant, change nothing
+            if explicitProject == nil, !sub.isEmpty {
+                let hits = ctx.matchProjects(rest[0])
+                if hits.count == 1 {
+                    UI.err(UI.t(CLIArguments.projectFirstHint(typed: rest, project: hits[0].name)))
+                    return 2
+                }
+            }
+            UI.err("Unbekannter Befehl „rb \(UI.t(rest[0]))“. `rb hilfe` zeigt alle Möglichkeiten.")
             return 2
         }
     }

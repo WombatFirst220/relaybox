@@ -2,6 +2,14 @@ import XCTest
 @testable import RelayboxCore
 
 final class CLIArgumentsTests: XCTestCase {
+    func testProjectFirstHintNamesTheMeantCall() {
+        XCTAssertEqual(CLIArguments.projectFirstHint(typed: ["WETTER", "ideen"], project: "wetterstation"),
+                       "„rb WETTER ideen“ gibt es so nicht. Meintest du: rb -p wetterstation ideen")
+        // words that need it are quoted, so the call can be copied as it is
+        XCTAssertEqual(CLIArguments.projectFirstHint(typed: ["wetter", "neu", "Regen messen", "--bug"], project: "wetterstation"),
+                       "„rb wetter neu Regen messen --bug“ gibt es so nicht. Meintest du: rb -p wetterstation neu 'Regen messen' --bug")
+    }
+
     private func error<T>(_ result: Result<T, UsageError>) -> String? {
         if case .failure(let e) = result { return e.message }
         return nil

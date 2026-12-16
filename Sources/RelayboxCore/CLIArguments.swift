@@ -151,6 +151,14 @@ public enum CLIArguments {
         return .success((folderProject, folderProject != nil))
     }
 
+    /// `rb WETTER ideen`: the first word names a project and more words follow – the call that was meant
+    /// (`rb -p <Projekt> …`), ready to copy. `typed` is everything after `rb`, as typed.
+    public static func projectFirstHint(typed: [String], project: String) -> String {
+        let line = (["rb"] + typed).joined(separator: " ")
+        let meant = (["rb", "-p", ItemAmbiguity.word(project)] + typed.dropFirst().map(ItemAmbiguity.word))
+        return "„\(line)“ gibt es so nicht. Meintest du: \(meant.joined(separator: " "))"
+    }
+
     /// Takes `-p <Projekt>`/`--projekt <Projekt>` out of a call (only before `--`). A flag without a name after it
     /// is an error.
     public static func splitProjectOption(_ args: [String]) -> Result<(project: String?, rest: [String]), UsageError> {
