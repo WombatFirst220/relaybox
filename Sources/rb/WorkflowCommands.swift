@@ -56,20 +56,24 @@ enum WorkflowCommands {
         return nil
     }
 
-    /// Resolves an item reference for a command and explains why when that's not possible.
-    static func resolveItem(_ ctx: CLIContext, _ ref: String, in items: [WorkItem]) -> WorkItem? {
+    /// Resolves an item reference for a command and explains why when that's not possible. `command` is what the
+    /// user would type before the V-Nr (`show`, `fertig` …), `trailing` what comes after it: when the V-Nr fits several
+    /// items, the hint shows calls that make it unique and can be copied as they are. All of it goes to stderr.
+    static func resolveItem(_ ctx: CLIContext, _ ref: String, in items: [WorkItem], command: String,
+                            trailing: [String] = []) -> WorkItem? {
         switch ctx.pool.lookupItem(ref, in: items) {
         case .found(let item):
             return item
         case .notFound:
-            UI.err("Vorhaben „\(ref)“ nicht gefunden.")
+            UI.err("Vorhaben „\(UI.t(ref))“ nicht gefunden.")
         case .ambiguous(let hits):
-            UI.err("„\(ref)“ ist nicht eindeutig – es passen \(hits.count) Vorhaben:")
-            for h in hits {
-                print("    \(UI.cyan(UI.pad(h.tag, to: 7))) \(UI.pad(UI.t(h.project ?? "Eingang"), to: 18)) \(UI.t(h.title)) \(UI.dim("(id \(UI.t(String(h.id.prefix(8)))))"))")
+            let ambiguity = ItemAmbiguity(ref: ref, hits: hits, command: command, trailing: trailing)
+            UI.err("„\(UI.t(ref))“ gibt es mehrfach:")
+            for row in ambiguity.rows {
+                Console.writeError("    \(UI.cyan(UI.pad(UI.t(row.tag), to: 5))) \(UI.pad(UI.t(row.place), to: 16)) "
+                    + "\(UI.pad(UI.fit(UI.t(row.title), to: 40), to: 40)) \(UI.dim(UI.t(row.addition)))\n")
             }
-            let projects = Set(hits.map { $0.project ?? "Eingang" })
-            UI.info(projects.count > 1 ? "Projekt mit -p <Projekt> angeben." : "Mit der id angeben, z. B. rb show \(UI.t(String(hits[0].id.prefix(8)))).")
+            UI.errHint(UI.t(ambiguity.hint))
         }
         return nil
     }
@@ -281,7 +285,7 @@ enum WorkflowCommands {
 
     static func showItem(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
         let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
-        guard let item = resolveItem(ctx, ref, in: items) else { return 1 }
+        guard let item = resolveItem(ctx, ref, in: items, command: "show") else { return 1 }
         UI.header("\(item.tag) · \(UI.t(item.title))", subtitle: "\(UI.t(item.project ?? "Eingang")) · \(item.stage.label)")
         switch item.reviewBadge {
         case .passed(let r, let s): UI.ok(UI.t("Zweitprüfung bestanden (\(r))\(s.isEmpty ? "" : ": \(s)")"))
@@ -310,7 +314,7 @@ enum WorkflowCommands {
     static func markDone(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
         // Item numbers are per project: without a project every project's V-1 is a candidate.
         let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
-        guard var item = resolveItem(ctx, ref, in: items) else { return 1 }
+        guard var item = resolveItem(ctx, ref, in: items, command: "fertig") else { return 1 }
         do {
             item = try ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done } ?? item
             if let owner = ctx.projects.first(where: { $0.name == item.project }) {
@@ -327,7 +331,7 @@ enum WorkflowCommands {
     /// `rb zuordnen <V-Nr> <Projekt>`: gives an idea from the inbox (created outside any project) to a project.
     static func assignInboxItem(ctx: CLIContext, ref: String, to project: ProjectEntry) -> Int32 {
         let inbox = ctx.pool.loadItems(project: nil).filter { !$0.isDiscarded }
-        guard let item = resolveItem(ctx, ref, in: inbox) else { return 1 }
+        guard let item = resolveItem(ctx, ref, in: inbox, command: "zuordnen", trailing: [project.name]) else { return 1 }
         do {
             guard let moved = try ctx.pool.moveItem(id: item.id, from: nil, to: project.name) else {
                 UI.err("\(item.tag) liegt nicht mehr im Eingang.")
@@ -401,7 +405,7 @@ enum WorkflowCommands {
             switch ctx.pool.lookupItem(input, in: list) {
             case .found(let hit): selectedItem = hit
             case .notFound where !TaskPool.looksLikeItemRef(input): freePrompt = input
-            default: return resolveItem(ctx, input, in: list) != nil
+            default: return resolveItem(ctx, input, in: list, command: explicitDrive?.cliSlug ?? "start") != nil
             }
             return true
         }
@@ -576,7 +580,7 @@ enum WorkflowCommands {
 
     static func elaborateItem(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind? = nil) -> Int32 {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        guard let item = resolveItem(ctx, ref, in: items) else { return 1 }
+        guard let item = resolveItem(ctx, ref, in: items, command: "ausarbeiten") else { return 1 }
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
@@ -605,7 +609,7 @@ enum WorkflowCommands {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var targetItem: WorkItem?
         if let itemRef {
-            guard let hit = resolveItem(ctx, itemRef, in: items) else { return 1 }
+            guard let hit = resolveItem(ctx, itemRef, in: items, command: "pruefen") else { return 1 }
             targetItem = hit
         }
         if reviewerOverride == .copilot {
@@ -797,7 +801,7 @@ enum WorkflowCommands {
         switch ctx.pool.lookupItem(ref, in: items) {
         case .found(let hit): item = hit
         case .notFound where !TaskPool.looksLikeItemRef(ref): item = nil  // free description
-        default: guard resolveItem(ctx, ref, in: items) != nil else { return 1 }
+        default: guard resolveItem(ctx, ref, in: items, command: "design") != nil else { return 1 }
         }
         guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(UI.t(project.name)) · nur GPT/Gemini")
