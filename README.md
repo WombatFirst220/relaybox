@@ -120,6 +120,10 @@ cd App && xcodegen generate
 xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release build
 ```
 
+Für Tests und Skripte: `RELAYBOX_CONFIG=/absoluter/Pfad/config` legt die Konfigurationsdatei (sonst
+`~/.config/relaybox/config`) an einen anderen Ort – `rb` liest und schreibt dann nur diese Datei.
+`RELAYBOX_POOL` und `RELAYBOX_PROJECTS` gehen den Werten aus der Konfigurationsdatei vor.
+
 ## Lizenz
 
 [MIT](LICENSE)

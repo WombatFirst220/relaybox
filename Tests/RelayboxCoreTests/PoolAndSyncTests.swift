@@ -4,6 +4,7 @@ import XCTest
 
 final class PoolAndSyncTests: XCTestCase {
     private var tmp: URL!
+    private let env = TestEnvironment()
 
     override func setUpWithError() throws {
         tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-\(UUID().uuidString)")
@@ -11,6 +12,7 @@ final class PoolAndSyncTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        env.restore()
         try? FileManager.default.removeItem(at: tmp)
     }
 
@@ -501,6 +503,39 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(ReviewVerdict.sameFolder("/private" + x, x))
         XCTAssertTrue(ReviewVerdict.sameFolder("/tmp/x/", "/private/tmp/x"), "also when the folder doesn't exist")
         #endif
+    }
+
+    // MARK: local configuration (`RELAYBOX_CONFIG`)
+
+    func testConfigSavesToAndLoadsFromAGivenFile() throws {
+        env.set("RELAYBOX_POOL", nil)
+        env.set("RELAYBOX_PROJECTS", nil)
+        let realBefore = realConfigModificationDate()
+        let file = tmp.appendingPathComponent("conf/config")
+        try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "testrechner").save(to: file)
+        let loaded = try XCTUnwrap(RelayboxConfig.load(from: file))
+        XCTAssertEqual(loaded, RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "testrechner"))
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testRelayboxConfigVariablePointsTheConfigFileElsewhere() throws {
+        let realBefore = realConfigModificationDate()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        XCTAssertEqual(RelayboxConfig.configURL.path, file.path)
+        try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(RelayboxConfig.load()?.projectsDir, "/p/projekte")
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+
+        // empty or relative: the usual file
+        let usual = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config").path
+        env.set("RELAYBOX_CONFIG", "")
+        XCTAssertEqual(RelayboxConfig.configURL.path, usual)
+        env.set("RELAYBOX_CONFIG", "relativ/config")
+        XCTAssertEqual(RelayboxConfig.configURL.path, usual)
+        env.set("RELAYBOX_CONFIG", nil)
+        XCTAssertEqual(RelayboxConfig.configURL.path, usual)
     }
 
     // MARK: legacy pool import

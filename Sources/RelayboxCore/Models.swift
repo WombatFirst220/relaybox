@@ -378,7 +378,7 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// Local per-machine configuration stored in `~/.config/relaybox/config`.
+/// Local per-machine configuration stored in `~/.config/relaybox/config` (or wherever `RELAYBOX_CONFIG` points).
 /// Machines are completely independent and never need to know about each other.
 public struct RelayboxConfig: Equatable, Sendable {
     public var poolPath: String
@@ -401,8 +401,14 @@ public struct RelayboxConfig: Equatable, Sendable {
         return FileManager.default.fileExists(atPath: Self.expandTilde(poolPath), isDirectory: &isDir) && isDir.boolValue
     }
 
+    /// `~/.config/relaybox/config` – or the file named by `RELAYBOX_CONFIG` (an absolute path), so tests and scripts
+    /// can read and write a configuration of their own without touching the real one.
     public static var configURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config")
+        if let raw = ProcessInfo.processInfo.environment["RELAYBOX_CONFIG"] {
+            let path = expandTilde(raw.trimmingCharacters(in: .whitespaces))
+            if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+        }
+        return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/relaybox/config")
     }
 
     /// The machine's own host name (as `hostname` prints it). Unlike `ProcessInfo.hostName`, which may answer
@@ -431,11 +437,11 @@ public struct RelayboxConfig: Equatable, Sendable {
         return name
     }
 
-    public static func load() -> RelayboxConfig? {
+    public static func load(from url: URL = configURL) -> RelayboxConfig? {
         let envPool = ProcessInfo.processInfo.environment["RELAYBOX_POOL"]
         let envProjects = ProcessInfo.processInfo.environment["RELAYBOX_PROJECTS"]
         var map: [String: String] = [:]
-        if let raw = try? String(contentsOf: configURL, encoding: .utf8) {
+        if let raw = try? String(contentsOf: url, encoding: .utf8) {
             for line in raw.components(separatedBy: .newlines) {
                 let t = line.trimmingCharacters(in: .whitespaces)
                 if t.isEmpty || t.hasPrefix("#") { continue }
@@ -455,16 +461,16 @@ public struct RelayboxConfig: Equatable, Sendable {
         return RelayboxConfig(poolPath: pool, projectsDir: projects, machineName: machine)
     }
 
-    public func save() throws {
+    public func save(to url: URL = RelayboxConfig.configURL) throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: Self.configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let content = """
         # Relaybox local configuration (per machine)
         POOL="\(poolPath)"
         PROJECTS="\(projectsDir)"
         MACHINE="\(machineName)"
         """
-        try content.write(to: Self.configURL, atomically: true, encoding: .utf8)
+        try content.write(to: url, atomically: true, encoding: .utf8)
     }
 
     public static func expandTilde(_ path: String) -> String {
