@@ -157,6 +157,10 @@ final class RelayboxTUI {
     private var criterionInput = ""
     /// First visible line of the scrollable part of the detail view (`o`).
     private var detailScroll = 0
+    /// The acceptance criterion marked with „›“ in the detail view (space ticks it, `-` removes it).
+    private var detailCriterionIdx = 0
+    /// `-` was pressed in the detail view: the bottom line asks whether the marked criterion goes.
+    private var confirmRemoveCriterion = false
     private var markedItemIDs: Set<String> = []
     private var pendingDelete: [WorkItem] = []
 
@@ -295,7 +299,7 @@ final class RelayboxTUI {
                     openAIPicker(forRelease: false)
                 }
             case .char("o"), .char("O"), .char("i"), .char("I"):
-                if focusedItem != nil { detailScroll = 0; overlay = .itemDetail }
+                if focusedItem != nil { openDetail() }
                 else { say(.hint, Self.chooseItemFirst) }
             case .char("n"), .char("N"):
                 createKindIdx = 0; formTitle = ""; formDetails = ""; formActiveField = 0; formSplitFeature = true
@@ -388,6 +392,7 @@ final class RelayboxTUI {
     private func handleOverlay(_ key: Key) {
         // (in the delete dialog a paste cancels like any other key)
         if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion, overlay != .confirmDelete {
+            confirmRemoveCriterion = false  // a question is never answered by pasted text
             say(.hint, Self.pasteOutsideField)
             return
         }
@@ -450,12 +455,24 @@ final class RelayboxTUI {
             }
         case .itemDetail:
             guard let item = selectedItem else { overlay = .none; return }
+            if confirmRemoveCriterion {
+                // only j/y remove; Enter, Esc and every other key keep the criterion
+                confirmRemoveCriterion = false
+                if key == .char("j") || key == .char("J") || key == .char("y") || key == .char("Y") {
+                    removeMarkedCriterion(of: item)
+                } else {
+                    say(.hint, "Nichts entfernt.")
+                }
+                return
+            }
             switch key {
             case .escape, .char("q"), .char("o"), .char("O"), .char("i"), .char("I"): overlay = .none
-            case .up, .char("k"): detailScroll = max(0, detailScroll - 1)
-            case .down, .char("j"):
-                let layout = detailLayout(item, cols: termSize().0, rows: termSize().1)
-                detailScroll = min(max(0, layout.lines.count - layout.viewH), detailScroll + 1)
+            case .up, .char("k"): moveInDetail(item, by: -1)
+            case .down, .char("j"): moveInDetail(item, by: 1)
+            case .char(" "):
+                if let c = markedCriterion(of: item) { toggleCriterion(c, of: item) }
+            case .char("-"):
+                if markedCriterion(of: item) != nil { confirmRemoveCriterion = true }
             case .char("e"), .char("E"):
                 formTitle = item.title; formDetails = item.details; formActiveField = 0; overlay = .editForm
             case .char("c"), .char("C"):
@@ -1023,17 +1040,105 @@ final class RelayboxTUI {
 
     // MARK: - Detail view
 
-    /// One line of the detail view: its colour codes and plain text.
+    /// One line of the detail view: its colour codes, plain text and – on the lines of an acceptance criterion –
+    /// that criterion's position.
     private struct DetailLine {
         var style: String
         var text: String
+        var criterion: Int? = nil
     }
 
     /// The fixed key lines under the scrollable part of the detail view.
     private static let detailKeys = [
-        "e Bearbeiten · c Kriterium · g Bild anhängen",
-        "f Fertig · x Löschen"
+        "e Bearbeiten · g Bild anhängen · f Fertig · x Löschen",
+        "c Kriterium · Leer Abhaken · - Kriterium entfernen"
     ]
+
+    private func openDetail() {
+        detailScroll = 0
+        detailCriterionIdx = 0
+        confirmRemoveCriterion = false
+        overlay = .itemDetail
+    }
+
+    /// The lines (positions in `detailLayout`) of criterion `idx`.
+    private func criterionLines(_ lines: [DetailLine], _ idx: Int) -> Range<Int>? {
+        guard let first = lines.firstIndex(where: { $0.criterion == idx }) else { return nil }
+        let end = lines[first...].firstIndex { $0.criterion != idx } ?? lines.count
+        return first..<end
+    }
+
+    /// ↑/↓ in the detail view: the mark „›“ moves through the criteria; before the marked criterion has come into
+    /// view, at the first/last criterion and without criteria the view scrolls instead.
+    private func moveInDetail(_ item: WorkItem, by delta: Int) {
+        let (cols, rows) = termSize()
+        let layout = detailLayout(item, cols: cols, rows: rows)
+        let maxScroll = max(0, layout.lines.count - layout.viewH)
+        func scroll() { detailScroll = min(maxScroll, max(0, detailScroll + delta)) }
+        guard let marked = criterionLines(layout.lines, detailCriterionIdx) else { scroll(); return }
+        let visible = detailScroll..<(detailScroll + layout.viewH)
+        let outOfView = delta > 0 ? marked.lowerBound >= visible.upperBound : marked.upperBound <= visible.lowerBound
+        let next = detailCriterionIdx + delta
+        guard !outOfView, next >= 0, next < item.criteria.count, let lines = criterionLines(layout.lines, next) else {
+            scroll(); return
+        }
+        detailCriterionIdx = next
+        // the whole criterion in view, moving as little as possible
+        if lines.lowerBound < detailScroll { detailScroll = lines.lowerBound }
+        if lines.upperBound > detailScroll + layout.viewH { detailScroll = min(lines.lowerBound, lines.upperBound - layout.viewH) }
+        detailScroll = min(maxScroll, max(0, detailScroll))
+    }
+
+    /// The criterion carrying the mark – only while at least one of its lines is in view (a hidden one is never
+    /// ticked or removed by accident). Otherwise a hint says what to do.
+    private func markedCriterion(of item: WorkItem) -> Criterion? {
+        guard !item.criteria.isEmpty else { say(.hint, "Noch keine Abnahmekriterien – [c] legt eins an."); return nil }
+        let (cols, rows) = termSize()
+        let layout = detailLayout(item, cols: cols, rows: rows)
+        guard detailCriterionIdx < item.criteria.count,
+              let lines = criterionLines(layout.lines, detailCriterionIdx),
+              lines.overlaps(detailScroll..<(detailScroll + layout.viewH)) else {
+            say(.hint, "Erst mit ↑/↓ zu den Abnahmekriterien blättern.")
+            return nil
+        }
+        return item.criteria[detailCriterionIdx]
+    }
+
+    /// Space in the detail view: ticks the criterion or takes the tick away, saved at once (found by its id, so a
+    /// change made elsewhere in the meantime doesn't hit another one).
+    private func toggleCriterion(_ c: Criterion, of item: WorkItem) {
+        var now: Bool?
+        guard poolWrite([item], { it in
+            try ctx.pool.update(id: it.id, project: it.project) { w in
+                guard let i = w.criteria.firstIndex(where: { $0.id == c.id }) else { return }
+                w.criteria[i].checked.toggle()
+                now = w.criteria[i].checked
+            }
+        }) else { return }
+        if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+        reloadItems()
+        if let now { say(.ok, "Kriterium \(detailCriterionIdx + 1): \(now ? "erfüllt" : "offen").") }
+        else { say(.error, "Dieses Kriterium gibt es nicht mehr.") }
+    }
+
+    /// `-` and `j` in the detail view: removes the marked criterion.
+    private func removeMarkedCriterion(of item: WorkItem) {
+        guard detailCriterionIdx < item.criteria.count else { return }
+        let c = item.criteria[detailCriterionIdx]
+        var removed = false
+        guard poolWrite([item], { it in
+            try ctx.pool.update(id: it.id, project: it.project) { w in
+                let before = w.criteria.count
+                w.criteria.removeAll { $0.id == c.id }
+                removed = w.criteria.count < before
+            }
+        }) else { return }
+        if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+        reloadItems()
+        if removed { say(.ok, "Kriterium \(detailCriterionIdx + 1) entfernt.") }
+        else { say(.error, "Dieses Kriterium gibt es nicht mehr.") }
+        detailCriterionIdx = max(0, min(detailCriterionIdx, (selectedItem?.criteria.count ?? 1) - 1))
+    }
 
     /// Width of the detail view and the help: up to 76 columns.
     private static func wideOverlayWidth(cols: Int) -> Int { min(cols - 4, 76) }
@@ -1074,8 +1179,10 @@ final class RelayboxTUI {
             blank()
             let done = it.criteria.filter(\.checked).count
             add("Abnahmekriterien (\(done) von \(it.criteria.count) erfüllt)", "\(pal.acc)\(pal.bold)")
-            for c in it.criteria {
+            for (i, c) in it.criteria.enumerated() {
+                let from = out.count
                 add(c.text, c.checked ? pal.ok : pal.text, lead: c.checked ? "✓ " : "○ ")
+                for l in from..<out.count { out[l].criterion = i }
             }
         }
         if !it.attachments.isEmpty {
@@ -1172,14 +1279,21 @@ final class RelayboxTUI {
                 detailScroll = min(max(0, detailScroll), max(0, layout.lines.count - layout.viewH))
                 let marks = (detailScroll > 0 ? " ▲" : "") + (detailScroll + layout.viewH < layout.lines.count ? " ▼" : "")
                 boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" \(it.tag) · \(it.stage.label)\(marks) ", iw, fill: "─"))╮\(pal.reset)")
+                detailCriterionIdx = min(detailCriterionIdx, max(0, it.criteria.count - 1))
                 for i in detailScroll..<(detailScroll + layout.viewH) {
                     let line = i < layout.lines.count ? layout.lines[i] : DetailLine(style: "", text: "")
-                    boxLines.append("\(pal.acc)│\(pal.barBG)\(line.style) \(padPlain(line.text, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                    let marked = line.criterion != nil && line.criterion == detailCriterionIdx
+                    let lead = marked && (i == 0 || layout.lines[i - 1].criterion != line.criterion) ? "›" : " "
+                    boxLines.append("\(pal.acc)│\(marked ? pal.selBG : pal.barBG)\(line.style)\(lead)\(padPlain(line.text, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
                 for keys in Self.detailKeys {
                     boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.muted) \(padPlain(keys, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
-                boxLines.append("\(pal.acc)╰\(padPlain("─ [↑↓] Blättern · [Esc] Zurück ", iw, fill: "─"))╯\(pal.reset)")
+                if confirmRemoveCriterion {
+                    boxLines.append("\(pal.err)\(pal.bold)╰\(padPlain("─ Kriterium entfernen? [j] Ja · [Enter/Esc] Nein ", iw, fill: "─"))╯\(pal.reset)")
+                } else {
+                    boxLines.append("\(pal.acc)╰\(padPlain("─ [↑↓] Blättern · [Esc] Zurück ", iw, fill: "─"))╯\(pal.reset)")
+                }
             }
         case .addCriterion:
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Abnahmekriterium hinzufügen ", iw, fill: "─"))╮\(pal.reset)")
