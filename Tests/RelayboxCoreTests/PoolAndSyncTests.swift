@@ -129,6 +129,23 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadItems(project: "wetterstation").map(\.id), [item.id])
     }
 
+    func testDeletedItemComesBackWithItsNotes() throws {
+        // „Löschen“ in the app only sets isDiscarded; „Widerrufen“ clears it on the fresh file
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation")])
+        let item = try pool.createItem(project: "wetterstation", title: "Sensor tauschen")
+        try pool.update(id: item.id, project: "wetterstation") { $0.notes.append(ItemNote(machine: "m", text: "Teil bestellt")) }
+
+        XCTAssertNotNil(try pool.update(id: item.id, project: "wetterstation") { $0.isDiscarded = true })
+        XCTAssertEqual(pool.loadItems(project: "wetterstation").filter { !$0.isDiscarded }.count, 0)
+
+        XCTAssertNotNil(try pool.update(id: item.id, project: "wetterstation") { $0.isDiscarded = false })
+        let back = pool.loadItems(project: "wetterstation").filter { !$0.isDiscarded }
+        XCTAssertEqual(back.map(\.id), [item.id])
+        XCTAssertEqual(back.first?.notes.map(\.text), ["Teil bestellt"])
+        XCTAssertEqual(back.first?.tag, item.tag)
+    }
+
     func testProjectsConfWithInvalidTextIsNeverOverwritten() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         let conf = tmp.appendingPathComponent("projects.conf")

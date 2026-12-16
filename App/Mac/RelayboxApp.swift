@@ -22,6 +22,12 @@ struct RelayboxApp: App {
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(store.config == nil || store.busyMessage != nil)
             }
+            // next to Undo/Redo, which stay for text (⌘Z in a text field is not touched)
+            CommandGroup(after: .undoRedo) {
+                Button("Löschen widerrufen") { store.undoDiscard() }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
+                    .disabled(store.lastDiscarded.isEmpty)
+            }
         }
 
         Settings {

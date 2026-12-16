@@ -16,8 +16,11 @@ import RelayboxCore
 /// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
 /// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
 ///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
-/// - `RELAYBOX_DEBUG_KLICK` = `rb-installieren` – opens the settings (tab „ki“) and clicks „rb … installieren“ there
-///   (writes `$HOME/.local/bin/rb`: only with a scratch `HOME` – with the account's real home nothing is clicked)
+/// - `RELAYBOX_DEBUG_KLICK` = comma list of clicks:
+///   - `rb-installieren` – opens the settings (tab „ki“) and clicks „rb … installieren“ there
+///     (writes `$HOME/.local/bin/rb`: only with a scratch `HOME` – with the account's real home nothing is clicked)
+///   - `loeschen:V-1+V-3` – deletes these items of the selection (as the trash button / „Löschen“ does), 2 s after start
+///   - `widerrufen` – „Widerrufen“ in the toast, 2 s after the step before
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -108,19 +111,42 @@ enum DebugStart {
             }
         }
 
-        if let click = value("RELAYBOX_DEBUG_KLICK") {
-            switch click.lowercased() {
-            case "rb-installieren":
-                // never replace the real ~/.local/bin/rb with a link into a Debug build
-                guard let account = getpwuid(getuid()).flatMap({ String(validatingCString: $0.pointee.pw_dir) }),
-                      URL(fileURLWithPath: RelayboxPaths.home).standardizedFileURL.path
-                        != URL(fileURLWithPath: account).standardizedFileURL.path else {
-                    report("RELAYBOX_DEBUG_KLICK=rb-installieren nur mit einem Wegwerf-HOME (HOME=<Temp-Ordner>) – nichts geklickt")
-                    break
+        if let clicks = value("RELAYBOX_DEBUG_KLICK") {
+            // clicks in the window: one after another, 2 s apart (so each result can be seen)
+            var steps: [@MainActor () -> Void] = []
+            for click in clicks.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+                let lower = click.lowercased()
+                if lower == "rb-installieren" {
+                    // never replace the real ~/.local/bin/rb with a link into a Debug build
+                    guard let account = getpwuid(getuid()).flatMap({ String(validatingCString: $0.pointee.pw_dir) }),
+                          URL(fileURLWithPath: RelayboxPaths.home).standardizedFileURL.path
+                            != URL(fileURLWithPath: account).standardizedFileURL.path else {
+                        report("RELAYBOX_DEBUG_KLICK=rb-installieren nur mit einem Wegwerf-HOME (HOME=<Temp-Ordner>) – nichts geklickt")
+                        continue
+                    }
+                    store.debugSettingsClick = "rb-installieren"
+                    if store.debugSettingsTab == nil { store.debugSettingsTab = "ki" }
+                } else if lower.hasPrefix("loeschen:") {
+                    let tags = Set(lower.dropFirst("loeschen:".count).split(separator: "+").map(String.init))
+                    steps.append {
+                        let items = store.isInboxSelected ? store.inboxItems : store.selectedProject.map { store.items(of: $0.name) } ?? []
+                        let targets = items.filter { tags.contains($0.tag.lowercased()) }
+                        if targets.isEmpty { report("RELAYBOX_DEBUG_KLICK: \(click) – kein solches Vorhaben in der Auswahl") }
+                        store.discardItems(targets)
+                    }
+                } else if lower == "widerrufen" {
+                    steps.append { store.undoDiscard() }
+                } else {
+                    report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren, loeschen:<V-Nr>[+<V-Nr>] oder widerrufen")
                 }
-                store.debugSettingsClick = "rb-installieren"
-                if store.debugSettingsTab == nil { store.debugSettingsTab = "ki" }
-            default: report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren")
+            }
+            if !steps.isEmpty {
+                Task { @MainActor in
+                    for step in steps {
+                        try? await Task.sleep(for: .seconds(2))
+                        step()
+                    }
+                }
             }
         }
 

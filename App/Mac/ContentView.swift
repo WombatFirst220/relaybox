@@ -119,12 +119,20 @@ struct ContentView: View {
             }
             .overlay(alignment: .bottom) {
                 if let toast = store.toastMessage {
-                    Text(toast)
-                        .font(.callout.weight(.medium))
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .shadow(radius: 6, y: 2)
-                        .padding(.bottom, 14)
+                    HStack(spacing: 10) {
+                        Text(toast)
+                            .font(.callout.weight(.medium))
+                        if store.toastAction == .undoDiscard {
+                            Button("Widerrufen") { store.undoDiscard() }
+                                .buttonStyle(.link)
+                                .font(.callout.weight(.semibold))
+                                .help("Holt die gerade gelöschten Vorhaben zurück (⌥⌘Z)")
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(radius: 6, y: 2)
+                    .padding(.bottom, 14)
                 }
             }
         }

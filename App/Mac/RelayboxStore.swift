@@ -31,6 +31,15 @@ final class RelayboxStore {
     var archiveLeftoverCount = 0
     var busyMessage: String?
     var toastMessage: String?
+    /// The button next to the toast (nil: none). Reset with every other toast and when the toast goes away.
+    var toastAction: ToastAction?
+    /// The items deleted last (everything „Löschen widerrufen“ brings back); empty: nothing to bring back.
+    var lastDiscarded: [WorkItem] = []
+
+    enum ToastAction: Equatable {
+        /// „Widerrufen“: brings back `lastDiscarded`.
+        case undoDiscard
+    }
     var availableUpdate: GitHubUpdater.ReleaseInfo?
     /// The configured pool is in the older roam/Signalbox layout: its Vorhaben aren't visible until imported.
     var isLegacyPool = false
@@ -473,16 +482,23 @@ final class RelayboxStore {
         mutateItems([item], change)
     }
 
-    /// Same as `mutateItem` for several items, with a single reload at the end.
-    func mutateItems(_ targets: [WorkItem], _ change: (inout WorkItem) -> Void) {
-        guard let pool, let cfg = config, !targets.isEmpty else { return }
+    /// Same as `mutateItem` for several items, with a single reload at the end. Returns the ids of the items that
+    /// weren't saved (the toast already said so).
+    @discardableResult
+    func mutateItems(_ targets: [WorkItem], _ change: (inout WorkItem) -> Void) -> Set<String> {
+        guard let pool, let cfg = config, !targets.isEmpty else { return Set(targets.map(\.id)) }
+        var failedIDs: Set<String> = []
         var failed: [String] = []
         var lastError: Error?
         for it in targets {
             do {
-                if try pool.update(id: it.id, project: it.project, change) == nil { failed.append(it.tag) }
+                if try pool.update(id: it.id, project: it.project, change) == nil {
+                    failed.append(it.tag)
+                    failedIDs.insert(it.id)
+                }
             } catch {
                 failed.append(it.tag)
+                failedIDs.insert(it.id)
                 lastError = error
             }
         }
@@ -496,6 +512,7 @@ final class RelayboxStore {
             }
         }
         reloadPool()
+        return failedIDs
     }
 
     /// Like `rb zuordnen`: gives an inbox idea to a project (it gets that project's next number).
@@ -517,9 +534,32 @@ final class RelayboxStore {
         reloadPool()
     }
 
+    /// Deletes without asking (only `isDiscarded` is set) and offers „Widerrufen“ for 8 seconds; the menu keeps
+    /// „Löschen widerrufen“ until the next delete.
     func discardItems(_ targets: [WorkItem]) {
+        guard !targets.isEmpty else { return }
         for it in targets where inspectedItemID == it.id { inspectedItemID = nil }
-        mutateItems(targets) { $0.isDiscarded = true }
+        let failed = mutateItems(targets) { $0.isDiscarded = true }
+        let gone = targets.filter { !failed.contains($0.id) }
+        // nothing deleted: the toast about what failed stays, there is nothing to bring back
+        guard !gone.isEmpty else { return }
+        lastDiscarded = gone
+        showToast(Self.discardedText(gone), seconds: 8, action: .undoDiscard)
+    }
+
+    /// Brings back the items deleted last – read fresh from the pool, so changes made meanwhile are kept.
+    func undoDiscard() {
+        let targets = lastDiscarded
+        guard !targets.isEmpty else { return }
+        lastDiscarded = []
+        let failed = mutateItems(targets) { $0.isDiscarded = false }
+        let back = targets.filter { !failed.contains($0.id) }
+        guard !back.isEmpty else { return }
+        showToast(back.count == 1 ? "\(back[0].tag) ist wieder da." : "\(back.count) Vorhaben sind wieder da.")
+    }
+
+    nonisolated static func discardedText(_ items: [WorkItem]) -> String {
+        items.count == 1 ? "\(items[0].tag) gelöscht." : "\(items.count) Vorhaben gelöscht."
     }
 
     /// Whether „Öffnen“ may hand an attachment to its app: only images and PDFs, judged by the file a symlink points
@@ -726,11 +766,20 @@ final class RelayboxStore {
         availableUpdate = await GitHubUpdater.checkLatest(currentVersion: Self.appVersion)
     }
 
-    func showToast(_ msg: String) {
+    private var toastGeneration = 0
+
+    /// Shows `msg` at the bottom of the main window; `action` adds a button (e.g. „Widerrufen“) for as long.
+    func showToast(_ msg: String, seconds: Double = 3.5, action: ToastAction? = nil) {
+        toastGeneration += 1
+        let generation = toastGeneration
         toastMessage = msg
+        toastAction = action
         Task {
-            try? await Task.sleep(for: .seconds(3.5))
-            if toastMessage == msg { toastMessage = nil }
+            try? await Task.sleep(for: .seconds(seconds))
+            // a newer toast (even with the same text) keeps its own time
+            guard generation == toastGeneration else { return }
+            toastMessage = nil
+            toastAction = nil
         }
     }
 }
