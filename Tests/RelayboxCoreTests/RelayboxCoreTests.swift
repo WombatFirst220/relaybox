@@ -27,6 +27,45 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(DriveRules.defaultReviewer(forDevelopedWith: .claude, configured: .copilot), .codex)
     }
 
+    func testCrossReviewCountsEveryBuilderSinceTheLastPassedReview() {
+        func item(_ texts: [String]) -> WorkItem {
+            var item = WorkItem(project: "Demo", title: "Login")
+            item.notes = texts.map { ItemNote(machine: "test-mac", text: $0) }
+            return item
+        }
+        let codex = "[entwickelt-mit:codex] Sitzung gestartet"
+        let claude = "[entwickelt-mit:claude] Sitzung gestartet"
+        let agy = "[entwickelt-mit:agy] Sitzung gestartet"
+
+        let both = item([codex, claude])
+        XCTAssertEqual(both.developerDrives, [.codex, .claude])
+        XCTAssertEqual(both.lastDeveloperDrive, .claude)
+        XCTAssertFalse(DriveRules.canReview(reviewer: .codex, developedWith: both.developerDrives))
+        XCTAssertFalse(DriveRules.canReview(reviewer: .claude, developedWith: both.developerDrives))
+        XCTAssertTrue(DriveRules.canReview(reviewer: .agy, developedWith: both.developerDrives))
+        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: both.developerDrives), [.agy])
+        XCTAssertEqual(DriveRules.defaultReviewer(forDevelopedWith: both.developerDrives, configured: .codex), .agy)
+        XCTAssertEqual(CLIDriveConfig(develop: .claude, review: .codex).effectiveReview(developedWith: both.developerDrives), .agy)
+
+        // all three vendors built on it: nobody may review – no fallback that breaks the rule
+        let all = item([claude, codex, agy])
+        XCTAssertNil(DriveRules.defaultReviewer(forDevelopedWith: all.developerDrives, configured: .codex))
+        XCTAssertNil(CLIDriveConfig().effectiveReview(developedWith: all.developerDrives))
+        XCTAssertEqual(DriveRules.allowedReviewDrives(developedWith: all.developerDrives), [])
+
+        // a passed review closes the round: only later builders count
+        XCTAssertEqual(item([codex, "[pruefung:ok:agy] passt", claude]).developerDrives, [.claude])
+        // a returned review doesn't: the code still contains both
+        XCTAssertEqual(item([codex, "[pruefung:zurueck:agy] Test fehlt", claude]).developerDrives, [.codex, .claude])
+        // nothing built since the passed review: the code is what that review saw, so its builders still count
+        XCTAssertEqual(item([codex, claude, "[pruefung:ok:agy] passt"]).developerDrives, [.codex, .claude])
+        // each AI once, the latest session last; notes merely mentioning the marker don't count
+        XCTAssertEqual(item([codex, claude, codex]).developerDrives, [.claude, .codex])
+        XCTAssertEqual(item(["siehe [entwickelt-mit:codex]", claude]).developerDrives, [.claude])
+        XCTAssertEqual(item([]).developerDrives, [])
+        XCTAssertNil(item([]).lastDeveloperDrive)
+    }
+
     func testDesignAndAssetsStrictlyGPTorGeminiNeverClaude() {
         XCTAssertFalse(DriveRules.isAllowedForDesign(.claude))
         XCTAssertFalse(DriveRules.isAllowedForDesign(.copilot))

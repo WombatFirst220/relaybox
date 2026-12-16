@@ -79,13 +79,36 @@ public enum DriveRules {
         DriveKind.allCases.filter { canReview(reviewer: $0, developedWith: developedWith) }
     }
 
+    /// The order in which a reviewer is picked when none is configured (or the configured one isn't allowed).
+    static let reviewerPreference: [DriveKind] = [.codex, .agy, .claude, .copilot]
+
     /// Picks a valid reviewer drive: prefers `configured` if valid, otherwise falls back cleanly.
     public static func defaultReviewer(forDevelopedWith dev: DriveKind?, configured: DriveKind?) -> DriveKind {
         if let configured, canReview(reviewer: configured, developedWith: dev) {
             return configured
         }
-        let preference: [DriveKind] = [.codex, .agy, .claude, .copilot]
-        return preference.first { canReview(reviewer: $0, developedWith: dev) } ?? .codex
+        return reviewerPreference.first { canReview(reviewer: $0, developedWith: dev) } ?? .codex
+    }
+
+    // MARK: Several builders
+
+    /// Work several AIs built on (one after another since the last passed review): the reviewer must share a vendor
+    /// with none of them. An empty list means „unknown“ – any reviewer may check.
+    public static func canReview(reviewer: DriveKind, developedWith devs: [DriveKind]) -> Bool {
+        devs.allSatisfy { canReview(reviewer: reviewer, developedWith: $0) }
+    }
+
+    public static func allowedReviewDrives(developedWith devs: [DriveKind]) -> [DriveKind] {
+        DriveKind.allCases.filter { canReview(reviewer: $0, developedWith: devs) }
+    }
+
+    /// Like the single-builder version, but nil when no drive may review work of all these builders (claude, codex
+    /// and agy all built on it) – there is no fallback that would break the cross-review rule.
+    public static func defaultReviewer(forDevelopedWith devs: [DriveKind], configured: DriveKind?) -> DriveKind? {
+        if let configured, canReview(reviewer: configured, developedWith: devs) {
+            return configured
+        }
+        return reviewerPreference.first { canReview(reviewer: $0, developedWith: devs) }
     }
 
     /// Normalizes a design/asset drive: replaces Claude or Copilot with Codex (GPT).
@@ -142,6 +165,11 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
 
     public func effectiveReview(developedWith: DriveKind?) -> DriveKind {
         DriveRules.defaultReviewer(forDevelopedWith: developedWith, configured: review)
+    }
+
+    /// The reviewer for work several AIs built on; nil when none may review it.
+    public func effectiveReview(developedWith devs: [DriveKind]) -> DriveKind? {
+        DriveRules.defaultReviewer(forDevelopedWith: devs, configured: review)
     }
 }
 

@@ -169,16 +169,28 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
         return String(id.prefix(8))
     }
 
-    public var lastDeveloperDrive: DriveKind? {
-        for n in notes.reversed() {
-            if let start = n.text.range(of: "[entwickelt-mit:"),
-               let end = n.text[start.upperBound...].firstIndex(of: "]") {
-                let slug = String(n.text[start.upperBound..<end])
-                if let kind = DriveKind.fromCLI(slug) { return kind }
+    /// Every AI that built on this item since its last passed review (notes `[entwickelt-mit:…]` after the newest
+    /// `[pruefung:ok:…]`; without a passed review: all of them) – each once, ordered by its latest session, so
+    /// `last` is the most recent builder. A cross review must come from a vendor none of them belongs to.
+    /// When nothing was built since the last passed review, the code is still what that review saw: its builders
+    /// (the sessions between the review before and it) count, so a second review can't be done by one of them.
+    public var developerDrives: [DriveKind] {
+        var rounds: [[DriveKind]] = [[]]
+        for n in notes {
+            if n.text.hasPrefix("[pruefung:ok:") {
+                rounds.append([])
+                continue
             }
+            guard n.text.hasPrefix("[entwickelt-mit:"),
+                  let end = n.text.firstIndex(of: "]"),
+                  let kind = DriveKind.fromCLI(String(n.text[n.text.index(n.text.startIndex, offsetBy: "[entwickelt-mit:".count)..<end])) else { continue }
+            rounds[rounds.count - 1].removeAll { $0 == kind }
+            rounds[rounds.count - 1].append(kind)
         }
-        return nil
+        return rounds.last { !$0.isEmpty } ?? []
     }
+
+    public var lastDeveloperDrive: DriveKind? { developerDrives.last }
 
     /// The newest review state. A build session started after the last verdict (`[entwickelt-mit:` note)
     /// voids it: the code has changed since, so it counts as unreviewed again.

@@ -511,25 +511,35 @@ enum WorkflowCommands {
             guard let hit = resolveItem(ctx, itemRef, in: items) else { return 1 }
             targetItem = hit
         }
-        let devDrive = developedWithOverride ?? targetItem?.lastDeveloperDrive ?? org.cli.develop
+        // every AI that built since the last passed review counts – `--entwickelt-mit` replaces the list by one AI
+        let builtWith = targetItem?.developerDrives ?? []
+        let devDrives = developedWithOverride.map { [$0] } ?? (builtWith.isEmpty ? [org.cli.develop] : builtWith)
+        let devSlugs = devDrives.map(\.cliSlug).joined(separator: ", ")
+        let devLabels = devDrives.map(\.label).joined(separator: ", ")
 
         let reviewer: DriveKind
         if let explicit = reviewerOverride {
-            guard DriveRules.canReview(reviewer: explicit, developedWith: devDrive) else {
-                let allowed = DriveRules.allowedReviewDrives(developedWith: devDrive).map(\.cliSlug).joined(separator: ", ")
-                UI.err("Kreuz-Prüfung verletzt: \(explicit.label) gehört zum selben Hersteller wie \(devDrive.label). Erlaubt: \(allowed)")
+            guard DriveRules.canReview(reviewer: explicit, developedWith: devDrives) else {
+                let allowed = DriveRules.allowedReviewDrives(developedWith: devDrives).map(\.cliSlug).joined(separator: ", ")
+                let builders = devDrives.filter { !DriveRules.canReview(reviewer: explicit, developedWith: $0) }
+                UI.err("Kreuz-Prüfung verletzt: \(explicit.label) gehört zum selben Hersteller wie \(builders.map(\.label).joined(separator: ", ")). Erlaubt: \(allowed.isEmpty ? "keine" : allowed)")
                 return 2
             }
             reviewer = explicit
+        } else if let chosen = org.cli.effectiveReview(developedWith: devDrives) {
+            reviewer = chosen
         } else {
-            reviewer = org.cli.effectiveReview(developedWith: devDrive)
+            let subject = targetItem.map { "Für \($0.tag)" } ?? "Für die letzten Änderungen"
+            let call = (["rb pruefen"] + (targetItem.map { [$0.tag] } ?? []) + ["--entwickelt-mit <ki>"]).joined(separator: " ")
+            UI.err("\(subject) gibt es keinen zulässigen Prüfer: daran haben \(devLabels) gebaut. Kreuz-Prüfung braucht einen anderen Hersteller. Wenn nur der letzte Stand zählt: \(call)")
+            return 2
         }
 
         guard let cwd = localFolder(ctx, project) else { return 1 }
         guard AIRunner.findBinary(reviewer.binaryName) != nil else {
             var msg = "\(reviewer.label) (`\(reviewer.binaryName)`) ist auf diesem Rechner nicht installiert."
             let installed = AIRunner.installedDrives()
-            let others = DriveRules.allowedReviewDrives(developedWith: devDrive).filter { $0 != reviewer && installed.contains($0) }
+            let others = DriveRules.allowedReviewDrives(developedWith: devDrives).filter { $0 != reviewer && installed.contains($0) }
             if !others.isEmpty {
                 var call = ["rb pruefen"]
                 if let tag = targetItem?.tag { call.append(tag) }
@@ -541,10 +551,10 @@ enum WorkflowCommands {
             return 1
         }
         let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
-        UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(project.name) · entwickelt mit \(devDrive.cliSlug)")
+        UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(project.name) · entwickelt mit \(devSlugs)")
 
         let prompt = """
-        Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devDrive.label)).
+        Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devLabels)).
         Prüfe die aktuellen Änderungen (Diff / letzten Commit) in diesem Projekt gründlich.
         Führe die vorhandenen Tests aus, falls du hier Befehle ausführen darfst. Darfst du das nicht oder liefen sie nicht, schreibe in deine Zusammenfassung ausdrücklich „Tests nicht ausgeführt“ – behaupte nie, Tests seien grün, die du nicht laufen gesehen hast.
         \(targetItem.map { "Vorhaben: \($0.tag) – \($0.title)\nBeschreibung: \($0.details)" } ?? "")
