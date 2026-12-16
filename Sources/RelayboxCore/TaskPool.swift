@@ -59,9 +59,62 @@ public final class TaskPool: Sendable {
     /// The project list. A missing `projects.conf` is an empty list; one that exists but can't be read (no rights,
     /// not yet downloaded by the sync service, no valid text) throws `PoolError.unreadable` – writing an empty or
     /// partial list over it would lose every project.
+    ///
+    /// Conflict copies the sync service made of the list (`projects.sync-conflict-….conf`,
+    /// `projects (conflicted copy …).conf`, `projects 2.conf`) are read along: entries of `projects.conf` win, entries
+    /// with another name from a copy are added (a project removed meanwhile on one machine may come back – the
+    /// harmless direction). A copy that can't be read is left out here and kept on disk.
     public func readProjects() throws -> [ProjectEntry] {
-        guard FileManager.default.fileExists(atPath: projectsConfURL.path) else { return [] }
-        return Self.parseProjectsConf(try Self.readText(projectsConfURL))
+        var list: [ProjectEntry] = []
+        if FileManager.default.fileExists(atPath: projectsConfURL.path) {
+            list = Self.parseProjectsConf(try Self.readText(projectsConfURL))
+        }
+        for entry in readableProjectsConflictCopies().flatMap(\.entries) where !list.contains(where: { $0.name == entry.name }) {
+            list.append(entry)
+        }
+        return list
+    }
+
+    /// The sync service's conflict copies of `projects.conf` in the pool folder (sorted by name, no hidden files).
+    private func projectsConflictCopies() -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: rootURL.path)) ?? []
+        return names
+            .filter { $0.hasPrefix("projects") && !$0.hasPrefix(".") && $0 != "projects.conf" && URL(fileURLWithPath: $0).pathExtension == "conf" }
+            .sorted()
+            .map { rootURL.appendingPathComponent($0) }
+            .filter { url in
+                var isDir: ObjCBool = false
+                return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+            }
+    }
+
+    /// The conflict copies that can be read right now, with their entries.
+    private func readableProjectsConflictCopies() -> [(url: URL, entries: [ProjectEntry])] {
+        projectsConflictCopies().compactMap { url in
+            (try? Self.readText(url)).map { (url, Self.parseProjectsConf($0)) }
+        }
+    }
+
+    /// Writes the merged project list once when the sync service left conflict copies of it (and removes them).
+    /// Returns the projects that only stood in a copy – `[]` when there was no copy. Throws `PoolError.legacyPool`
+    /// in an older-format pool (nothing is deleted then).
+    @discardableResult
+    public func mergeProjectConflictCopies() throws -> [String] {
+        let copies = readableProjectsConflictCopies()
+        guard !copies.isEmpty else { return [] }
+        var inMain: [ProjectEntry] = []
+        if FileManager.default.fileExists(atPath: projectsConfURL.path) {
+            inMain = Self.parseProjectsConf(try Self.readText(projectsConfURL))
+        }
+        let list = try readProjects()
+        try saveProjects(list)
+        return list.map(\.name).filter { name in !inMain.contains(where: { $0.name == name }) }
+    }
+
+    /// The line `rb sync` and the app show after `mergeProjectConflictCopies` found projects that were missing.
+    public static func projectConflictMergedMessage(_ names: [String]) -> String {
+        let count = names.count == 1 ? "1 Projekt" : "\(names.count) Projekte"
+        return "Projektliste: Konfliktkopie des Sync-Dienstes zusammengeführt (\(count) wieder da: \(names.joined(separator: ", ")))."
     }
 
     /// Why the project list can't be read right now, as a sentence for `rb status` and the app – or nil.
@@ -150,6 +203,8 @@ public final class TaskPool: Sendable {
         }
     }
 
+    /// Writes `projects.conf` and then removes the sync service's readable conflict copies of it – so `projects` must
+    /// be based on `readProjects()`, which merged them.
     public func saveProjects(_ projects: [ProjectEntry]) throws {
         // Older tools read `name folder remote` – our layout would scramble every entry for them.
         if LegacyPoolImport.isLegacyPool(rootURL.path) { throw PoolError.legacyPool(rootURL.path) }
@@ -161,6 +216,10 @@ public final class TaskPool: Sendable {
             lines.append(parts.joined(separator: "\t"))
         }
         try (lines.joined(separator: "\n") + "\n").write(to: projectsConfURL, atomically: true, encoding: .utf8)
+        // what the readable conflict copies held is in `projects` (it is based on `readProjects()`); unreadable ones stay
+        for copy in readableProjectsConflictCopies() {
+            try? FileManager.default.removeItem(at: copy.url)
+        }
     }
 
     public func addProject(_ entry: ProjectEntry) throws {

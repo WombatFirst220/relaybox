@@ -366,6 +366,60 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(loadedByA.categories.map(\.name), ["A-Kat"])
     }
 
+    // MARK: conflict copies of projects.conf
+
+    private func writeConf(_ name: String, _ projects: [String]) throws {
+        let lines = projects.map { "\($0)\t-" }.joined(separator: "\n") + "\n"
+        try lines.write(to: tmp.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+
+    private func confFiles() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: tmp.path).filter { $0.hasSuffix(".conf") && !$0.hasPrefix(".") }.sorted()
+    }
+
+    func testProjectsConfConflictCopiesAreMergedAndRemoved() throws {
+        try writeConf("projects.conf", ["A", "B"])
+        try writeConf("projects.sync-conflict-20260101-120000-ABCDEFG.conf", ["A", "C"])
+        try writeConf("projects (conflicted copy).conf", ["D"])
+        try writeConf(".projects 2.conf", ["Versteckt"])
+        try writeConf("other.conf", ["Fremd"])
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let loaded = pool.loadProjects().map(\.name)
+        XCTAssertEqual(Array(loaded.prefix(2)), ["A", "B"], "entries of projects.conf come first and win")
+        XCTAssertEqual(Set(loaded), ["A", "B", "C", "D"])
+        XCTAssertEqual(loaded.count, 4)
+
+        XCTAssertEqual(Set(try pool.mergeProjectConflictCopies()), ["C", "D"])
+        XCTAssertEqual(try confFiles(), ["other.conf", "projects.conf"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent(".projects 2.conf").path))
+        XCTAssertEqual(Set(pool.loadProjects().map(\.name)), ["A", "B", "C", "D"])
+        XCTAssertEqual(try pool.mergeProjectConflictCopies(), [], "nothing left to merge")
+        XCTAssertEqual(TaskPool.projectConflictMergedMessage(["C", "D"]),
+                       "Projektliste: Konfliktkopie des Sync-Dienstes zusammengeführt (2 Projekte wieder da: C, D).")
+    }
+
+    func testSavingTheProjectListRemovesConflictCopiesItMerged() throws {
+        try writeConf("projects.conf", ["A"])
+        try writeConf("projects 2.conf", ["B"])
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.addProject(ProjectEntry(name: "C"))
+        XCTAssertEqual(try confFiles(), ["projects.conf"])
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["A", "B", "C"])
+    }
+
+    func testConflictCopiesInLegacyPoolAreNotDeleted() throws {
+        try writeConf("projects.conf", ["A"])
+        try writeConf("projects 2.conf", ["B"])
+        let task = tmp.appendingPathComponent("projects/A/tasks/t1")
+        try FileManager.default.createDirectory(at: task, withIntermediateDirectories: true)
+        try "---\ntitle: T\n---\n".write(to: task.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        XCTAssertThrowsError(try pool.mergeProjectConflictCopies()) { error in
+            guard case TaskPool.PoolError.legacyPool = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(try confFiles(), ["projects 2.conf", "projects.conf"])
+    }
+
     func testMissingOrganizeJSONIsCreated() throws {
         let pool = TaskPool(poolPath: tmp.appendingPathComponent("neu").path, machineName: "m")
         try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: [])] }

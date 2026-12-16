@@ -493,22 +493,26 @@ final class RelayboxStore {
         let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
         busyMessage = "Hole Stand …"
         defer { busyMessage = nil }
-        let results = await Task.detached {
-            targets.map { p in
+        let (merged, results) = await Task.detached {
+            // like `rb sync`; in an older-format pool saving throws `legacyPool` – then skip quietly
+            let merged = (try? pool.mergeProjectConflictCopies()) ?? []
+            let results = targets.map { p in
                 let res = GitSync.sync(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
                 pool.renumberDuplicates(project: p.name)  // like `rb sync`
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
                 return res
             }
+            return (merged, results)
         }.value
         reload()
+        let mergedLine = merged.isEmpty ? "" : "\n" + TaskPool.projectConflictMergedMessage(merged)
         // "weicht ab – nicht übernommen" comes back as ok, but the user has to know about it
         let problems = results.filter { !$0.ok || $0.message.contains("weicht ab") }
         let current = results.count - problems.count
         if problems.isEmpty {
-            showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.")
+            showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.\(mergedLine)")
         } else {
-            showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.")
+            showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.\(mergedLine)")
             syncReport = SyncReport(title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich", lines: problems.map(\.message))
         }
     }

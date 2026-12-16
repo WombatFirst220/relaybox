@@ -90,6 +90,10 @@ enum WorkflowCommands {
             return 0
         }
         UI.header("Stand holen (Git-Sync)", subtitle: "Rechner: \(ctx.config.machineName)")
+        // in an older-format pool saving throws `legacyPool` – then skip quietly
+        if let back = try? ctx.pool.mergeProjectConflictCopies(), !back.isEmpty {
+            UI.info(TaskPool.projectConflictMergedMessage(back))
+        }
         var failures = 0
         for p in targets {
             let res = GitSync.sync(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
