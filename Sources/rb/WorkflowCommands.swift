@@ -141,8 +141,10 @@ enum WorkflowCommands {
             print()
             return 1
         }
+        let leftovers = ProjectArchive.system(config: ctx.config).leftoverFolders()
         if ctx.projects.isEmpty {
             UI.warn("Noch keine Projekte eingerichtet. `rb projekt add <Pfad>` oder in der Mac-App hinzufügen.")
+            printLeftovers(leftovers)
             print()
             return 0
         }
@@ -159,8 +161,19 @@ enum WorkflowCommands {
                 UI.warn("\(broken == 1 ? "1 Vorhaben-Datei" : "\(broken) Vorhaben-Dateien") nicht lesbar (noch nicht fertig synchronisiert?)")
             }
         }
+        printLeftovers(leftovers)
         print()
         return 0
+    }
+
+    /// Folders of projects archived elsewhere (or whose trash failed) that still lie on this machine.
+    private static func printLeftovers(_ leftovers: [LeftoverFolder]) {
+        guard !leftovers.isEmpty else { return }
+        print()
+        for l in leftovers {
+            UI.warn(l.notice)
+            UI.info(l.hint)
+        }
     }
 
     // MARK: - Backlog

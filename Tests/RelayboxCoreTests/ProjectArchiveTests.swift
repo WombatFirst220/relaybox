@@ -424,6 +424,56 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
     }
 
+    // MARK: leftover folders
+
+    func testFolderOfProjectArchivedElsewhereIsReportedWithoutGitHub() throws {
+        let dir = try makeClone()
+        try "neu".write(to: dir.appendingPathComponent("neu.txt"), atomically: true, encoding: .utf8)
+        let when = ISO8601DateFormatter().date(from: "2026-03-04T12:00:00Z")!
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo.git", slug: "acme/demo",
+                                                 previousVisibility: "PRIVATE", archivedAt: when, machine: "anderer"))
+        let found = archiver().leftoverFolders()
+        XCTAssertEqual(found.map(\.record.name), ["Demo"])
+        XCTAssertEqual(found.first?.dirtyCount, 1)
+        XCTAssertEqual(URL(fileURLWithPath: found.first?.folder ?? "").standardizedFileURL.path, dir.standardizedFileURL.path)
+        let notice = try XCTUnwrap(found.first?.notice)
+        XCTAssertTrue(notice.hasPrefix("„Demo“ wurde am 04.03.2026 auf anderer archiviert – der Ordner "), notice)
+        XCTAssertTrue(notice.hasSuffix(" liegt hier noch (1 Datei geändert)."), notice)
+        XCTAssertEqual(found.first?.hint, "Aufräumen: rb archivieren Demo  ·  Weiterarbeiten: rb reaktivieren Demo")
+        XCTAssertTrue(gh.calls.isEmpty, "no gh, no network")
+
+        // clean: no parenthesis
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("neu.txt"))
+        XCTAssertTrue(try XCTUnwrap(archiver().leftoverFolders().first).notice.hasSuffix(" liegt hier noch."))
+
+        // still in the project list: not a leftover
+        try pool.addProject(ProjectEntry(name: "Demo", remote: "https://github.com/acme/demo.git"))
+        XCTAssertTrue(archiver().leftoverFolders().isEmpty)
+        XCTAssertTrue(gh.calls.isEmpty)
+    }
+
+    func testLeftoverFoldersNeedAnExistingGitFolder() throws {
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Fehlt", remote: "", slug: "acme/fehlt", previousVisibility: "PRIVATE", machine: "anderer"))
+        // a plain folder without git is not one of Relaybox's clones
+        try FileManager.default.createDirectory(at: devDir.appendingPathComponent("Kein-Git"), withIntermediateDirectories: true)
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Kein-Git", remote: "", slug: "acme/kein-git", previousVisibility: "PRIVATE", machine: "anderer"))
+        XCTAssertTrue(archiver().leftoverFolders().isEmpty)
+        XCTAssertTrue(gh.calls.isEmpty)
+    }
+
+    func testFolderLeftByFailedTrashOnThisMachineIsReportedToo() throws {
+        try setUpDemoProject()
+        try makeClone()
+        let failing = archiver(trash: { _ in .left("kein Papierkorb") })
+        _ = try failing.archive(try failing.prepareArchive("Demo"))
+        let callsBefore = gh.calls.count
+        let found = archiver().leftoverFolders()
+        XCTAssertEqual(found.map(\.record.name), ["Demo"])
+        XCTAssertEqual(found.first?.record.machine, "testrechner")
+        XCTAssertEqual(found.first?.dirtyCount, 0)
+        XCTAssertEqual(gh.calls.count, callsBefore, "listing leftovers asks GitHub nothing")
+    }
+
     // MARK: pool record & project removal
 
     func testArchiveRecordRoundTrip() throws {

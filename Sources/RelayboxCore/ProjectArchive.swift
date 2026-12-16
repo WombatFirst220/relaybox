@@ -234,6 +234,35 @@ public struct ArchiveEntry: Identifiable, Sendable {
     }
 }
 
+/// The folder of an archived project that still lies on this machine (archived elsewhere, or the trash failed).
+public struct LeftoverFolder: Sendable {
+    public var record: ArchiveRecord
+    public var folder: String
+    /// Changed files in it (without the backlog mirror).
+    public var dirtyCount: Int
+
+    public init(record: ArchiveRecord, folder: String, dirtyCount: Int) {
+        self.record = record
+        self.folder = folder
+        self.dirtyCount = dirtyCount
+    }
+
+    /// The warning `rb status` shows for it.
+    public var notice: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "dd.MM.yyyy"
+        let changed = dirtyCount == 0 ? "" : dirtyCount == 1 ? " (1 Datei geändert)" : " (\(dirtyCount) Dateien geändert)"
+        return "„\(record.name)“ wurde am \(f.string(from: record.archivedAt)) auf \(record.machine) archiviert – "
+            + "der Ordner \(ProjectArchive.displayPath(folder)) liegt hier noch\(changed)."
+    }
+
+    /// What can be done about it (terminal).
+    public var hint: String {
+        "Aufräumen: rb archivieren \(record.name)  ·  Weiterarbeiten: rb reaktivieren \(record.name)"
+    }
+}
+
 public struct ArchiveListing: Sendable {
     public var entries: [ArchiveEntry]
     /// Why GitHub's list is missing (then only the pool's records are shown).
@@ -267,6 +296,25 @@ public struct ProjectArchive: Sendable {
             machine: config.machineName,
             gh: GitHubCLI.system()
         )
+    }
+
+    // MARK: Leftover folders
+
+    /// Archived projects whose git folder still lies on this machine although the project is out of the list –
+    /// archived on another machine (the pool took it out of the list here), or the trash failed. Only the pool and
+    /// the local folders are read: no `gh`, no network.
+    public func leftoverFolders() -> [LeftoverFolder] {
+        let records = pool.loadArchiveRecords()
+        // an unreadable project list mustn't make every archived project look out of the list
+        guard !records.isEmpty, let projects = try? pool.readProjects() else { return [] }
+        let listed = Set(projects.map { $0.name.lowercased() })
+        return records.compactMap { record in
+            guard !listed.contains(record.name.lowercased()) else { return nil }
+            let folder = ProjectEntry(name: record.name, remote: record.remote, relativePath: record.relativePath)
+                .localPath(projectsDir: projectsDir)
+            guard GitSync.isGitProject(at: folder) else { return nil }
+            return LeftoverFolder(record: record, folder: folder, dirtyCount: GitSync.gitDirtyCount(in: folder))
+        }
     }
 
     // MARK: Archive

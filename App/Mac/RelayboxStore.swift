@@ -17,6 +17,8 @@ final class RelayboxStore {
     var itemsByProject: [String: [WorkItem]] = [:]
     var inboxItems: [WorkItem] = []
     var gitStatuses: [String: GitSync.ProjectGitStatus] = [:]
+    /// Archived projects whose folder still lies on this Mac (archived on another machine, or the trash failed).
+    var archiveLeftoverCount = 0
     var busyMessage: String?
     var toastMessage: String?
     var availableUpdate: GitHubUpdater.ReleaseInfo?
@@ -117,17 +119,20 @@ final class RelayboxStore {
 
     /// Asks Git for every project's branch and open changes (4 git calls each) off the main thread.
     func refreshGitStatus() {
-        guard let cfg = config else { gitStatuses = [:]; return }
+        guard let cfg = config else { gitStatuses = [:]; archiveLeftoverCount = 0; return }
         let targets = projects
         gitRefreshGeneration += 1
         let generation = gitRefreshGeneration
         Task {
-            let statuses = await Task.detached {
-                Dictionary(targets.map { ($0.name, GitSync.status(of: $0, projectsDir: cfg.projectsDir)) }, uniquingKeysWith: { a, _ in a })
+            let (statuses, leftovers) = await Task.detached {
+                let statuses = Dictionary(targets.map { ($0.name, GitSync.status(of: $0, projectsDir: cfg.projectsDir)) }, uniquingKeysWith: { a, _ in a })
+                // reads only the pool's archive records and local folders (no `gh`); nothing to do without records
+                return (statuses, ProjectArchive.system(config: cfg).leftoverFolders().count)
             }.value
             // a newer refresh started meanwhile: its result wins
             guard generation == gitRefreshGeneration else { return }
             gitStatuses = statuses
+            archiveLeftoverCount = leftovers
         }
     }
 

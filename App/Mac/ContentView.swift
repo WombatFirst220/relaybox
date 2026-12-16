@@ -251,6 +251,17 @@ struct ContentView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "archivebox").foregroundStyle(.secondary)
                         Text("Archiv")
+                        Spacer()
+                        if store.archiveLeftoverCount > 0 {
+                            Text("\(store.archiveLeftoverCount)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                                .help(store.archiveLeftoverCount == 1
+                                    ? "1 archiviertes Projekt mit Ordner auf diesem Mac"
+                                    : "\(store.archiveLeftoverCount) archivierte Projekte mit Ordner auf diesem Mac")
+                        }
                     }
                     .tag(RelayboxStore.archiveSelection)
                     .help("Archivierte Projekte auf GitHub – hier lassen sie sich wieder aktivieren")
