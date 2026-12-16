@@ -94,7 +94,13 @@ public final class TaskPool: Sendable {
     /// Parses `projects.conf`. Two layouts are understood:
     /// - Relaybox: `<Name>\t<Git-Remote or ->\t[Folder]` (tab-separated, so folders may contain spaces)
     /// - older roam/Signalbox pools: `<Name> <Folder> <Git-Remote> [extras]` (whitespace-separated)
+    /// Lines whose name can't be a folder in the pool (`projects/<Name>/…`, see `PoolPath`) are left out.
     public static func parseProjectsConf(_ raw: String) -> [ProjectEntry] {
+        parseProjectsConfLines(raw).filter { PoolPath.isSafeComponent($0.name) }
+    }
+
+    /// Every entry of `projects.conf`, also those with a name that can't be used (for the import's report).
+    static func parseProjectsConfLines(_ raw: String) -> [ProjectEntry] {
         var out: [ProjectEntry] = []
         for line in raw.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -126,8 +132,12 @@ public final class TaskPool: Sendable {
         case legacyPool(String)
         /// A pool file exists but can't be read (file name, reason) – nothing was written.
         case unreadable(String, String)
+        /// A project name, id or file name that can't be one path part (`PoolPath.isSafeComponent`) – nothing was written.
+        case invalidName(String)
         public var errorDescription: String? {
             switch self {
+            case .invalidName(let name):
+                PoolPath.invalidNameMessage(name)
             case .legacyPool(let p):
                 "\(p) ist ein Pool im älteren roam/Signalbox-Format; seine Projektliste schreibt Relaybox nicht um. Bitte einen neuen Pool setzen und mit `rb pool importieren` übernehmen."
             case .unreadable("organize.json", _):
@@ -154,6 +164,7 @@ public final class TaskPool: Sendable {
     }
 
     public func addProject(_ entry: ProjectEntry) throws {
+        try Self.checkName(entry.name)
         var list = try readProjects()
         if let idx = list.firstIndex(where: { $0.name == entry.name }) {
             list[idx] = entry
@@ -262,7 +273,10 @@ public final class TaskPool: Sendable {
         public var looseNumbers: [Int]
     }
 
+    /// Every item has the project of the folder it was loaded from (`nil` in the inbox), whatever its file says, and
+    /// only attachment names that are one path part; a file whose id can't be a file name is left out.
     public func scanItems(project: String?) -> ItemScan {
+        if let project, !PoolPath.isSafeComponent(project) { return ItemScan(items: [], unreadable: [], looseNumbers: []) }
         let dir = project.map(projectTasksDir) ?? inboxDir
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
@@ -277,7 +291,10 @@ public final class TaskPool: Sendable {
                 continue
             }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if let item = Self.decodeItem(data, fileDate: modified) {
+            if var item = Self.decodeItem(data, fileDate: modified) {
+                guard PoolPath.isSafeComponent(item.id) else { continue }
+                item.project = project
+                item.attachments = item.attachments.filter(PoolPath.isSafeComponent)
                 byID[item.id, default: []].append(item)
             } else {
                 unreadable.append(url.lastPathComponent)
@@ -463,6 +480,8 @@ public final class TaskPool: Sendable {
 
     /// `keepUpdated`: keep the item's own `updated` date (imports) instead of stamping now.
     public func saveItem(_ item: WorkItem, keepUpdated: Bool = false) throws {
+        try Self.checkName(item.id)
+        if let project = item.project { try Self.checkName(project) }
         var copy = item
         if !keepUpdated { copy.updated = Date() }
         let dir = copy.project.map(projectTasksDir) ?? inboxDir
@@ -501,6 +520,7 @@ public final class TaskPool: Sendable {
     /// item, or nil when it doesn't exist or already is there.
     @discardableResult
     public func moveItem(id: String, from source: String?, to target: String?) throws -> WorkItem? {
+        if let target { try Self.checkName(target) }
         guard source != target, var item = loadItem(id: id, project: source) else { return nil }
         let fm = FileManager.default
         let oldAttachments = attachmentsDir(for: item)
@@ -556,7 +576,9 @@ public final class TaskPool: Sendable {
 
     // MARK: - Features
 
+    /// Like items: a feature has the project of its folder, one whose id can't be a file name is left out.
     public func loadFeatures(project: String) -> [Feature] {
+        guard PoolPath.isSafeComponent(project) else { return [] }
         let dir = projectFeaturesDir(project)
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
@@ -564,7 +586,9 @@ public final class TaskPool: Sendable {
         // one feature per id; a sync conflict copy only counts when the `<id>.json` file itself is missing
         var byID: [String: (feature: Feature, canonical: Bool)] = [:]
         for url in files where url.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: url), let f = try? Self.decoder.decode(Feature.self, from: data) else { continue }
+            guard let data = try? Data(contentsOf: url), var f = try? Self.decoder.decode(Feature.self, from: data),
+                  PoolPath.isSafeComponent(f.id) else { continue }
+            f.project = project
             let canonical = url.lastPathComponent == "\(f.id).json"
             if let have = byID[f.id], have.canonical || !canonical { continue }
             byID[f.id] = (f, canonical)
@@ -581,6 +605,8 @@ public final class TaskPool: Sendable {
     }
 
     public func saveFeature(_ feature: Feature) throws {
+        try Self.checkName(feature.id)
+        try Self.checkName(feature.project)
         let dir = projectFeaturesDir(feature.project)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let data = try Self.encoder.encode(feature)
@@ -591,6 +617,9 @@ public final class TaskPool: Sendable {
 
     @discardableResult
     public func saveAttachment(data: Data, filename: String, to item: WorkItem) throws -> WorkItem {
+        try Self.checkName(filename)
+        try Self.checkName(item.id)
+        if let project = item.project, !project.isEmpty { try Self.checkName(project) }
         let dir = attachmentsDir(for: item)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(filename)
@@ -603,8 +632,16 @@ public final class TaskPool: Sendable {
         return updated
     }
 
-    public func attachmentURL(filename: String, of item: WorkItem) -> URL {
-        attachmentsDir(for: item).appendingPathComponent(filename)
+    /// nil when the file name, the item's id or its project can't be one path part.
+    public func attachmentURL(filename: String, of item: WorkItem) -> URL? {
+        guard PoolPath.isSafeComponent(filename), PoolPath.isSafeComponent(item.id),
+              (item.project ?? "").isEmpty || PoolPath.isSafeComponent(item.project ?? "") else { return nil }
+        return attachmentsDir(for: item).appendingPathComponent(filename)
+    }
+
+    /// Throws `PoolError.invalidName` unless `name` is usable as one path part in the pool.
+    static func checkName(_ name: String) throws {
+        guard PoolPath.isSafeComponent(name) else { throw PoolError.invalidName(name) }
     }
 
     // MARK: - Backlog Mirror (`.relaybox/backlog.md`)

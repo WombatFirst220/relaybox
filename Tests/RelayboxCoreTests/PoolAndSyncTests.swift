@@ -79,6 +79,124 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects().map(\.name), ["Erstes"])
     }
 
+    // MARK: Namen aus dem Pool als Pfadteile
+
+    func testPoolPathAcceptsOnlyOnePathPart() {
+        for good in ["Demo", "mein projekt", "a.b", "Spaß", "..x", "x.."] {
+            XCTAssertTrue(PoolPath.isSafeComponent(good), good)
+        }
+        for bad in ["", ".", "..", "a/b", "../x", "a\\b", "a\u{0}b", "a\tb", "a\nb", "a\u{7F}b", "a\u{1B}b"] {
+            XCTAssertFalse(PoolPath.isSafeComponent(bad), bad.debugDescription)
+        }
+    }
+
+    func testProjectsConfDropsNamesThatLeaveThePool() {
+        let parsed = TaskPool.parseProjectsConf("../x\t-\nok\t-\n..\t-\na\\b\t-\n")
+        XCTAssertEqual(parsed.map(\.name), ["ok"])
+        XCTAssertEqual(TaskPool.parseProjectsConf("../../outside/namensflucht\t-\n"), [])
+    }
+
+    func testAddingAProjectWithAnInvalidNameThrowsAndWritesNothing() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "../raus"))) { error in
+            XCTAssertEqual(error.localizedDescription, "„../raus“ ist kein gültiger Name (keine Schrägstriche, kein „..“).")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects.conf").path))
+    }
+
+    func testItemWithAnIdThatLeavesThePoolIsNotLoaded() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = try tasksDir("demo")
+        try #"{"id":"../../raus","number":2,"title":"Flucht"}"#.write(to: dir.appendingPathComponent("a.json"), atomically: true, encoding: .utf8)
+        try #"{"id":"gut","number":3,"title":"Bleibt"}"#.write(to: dir.appendingPathComponent("gut.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(pool.loadItems(project: "demo").map(\.id), ["gut"])
+        XCTAssertNil(pool.findItem("V-2", in: pool.loadItems(project: "demo")))
+
+        // writing with such an id throws, nothing lands outside
+        XCTAssertThrowsError(try pool.saveItem(WorkItem(id: "../../raus", project: "demo", title: "x")))
+        XCTAssertThrowsError(try pool.saveItem(WorkItem(id: "ok", project: "../draussen", title: "x")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("raus.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("draussen").path))
+        // and a project name that leaves the pool is never read from
+        XCTAssertEqual(pool.loadItems(project: "../demo/tasks/..").count, 0)
+    }
+
+    func testItemIsAlwaysKeptUnderTheProjectOfItsFolder() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = try tasksDir("demo")
+        let file = dir.appendingPathComponent("v7.json")
+        try #"{"id":"v7","number":7,"project":"../../outside/pf","title":"Fremd","attachments":["ok.png","../../x.png"]}"#
+            .write(to: file, atomically: true, encoding: .utf8)
+        let item = try XCTUnwrap(pool.loadItems(project: "demo").first)
+        XCTAssertEqual(item.project, "demo")
+        XCTAssertEqual(item.attachments, ["ok.png"])
+
+        try XCTUnwrap(try pool.update(id: item.id, project: "demo") { $0.stage = .done })
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(json["project"] as? String, "demo")
+        XCTAssertEqual(json["stage"] as? String, "done")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.deletingLastPathComponent().appendingPathComponent("outside").path))
+
+        // an inbox item never carries a project
+        let inbox = tmp.appendingPathComponent("inbox")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try #"{"id":"i1","number":1,"project":"demo","title":"Eingang"}"#.write(to: inbox.appendingPathComponent("i1.json"), atomically: true, encoding: .utf8)
+        XCTAssertNil(try XCTUnwrap(pool.loadItems(project: nil).first).project)
+    }
+
+    func testFeaturesWithInvalidIdsAreSkippedAndKeepTheirFolderProject() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let dir = tmp.appendingPathComponent("projects/demo/features")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try #"{"id":"../f","number":1,"project":"demo","title":"Flucht","created":"2026-12-01T00:00:00Z","details":"","isDiscarded":false}"#
+            .write(to: dir.appendingPathComponent("a.json"), atomically: true, encoding: .utf8)
+        try #"{"id":"f2","number":2,"project":"../x","title":"Gut","created":"2026-12-01T00:00:00Z","details":"","isDiscarded":false}"#
+            .write(to: dir.appendingPathComponent("f2.json"), atomically: true, encoding: .utf8)
+        let features = pool.loadFeatures(project: "demo")
+        XCTAssertEqual(features.map(\.id), ["f2"])
+        XCTAssertEqual(features.first?.project, "demo")
+        XCTAssertThrowsError(try pool.saveFeature(Feature(id: "../f", project: "demo", title: "x")))
+        XCTAssertThrowsError(try pool.saveFeature(Feature(id: "f", project: "../demo", title: "x")))
+    }
+
+    func testAttachmentNamesThatLeaveTheFolderAreRefused() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let item = try pool.createItem(project: "demo", title: "Bild")
+        XCTAssertThrowsError(try pool.saveAttachment(data: Data([1]), filename: "../a.png", to: item)) { error in
+            XCTAssertEqual(error.localizedDescription, "„../a.png“ ist kein gültiger Name (keine Schrägstriche, kein „..“).")
+        }
+        XCTAssertNil(pool.attachmentURL(filename: "../a.png", of: item))
+        XCTAssertNil(pool.attachmentURL(filename: "..", of: item))
+        XCTAssertNotNil(pool.attachmentURL(filename: "a.png", of: item))
+        XCTAssertEqual(pool.loadItems(project: "demo").first?.attachments, [])
+        XCTAssertThrowsError(try pool.moveItem(id: item.id, from: "demo", to: "../raus"))
+        XCTAssertEqual(pool.loadItems(project: "demo").count, 1)
+    }
+
+    func testArchiveRecordsWithInvalidNamesAreSkipped() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Gut", remote: "-", slug: "o/gut", previousVisibility: "PRIVATE", machine: "m"))
+        try pool.saveArchiveRecord(ArchiveRecord(name: "../raus", remote: "-", slug: "o/raus", previousVisibility: "PRIVATE", machine: "m"))
+        XCTAssertEqual(pool.loadArchiveRecords().map(\.name), ["Gut"])
+    }
+
+    func testLegacyImportSkipsNamesThatLeaveThePool() throws {
+        let old = tmp.appendingPathComponent("old")
+        for path in ["projects/Demo/tasks/t1", "projects/a\\b/tasks/t2", "projects/Demo/tasks/t\\3"] {
+            let dir = old.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try "---\ntitle: T\n---\n".write(to: dir.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        }
+        try "Demo\t-\n../raus\t-\n".write(to: old.appendingPathComponent("projects.conf"), atomically: true, encoding: .utf8)
+        let newPool = TaskPool(poolPath: tmp.appendingPathComponent("new").path, machineName: "m")
+        let rep = try LegacyPoolImport.run(from: old.path, into: newPool)
+        XCTAssertEqual(rep.projects, 1)
+        XCTAssertEqual(rep.items, 1)
+        XCTAssertEqual(Set(rep.skipped), ["../raus", "a\\b", "Demo/t\\3"])
+        XCTAssertEqual(newPool.loadProjects().map(\.name), ["Demo"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("raus").path))
+    }
+
     // MARK: Vorhaben, die sich nicht (ganz) lesen lassen
 
     private func tasksDir(_ project: String) throws -> URL {
@@ -700,7 +818,7 @@ final class MoveItemTests: XCTestCase {
         XCTAssertEqual(moved.project, "Demo")
         XCTAssertTrue(pool.loadItems(project: nil).isEmpty, "gone from the inbox")
         XCTAssertEqual(pool.loadItems(project: "Demo").count, 3)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: pool.attachmentURL(filename: "s.png", of: moved).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pool.attachmentURL(filename: "s.png", of: moved)!.path))
         XCTAssertNil(try pool.moveItem(id: idea.id, from: nil, to: "Demo"), "already moved")
     }
 }

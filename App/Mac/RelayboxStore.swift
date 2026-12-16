@@ -162,6 +162,11 @@ final class RelayboxStore {
         guard let pool, let cfg = config else { return }
         let path = folder.standardizedFileURL.path
         let name = folder.lastPathComponent
+        // the name becomes a folder in the pool – like `rb projekt add`, the same sentence
+        guard PoolPath.isSafeComponent(name) else {
+            showToast(PoolPath.invalidNameMessage(name))
+            return
+        }
         // like `rb projekt add`: only Git projects (a dropped file or plain folder would land in every machine's pool)
         guard GitSync.isGitProject(at: path) else {
             showToast("„\(name)“ ist kein Git-Projekt (kein .git-Ordner).")

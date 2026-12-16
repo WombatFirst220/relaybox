@@ -67,7 +67,8 @@ extension TaskPool {
         var byName: [String: ArchiveRecord] = [:]
         for url in files where url.pathExtension == "json" {
             guard let data = try? Data(contentsOf: url),
-                  let rec = try? Self.archiveDecoder.decode(ArchiveRecord.self, from: data) else { continue }
+                  let rec = try? Self.archiveDecoder.decode(ArchiveRecord.self, from: data),
+                  PoolPath.isSafeComponent(rec.name) else { continue }  // the name is a project folder again on reactivation
             let key = rec.name.lowercased()
             if let have = byName[key], have.archivedAt >= rec.archivedAt { continue }
             byName[key] = rec

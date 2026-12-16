@@ -204,6 +204,10 @@ struct RBMain {
             let rawPath = args.count >= 2 ? RelayboxConfig.expandTilde(args[1]) : FileManager.default.currentDirectoryPath
             let url = URL(fileURLWithPath: rawPath).standardizedFileURL
             let name = url.lastPathComponent
+            guard PoolPath.isSafeComponent(name) else {
+                UI.err(PoolPath.invalidNameMessage(name))
+                return 1
+            }
             let remote = GitSync.remoteURL(in: url.path)
             guard GitSync.isGitProject(at: url.path) else {
                 UI.err("\(url.path) ist kein Git-Projekt (kein .git-Ordner).")
@@ -277,7 +281,7 @@ struct RBMain {
                 let rep = try LegacyPoolImport.run(from: args[1], into: TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName))
                 UI.ok("Übernommen: \(rep.projects) Projekte, \(rep.items) Vorhaben, \(rep.features) Features, \(rep.categories) Kategorien.")
                 if rep.unchanged > 0 { UI.info("\(rep.unchanged) schon vorhanden und hier nicht älter – unverändert gelassen.") }
-                if !rep.skipped.isEmpty { UI.warn("\(rep.skipped.count) Einträge ohne task.md übersprungen.") }
+                if !rep.skipped.isEmpty { UI.warn("\(rep.skipped.count) Einträge ohne task.md oder mit ungültigem Namen übersprungen.") }
                 UI.info("Der alte Pool bleibt unverändert. Ein zweiter Lauf holt nur Neueres nach und überschreibt nichts, was hier geändert wurde.")
                 return 0
             } catch {
