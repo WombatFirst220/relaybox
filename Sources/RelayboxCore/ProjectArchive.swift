@@ -62,11 +62,13 @@ extension TaskPool {
     }
 
     /// Every archive record, one per project name (of sync conflict copies the most recent one counts).
+    /// Records the sync service keeps only online are not opened (and so not listed).
     public func loadArchiveRecords() -> [ArchiveRecord] {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: archiveDir, includingPropertiesForKeys: nil) else { return [] }
+        guard let files = try? PoolFile.list(archiveDir, root: rootURL) else { return [] }
+        let memo = PoolFile.FolderMemo()
         var byName: [String: ArchiveRecord] = [:]
         for url in files where url.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: url),
+            guard let data = (try? PoolFile.readIfPresent(url, root: rootURL, memo: memo)) ?? nil,
                   let rec = try? Self.archiveDecoder.decode(ArchiveRecord.self, from: data),
                   PoolPath.isSafeComponent(rec.name) else { continue }  // the name is a project folder again on reactivation
             let key = rec.name.lowercased()
@@ -87,16 +89,40 @@ extension TaskPool {
         try data.write(to: archiveDir.appendingPathComponent(Self.archiveFileName(record.name)), options: .atomic)
     }
 
-    /// Removes the record of `name`, sync conflict copies included.
+    /// Removes the record of `name`, sync conflict copies included. Throws (and removes nothing) when the archive
+    /// folder or the record's own file lies only online or can't be read – the record might stay behind unseen.
     public func removeArchiveRecord(named name: String) throws {
         try refuseIfMoved()
-        guard let files = try? FileManager.default.contentsOfDirectory(at: archiveDir, includingPropertiesForKeys: nil) else { return }
-        for url in files where url.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: url),
-                  let rec = try? Self.archiveDecoder.decode(ArchiveRecord.self, from: data),
-                  rec.name.lowercased() == name.lowercased() else { continue }
-            try FileManager.default.removeItem(at: url)
+        let files: [URL]
+        do {
+            files = try PoolFile.list(archiveDir, root: rootURL)
+        } catch let error as PoolError {
+            throw error
+        } catch {
+            return
         }
+        let ownFile = Self.archiveFileName(name).lowercased()
+        let memo = PoolFile.FolderMemo()
+        var remove: [URL] = []
+        for url in files {
+            let fileName = url.lastPathComponent
+            let target = Self.placeholderTarget(fileName) ?? fileName
+            guard URL(fileURLWithPath: target).pathExtension == "json" else { continue }
+            let data: Data
+            do {
+                if target != fileName { throw PoolError.notLocal(target, PoolFile.suffixService(fileName: fileName) ?? .other(name: nil)) }
+                guard let read = try PoolFile.readIfPresent(url, root: rootURL, memo: memo) else { continue }
+                data = read
+            } catch {
+                // the record's own file must be readable; other records that can't be read are left alone
+                if target.lowercased() == ownFile { throw error }
+                continue
+            }
+            guard let rec = try? Self.archiveDecoder.decode(ArchiveRecord.self, from: data),
+                  rec.name.lowercased() == name.lowercased() else { continue }
+            remove.append(url)
+        }
+        for url in remove { try FileManager.default.removeItem(at: url) }
     }
 
     /// Open Vorhaben (not done, not discarded) a project has in the pool.

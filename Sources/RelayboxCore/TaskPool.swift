@@ -66,8 +66,8 @@ public final class TaskPool: Sendable {
     /// harmless direction). A copy that can't be read is left out here and kept on disk.
     public func readProjects() throws -> [ProjectEntry] {
         var list: [ProjectEntry] = []
-        if FileManager.default.fileExists(atPath: projectsConfURL.path) {
-            list = Self.parseProjectsConf(try Self.readText(projectsConfURL))
+        if let text = try readProjectsConf(projectsConfURL) {
+            list = Self.parseProjectsConf(text)
         }
         for entry in readableProjectsConflictCopies().flatMap(\.entries) where !list.contains(where: { $0.name == entry.name }) {
             list.append(entry)
@@ -77,21 +77,21 @@ public final class TaskPool: Sendable {
 
     /// The sync service's conflict copies of `projects.conf` in the pool folder (sorted by name, no hidden files).
     private func projectsConflictCopies() -> [URL] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: rootURL.path)) ?? []
+        let names = ((try? PoolFile.list(rootURL, root: rootURL)) ?? []).map(\.lastPathComponent)
         return names
             .filter { $0.hasPrefix("projects") && !$0.hasPrefix(".") && $0 != "projects.conf" && URL(fileURLWithPath: $0).pathExtension == "conf" }
             .sorted()
             .map { rootURL.appendingPathComponent($0) }
             .filter { url in
-                var isDir: ObjCBool = false
-                return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+                if case .found(_, directory: false) = PoolFile.lstatOutcome(url.path) { return true }
+                return false
             }
     }
 
     /// The conflict copies that can be read right now, with their entries.
     private func readableProjectsConflictCopies() -> [(url: URL, entries: [ProjectEntry])] {
         projectsConflictCopies().compactMap { url in
-            (try? Self.readText(url)).map { (url, Self.parseProjectsConf($0)) }
+            ((try? readProjectsConf(url)) ?? nil).map { (url, Self.parseProjectsConf($0)) }
         }
     }
 
@@ -103,8 +103,8 @@ public final class TaskPool: Sendable {
         let copies = readableProjectsConflictCopies()
         guard !copies.isEmpty else { return [] }
         var inMain: [ProjectEntry] = []
-        if FileManager.default.fileExists(atPath: projectsConfURL.path) {
-            inMain = Self.parseProjectsConf(try Self.readText(projectsConfURL))
+        if let text = try readProjectsConf(projectsConfURL) {
+            inMain = Self.parseProjectsConf(text)
         }
         let list = try readProjects()
         try saveProjects(list)
@@ -129,17 +129,13 @@ public final class TaskPool: Sendable {
         }
     }
 
-    /// Reads a pool file as UTF-8 text; failures carry an everyday reason.
-    static func readText(_ url: URL) throws -> String {
-        let fm = FileManager.default
+    /// Reads `projects.conf` (or a conflict copy of it) as UTF-8 text – nil when there is none. Never opens a file the
+    /// sync service keeps only online (`PoolError.notLocal`); an empty file is not „no projects“ but not yet loaded:
+    /// `saveProjects` always writes at least one line.
+    private func readProjectsConf(_ url: URL) throws -> String? {
         let name = url.lastPathComponent
-        guard fm.isReadableFile(atPath: url.path) else { throw PoolError.unreadable(name, "keine Leserechte") }
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch {
-            throw PoolError.unreadable(name, error.localizedDescription)
-        }
+        guard let data = try PoolFile.readIfPresent(url, root: rootURL) else { return nil }
+        guard !data.isEmpty else { throw PoolError.unreadable(name, PoolFile.notFullyLoadedReason) }
         guard let text = String(data: data, encoding: .utf8) else { throw PoolError.unreadable(name, "kein lesbarer Text") }
         return text
     }
@@ -219,8 +215,9 @@ public final class TaskPool: Sendable {
     /// Writes `projects.conf` and then removes the sync service's readable conflict copies of it – so `projects` must
     /// be based on `readProjects()`, which merged them.
     /// A pool that moved away (`UMGEZOGEN.json`) is only read any more: every write starts with this.
+    /// A marker that is there but can't be read (only online, not yet loaded) refuses too – it may say „moved“.
     func refuseIfMoved() throws {
-        if let marker = PoolMigration.movedMarker(in: rootURL.path) { throw PoolError.moved(folder: marker.folder) }
+        if let marker = try PoolMigration.readMovedMarker(in: rootURL.path) { throw PoolError.moved(folder: marker.folder) }
     }
 
     /// Why nothing can be written to this pool right now (it moved away – `UMGEZOGEN.json`), or nil. Lets a caller
@@ -282,21 +279,26 @@ public final class TaskPool: Sendable {
 
     // MARK: - Organization (`organize.json`)
 
+    /// The settings for showing them – the defaults when `organize.json` can't be read. Never the base for writing:
+    /// that is `updateOrganization`.
     public func loadOrganization() -> Organization {
-        guard let data = try? Data(contentsOf: organizeURL),
+        guard let data = (try? PoolFile.readIfPresent(organizeURL, root: rootURL)) ?? nil,
               let org = try? Self.decoder.decode(Organization.self, from: data) else {
             return Organization()
         }
         return org
     }
 
-    /// The raw content of `organize.json`: `[:]` when the file doesn't exist; throws `PoolError.unreadable` when it
-    /// exists but isn't a readable JSON object (cut off, not yet downloaded, no rights) – it must not be written then.
+    /// The raw content of `organize.json`: `[:]` when the file doesn't exist; throws when it exists but isn't a
+    /// readable JSON object (cut off, kept only online by the sync service, not yet downloaded, no rights) – it must
+    /// not be written then.
     func readOrganizationRaw() throws -> [String: Any] {
-        guard FileManager.default.fileExists(atPath: organizeURL.path) else { return [:] }
         let data: Data
         do {
-            data = try Data(contentsOf: organizeURL)
+            guard let read = try PoolFile.readIfPresent(organizeURL, root: rootURL) else { return [:] }
+            data = read
+        } catch let error as PoolError {
+            throw error
         } catch {
             throw PoolError.unreadable("organize.json", error.localizedDescription)
         }
@@ -361,6 +363,97 @@ public final class TaskPool: Sendable {
         try data.write(to: organizeURL, options: .atomic)
     }
 
+    // MARK: - What lies only online
+
+    /// How much of the pool the sync service keeps only online right now – found by listing folders and looking at
+    /// files, never by opening one.
+    public struct PoolAvailability: Equatable, Sendable {
+        /// Files (and folders, each counted once) that lie only online.
+        public var notLocalCount = 0
+        /// Files the sync service is loading right now.
+        public var loadingCount = 0
+        /// The service of the first such file, as far as it could be made out.
+        public var service: OnDemandService?
+        /// Up to three of them, as paths inside the pool (a folder as „Ordner <Pfad>“).
+        public var examples: [String] = []
+        /// The pool folder itself lies only online.
+        public var poolNotLocal = false
+
+        public init() {}
+
+        public var isComplete: Bool { notLocalCount == 0 && loadingCount == 0 }
+    }
+
+    /// Looks at the pool folder, its files, `inbox/`, `archive/` and every project's `tasks/` and `features/`.
+    public func availability() -> PoolAvailability {
+        var result = PoolAvailability()
+        let memo = PoolFile.FolderMemo()
+        func count(_ presence: FilePresence, _ label: String) {
+            switch presence {
+            case .onlineOnly(let service):
+                result.notLocalCount += 1
+                if result.service == nil { result.service = service }
+            case .loading(let service):
+                result.loadingCount += 1
+                if result.service == nil { result.service = service }
+            case .local, .missing:
+                return
+            }
+            if result.examples.count < 3 { result.examples.append(label) }
+        }
+        func entries(_ dir: URL, _ rel: String) -> [URL] {
+            do {
+                return try PoolFile.list(dir, root: rootURL, memo: memo)
+            } catch PoolError.notLocal(_, let service) {
+                count(.onlineOnly(service), "Ordner \(rel)")
+                return []
+            } catch {
+                return []
+            }
+        }
+        func lookAtFiles(in dir: URL, _ rel: String, skipping: Set<String> = []) {
+            for url in entries(dir, rel).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = url.lastPathComponent
+                guard !name.hasPrefix("."), !skipping.contains(name),
+                      let presence = try? PoolFile.presence(of: url, root: rootURL, memo: memo) else { continue }
+                let shown = Self.placeholderTarget(name) ?? name
+                count(presence, rel.isEmpty ? shown : rel + "/" + shown)
+            }
+        }
+        switch (try? PoolFile.presence(of: rootURL)) ?? .local {
+        case .onlineOnly(let service), .loading(let service):
+            result.poolNotLocal = true
+            result.notLocalCount = 1
+            result.service = service
+            result.examples = ["Pool-Ordner"]
+            return result
+        case .local, .missing:
+            break
+        }
+        lookAtFiles(in: rootURL, "", skipping: ["inbox", "projects", "archive"])
+        lookAtFiles(in: inboxDir, "inbox")
+        lookAtFiles(in: rootURL.appendingPathComponent("archive"), "archive")
+        let projectsDir = rootURL.appendingPathComponent("projects")
+        for project in entries(projectsDir, "projects").sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let name = project.lastPathComponent
+            guard !name.hasPrefix(".") else { continue }
+            let rel = "projects/\(name)"
+            switch (try? PoolFile.presence(of: project, root: rootURL, memo: memo)) ?? .missing {
+            case .onlineOnly(let service):
+                count(.onlineOnly(service), "Ordner \(rel)")
+            case .loading(let service):
+                count(.loading(service), "Ordner \(rel)")
+            case .missing:
+                continue
+            case .local:
+                guard case .found(_, directory: true) = PoolFile.lstatOutcome(project.standardizedFileURL.path) else { continue }
+                lookAtFiles(in: project.appendingPathComponent("tasks"), rel + "/tasks")
+                lookAtFiles(in: project.appendingPathComponent("features"), rel + "/features")
+            }
+        }
+        return result
+    }
+
     // MARK: - WorkItems
 
     /// What a project's (or the inbox's) item folder holds: the readable items (conflict copies merged), the files
@@ -370,23 +463,82 @@ public final class TaskPool: Sendable {
         public var items: [WorkItem]
         public var unreadable: [String]
         public var looseNumbers: [Int]
+        /// Files the sync service keeps only online so far – not opened, so not shown; a folder that lies only online
+        /// (`tasks`, `inbox`) stands here as one entry with its name. Never in `unreadable`.
+        public var notLocal: [String] = []
+        /// The sync service of the first file in `notLocal`, as far as it could be made out.
+        public var service: OnDemandService?
+        /// Why each file in `notLocal`/`unreadable` couldn't be read; key `""`: the folder itself.
+        var problems: [String: PoolError] = [:]
+        /// Files in `unreadable` without a number that could still be made out.
+        var unnumbered: [String] = []
+
+        /// Why no number may be given out in this folder right now: a file in it lies only online or can't be read
+        /// and has no number that could be made out – a new number might be one that file already has (rule d).
+        var numberingBlocker: PoolError? {
+            if let folder = problems[""] { return folder }
+            if let first = notLocal.first, let problem = problems[first] { return problem }
+            if let first = unnumbered.first { return problems[first] ?? .unreadable(first, "kein lesbares Vorhaben") }
+            return nil
+        }
+
+        /// Why the item `id` can't be read although its file is there (or may be: its folder lies only online), or nil.
+        func problem(forItem id: String) -> PoolError? {
+            problems[""] ?? problems["\(id).json"]
+        }
+    }
+
+    /// The name of the pool file a Nextcloud/ownCloud placeholder (`<Datei>.nextcloud`) stands for, or nil.
+    static func placeholderTarget(_ fileName: String) -> String? {
+        let low = fileName.lowercased()
+        for entry in PoolFile.placeholderSuffixes where low.hasSuffix(entry.suffix) && low.count > entry.suffix.count {
+            return String(fileName.dropLast(entry.suffix.count))
+        }
+        return nil
     }
 
     /// Every item has the project of the folder it was loaded from (`nil` in the inbox), whatever its file says, and
-    /// only attachment names that are one path part; a file whose id can't be a file name is left out.
+    /// only attachment names that are one path part; a file whose id can't be a file name is left out. A file the
+    /// sync service keeps only online is never opened (`notLocal`); a file that can't be read safely – also one of
+    /// only zero bytes – is `unreadable`, never an empty item.
     public func scanItems(project: String?) -> ItemScan {
-        if let project, !PoolPath.isSafeComponent(project) { return ItemScan(items: [], unreadable: [], looseNumbers: []) }
+        var scan = ItemScan(items: [], unreadable: [], looseNumbers: [])
+        if let project, !PoolPath.isSafeComponent(project) { return scan }
         let dir = project.map(projectTasksDir) ?? inboxDir
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
-            return ItemScan(items: [], unreadable: [], looseNumbers: [])
+        let memo = PoolFile.FolderMemo()
+        let files: [URL]
+        do {
+            files = try PoolFile.list(dir, root: rootURL, memo: memo)
+        } catch let error as PoolError {
+            Self.note(error, file: dir.lastPathComponent, key: "", in: &scan)
+            return scan
+        } catch {
+            Self.note(.unreadable(dir.lastPathComponent, error.localizedDescription), file: dir.lastPathComponent, key: "", in: &scan)
+            return scan
         }
+        let names = Set(files.map(\.lastPathComponent))
         var byID: [String: [WorkItem]] = [:]
-        var unreadable: [String] = []
-        var loose: [Int] = []
-        for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where url.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: url) else {
-                unreadable.append(url.lastPathComponent)
+        for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let name = url.lastPathComponent
+            if let target = Self.placeholderTarget(name), URL(fileURLWithPath: target).pathExtension == "json" {
+                // `<id>.json.nextcloud`: the item lies only online (unless the file itself is there as well)
+                if !names.contains(target) {
+                    Self.note(.notLocal(target, PoolFile.suffixService(fileName: name) ?? .other(name: nil)), file: target, key: target, in: &scan)
+                }
+                continue
+            }
+            guard url.pathExtension == "json" else { continue }
+            let data: Data
+            do {
+                guard let read = try PoolFile.readIfPresent(url, root: rootURL, memo: memo) else { continue }  // gone meanwhile
+                data = read
+            } catch let error as PoolError {
+                Self.note(error, file: name, key: name, in: &scan)
+                if case .notLocal = error {} else { scan.unnumbered.append(name) }
+                continue
+            } catch {
+                Self.note(.unreadable(name, error.localizedDescription), file: name, key: name, in: &scan)
+                scan.unnumbered.append(name)
                 continue
             }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
@@ -396,12 +548,23 @@ public final class TaskPool: Sendable {
                 item.attachments = item.attachments.filter(PoolPath.isSafeComponent)
                 byID[item.id, default: []].append(item)
             } else {
-                unreadable.append(url.lastPathComponent)
-                if let n = Self.looseNumber(in: data) { loose.append(n) }
+                Self.note(.unreadable(name, "kein lesbares Vorhaben"), file: name, key: name, in: &scan)
+                if let n = Self.looseNumber(in: data) { scan.looseNumbers.append(n) } else { scan.unnumbered.append(name) }
             }
         }
-        let items = byID.values.map(Self.mergeAll).sorted { ($0.created, $0.id) < ($1.created, $1.id) }
-        return ItemScan(items: items, unreadable: unreadable, looseNumbers: loose)
+        scan.items = byID.values.map(Self.mergeAll).sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+        return scan
+    }
+
+    /// Files a scan couldn't read: only online → `notLocal` (with the service), anything else → `unreadable`.
+    private static func note(_ error: PoolError, file: String, key: String, in scan: inout ItemScan) {
+        scan.problems[key] = error
+        if case .notLocal(_, let service) = error {
+            scan.notLocal.append(file)
+            if scan.service == nil { scan.service = service }
+        } else {
+            scan.unreadable.append(file)
+        }
     }
 
     public func loadItems(project: String?) -> [WorkItem] {
@@ -504,10 +667,10 @@ public final class TaskPool: Sendable {
     /// Deletes the sync conflict copies of an item (other files in `dir` holding the same id). Only called right
     /// after `<id>.json` was written from a merged, freshly loaded state.
     private func removeConflictCopies(of id: String, in dir: URL) {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        guard let files = try? PoolFile.list(dir, root: rootURL) else { return }
         for url in files where url.pathExtension == "json" && url.lastPathComponent != "\(id).json" && url.lastPathComponent.hasPrefix(id) {
             // ids may be prefixes of other ids (older pools): delete only files that really hold this item
-            if let data = try? Data(contentsOf: url), let other = try? Self.decoder.decode(WorkItem.self, from: data), other.id == id {
+            if let data = try? PoolFile.read(url, root: rootURL), let other = try? Self.decoder.decode(WorkItem.self, from: data), other.id == id {
                 try? FileManager.default.removeItem(at: url)
             }
         }
@@ -525,17 +688,33 @@ public final class TaskPool: Sendable {
     /// of them (a file that stays broken must not block the project); a double number is healed by
     /// `renumberDuplicates`.
     public func nextNumber(in project: String?) -> Int {
+        Self.nextNumber(after: scanItems(project: project))
+    }
+
+    private static func nextNumber(after scan: ItemScan) -> Int {
+        ((scan.items.compactMap(\.number) + scan.looseNumbers).max() ?? 0) + 1
+    }
+
+    /// The next free number for a new or moved item – throws instead when the folder holds a file that lies only
+    /// online or can't be read and has no number that could be made out (its number is unknown, a new one might
+    /// collide with it). Nothing is created, moved or renumbered then.
+    private func freeNumber(in project: String?) throws -> Int {
         let scan = scanItems(project: project)
-        return ((scan.items.compactMap(\.number) + scan.looseNumbers).max() ?? 0) + 1
+        if let blocker = scan.numberingBlocker { throw blocker }
+        return Self.nextNumber(after: scan)
     }
 
     /// Two machines that create an item before the sync folder caught up both pick the same number. The oldest
     /// item keeps it; every younger one gets the next free number and a note saying so. Deterministic (by creation
     /// date, then id), so machines doing this independently agree. Returns the renamed tags (old → new).
+    /// Throws (and renumbers nothing) while a file of that folder lies only online or can't be read without a number
+    /// that could be made out – which item is the older one is unknown then.
     @discardableResult
-    public func renumberDuplicates(project: String?) -> [(from: String, to: String)] {
-        let items = loadItems(project: project)  // oldest first
-        var next = nextNumber(in: project)
+    public func renumberDuplicates(project: String?) throws -> [(from: String, to: String)] {
+        let scan = scanItems(project: project)
+        if let blocker = scan.numberingBlocker { throw blocker }
+        let items = scan.items  // oldest first
+        var next = Self.nextNumber(after: scan)
         var seen = Set<Int>()
         var changes: [(from: String, to: String)] = []
         for item in items {
@@ -562,9 +741,9 @@ public final class TaskPool: Sendable {
         featureID: String? = nil,
         criteria: [Criterion] = []
     ) throws -> WorkItem {
-        renumberDuplicates(project: project)  // collisions synced in from other machines: fix before counting on
+        try renumberDuplicates(project: project)  // collisions synced in from other machines: fix before counting on
         let item = WorkItem(
-            number: nextNumber(in: project),
+            number: try freeNumber(in: project),
             project: project,
             // no control characters in the pool (and in `.relaybox/backlog.md`): they would reach terminals unfiltered
             title: TerminalText.line(title).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -601,9 +780,14 @@ public final class TaskPool: Sendable {
     /// Read-modify-write: re-reads the item right before writing and applies only `change`, so whatever other
     /// writers (the Mac app, `rb` on another machine, the AI itself) did to the item in the meantime is kept.
     /// Use this instead of saving an older snapshot. Returns nil when the item no longer exists.
+    /// An item whose file lies only online or can't be read throws (`notLocal`/`unreadable`) and stays as it is.
     @discardableResult
     public func update(id: String, project: String?, _ change: (inout WorkItem) throws -> Void) throws -> WorkItem? {
-        guard var item = loadItem(id: id, project: project) else { return nil }
+        let scan = scanItems(project: project)
+        guard var item = scan.items.first(where: { $0.id == id }) else {
+            if let problem = scan.problem(forItem: id) { throw problem }
+            return nil
+        }
         try change(&item)
         try saveItem(item)
         return item
@@ -627,7 +811,7 @@ public final class TaskPool: Sendable {
         let fm = FileManager.default
         let oldAttachments = attachmentsDir(for: item)
         item.project = target
-        item.number = nextNumber(in: target)
+        item.number = try freeNumber(in: target)
         item.featureID = nil
         let newAttachments = attachmentsDir(for: item)
         if fm.fileExists(atPath: oldAttachments.path), !fm.fileExists(atPath: newAttachments.path) {
@@ -678,29 +862,87 @@ public final class TaskPool: Sendable {
 
     // MARK: - Features
 
+    /// What a project's feature folder holds – like `ItemScan`: features the sync service keeps only online are
+    /// counted in `notLocal` (never opened, never silently missing), files that can't be read in `unreadable`.
+    public struct FeatureScan: Sendable {
+        public var features: [Feature] = []
+        public var unreadable: [String] = []
+        public var notLocal: [String] = []
+        public var service: OnDemandService?
+        var looseNumbers: [Int] = []
+        /// Why no feature number may be given out right now (see `ItemScan.numberingBlocker`).
+        var numberingBlocker: PoolError?
+    }
+
     /// Like items: a feature has the project of its folder, one whose id can't be a file name is left out.
     public func loadFeatures(project: String) -> [Feature] {
-        guard PoolPath.isSafeComponent(project) else { return [] }
+        scanFeatures(project: project).features
+    }
+
+    public func scanFeatures(project: String) -> FeatureScan {
+        var scan = FeatureScan()
+        guard PoolPath.isSafeComponent(project) else { return scan }
         let dir = projectFeaturesDir(project)
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return []
+        let memo = PoolFile.FolderMemo()
+        func note(_ error: PoolError, _ file: String, blocks: Bool) {
+            if case .notLocal(_, let service) = error {
+                scan.notLocal.append(file)
+                if scan.service == nil { scan.service = service }
+            } else {
+                scan.unreadable.append(file)
+            }
+            if blocks, scan.numberingBlocker == nil { scan.numberingBlocker = error }
         }
+        let files: [URL]
+        do {
+            files = try PoolFile.list(dir, root: rootURL, memo: memo)
+        } catch {
+            note(error as? PoolError ?? .unreadable(dir.lastPathComponent, error.localizedDescription), dir.lastPathComponent, blocks: true)
+            return scan
+        }
+        let names = Set(files.map(\.lastPathComponent))
         // one feature per id; a sync conflict copy only counts when the `<id>.json` file itself is missing
         var byID: [String: (feature: Feature, canonical: Bool)] = [:]
-        for url in files where url.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: url), var f = try? Self.decoder.decode(Feature.self, from: data),
-                  PoolPath.isSafeComponent(f.id) else { continue }
+        for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let name = url.lastPathComponent
+            if let target = Self.placeholderTarget(name), URL(fileURLWithPath: target).pathExtension == "json" {
+                if !names.contains(target) {
+                    note(.notLocal(target, PoolFile.suffixService(fileName: name) ?? .other(name: nil)), target, blocks: true)
+                }
+                continue
+            }
+            guard url.pathExtension == "json" else { continue }
+            let data: Data
+            do {
+                guard let read = try PoolFile.readIfPresent(url, root: rootURL, memo: memo) else { continue }
+                data = read
+            } catch {
+                note(error as? PoolError ?? .unreadable(name, error.localizedDescription), name, blocks: true)
+                continue
+            }
+            guard var f = try? Self.decoder.decode(Feature.self, from: data) else {
+                let n = Self.looseNumber(in: data)
+                note(.unreadable(name, "kein lesbares Feature"), name, blocks: n == nil)
+                if let n { scan.looseNumbers.append(n) }
+                continue
+            }
+            guard PoolPath.isSafeComponent(f.id) else { continue }
             f.project = project
-            let canonical = url.lastPathComponent == "\(f.id).json"
+            let canonical = name == "\(f.id).json"
             if let have = byID[f.id], have.canonical || !canonical { continue }
             byID[f.id] = (f, canonical)
         }
-        return byID.values.map(\.feature).sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+        scan.features = byID.values.map(\.feature).sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+        return scan
     }
 
+    /// Throws (and creates nothing) while a feature file of the project lies only online or can't be read without a
+    /// number that could be made out – a new number might be the one it has.
     @discardableResult
     public func createFeature(project: String, title: String, details: String = "") throws -> Feature {
-        let existing = loadFeatures(project: project).compactMap(\.number)
+        let scan = scanFeatures(project: project)
+        if let blocker = scan.numberingBlocker { throw blocker }
+        let existing = scan.features.compactMap(\.number) + scan.looseNumbers
         let feat = Feature(number: (existing.max() ?? 0) + 1, project: project, title: title, details: details)
         try saveFeature(feat)
         return feat
@@ -741,6 +983,22 @@ public final class TaskPool: Sendable {
         guard PoolPath.isSafeComponent(filename), PoolPath.isSafeComponent(item.id),
               (item.project ?? "").isEmpty || PoolPath.isSafeComponent(item.project ?? "") else { return nil }
         return attachmentsDir(for: item).appendingPathComponent(filename)
+    }
+
+    /// The content of an attachment – never opened while the sync service keeps it only online (`PoolError.notLocal`).
+    public func readAttachment(filename: String, of item: WorkItem) throws -> Data {
+        guard let url = attachmentURL(filename: filename, of: item) else { throw PoolError.invalidName(filename) }
+        return try PoolFile.read(url, root: rootURL)
+    }
+
+    /// The attachment files of an item in its folder (sorted, no hidden files) – a folder the sync service keeps only
+    /// online is not listed (`PoolError.notLocal`).
+    public func listAttachments(of item: WorkItem) throws -> [String] {
+        guard PoolPath.isSafeComponent(item.id), (item.project ?? "").isEmpty || PoolPath.isSafeComponent(item.project ?? "") else {
+            throw PoolError.invalidName(item.id)
+        }
+        return try PoolFile.list(attachmentsDir(for: item), root: rootURL).map(\.lastPathComponent)
+            .filter { !$0.hasPrefix(".") }.sorted()
     }
 
     /// File endings the Mac app opens directly from an item's attachments: images and PDFs. Anything else in the

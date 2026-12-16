@@ -12,6 +12,9 @@ final class PoolAndSyncTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        PoolFile.presenceOverride = nil
+        PoolFile.lstatOverride = nil
+        PoolFile.ubiquitousOverride = nil
         env.restore()
         try? FileManager.default.removeItem(at: tmp)
     }
@@ -376,6 +379,14 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(scan.items.map(\.title), ["Eins"])
         XCTAssertEqual(scan.unreadable.sorted(), ["kaputt.json", "leer.json"])
         XCTAssertEqual(scan.looseNumbers, [7])
+
+        // an unreadable file without a number that can be made out (here: empty, as a placeholder read past its sync
+        // service looks) blocks new numbers until it is readable or gone – its number is unknown
+        XCTAssertThrowsError(try pool.createItem(project: "demo", title: "Neu")) { error in
+            guard case TaskPool.PoolError.unreadable("leer.json", _) = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(pool.loadItems(project: "demo").count, 1)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("leer.json"))
 
         let next = try pool.createItem(project: "demo", title: "Neu")
         XCTAssertEqual(next.tag, "V-8", "the number of an unreadable item isn't given away again")
@@ -1959,6 +1970,229 @@ final class PoolAndSyncTests: XCTestCase {
         pool.syncBacklogFile(project: ProjectEntry(name: "Repo2", relativePath: "../dev/Repo2"), projectsDir: tmp.appendingPathComponent("dev").path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("dev/Repo2/.relaybox").path))
     }
+
+    // MARK: files the sync service keeps only online (RF-2)
+
+    /// Makes every pool path whose last part is in `names` lie only online at `service`.
+    private func onlineOnly(_ names: Set<String>, _ service: OnDemandService = .kDrive) {
+        PoolFile.presenceOverride = { names.contains($0.lastPathComponent) ? .onlineOnly(service) : nil }
+    }
+
+    private func assertNotLocal(_ file: String, _ body: () throws -> Void, line: UInt = #line) {
+        XCTAssertThrowsError(try body(), line: line) { error in
+            guard case TaskPool.PoolError.notLocal(file, _) = error else { return XCTFail("\(error)", line: line) }
+        }
+    }
+
+    func testOnlineOnlyItemIsCountedNotShownAndNotWritten() throws {
+        for service in [OnDemandService.kDrive, .other(name: nil)] {
+            let pool = TaskPool(poolPath: tmp.appendingPathComponent(UUID().uuidString).path, machineName: "m")
+            let items = try (1...3).map { try pool.createItem(project: "demo", title: "V\($0)") }
+            let away = items[1]
+            let file = pool.rootURL.appendingPathComponent("projects/demo/tasks/\(away.id).json")
+            let before = try Data(contentsOf: file)
+            onlineOnly(["\(away.id).json"], service)
+
+            let scan = pool.scanItems(project: "demo")
+            XCTAssertEqual(scan.items.count, 2)
+            XCTAssertEqual(scan.notLocal, ["\(away.id).json"])
+            XCTAssertEqual(scan.service, service)
+            XCTAssertTrue(scan.unreadable.isEmpty)
+            assertNotLocal("\(away.id).json") { _ = try pool.update(id: away.id, project: "demo") { $0.title = "geändert" } }
+            XCTAssertEqual(try Data(contentsOf: file), before)
+            // its number is unknown: no new number, no renumbering, no moving in
+            assertNotLocal("\(away.id).json") { _ = try pool.createItem(project: "demo", title: "Neu") }
+            assertNotLocal("\(away.id).json") { _ = try pool.renumberDuplicates(project: "demo") }
+            let idea = try pool.createItem(project: nil, title: "Idee")
+            assertNotLocal("\(away.id).json") { _ = try pool.moveItem(id: idea.id, from: nil, to: "demo") }
+            XCTAssertEqual(pool.loadItems(project: nil).map(\.id), [idea.id], "the idea stays in the inbox")
+            PoolFile.presenceOverride = nil
+            XCTAssertEqual(pool.loadItems(project: "demo").count, 3)
+        }
+    }
+
+    func testOnlineOnlyProjectListIsNeverNoProjects() throws {
+        for service in [OnDemandService.iCloud, .other(name: nil)] {
+            PoolFile.presenceOverride = nil
+            let pool = TaskPool(poolPath: tmp.appendingPathComponent(UUID().uuidString).path, machineName: "m")
+            try pool.addProject(ProjectEntry(name: "A"))
+            let conf = pool.rootURL.appendingPathComponent("projects.conf")
+            let before = try Data(contentsOf: conf)
+            onlineOnly(["projects.conf"], service)
+            assertNotLocal("projects.conf") { _ = try pool.readProjects() }
+            assertNotLocal("projects.conf") { try pool.addProject(ProjectEntry(name: "B")) }
+            XCTAssertNotNil(pool.projectsProblem())
+            XCTAssertEqual(try Data(contentsOf: conf), before)
+        }
+    }
+
+    func testOnlyANextcloudPlaceholderOfTheProjectList() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try Data().write(to: tmp.appendingPathComponent("projects.conf.nextcloud"))
+        XCTAssertThrowsError(try pool.readProjects()) { error in
+            guard case TaskPool.PoolError.notLocal("projects.conf", .nextcloud) = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "A")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects.conf").path))
+    }
+
+    func testProjectListOfZeroBytesOrNothingIsNotLoadedYet() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let conf = tmp.appendingPathComponent("projects.conf")
+        for content in [Data(repeating: 0, count: 64), Data()] {
+            try content.write(to: conf)
+            XCTAssertThrowsError(try pool.readProjects()) { error in
+                guard case TaskPool.PoolError.unreadable("projects.conf", PoolFile.notFullyLoadedReason) = error else {
+                    return XCTFail("\(error)")
+                }
+            }
+            XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "A")))
+            XCTAssertEqual(try Data(contentsOf: conf), content)
+        }
+    }
+
+    func testOnlineOnlySettingsAreNotWritten() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: [])] }
+        let file = tmp.appendingPathComponent("organize.json")
+        let before = try Data(contentsOf: file)
+        onlineOnly(["organize.json"])
+        assertNotLocal("organize.json") { try pool.updateOrganization { $0.categories = [] } }
+        XCTAssertEqual(pool.loadOrganization().categories, [], "shown with the defaults")
+        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
+
+    func testOnlineOnlyTasksFolderIsNotListedAndGetsNoNumberOne() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        _ = try pool.createItem(project: "demo", title: "Eins")
+        onlineOnly(["tasks"], .dropbox)
+        let scan = pool.scanItems(project: "demo")
+        XCTAssertTrue(scan.items.isEmpty)
+        XCTAssertEqual(scan.notLocal, ["tasks"])
+        XCTAssertEqual(scan.service, .dropbox)
+        assertNotLocal("tasks") { _ = try pool.createItem(project: "demo", title: "Zwei") }
+        PoolFile.presenceOverride = nil
+        XCTAssertEqual(pool.loadItems(project: "demo").map(\.tag), ["V-1"])
+    }
+
+    func testItemOfZeroBytesBlocksNumbersWhileItIsThere() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let a = try pool.createItem(project: "demo", title: "A")
+        var b = try pool.createItem(project: "demo", title: "B")
+        b.number = a.number  // a double number that would be renumbered
+        try pool.saveItem(b)
+        let dir = try tasksDir("demo")
+        let zeros = dir.appendingPathComponent("platzhalter.json")
+        try Data(repeating: 0, count: 300).write(to: zeros)
+
+        let scan = pool.scanItems(project: "demo")
+        XCTAssertEqual(scan.unreadable, ["platzhalter.json"])
+        XCTAssertTrue(scan.notLocal.isEmpty)
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+        XCTAssertThrowsError(try pool.createItem(project: "demo", title: "Neu"))
+        XCTAssertThrowsError(try pool.renumberDuplicates(project: "demo"))
+        let idea = try pool.createItem(project: nil, title: "Idee")
+        XCTAssertThrowsError(try pool.moveItem(id: idea.id, from: nil, to: "demo"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(), files, "no file came or went")
+        XCTAssertEqual(pool.loadItems(project: "demo").compactMap(\.number), [1, 1], "no number changed")
+
+        try FileManager.default.removeItem(at: zeros)
+        XCTAssertEqual(try pool.renumberDuplicates(project: "demo").count, 1)
+    }
+
+    func testOnlyANextcloudPlaceholderOfTheMoveMarkerRefusesWriting() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try Data().write(to: tmp.appendingPathComponent("UMGEZOGEN.json.nextcloud"))
+        assertNotLocal("UMGEZOGEN.json") { try pool.addProject(ProjectEntry(name: "A")) }
+        assertNotLocal("UMGEZOGEN.json") { _ = try pool.createItem(project: nil, title: "Idee") }
+        XCTAssertNotNil(pool.writeProblem())
+        XCTAssertNil(PoolMigration.movedMarker(in: tmp.path), "for showing: no marker that could be read")
+    }
+
+    func testOnlyANextcloudPlaceholderOfAFeatureIsReported() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let feature = try pool.createFeature(project: "demo", title: "Groß")
+        let dir = tmp.appendingPathComponent("projects/demo/features")
+        try FileManager.default.moveItem(at: dir.appendingPathComponent("\(feature.id).json"),
+                                         to: dir.appendingPathComponent("\(feature.id).json.nextcloud"))
+        let scan = pool.scanFeatures(project: "demo")
+        XCTAssertTrue(scan.features.isEmpty)
+        XCTAssertEqual(scan.notLocal, ["\(feature.id).json"])
+        XCTAssertEqual(scan.service, .nextcloud)
+        assertNotLocal("\(feature.id).json") { _ = try pool.createFeature(project: "demo", title: "Noch eins") }
+    }
+
+    func testAvailabilityCountsWithoutOpening() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.addProject(ProjectEntry(name: "demo"))
+        let a = try pool.createItem(project: "demo", title: "A")
+        _ = try pool.createItem(project: nil, title: "Idee")
+        XCTAssertTrue(pool.availability().isComplete)
+
+        onlineOnly(["\(a.id).json", "features"], .oneDrive)
+        try Data().write(to: tmp.appendingPathComponent("archive.json.nextcloud"))
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("projects/demo/features"), withIntermediateDirectories: true)
+        let seen = pool.availability()
+        XCTAssertEqual(seen.notLocalCount, 3)
+        XCTAssertEqual(seen.loadingCount, 0)
+        XCTAssertFalse(seen.poolNotLocal)
+        XCTAssertEqual(Set(seen.examples), ["archive.json", "projects/demo/tasks/\(a.id).json", "Ordner projects/demo/features"])
+
+        let rootPath = tmp.standardizedFileURL.path
+        PoolFile.presenceOverride = { url in url.standardizedFileURL.path == rootPath ? .onlineOnly(.iCloud) : nil }
+        let whole = pool.availability()
+        XCTAssertTrue(whole.poolNotLocal)
+        XCTAssertEqual(whole.service, .iCloud)
+    }
+
+    func testMovingAPoolWithAnOnlineOnlyFileIsRefusedAndTheTargetStaysEmpty() throws {
+        let realBefore = realConfigModificationDate()
+        env.isolateConfig(at: tmp.appendingPathComponent("config"))
+        let src = tmp.appendingPathComponent("alt"), dst = tmp.appendingPathComponent("neu")
+        let old = TaskPool(poolPath: src.path, machineName: "A")
+        try old.addProject(ProjectEntry(name: "Demo"))
+        let item = try old.createItem(project: "Demo", title: "Eins")
+        try RelayboxConfig(poolPath: src.path, projectsDir: "/p", machineName: "A").save()
+        for service in [OnDemandService.kDrive, .other(name: nil)] {
+            onlineOnly(["\(item.id).json"], service)
+            XCTAssertThrowsError(try PoolMigration.movePool(from: src.path, to: dst.path)) { error in
+                guard case TaskPool.PoolError.notLocal("projects/Demo/tasks/\(item.id).json", service) = error else {
+                    return XCTFail("\(error)")
+                }
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path))
+            XCTAssertNil(PoolMigration.movedMarker(in: src.path))
+            XCTAssertEqual(RelayboxConfig.load()?.poolPath, src.path)
+        }
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testLegacyImportWithAnOnlineOnlyFileIsRefusedAndTheNewPoolStaysEmpty() throws {
+        let old = tmp.appendingPathComponent("old")
+        let task = old.appendingPathComponent("projects/Demo/tasks/20261111-1200-a")
+        try FileManager.default.createDirectory(at: task, withIntermediateDirectories: true)
+        try "---\ntitle: A\nnr: 1\n---\n".write(to: task.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        try "Demo Demo git@github.com:example/demo.git\n".write(to: old.appendingPathComponent("projects.conf"), atomically: true, encoding: .utf8)
+        onlineOnly(["projects.conf"])
+        let newPool = TaskPool(poolPath: tmp.appendingPathComponent("new").path, machineName: "m")
+        assertNotLocal("projects.conf") { _ = try LegacyPoolImport.run(from: old.path, into: newPool) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newPool.rootURL.path))
+    }
+
+    func testArchiveRecordThatLiesOnlyOnlineIsNotRemovedBlindly() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let record = ArchiveRecord(name: "Demo", remote: "", slug: "example/demo", previousVisibility: "PRIVATE", machine: "m")
+        try pool.saveArchiveRecord(record)
+        XCTAssertEqual(pool.loadArchiveRecords().map(\.name), ["Demo"])
+        onlineOnly(["Demo.json"])
+        XCTAssertTrue(pool.loadArchiveRecords().isEmpty, "not opened")
+        assertNotLocal("Demo.json") { try pool.removeArchiveRecord(named: "Demo") }
+        PoolFile.presenceOverride = nil
+        XCTAssertEqual(pool.loadArchiveRecords().map(\.name), ["Demo"])
+        onlineOnly(["archive"])
+        assertNotLocal("archive") { try pool.removeArchiveRecord(named: "Demo") }
+    }
+
 }
 
 final class PoolUpdateTests: XCTestCase {
@@ -2224,14 +2458,14 @@ final class NumberCollisionTests: XCTestCase {
         let c = WorkItem(id: "c", number: 3, project: "Demo", title: "Drei", created: t0.addingTimeInterval(-5))
         for it in [a, b, c] { try pool.saveItem(it) }
 
-        let changes = pool.renumberDuplicates(project: "Demo")
+        let changes = try pool.renumberDuplicates(project: "Demo")
         XCTAssertEqual(changes.map(\.from), ["V-7"])
         XCTAssertEqual(changes.map(\.to), ["V-8"])
         XCTAssertEqual(pool.loadItem(id: "a-older", project: "Demo")?.tag, "V-7", "the older item keeps its number")
         let renamed = try XCTUnwrap(pool.loadItem(id: "b-younger", project: "Demo"))
         XCTAssertEqual(renamed.tag, "V-8")
         XCTAssertTrue(renamed.notes.last?.text.contains("V-7") ?? false)
-        XCTAssertTrue(pool.renumberDuplicates(project: "Demo").isEmpty, "nothing left to do")
+        XCTAssertTrue(try pool.renumberDuplicates(project: "Demo").isEmpty, "nothing left to do")
         XCTAssertEqual(try pool.createItem(project: "Demo", title: "Neu").tag, "V-9")
     }
 

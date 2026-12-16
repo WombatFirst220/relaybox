@@ -133,6 +133,201 @@ public enum PoolFile {
         }
     }
 
+    // MARK: - Reading and listing
+
+    /// Why a pool file whose content is only zero bytes (or empty where Relaybox always writes something) isn't used.
+    public static let notFullyLoadedReason = "ist noch nicht fertig geladen (leerer Inhalt)"
+
+    /// Tests only: runs after the first look and before the file is opened.
+    nonisolated(unsafe) static var beforeOpenHook: (@Sendable (URL) -> Void)?
+    /// Tests only: answers the second look at the opened file (nil = look as usual).
+    nonisolated(unsafe) static var descriptorPresenceOverride: (@Sendable (URL) -> FilePresence?)?
+
+    /// The content of a pool file. A file the sync service keeps only online (or is still loading) is never opened:
+    /// `PoolError.notLocal`. A missing file throws `CocoaError.fileReadNoSuchFile`; everything else that keeps it
+    /// from being read safely – no rights, no regular file, only zero bytes – is `PoolError.unreadable`.
+    public static func read(_ url: URL, root: URL? = nil) throws -> Data {
+        guard let data = try readIfPresent(url, root: root) else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        return data
+    }
+
+    /// Like `read`, but nil when the file doesn't exist (and no placeholder of it lies next to it).
+    public static func readIfPresent(_ url: URL, root: URL? = nil) throws -> Data? {
+        try readIfPresent(url, root: root, memo: nil)
+    }
+
+    static func readIfPresent(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
+        let name = url.lastPathComponent
+        switch try presence(of: url, root: root, memo: memo) {
+        case .onlineOnly(let service), .loading(let service):
+            throw TaskPool.PoolError.notLocal(name, service)
+        case .missing:
+            return nil
+        case .local:
+            break
+        }
+        beforeOpenHook?(url)
+        guard let data = try openAndRead(url, root: root, memo: memo) else { return nil }
+        // what some services hand out for a placeholder read past them: never real content
+        if !data.isEmpty, !data.contains(where: { $0 != 0 }) {
+            throw TaskPool.PoolError.unreadable(name, notFullyLoadedReason)
+        }
+        return data
+    }
+
+    #if canImport(Darwin) || canImport(Glibc)
+    /// Opens without blocking (kDrive lets such an open pass instead of stopping the process; a FIFO doesn't hang),
+    /// looks at the open file once more – an open like this hands out a placeholder's empty content as if it were
+    /// real – and only then reads.
+    private static func openAndRead(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
+        let name = url.lastPathComponent
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            let code = errno
+            if code == ENOENT || code == ENOTDIR { return nil }
+            throw TaskPool.PoolError.unreadable(name, reason(code))
+        }
+        defer { close(fd) }
+        switch presence(ofDescriptor: fd, url: url, root: root, memo: memo) {
+        case .onlineOnly(let service), .loading(let service):
+            throw TaskPool.PoolError.notLocal(name, service)
+        case .local, .missing:
+            break
+        }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw TaskPool.PoolError.unreadable(name, reason(errno)) }
+        guard UInt32(info.st_mode) & 0o170000 == 0o100000 else {
+            throw TaskPool.PoolError.unreadable(name, "keine gewöhnliche Datei")
+        }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { systemRead(fd, $0.baseAddress, $0.count) }
+            if count > 0 {
+                data.append(contentsOf: buffer[0..<count])
+            } else if count == 0 {
+                return data
+            } else {
+                let code = errno
+                if code == EINTR { continue }
+                throw TaskPool.PoolError.unreadable(name, reason(code))
+            }
+        }
+    }
+
+    private static func systemRead(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) -> Int {
+        #if canImport(Darwin)
+        Darwin.read(fd, buffer, count)
+        #else
+        Glibc.read(fd, buffer, count)
+        #endif
+    }
+
+    /// The second look, at the open file: kDrive's status attribute and the dataless flag.
+    static func presence(ofDescriptor fd: Int32, url: URL, root: URL?, memo: FolderMemo?) -> FilePresence {
+        if let answer = descriptorPresenceOverride?(url) { return answer }
+        #if canImport(Darwin)
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let count = fgetxattr(fd, kDriveStatusAttribute, &buffer, buffer.count, 0, 0)
+        if count >= 0, let kDrive = kDrivePresence(status: String(decoding: buffer.prefix(count), as: UTF8.self)) {
+            return kDrive
+        }
+        var info = stat()
+        if fstat(fd, &info) == 0, info.st_flags & datalessFlag != 0 {
+            return .onlineOnly(datalessService(url, root: root, memo: memo))
+        }
+        #endif
+        return .local
+    }
+    #else
+    /// Other systems (Windows: RF-36a, RF-41) – plain reading for now.
+    private static func openAndRead(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
+        let name = url.lastPathComponent
+        if let answer = descriptorPresenceOverride?(url) {
+            switch answer {
+            case .onlineOnly(let service), .loading(let service): throw TaskPool.PoolError.notLocal(name, service)
+            case .local, .missing: break
+            }
+        }
+        do {
+            return try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw TaskPool.PoolError.unreadable(name, error.localizedDescription)
+        }
+    }
+    #endif
+
+    /// The entries of a pool folder – the one place that lists pool folders. A folder that lies only online is not
+    /// listed (that would make the service load it and block): `PoolError.notLocal`. A missing folder is empty; one
+    /// that can't be listed is `PoolError.unreadable`.
+    public static func list(_ dir: URL, root: URL? = nil) throws -> [URL] {
+        try list(dir, root: root, memo: nil)
+    }
+
+    static func list(_ dir: URL, root: URL?, memo: FolderMemo?) throws -> [URL] {
+        let name = dir.lastPathComponent
+        switch try presence(of: dir, root: root, memo: memo) {
+        case .onlineOnly(let service), .loading(let service):
+            throw TaskPool.PoolError.notLocal(name, service)
+        case .missing:
+            return []
+        case .local:
+            break
+        }
+        do {
+            return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch {
+            throw TaskPool.PoolError.unreadable(name, (error as NSError).localizedFailureReason ?? error.localizedDescription)
+        }
+    }
+
+    /// The first entry below `root` that isn't local (path relative to `root`, service) – nil when everything is.
+    /// Files are only looked at, never opened; a folder that isn't local isn't listed. Folders that can't be listed
+    /// for another reason are left to whoever reads them next.
+    static func firstNotLocal(below root: URL) -> (path: String, service: OnDemandService)? {
+        let memo = FolderMemo()
+        let rootPath = root.standardizedFileURL.path
+        func relative(_ url: URL) -> String {
+            let path = url.standardizedFileURL.path
+            return path.hasPrefix(rootPath + "/") ? String(path.dropFirst(rootPath.count + 1)) : url.lastPathComponent
+        }
+        func walk(_ dir: URL) -> (path: String, service: OnDemandService)? {
+            let entries: [URL]
+            do {
+                entries = try list(dir, root: root, memo: memo)
+            } catch TaskPool.PoolError.notLocal(_, let service) {
+                return (relative(dir), service)
+            } catch {
+                return nil
+            }
+            for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard let presence = try? presence(of: entry, root: root, memo: memo) else { continue }
+                switch presence {
+                case .onlineOnly(let service), .loading(let service):
+                    return (relative(entry), service)
+                case .missing:
+                    continue
+                case .local:
+                    if case .found(_, directory: true) = lstatOutcome(entry.standardizedFileURL.path), let hit = walk(entry) {
+                        return hit
+                    }
+                }
+            }
+            return nil
+        }
+        if let presence = try? presence(of: root), presence != .local, presence != .missing {
+            if case .onlineOnly(let service) = presence { return (root.lastPathComponent, service) }
+            if case .loading(let service) = presence { return (root.lastPathComponent, service) }
+        }
+        return walk(root)
+    }
+
     // MARK: - Looking without opening
 
     /// What `lstat` said about one path.

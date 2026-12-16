@@ -70,10 +70,19 @@ public enum PoolMigration {
         return e
     }
 
-    /// The marker of a pool that moved away, or nil (none, or not readable as one).
+    /// The marker of a pool that moved away, or nil (none, or not readable as one) – for showing it.
     public static func movedMarker(in poolPath: String) -> MovedMarker? {
-        let url = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath)).appendingPathComponent(movedMarkerFileName)
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        (try? readMovedMarker(in: poolPath)) ?? nil
+    }
+
+    /// The marker of a pool that moved away: nil when there is none (or its content isn't a marker). Throws when it is
+    /// there but can't be read – kept only online by the sync service (also `UMGEZOGEN.json.nextcloud` alone), not
+    /// yet loaded (empty or only zero bytes), no rights: it may say „moved“, so nothing must be written then.
+    static func readMovedMarker(in poolPath: String) throws -> MovedMarker? {
+        let root = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath))
+        let url = root.appendingPathComponent(movedMarkerFileName)
+        guard let data = try PoolFile.readIfPresent(url, root: root) else { return nil }
+        guard !data.isEmpty else { throw TaskPool.PoolError.unreadable(movedMarkerFileName, PoolFile.notFullyLoadedReason) }
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return try? d.decode(MovedMarker.self, from: data)
@@ -262,12 +271,18 @@ public enum PoolMigration {
         if dstReal.hasPrefix(srcReal + "/") {
             throw MigrationError.targetInsideSource
         }
+        // a file the sync service keeps only online would be loaded by copying (or block it): refuse before the target
+        // is touched – it stays as it is
+        if let notLocal = PoolFile.firstNotLocal(below: srcURL) {
+            throw TaskPool.PoolError.notLocal(notLocal.path, notLocal.service)
+        }
         if fm.fileExists(atPath: dstURL.path) {
             // what an earlier, broken-off move left behind is no reason to refuse – it goes
-            for leftover in ((try? fm.contentsOfDirectory(atPath: dstURL.path)) ?? []) where leftover.hasPrefix(stagingPrefix) {
+            let inTarget = try PoolFile.list(dstURL, root: dstURL).map(\.lastPathComponent)
+            for leftover in inTarget where leftover.hasPrefix(stagingPrefix) {
                 try? fm.removeItem(at: dstURL.appendingPathComponent(leftover))
             }
-            let existing = (try? fm.contentsOfDirectory(atPath: dstURL.path))?.filter { $0 != ".DS_Store" } ?? []
+            let existing = try PoolFile.list(dstURL, root: dstURL).map(\.lastPathComponent).filter { $0 != ".DS_Store" }
             if !existing.isEmpty {
                 throw MigrationError.targetNotEmpty(dstURL.path)
             }
@@ -301,7 +316,7 @@ public enum PoolMigration {
             for url in moved { try? fm.removeItem(at: url) }
         }
         do {
-            for entry in try fm.contentsOfDirectory(atPath: staging.path) {
+            for entry in try PoolFile.list(staging, root: dstURL).map(\.lastPathComponent) {
                 let to = dstURL.appendingPathComponent(entry)
                 try fm.moveItem(at: staging.appendingPathComponent(entry), to: to)
                 moved.append(to)

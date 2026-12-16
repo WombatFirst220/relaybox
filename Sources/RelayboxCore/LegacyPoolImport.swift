@@ -52,9 +52,11 @@ public enum LegacyPoolImport {
         let root = URL(fileURLWithPath: RelayboxConfig.expandTilde(path))
         let fm = FileManager.default
         let projects = root.appendingPathComponent("projects")
-        for p in (try? fm.contentsOfDirectory(atPath: projects.path)) ?? [] {
+        // folders the sync service keeps only online are not listed (that would block)
+        let memo = PoolFile.FolderMemo()
+        for p in ((try? PoolFile.list(projects, root: root, memo: memo)) ?? []).map(\.lastPathComponent) {
             let tasks = projects.appendingPathComponent(p).appendingPathComponent("tasks")
-            for t in (try? fm.contentsOfDirectory(atPath: tasks.path)) ?? [] where !t.hasPrefix(".") {
+            for t in ((try? PoolFile.list(tasks, root: root, memo: memo)) ?? []).map(\.lastPathComponent) where !t.hasPrefix(".") {
                 if fm.fileExists(atPath: tasks.appendingPathComponent(t).appendingPathComponent("task.md").path) { return true }
             }
         }
@@ -65,11 +67,16 @@ public enum LegacyPoolImport {
         let src = URL(fileURLWithPath: RelayboxConfig.expandTilde(sourcePath)).standardizedFileURL
         guard src.path != pool.rootURL.standardizedFileURL.path else { throw ImportError.sameLocation }
         guard isLegacyPool(src.path) else { throw ImportError.notALegacyPool(src.path) }
+        // a file the sync service keeps only online would be missing from the import (or block it): refuse before
+        // anything is written into the new pool
+        if let notLocal = PoolFile.firstNotLocal(below: src) {
+            throw TaskPool.PoolError.notLocal(notLocal.path, notLocal.service)
+        }
         var report = Report()
-        let fm = FileManager.default
 
         // Projects
-        let legacyProjects = (try? String(contentsOf: src.appendingPathComponent("projects.conf"), encoding: .utf8))
+        let legacyProjects = ((try? PoolFile.readIfPresent(src.appendingPathComponent("projects.conf"), root: src)) ?? nil)
+            .map { String(decoding: $0, as: UTF8.self) }
             .map(TaskPool.parseProjectsConfLines) ?? []
         var known = Set(pool.loadProjects().map(\.name))
         for p in legacyProjects where !known.contains(p.name) {
@@ -84,7 +91,7 @@ public enum LegacyPoolImport {
         }
 
         // Categories (organize.json → categories)
-        if let data = try? Data(contentsOf: src.appendingPathComponent("organize.json")),
+        if let data = (try? PoolFile.readIfPresent(src.appendingPathComponent("organize.json"), root: src)) ?? nil,
            let legacyOrg = try? JSONDecoder().decode(Organization.self, from: data), !legacyOrg.categories.isEmpty {
             var added = 0
             try pool.updateOrganization { org in
@@ -102,7 +109,7 @@ public enum LegacyPoolImport {
 
         // Features and Vorhaben per project folder found in the old pool
         let projectsDir = src.appendingPathComponent("projects")
-        for project in ((try? fm.contentsOfDirectory(atPath: projectsDir.path)) ?? []).sorted() where !project.hasPrefix(".") {
+        for project in ((try? PoolFile.list(projectsDir)) ?? []).map(\.lastPathComponent).sorted() where !project.hasPrefix(".") {
             guard PoolPath.isSafeComponent(project) else {
                 report.skipped.append(project)
                 continue
@@ -184,7 +191,7 @@ public enum LegacyPoolImport {
     // MARK: - Reading the old layout
 
     private static func subfolders(_ dir: URL) -> [URL] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+        ((try? PoolFile.list(dir)) ?? []).map(\.lastPathComponent)
             .filter { !$0.hasPrefix(".") }
             .sorted()
             .map { dir.appendingPathComponent($0) }
@@ -207,10 +214,10 @@ public enum LegacyPoolImport {
     private static func readEvents(_ folder: URL) -> [Event] {
         let dir = folder.appendingPathComponent("events")
         let decoder = JSONDecoder()
-        return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+        return ((try? PoolFile.list(dir)) ?? []).map(\.lastPathComponent)
             .filter { $0.hasSuffix(".json") && !$0.hasPrefix(".") }
             .sorted()
-            .compactMap { try? decoder.decode(Event.self, from: Data(contentsOf: dir.appendingPathComponent($0))) }
+            .compactMap { try? decoder.decode(Event.self, from: PoolFile.read(dir.appendingPathComponent($0))) }
             .sorted { ($0.at ?? 0) < ($1.at ?? 0) }
     }
 
@@ -222,8 +229,14 @@ public enum LegacyPoolImport {
         events.last { $0.kind == "discarded" || $0.kind == "restored" }?.kind == "discarded"
     }
 
+    /// A text file of the old pool as UTF-8, nil when it can't be read.
+    private static func readText(_ url: URL) -> String? {
+        guard let data = try? PoolFile.read(url) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     private static func readItem(_ folder: URL, project: String?) -> WorkItem? {
-        guard let text = try? String(contentsOf: folder.appendingPathComponent("task.md"), encoding: .utf8) else { return nil }
+        guard let text = readText(folder.appendingPathComponent("task.md")) else { return nil }
         let (meta, body) = parseFrontMatter(text)
         let events = readEvents(folder)
 
@@ -258,7 +271,7 @@ public enum LegacyPoolImport {
     }
 
     private static func readFeature(_ folder: URL, project: String) -> Feature? {
-        guard let text = try? String(contentsOf: folder.appendingPathComponent("feature.md"), encoding: .utf8) else { return nil }
+        guard let text = readText(folder.appendingPathComponent("feature.md")) else { return nil }
         let (meta, body) = parseFrontMatter(text)
         let events = readEvents(folder)
         return Feature(

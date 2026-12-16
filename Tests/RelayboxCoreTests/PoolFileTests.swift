@@ -37,6 +37,8 @@ final class PoolFileTests: XCTestCase {
         PoolFile.presenceOverride = nil
         PoolFile.lstatOverride = nil
         PoolFile.ubiquitousOverride = nil
+        PoolFile.beforeOpenHook = nil
+        PoolFile.descriptorPresenceOverride = nil
         env.restore()
         try? FileManager.default.removeItem(at: tmp)
     }
@@ -214,4 +216,110 @@ final class PoolFileTests: XCTestCase {
         XCTAssertEqual(PoolFile.keptLocal(folder: folder), false)
     }
     #endif
+
+    // MARK: reading and listing (RF-2)
+
+    func testReadLocalMissingAndZeroBytes() throws {
+        let url = try write("organize.json", "{\"a\":1}")
+        XCTAssertEqual(try PoolFile.read(url), Data("{\"a\":1}".utf8))
+        XCTAssertNil(try PoolFile.readIfPresent(tmp.appendingPathComponent("fehlt.json")))
+        XCTAssertThrowsError(try PoolFile.read(tmp.appendingPathComponent("fehlt.json"))) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoSuchFile)
+        }
+        XCTAssertEqual(try PoolFile.read(try write("leer.json", "")), Data(), "empty is the parser's business")
+        let zeros = tmp.appendingPathComponent("nullen.json")
+        try Data(repeating: 0, count: 64).write(to: zeros)
+        XCTAssertThrowsError(try PoolFile.read(zeros)) { error in
+            guard case TaskPool.PoolError.unreadable("nullen.json", PoolFile.notFullyLoadedReason) = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testOnlineOnlyFileIsNeverOpened() throws {
+        let url = try write("V-1.json")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
+        PoolFile.presenceOverride = { $0.lastPathComponent == "V-1.json" ? .onlineOnly(.dropbox) : nil }
+        XCTAssertThrowsError(try PoolFile.read(url)) { error in
+            guard case TaskPool.PoolError.notLocal("V-1.json", .dropbox) = error else { return XCTFail("\(error)") }
+        }
+        PoolFile.presenceOverride = nil
+        XCTAssertThrowsError(try PoolFile.read(url)) { error in
+            guard case TaskPool.PoolError.unreadable("V-1.json", "keine Leserechte") = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testStateThatChangesBetweenLookAndOpenIsCaughtAtTheOpenFile() throws {
+        let url = try write("projects.conf", "")
+        PoolFile.descriptorPresenceOverride = { _ in .onlineOnly(.oneDrive) }
+        XCTAssertThrowsError(try PoolFile.read(url)) { error in
+            guard case TaskPool.PoolError.notLocal("projects.conf", .oneDrive) = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    #if canImport(Darwin)
+    func testKDriveAttributeSetAfterTheFirstLookIsCaughtAtTheOpenFile() throws {
+        let url = try write("projects.conf", "Demo\t-\n")
+        PoolFile.beforeOpenHook = { opened in
+            let bytes = Array("O".utf8)
+            _ = setxattr(opened.path, PoolFile.kDriveStatusAttribute, bytes, bytes.count, 0, 0)
+        }
+        XCTAssertThrowsError(try PoolFile.read(url)) { error in
+            guard case TaskPool.PoolError.notLocal("projects.conf", .kDrive) = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testKDriveOnlineOnlyFileIsNotOpened() throws {
+        // (macOS needs read rights for the attribute itself, so „mode 000“ is shown with the override above; here the
+        // hook before opening proves it)
+        let url = try write("V-2.json")
+        setAttribute(PoolFile.kDriveStatusAttribute, "O", at: url)
+        let log = PathLog()
+        PoolFile.beforeOpenHook = { log.add($0.path) }
+        XCTAssertThrowsError(try PoolFile.read(url)) { error in
+            guard case TaskPool.PoolError.notLocal("V-2.json", .kDrive) = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(log.count(url.path), 0, "never got as far as opening")
+        setAttribute(PoolFile.kDriveStatusAttribute, "F", at: url)
+        XCTAssertEqual(try PoolFile.read(url), Data("x".utf8))
+        XCTAssertEqual(log.count(url.path), 1)
+    }
+    #endif
+
+    func testFIFOReturnsInsteadOfHanging() throws {
+        let url = tmp.appendingPathComponent("rohr.json")
+        XCTAssertEqual(mkfifo(url.path, 0o644), 0)
+        let start = Date()
+        XCTAssertThrowsError(try PoolFile.read(url)) { error in
+            guard case TaskPool.PoolError.unreadable("rohr.json", _) = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+    }
+
+    func testOnlineOnlyFolderIsNotListed() throws {
+        let dir = tmp.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        PoolFile.presenceOverride = { $0.lastPathComponent == "tasks" ? .onlineOnly(.googleDrive) : nil }
+        XCTAssertThrowsError(try PoolFile.list(dir, root: tmp)) { error in
+            guard case TaskPool.PoolError.notLocal("tasks", .googleDrive) = error else { return XCTFail("\(error)") }
+        }
+        PoolFile.presenceOverride = nil
+        XCTAssertThrowsError(try PoolFile.list(dir, root: tmp), "listed: no rights") { error in
+            guard case TaskPool.PoolError.unreadable("tasks", _) = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(try PoolFile.list(tmp.appendingPathComponent("fehlt"), root: tmp), [])
+    }
+
+    func testFirstNotLocalBelowAFolder() throws {
+        _ = try write("a/b/c.json")
+        _ = try write("a/d.json")
+        XCTAssertNil(PoolFile.firstNotLocal(below: tmp))
+        PoolFile.presenceOverride = { $0.lastPathComponent == "c.json" ? .loading(.box) : nil }
+        let hit = try XCTUnwrap(PoolFile.firstNotLocal(below: tmp))
+        XCTAssertEqual(hit.path, "a/b/c.json")
+        XCTAssertEqual(hit.service, .box)
+        PoolFile.presenceOverride = { $0.lastPathComponent == "b" ? .onlineOnly(.iCloud) : nil }
+        XCTAssertEqual(PoolFile.firstNotLocal(below: tmp)?.path, "a/b")
+    }
 }
