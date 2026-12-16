@@ -9,6 +9,8 @@ struct BoardView: View {
     @State private var search = ""
     @State private var onlyBugs = false
     @AppStorage("boardLayout") private var savedLayout = "columns"
+    /// Stages folded in the list view (raw values, comma-separated) – „Fertig“ starts folded.
+    @AppStorage("listCollapsedStages") private var collapsedStages = "done"
     @State private var selectedIDs: Set<String> = []
     @State private var creatingKind: CreateKind?
     @State private var showSyncPopover = false
@@ -97,9 +99,20 @@ struct BoardView: View {
 
             // 3 Calm Columns: Ideen | Bauen | Fertig (or List)
             if layout.wrappedValue == "list" {
-                // the standard selection: click or arrow up/down picks the item the details show
-                List(filteredItems, selection: $store.inspectedItemID) { item in
-                    itemRow(item)
+                // the standard selection: click or arrow up/down picks the item the details show; one section per
+                // stage, in working order, each folds with its header (not `Section(isExpanded:)`: outside the
+                // sidebar style it shows no disclosure triangle)
+                List(selection: $store.inspectedItemID) {
+                    ForEach([Stage.build, .ideas, .done], id: \.self) { stage in
+                        let items = filteredItems.filter { $0.stage == stage }
+                        Section {
+                            if !isCollapsed(stage) {
+                                ForEach(items) { item in itemRow(item) }
+                            }
+                        } header: {
+                            stageHeader(stage, count: items.count)
+                        }
+                    }
                 }
             } else {
                 HStack(alignment: .top, spacing: 14) {
@@ -467,21 +480,7 @@ struct BoardView: View {
                 }
                 .cardText()
                 Spacer()
-                if item.stage != .done {
-                    let local = store.isLocal(project)
-                    Button {
-                        store.runRB(project: project, args: [store.organization.cli.develop.cliSlug, item.tag])
-                    } label: { Image(systemName: "terminal") }
-                        .buttonStyle(.borderless).font(.caption).foregroundStyle(local ? Color.blue : Color.secondary)
-                        .disabled(!local)
-                        .help(local ? "Mit KI bearbeiten (\(item.tag))" : RelayboxStore.notLocalHelp)
-                    Button {
-                        store.runRB(project: project, args: ["pruefen", item.tag])
-                    } label: { Image(systemName: "checkmark.shield") }
-                        .buttonStyle(.borderless).font(.caption).foregroundStyle(local ? Color.green : Color.secondary)
-                        .disabled(!local)
-                        .help(local ? "Mit Zweit-KI prüfen (\(item.tag))" : RelayboxStore.notLocalHelp)
-                }
+                itemActions(item)
             }
         }
         .padding(10)
@@ -522,14 +521,66 @@ struct BoardView: View {
         return parts.joined(separator: ", ")
     }
 
+    /// „Mit KI bearbeiten“ and „Mit Zweit-KI prüfen“ for an item that isn't done – on the card and in the list row.
+    @ViewBuilder private func itemActions(_ item: WorkItem) -> some View {
+        if item.stage != .done {
+            let local = store.isLocal(project)
+            Button {
+                store.runRB(project: project, args: [store.organization.cli.develop.cliSlug, item.tag])
+            } label: { RowSymbol(systemName: "terminal", color: local ? .blue : .secondary) }
+                .buttonStyle(.borderless).font(.caption)
+                .disabled(!local)
+                .help(local ? "Mit KI bearbeiten (\(item.tag))" : RelayboxStore.notLocalHelp)
+            Button {
+                store.runRB(project: project, args: ["pruefen", item.tag])
+            } label: { RowSymbol(systemName: "checkmark.shield", color: local ? .green : .secondary) }
+                .buttonStyle(.borderless).font(.caption)
+                .disabled(!local)
+                .help(local ? "Mit Zweit-KI prüfen (\(item.tag))" : RelayboxStore.notLocalHelp)
+        }
+    }
+
     private func itemRow(_ item: WorkItem) -> some View {
         HStack(spacing: 10) {
+            // fixed width: the titles start in one line, from V-1 to V-100
             ItemTagText(item: item)
+                .frame(width: 48, alignment: .leading)
             Text(item.title).fontWeight(.medium)
             Spacer()
             reviewBadgePill(item.reviewBadge)
-            Text(item.stage.label).font(.caption).foregroundStyle(.secondary)
+            itemActions(item)
         }
+    }
+
+    private func isCollapsed(_ stage: Stage) -> Bool {
+        collapsedStages.split(separator: ",").contains { $0 == stage.rawValue }
+    }
+
+    private func toggleCollapsed(_ stage: Stage) {
+        var set = Set(collapsedStages.split(separator: ",").map(String.init))
+        if set.contains(stage.rawValue) { set.remove(stage.rawValue) } else { set.insert(stage.rawValue) }
+        collapsedStages = Stage.allCases.map(\.rawValue).filter(set.contains).joined(separator: ",")
+    }
+
+    /// A section header of the list view: „Bauen (3)“ with an arrow, a click folds or unfolds the section.
+    private func stageHeader(_ stage: Stage, count: Int) -> some View {
+        let collapsed = isCollapsed(stage)
+        return Button { toggleCollapsed(stage) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 12)
+                Text("\(stage.label) (\(count))")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(collapsed ? "Aufklappen" : "Zuklappen")
+        .accessibilityLabel("\(stage.label) (\(count))")
+        .accessibilityValue(collapsed ? "eingeklappt" : "aufgeklappt")
     }
 
     @ViewBuilder private func reviewBadgePill(_ badge: ReviewBadge) -> some View {
@@ -588,6 +639,18 @@ struct ItemTagText: View {
         Text(item.tag)
             .font(.caption.monospacedDigit().weight(.bold))
             .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(item.isBug ? Color.red : Color.accentColor))
+    }
+}
+
+/// A symbol in its colour – in a selected list row (blue background) in the row's text colour, so it stays visible.
+struct RowSymbol: View {
+    let systemName: String
+    let color: Color
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        Image(systemName: systemName)
+            .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(color))
     }
 }
 
