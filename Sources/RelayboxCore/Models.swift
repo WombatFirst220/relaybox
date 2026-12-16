@@ -127,8 +127,17 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
         return nil
     }
 
+    /// The newest review state. A build session started after the last verdict (`[entwickelt-mit:` note)
+    /// voids it: the code has changed since, so it counts as unreviewed again.
     public var reviewBadge: ReviewBadge {
+        var sawNewerSession = false
         for n in notes.reversed() {
+            if n.text.hasPrefix("[entwickelt-mit:") {
+                sawNewerSession = true
+                continue
+            }
+            let isVerdict = n.text.hasPrefix("[pruefung:ok:") || n.text.hasPrefix("[pruefung:zurueck:") || n.text.hasPrefix("[ungeprueft]")
+            if isVerdict && sawNewerSession { return .unreviewed }
             if n.text.hasPrefix("[pruefung:ok:"), let end = n.text.firstIndex(of: "]") {
                 let rev = String(n.text[n.text.index(n.text.startIndex, offsetBy: "[pruefung:ok:".count)..<end])
                 let summary = String(n.text[n.text.index(after: end)...]).trimmingCharacters(in: .whitespaces)

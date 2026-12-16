@@ -58,6 +58,23 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(pool.loadItems(project: "Demo").first?.reviewBadge, .rejected(reviewer: "agy", summary: "Test fehlt"))
     }
 
+    func testBuildSessionAfterVerdictVoidsReviewBadge() {
+        func badge(_ texts: [String]) -> ReviewBadge {
+            var item = WorkItem(project: "Demo", title: "Dark Mode")
+            item.notes = texts.map { ItemNote(machine: "test-mac", text: $0) }
+            return item.reviewBadge
+        }
+        let ok = "[pruefung:ok:codex] Alles gruen"
+        let session = "[entwickelt-mit:claude] Sitzung gestartet"
+        XCTAssertEqual(badge([ok]), .passed(reviewer: "codex", summary: "Alles gruen"))
+        XCTAssertEqual(badge([ok, session]), .unreviewed)
+        XCTAssertEqual(badge([session]), .none)
+        XCTAssertEqual(badge([session, "[ungeprueft] Fertig gebaut"]), .unreviewed)
+        XCTAssertEqual(badge(["[pruefung:zurueck:agy] Test fehlt", session]), .unreviewed)
+        XCTAssertEqual(badge([ok, session, ok]), .passed(reviewer: "codex", summary: "Alles gruen"))
+        XCTAssertEqual(badge([ok, "siehe [entwickelt-mit:x]"]), .passed(reviewer: "codex", summary: "Alles gruen"))
+    }
+
     func testPoolMigrationCopiesAndVerifiesFiles() throws {
         let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-mig-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: base) }
