@@ -266,7 +266,7 @@ final class RelayboxTUI {
             case .char("n"), .char("N"):
                 createKindIdx = 0; formTitle = ""; formDetails = ""; formActiveField = 0; formSplitFeature = true
                 overlay = .createType
-            case .char("x"), .char("X"), .backspace:
+            case .char("x"), .char("X"):
                 if activePane == .items {
                     let targets = bulkOrCurrent()
                     if !targets.isEmpty { pendingDelete = targets; overlay = .confirmDelete }
@@ -347,7 +347,8 @@ final class RelayboxTUI {
     private static let pasteOutsideField = "Einfügen geht nur in einem Eingabefeld."
 
     private func handleOverlay(_ key: Key) {
-        if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion {
+        // (in the delete dialog a paste cancels like any other key)
+        if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion, overlay != .confirmDelete {
             statusMessage = Self.pasteOutsideField
             return
         }
@@ -423,7 +424,7 @@ final class RelayboxTUI {
                 _ = try? ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 reloadMeta(); reloadItems(); overlay = .none; statusMessage = "\(item.tag) als Fertig markiert."
-            case .char("x"), .char("X"), .backspace:
+            case .char("x"), .char("X"):
                 pendingDelete = [item]; overlay = .confirmDelete
             default: break
             }
@@ -444,15 +445,18 @@ final class RelayboxTUI {
             default: break
             }
         case .confirmDelete:
+            // only j/y delete (there is no way back in the cockpit); Enter, Esc and every other key cancel
             switch key {
-            case .char("j"), .char("J"), .char("y"), .char("Y"), .enter:
-                for it in pendingDelete { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
+            case .char("j"), .char("J"), .char("y"), .char("Y"):
+                let done = pendingDelete
+                for it in done { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
-                reloadMeta(); reloadItems(); statusMessage = "Gelöscht."
-            case .escape, .char("n"), .char("N"), .char("q"):
+                reloadMeta(); reloadItems()
+                statusMessage = done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht."
+            default:
                 pendingDelete = []; overlay = .none
-            default: break
+                statusMessage = "Nichts gelöscht."
             }
         }
     }
@@ -868,8 +872,17 @@ final class RelayboxTUI {
             boxLines.append("\(Pal.acc)╰\(padPlain("─ [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
         case .confirmDelete:
             boxLines.append("\(Pal.err)\(Pal.bold)╭\(padPlain(" Löschen bestätigen ", iw, fill: "─"))╮\(Pal.reset)")
-            boxLines.append("\(Pal.err)│\(Pal.barBG)\(Pal.text)\(padPlain(" \(pendingDelete.count) Vorhaben wirklich löschen?", iw))\(Pal.reset)\(Pal.err)│\(Pal.reset)")
-            boxLines.append("\(Pal.err)╰\(padPlain("─ [j] Löschen · [n/Esc] Abbrechen ", iw, fill: "─"))╯\(Pal.reset)")
+            let what: String
+            if pendingDelete.count == 1, let it = pendingDelete.first {
+                what = " \(it.tag) \(it.title)"
+            } else {
+                let tags = pendingDelete.prefix(6).map(\.tag).joined(separator: ", ")
+                what = " \(pendingDelete.count) Vorhaben: \(tags)\(pendingDelete.count > 6 ? " …" : "")"
+            }
+            for line in [what, " wirklich löschen?"] {
+                boxLines.append("\(Pal.err)│\(Pal.barBG)\(Pal.text)\(padPlain(line, iw))\(Pal.reset)\(Pal.err)│\(Pal.reset)")
+            }
+            boxLines.append("\(Pal.err)╰\(padPlain("─ [j] Löschen · [Enter/Esc] Abbrechen ", iw, fill: "─"))╯\(Pal.reset)")
         case .help:
             boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Relaybox Kurztasten ", iw, fill: "─"))╮\(Pal.reset)")
             for h in [
