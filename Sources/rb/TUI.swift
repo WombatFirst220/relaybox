@@ -147,7 +147,10 @@ final class RelayboxTUI {
     private var inputMode: InputMode = .normal
     private var filterText = ""
     private var commandBuffer = ""
-    private var statusMessage = ""
+    /// Kind of a status line message: success (green „✓“), hint (yellow „!“) or error (red „✗“).
+    private enum StatusKind { case ok, hint, error }
+    /// The message in the bottom line; it lasts until the next key press (then the key bar is back).
+    private var status: (kind: StatusKind, text: String)?
     /// The pool moved away (`UMGEZOGEN.json`): shown in the head bar instead of branch and machine.
     private var movedNotice: String?
     private var origTermios = termios()
@@ -207,6 +210,7 @@ final class RelayboxTUI {
             guard let key = readKey(pasteFallback: acceptsText) else { continue }
             if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
             if key == .resize { needsClear = true; continue }
+            status = nil  // a message lasts until the next key press; the key is then handled as usual
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal {
                 handleInput(key)
@@ -215,12 +219,12 @@ final class RelayboxTUI {
             }
 
             switch key {
-            case .paste: statusMessage = Self.pasteOutsideField
+            case .paste: say(.hint, Self.pasteOutsideField)
             case .char("q"), .ctrlC:
                 return 0
             case .escape:
                 if !filterText.isEmpty { changeFilter { $0 = "" } }
-                else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); statusMessage = "Markierung aufgehoben." }
+                else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); say(.hint, "Markierung aufgehoben.") }
                 else if activePane == .items { switchPane(to: .projects) }
                 else { return 0 }
             case .tab:
@@ -251,9 +255,8 @@ final class RelayboxTUI {
                 } else if activePane == .items, let item = selectedItem {
                     if markedItemIDs.contains(item.id) { markedItemIDs.remove(item.id) } else { markedItemIDs.insert(item.id) }
                     moveSelection(1)
-                    statusMessage = markedItemIDs.isEmpty ? "" : "\(markedItemIDs.count) markiert ([x] Löschen · [f] Fertig · [Esc] Aufheben)"
                 } else if activePane == .projects {
-                    statusMessage = Self.chooseItemFirst
+                    say(.hint, Self.chooseItemFirst)
                 }
             case .enter:
                 if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
@@ -266,7 +269,7 @@ final class RelayboxTUI {
                 }
             case .char("o"), .char("O"), .char("i"), .char("I"):
                 if focusedItem != nil { overlay = .itemDetail }
-                else { statusMessage = Self.chooseItemFirst }
+                else { say(.hint, Self.chooseItemFirst) }
             case .char("n"), .char("N"):
                 createKindIdx = 0; formTitle = ""; formDetails = ""; formActiveField = 0; formSplitFeature = true
                 overlay = .createType
@@ -275,12 +278,12 @@ final class RelayboxTUI {
                     let targets = bulkOrCurrent()
                     if !targets.isEmpty { pendingDelete = targets; overlay = .confirmDelete }
                 } else {
-                    statusMessage = Self.chooseItemFirst
+                    say(.hint, Self.chooseItemFirst)
                 }
             case .char("f"), .char("F"):
                 // never on the item last chosen while the project pane is active: no row is highlighted there
                 if activePane == .projects {
-                    statusMessage = Self.chooseItemFirst
+                    say(.hint, Self.chooseItemFirst)
                 } else if let proj = selectedProject {
                     let targets = bulkOrCurrent().filter { $0.stage != .done }
                     let saved = poolWrite(targets) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
@@ -288,7 +291,7 @@ final class RelayboxTUI {
                         markedItemIDs.removeAll()
                         ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
                         reloadMeta(); reloadItems()
-                        if saved { statusMessage = "\(targets.count) Vorhaben als Fertig markiert." }
+                        if saved { say(.ok, "\(targets.count) Vorhaben als Fertig markiert.") }
                     }
                 }
             case .char("/"): inputMode = .filter
@@ -325,7 +328,7 @@ final class RelayboxTUI {
                     }
                 }
             case .char("r"):
-                reloadMeta(); reloadItems(); statusMessage = "Aktualisiert."
+                reloadMeta(); reloadItems(); say(.ok, "Aktualisiert.")
             case .char("R"):
                 openAIPicker(forRelease: true)
             default: break
@@ -336,9 +339,9 @@ final class RelayboxTUI {
     // MARK: - Overlays
 
     private func openAIPicker(forRelease: Bool) {
-        guard selectedProject != nil else { statusMessage = "Kein Projekt gewählt."; return }
+        guard selectedProject != nil else { say(.error, "Kein Projekt gewählt."); return }
         aiPickerDrives = AIRunner.installedDrives()
-        guard !aiPickerDrives.isEmpty else { statusMessage = "Keine KI-CLI gefunden."; return }
+        guard !aiPickerDrives.isEmpty else { say(.error, "Keine KI-CLI gefunden."); return }
         aiPickerIdx = aiPickerDrives.firstIndex(of: ctx.pool.loadOrganization().cli.develop) ?? 0
         aiPickerForRelease = forRelease
         overlay = .aiPicker
@@ -358,7 +361,7 @@ final class RelayboxTUI {
     private func handleOverlay(_ key: Key) {
         // (in the delete dialog a paste cancels like any other key)
         if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion, overlay != .confirmDelete {
-            statusMessage = Self.pasteOutsideField
+            say(.hint, Self.pasteOutsideField)
             return
         }
         switch overlay {
@@ -401,7 +404,7 @@ final class RelayboxTUI {
                 // title is one line; the story keeps its line breaks
                 if formActiveField == 0 { formTitle += TerminalKey.fieldText(text, multiline: false) }
                 else if formActiveField == 1 { formDetails += TerminalKey.fieldText(text, multiline: true) }
-                else { statusMessage = Self.pasteOutsideField }
+                else { say(.hint, Self.pasteOutsideField) }
             case .backspace:
                 if formActiveField == 0, !formTitle.isEmpty { formTitle.removeLast() }
                 else if formActiveField == 1, !formDetails.isEmpty { formDetails.removeLast() }
@@ -426,14 +429,14 @@ final class RelayboxTUI {
                 criterionInput = ""; overlay = .addCriterion
             case .char("g"), .char("G"):
                 switch ClipboardAttachment.saveScreenshot(to: item, pool: ctx.pool) {
-                case .success(let f): reloadItems(); statusMessage = "Screenshot angehängt: \(f)"
-                case .failure(let e): statusMessage = e.localizedDescription
+                case .success(let f): reloadItems(); say(.ok, "Screenshot angehängt: \(f)")
+                case .failure(let e): say(.error, e.localizedDescription)
                 }
             case .char("f"), .char("F"):
                 let saved = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 reloadMeta(); reloadItems(); overlay = .none
-                if saved { statusMessage = "\(item.tag) als Fertig markiert." }
+                if saved { say(.ok, "\(item.tag) als Fertig markiert.") }
             case .char("x"), .char("X"):
                 pendingDelete = [item]; overlay = .confirmDelete
             default: break
@@ -463,24 +466,24 @@ final class RelayboxTUI {
                 if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
                 reloadMeta(); reloadItems()
-                if saved { statusMessage = done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht." }
+                if saved { say(.ok, done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht.") }
             default:
                 pendingDelete = []; overlay = .none
-                statusMessage = "Nichts gelöscht."
+                say(.hint, "Nichts gelöscht.")
             }
         }
     }
 
     private func saveForm(isEdit: Bool) {
         let t = formTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { statusMessage = "Titel darf nicht leer sein."; return }
+        guard !t.isEmpty else { say(.error, "Titel darf nicht leer sein."); return }
         if isEdit, let item = selectedItem {
             let details = formDetails.trimmingCharacters(in: .whitespacesAndNewlines)
             // not saved: the form stays open with the text, the reason is in the status line
             guard poolWrite([item], { it in try ctx.pool.update(id: it.id, project: it.project) { $0.title = t; $0.details = details } })
             else { return }
             if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
-            reloadItems(); overlay = .itemDetail; statusMessage = "\(item.tag) gespeichert."
+            reloadItems(); overlay = .itemDetail; say(.ok, "\(item.tag) gespeichert.")
             return
         }
         guard let proj = selectedProject else { overlay = .none; return }
@@ -495,7 +498,7 @@ final class RelayboxTUI {
                 if formSplitFeature {
                     runExternal { _ in _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: created.tag) }
                 } else {
-                    statusMessage = "Feature angelegt (\(created.tag))."
+                    say(.ok, "Feature angelegt (\(created.tag)).")
                 }
             }
         } else {
@@ -504,7 +507,7 @@ final class RelayboxTUI {
             }) {
                 ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
                 reloadMeta(); reloadItems(); overlay = .none
-                statusMessage = "\(created.tag) angelegt."
+                say(.ok, "\(created.tag) angelegt.")
             }
         }
     }
@@ -516,7 +519,7 @@ final class RelayboxTUI {
             for it in items { _ = try change(it) }
             return true
         } catch {
-            statusMessage = error.localizedDescription
+            say(.error, error.localizedDescription)
             return false
         }
     }
@@ -526,9 +529,14 @@ final class RelayboxTUI {
         do {
             return try create()
         } catch {
-            statusMessage = error.localizedDescription
+            say(.error, error.localizedDescription)
             return nil
         }
+    }
+
+    /// Shows `text` in the bottom line until the next key press.
+    private func say(_ kind: StatusKind, _ text: String) {
+        status = (kind, text)
     }
 
     private func launchPickedAI(_ kind: DriveKind) {
@@ -539,7 +547,7 @@ final class RelayboxTUI {
         if isRel { _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind) }
         else { _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false) }
         enterTUI(); reloadMeta(); reloadItems()
-        statusMessage = isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label)."
+        say(.ok, isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label).")
     }
 
     private func handleInput(_ key: Key) {
@@ -634,6 +642,10 @@ final class RelayboxTUI {
     }
 
     private func reloadItems() {
+        // marks belong to the project they were set in: say so when a project change drops them
+        if !markedItemIDs.isEmpty, selectedProject?.name != itemsProject {
+            say(.hint, "Markierung aufgehoben (Projekt gewechselt).")
+        }
         itemsProject = selectedProject?.name
         guard let proj = selectedProject else { items = []; return }
         items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
@@ -846,8 +858,17 @@ final class RelayboxTUI {
             out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.cyan) /\(filterText)_\(Pal.reset)\u{1B}[K"
         } else if inputMode == .command {
             out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.acc) :\(commandBuffer)_\(Pal.reset)\u{1B}[K"
-        } else if !statusMessage.isEmpty {
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.ok) \(padPlain(statusMessage, cols - 1))\(Pal.reset)"
+        } else if let status {
+            let (color, mark) = switch status.kind {
+            case .ok: (Pal.ok, "✓")
+            case .hint: (Pal.warn, "!")
+            case .error: (Pal.err, "✗")
+            }
+            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(color) \(padPlain("\(mark) \(status.text)", cols - 1))\(Pal.reset)"
+        } else if !markedItemIDs.isEmpty {
+            // as long as items are marked, the line says so (from the state, so it is never out of date)
+            let line = "\(markedItemIDs.count) markiert · [x] Löschen · [f] Fertig · [Esc] Aufheben"
+            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.acc) \(padPlain(line, cols - 1))\(Pal.reset)"
         } else {
             let keys = " [↑↓] Wählen  [Tab] Spalte  [Enter] KI  [o] Details  [n] Neu  [Space] Mark.  [p] Prüfen  [R] Release  [s] Sync  [u] Park  [?] Hilfe  [q] Ende"
             out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.text)\(padPlain(keys, cols))\(Pal.reset)"
