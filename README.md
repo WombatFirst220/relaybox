@@ -98,6 +98,10 @@ rb --version                    Fassung anzeigen
 Projekte außerhalb des Projekte-Ordners holt `rb sync` auf einem neuen Rechner nicht von selbst: dort einmal selbst
 klonen (oder mit `rb projekt add <Pfad>` neu aufnehmen). Vorhandene Ordner benutzt Relaybox wie gewohnt.
 
+**Farben:** Das Cockpit nutzt seine vollen Farben nur, wenn das Terminal `COLORTERM=truecolor` (oder `24bit`) meldet,
+sonst die 16 Grundfarben – das ist über SSH oft der Fall, weil `COLORTERM` dort meist nicht mitkommt. Mit
+`NO_COLOR=1` oder `TERM=dumb` bleiben `rb` und das Cockpit ganz ohne Farbe; die gewählte Zeile trägt immer ein „›“.
+
 ### Prüf-KI: Tests ausführen
 
 `rb pruefen` bittet die Prüf-KI, die vorhandenen Tests auszuführen. Ob sie dafür im Projektordner Befehle ausführen

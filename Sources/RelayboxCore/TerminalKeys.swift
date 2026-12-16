@@ -214,6 +214,22 @@ public enum TerminalColor {
     }
 }
 
+/// How many colours the cockpit uses, decided once at start.
+/// - `full`: its own 24-bit palette – only when `COLORTERM` says the terminal can (`truecolor` or `24bit`).
+/// - `basic`: the 16 ANSI colours without own backgrounds (selection and bars in inverse video) – every other terminal,
+///   also over SSH, where `COLORTERM` is often not passed on.
+/// - `none`: only bold and inverse – when colour is not allowed (`TerminalColor.allowed`: `NO_COLOR`, `TERM=dumb`).
+public enum TerminalColorMode: Equatable, Sendable {
+    case full, basic, none
+
+    public static func detect(environment: [String: String]) -> TerminalColorMode {
+        guard TerminalColor.allowed(environment: environment) else { return .none }
+        let colorTerm = (environment["COLORTERM"] ?? "").lowercased()
+        if colorTerm.contains("truecolor") || colorTerm.contains("24bit") { return .full }
+        return .basic
+    }
+}
+
 /// The key bar at the bottom of the cockpit: the keys of the active pane on the left, the always-needed keys
 /// (help, quit) on the right.
 public enum KeyBar {

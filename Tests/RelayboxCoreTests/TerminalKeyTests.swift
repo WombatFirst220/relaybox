@@ -159,6 +159,18 @@ final class TerminalColorTests: XCTestCase {
         XCTAssertFalse(TerminalColor.allowed(environment: ["TERM": "dumb"]))
         XCTAssertFalse(TerminalColor.allowed(environment: ["TERM": "dumb", "NO_COLOR": ""]))
     }
+
+    func testCockpitColorModeFromEnvironment() {
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["NO_COLOR": "1", "COLORTERM": "truecolor"]), .none)
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "xterm-256color", "COLORTERM": "truecolor"]), .full)
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "xterm-256color", "COLORTERM": "24bit"]), .full)
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "xterm-256color"]), .basic, "no COLORTERM: 16 colours")
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "xterm"]), .basic)
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "dumb", "COLORTERM": "truecolor"]), .none)
+        // an empty NO_COLOR is ignored
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["NO_COLOR": "", "COLORTERM": "truecolor"]), .full)
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["NO_COLOR": ""]), .basic)
+    }
 }
 
 final class PathCheckTests: XCTestCase {

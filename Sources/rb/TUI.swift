@@ -53,7 +53,7 @@ private func tuiResizeHandler(_ sig: Int32) {
     _ = write(TerminalGuard.wakeWriteFD, &b, 1)
 }
 
-/// Norton-Commander-style two-pane TrueColor TUI for `rb` (macOS & Linux).
+/// Norton-Commander-style two-pane TUI for `rb` (macOS & Linux); 24-bit colour, 16 colours or none (`TerminalColorMode`).
 final class RelayboxTUI {
     private enum Pane { case projects, items }
     private enum InputMode { case normal, filter, command }
@@ -71,23 +71,35 @@ final class RelayboxTUI {
         }
     }
 
-    private enum Pal {
-        static let reset  = "\u{1B}[0m"
-        static let bold   = "\u{1B}[1m"
-        static let bg     = "\u{1B}[48;2;15;17;23m"
-        static let barBG  = "\u{1B}[48;2;24;28;40m"
-        static let selBG  = "\u{1B}[48;2;45;38;72m"
-        static let pillBG = "\u{1B}[48;2;167;139;250m"
-        static let border = "\u{1B}[38;2;55;62;82m"
-        static let text   = "\u{1B}[38;2;234;237;247m"
-        static let muted  = "\u{1B}[38;2;138;146;166m"
-        static let acc    = "\u{1B}[38;2;167;139;250m"
-        static let acc2   = "\u{1B}[38;2;244;114;182m"
-        static let cyan   = "\u{1B}[38;2;103;232;249m"
-        static let ok     = "\u{1B}[38;2;74;222;128m"
-        static let warn   = "\u{1B}[38;2;250;204;21m"
-        static let err    = "\u{1B}[38;2;248;113;113m"
-        static let ink    = "\u{1B}[38;2;15;17;23m"
+    /// The cockpit's colours for one `TerminalColorMode` (chosen once at start). In `basic` and `plain` there are no own
+    /// backgrounds: bars are the terminal's default, the selection is inverse video (`ESC[7m`).
+    private struct Palette {
+        var reset = "\u{1B}[0m"
+        var bold = "\u{1B}[1m"
+        var bg = "", barBG = "", selBG = "\u{1B}[7m"
+        var border = "", text = "", muted = "", acc = "", acc2 = "", cyan = "", ok = "", warn = "", err = ""
+
+        /// 24-bit colours (`COLORTERM=truecolor`).
+        static let full = Palette(
+            bg: "\u{1B}[48;2;15;17;23m", barBG: "\u{1B}[48;2;24;28;40m", selBG: "\u{1B}[48;2;45;38;72m",
+            border: "\u{1B}[38;2;55;62;82m", text: "\u{1B}[38;2;234;237;247m",
+            muted: "\u{1B}[38;2;138;146;166m", acc: "\u{1B}[38;2;167;139;250m", acc2: "\u{1B}[38;2;244;114;182m",
+            cyan: "\u{1B}[38;2;103;232;249m", ok: "\u{1B}[38;2;74;222;128m", warn: "\u{1B}[38;2;250;204;21m",
+            err: "\u{1B}[38;2;248;113;113m")
+        /// The 16 ANSI colours: text in the terminal's own colour, dimmed, magenta accent, cyan, green, yellow, red.
+        static let basic = Palette(
+            border: "\u{1B}[2m", muted: "\u{1B}[2m", acc: "\u{1B}[35m", acc2: "\u{1B}[35m", cyan: "\u{1B}[36m",
+            ok: "\u{1B}[32m", warn: "\u{1B}[33m", err: "\u{1B}[31m")
+        /// No colour at all (`NO_COLOR`, `TERM=dumb`): only bold and inverse.
+        static let plain = Palette()
+
+        static func of(_ mode: TerminalColorMode) -> Palette {
+            switch mode {
+            case .full: full
+            case .basic: basic
+            case .none: plain
+            }
+        }
     }
 
     private enum ProjectRow {
@@ -113,6 +125,8 @@ final class RelayboxTUI {
     }
 
     private var ctx: CLIContext
+    /// Colours for this terminal (`TerminalColorMode`, decided at start).
+    private let pal = Palette.of(TerminalColorMode.detect(environment: ProcessInfo.processInfo.environment))
     private var categories: [ProjectCategory] = []
     private var collapsedCategories: Set<String> = []
     private var selectedRowIdx = 0
@@ -692,9 +706,9 @@ final class RelayboxTUI {
         let q = (activePane == .items ? filterText : "").lowercased()
         let f = q.isEmpty ? items : items.filter { "\($0.tag) \($0.title) \($0.details)".lowercased().contains(q) }
         let groups: [(String, String, [WorkItem], String)] = [
-            ("build", "BAUEN", f.filter { $0.stage == .build }, Pal.warn),
-            ("ideas", "IDEEN", f.filter { $0.stage == .ideas }, Pal.cyan),
-            ("done", "FERTIG", f.filter { $0.stage == .done }, Pal.ok)
+            ("build", "BAUEN", f.filter { $0.stage == .build }, pal.warn),
+            ("ideas", "IDEEN", f.filter { $0.stage == .ideas }, pal.cyan),
+            ("done", "FERTIG", f.filter { $0.stage == .done }, pal.ok)
         ]
         var rows: [ItemRow] = []
         for (k, title, list, col) in groups where !list.isEmpty {
@@ -781,15 +795,15 @@ final class RelayboxTUI {
         let rightMeta = TerminalText.line(proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName)
         let topLeft = " ◆ relaybox"
         if let movedNotice {
-            out += "\u{1B}[1;1H\(Pal.barBG)\(Pal.acc)\(Pal.bold)\(topLeft)\(Pal.reset)\(Pal.barBG)\(Pal.warn)"
-                + padPlain("  ! \(movedNotice)", max(0, cols - topLeft.count)) + Pal.reset
+            out += "\u{1B}[1;1H\(pal.barBG)\(pal.acc)\(pal.bold)\(topLeft)\(pal.reset)\(pal.barBG)\(pal.warn)"
+                + padPlain("  ! \(movedNotice)", max(0, cols - topLeft.count)) + pal.reset
         } else {
             let padTop = max(1, cols - topLeft.count - rightMeta.count - 1)
-            out += "\u{1B}[1;1H\(Pal.barBG)\(Pal.acc)\(Pal.bold)\(topLeft)\(Pal.reset)\(Pal.barBG)" + String(repeating: " ", count: padTop) + "\(Pal.muted)\(rightMeta) \(Pal.reset)"
+            out += "\u{1B}[1;1H\(pal.barBG)\(pal.acc)\(pal.bold)\(topLeft)\(pal.reset)\(pal.barBG)" + String(repeating: " ", count: padTop) + "\(pal.muted)\(rightMeta) \(pal.reset)"
         }
 
         // Top border
-        out += "\u{1B}[2;1H\(Pal.bg)\(Pal.border)╭" + String(repeating: "─", count: leftW) + "┬" + String(repeating: "─", count: rightW) + "╮\(Pal.reset)"
+        out += "\u{1B}[2;1H\(pal.bg)\(pal.border)╭" + String(repeating: "─", count: leftW) + "┬" + String(repeating: "─", count: rightW) + "╮\(pal.reset)"
 
         let previewH = 4
         let listH = max(2, bodyH - previewH)
@@ -828,14 +842,14 @@ final class RelayboxTUI {
                 switch pRows[idx] {
                 case .header(let name, let c, let col):
                     let label = name == Self.looseCategoryKey ? "OHNE KATEGORIE" : name.uppercased()
-                    let txt = " \(col ? "▸" : "▾") \(label) (\(c))"
-                    return "\(sel ? Pal.selBG : Pal.bg)\(Pal.muted)\(Pal.bold)\(padPlain(txt, leftW))\(Pal.reset)"
+                    let txt = selectionMark(" \(col ? "▸" : "▾") \(label) (\(c))", sel)
+                    return "\(sel ? pal.selBG : pal.bg)\(pal.muted)\(pal.bold)\(padPlain(txt, leftW))\(pal.reset)"
                 case .project(let p):
                     let cnt = itemCounts[p.name] ?? 0
                     let mark = (dirtyCache[p.name] ?? 0) > 0 ? "●" : "○"
-                    let line = "  \(mark) \(padPlain(p.name, max(4, leftW - 8))) \(cnt > 0 ? "\(cnt)" : ".")"
-                    let col = sel ? "\(Pal.selBG)\(Pal.acc)\(Pal.bold)" : "\(Pal.bg)\(Pal.text)"
-                    return "\(col)\(padPlain(line, leftW))\(Pal.reset)"
+                    let line = selectionMark("  \(mark) \(padPlain(p.name, max(4, leftW - 8))) \(cnt > 0 ? "\(cnt)" : ".")", sel)
+                    let col = sel ? "\(pal.selBG)\(pal.acc)\(pal.bold)" : "\(pal.bg)\(pal.text)"
+                    return "\(col)\(padPlain(line, leftW))\(pal.reset)"
                 }
             }()
 
@@ -854,29 +868,29 @@ final class RelayboxTUI {
                 }
                 if r == listH {
                     let pTitle = focusedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
-                    return "\(Pal.bg)\(Pal.border)\(padPlain(pTitle, rightW, fill: "─"))\(Pal.reset)"
+                    return "\(pal.bg)\(pal.border)\(padPlain(pTitle, rightW, fill: "─"))\(pal.reset)"
                 }
                 if r > listH {
                     let pIdx = r - listH - 1
                     guard let it = focusedItem else {
                         let hint = activePane == .items ? (iRows.isEmpty ? "" : "  Mit ↑/↓ ein Vorhaben auswählen.")
                             : (proj != nil ? "  [Tab] wechselt zu den Vorhaben dieses Projekts." : "")
-                        return pIdx == 0 ? "\(Pal.bg)\(Pal.muted)\(padPlain(hint, rightW))\(Pal.reset)" : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                        return pIdx == 0 ? "\(pal.bg)\(pal.muted)\(padPlain(hint, rightW))\(pal.reset)" : "\(pal.bg)" + String(repeating: " ", count: rightW)
                     }
                     let lines = previewLines(it, width: rightW)
-                    return pIdx < lines.count ? lines[pIdx] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                    return pIdx < lines.count ? lines[pIdx] : "\(pal.bg)" + String(repeating: " ", count: rightW)
                 }
                 if activePane == .items, !filterText.isEmpty, iRows.isEmpty {
                     let lines = noMatchLines(width: rightW)
-                    return r - 1 < lines.count ? lines[r - 1] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                    return r - 1 < lines.count ? lines[r - 1] : "\(pal.bg)" + String(repeating: " ", count: rightW)
                 }
                 let idx = itemScroll + r - 1
-                guard idx < iRows.count else { return "\(Pal.bg)" + String(repeating: " ", count: rightW) }
+                guard idx < iRows.count else { return "\(pal.bg)" + String(repeating: " ", count: rightW) }
                 let sel = (activePane == .items && idx == selectedItemRowIdx)
                 switch iRows[idx] {
                 case .header(_, let t, let c, let col, let color):
-                    let txt = " \(col ? "▸" : "▾") \(t) (\(c))"
-                    return "\(sel ? Pal.selBG : Pal.bg)\(color)\(Pal.bold)\(padPlain(txt, rightW))\(Pal.reset)"
+                    let txt = selectionMark(" \(col ? "▸" : "▾") \(t) (\(c))", sel)
+                    return "\(sel ? pal.selBG : pal.bg)\(color)\(pal.bold)\(padPlain(txt, rightW))\(pal.reset)"
                 case .item(let it):
                     let marked = markedItemIDs.contains(it.id)
                     let badge: String = {
@@ -888,18 +902,18 @@ final class RelayboxTUI {
                         }
                     }()
                     let prefix = marked ? " * " : "   "
-                    let txt = "\(prefix)\(it.tag) \(it.title)\(badge)"
-                    let fg = it.isBug ? Pal.err : (it.stage == .build ? Pal.warn : (it.stage == .done ? Pal.ok : Pal.text))
-                    return "\(sel ? Pal.selBG : Pal.bg)\(fg)\(sel ? Pal.bold : "")\(padPlain(txt, rightW))\(Pal.reset)"
+                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(badge)", sel)
+                    let fg = it.isBug ? pal.err : (it.stage == .build ? pal.warn : (it.stage == .done ? pal.ok : pal.text))
+                    return "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")\(padPlain(txt, rightW))\(pal.reset)"
                 }
             }()
 
-            out += "\u{1B}[\(rowNum);1H\(Pal.bg)\(Pal.border)│\(Pal.reset)\(leftStr)\(Pal.bg)\(Pal.border)│\(Pal.reset)\(rightStr)\(Pal.bg)\(Pal.border)│\(Pal.reset)"
+            out += "\u{1B}[\(rowNum);1H\(pal.bg)\(pal.border)│\(pal.reset)\(leftStr)\(pal.bg)\(pal.border)│\(pal.reset)\(rightStr)\(pal.bg)\(pal.border)│\(pal.reset)"
         }
 
         // Bottom border
         let botRow = 3 + bodyH
-        out += "\u{1B}[\(botRow);1H\(Pal.bg)\(Pal.border)╰" + String(repeating: "─", count: leftW) + "┴" + String(repeating: "─", count: rightW) + "╯\(Pal.reset)"
+        out += "\u{1B}[\(botRow);1H\(pal.bg)\(pal.border)╰" + String(repeating: "─", count: leftW) + "┴" + String(repeating: "─", count: rightW) + "╯\(pal.reset)"
 
         // Key bar / input bar
         let barRow = botRow + 1
@@ -907,27 +921,27 @@ final class RelayboxTUI {
             let input = " /\(filterText)_"
             let hint = "[Enter] übernehmen · [Esc] abbrechen "
             if input.count + 3 + hint.count <= cols {
-                out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.cyan)\(padPlain(input, cols - hint.count))\(Pal.muted)\(hint)\(Pal.reset)"
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(padPlain(input, cols - hint.count))\(pal.muted)\(hint)\(pal.reset)"
             } else {
                 // too narrow for the hint: the end of the input stays visible
-                out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.cyan)\(padPlain(String(input.suffix(cols)), cols))\(Pal.reset)"
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(padPlain(String(input.suffix(cols)), cols))\(pal.reset)"
             }
         } else if inputMode == .command {
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.acc) :\(commandBuffer)_\(Pal.reset)\u{1B}[K"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc) :\(commandBuffer)_\(pal.reset)\u{1B}[K"
         } else if let status {
             let (color, mark) = switch status.kind {
-            case .ok: (Pal.ok, "✓")
-            case .hint: (Pal.warn, "!")
-            case .error: (Pal.err, "✗")
+            case .ok: (pal.ok, "✓")
+            case .hint: (pal.warn, "!")
+            case .error: (pal.err, "✗")
             }
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(color) \(padPlain("\(mark) \(status.text)", cols - 1))\(Pal.reset)"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain("\(mark) \(status.text)", cols - 1))\(pal.reset)"
         } else if !markedItemIDs.isEmpty {
             // as long as items are marked, the line says so (from the state, so it is never out of date)
             let line = "\(markedItemIDs.count) markiert · [x] Löschen · [f] Fertig · [Esc] Aufheben"
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.acc) \(padPlain(line, cols - 1))\(Pal.reset)"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc) \(padPlain(line, cols - 1))\(pal.reset)"
         } else {
             let keys = KeyBar.fit(left: activePane == .projects ? Self.projectKeys : Self.itemKeys, right: Self.alwaysKeys, width: cols)
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.text)\(padPlain(keys, cols))\(Pal.reset)"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.text)\(padPlain(keys, cols))\(pal.reset)"
         }
 
         if overlay != .none { out += renderOverlay(cols: cols, rows: rows) }
@@ -937,15 +951,15 @@ final class RelayboxTUI {
     }
 
     private func previewLines(_ it: WorkItem, width: Int) -> [String] {
-        var out: [String] = ["\(Pal.bg)\(Pal.text)\(Pal.bold)\(padPlain(" \(it.title)", width))\(Pal.reset)"]
+        var out: [String] = ["\(pal.bg)\(pal.text)\(pal.bold)\(padPlain(" \(it.title)", width))\(pal.reset)"]
         switch it.reviewBadge {
-        case .passed(let r, let s): out.append("\(Pal.bg)\(Pal.ok)\(padPlain(" ✓ Geprüft (\(r)): \(s)", width))\(Pal.reset)")
-        case .rejected(let r, let s): out.append("\(Pal.bg)\(Pal.err)\(padPlain(" ✗ Zurückgegeben (\(r)): \(s)", width))\(Pal.reset)")
-        case .unreviewed: out.append("\(Pal.bg)\(Pal.warn)\(padPlain(" ? Fertig gebaut – wartet auf Zweit-KI-Prüfung ([p])", width))\(Pal.reset)")
+        case .passed(let r, let s): out.append("\(pal.bg)\(pal.ok)\(padPlain(" ✓ Geprüft (\(r)): \(s)", width))\(pal.reset)")
+        case .rejected(let r, let s): out.append("\(pal.bg)\(pal.err)\(padPlain(" ✗ Zurückgegeben (\(r)): \(s)", width))\(pal.reset)")
+        case .unreviewed: out.append("\(pal.bg)\(pal.warn)\(padPlain(" ? Fertig gebaut – wartet auf Zweit-KI-Prüfung ([p])", width))\(pal.reset)")
         case .none: break
         }
         if !it.details.isEmpty {
-            out.append("\(Pal.bg)\(Pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(Pal.reset)")
+            out.append("\(pal.bg)\(pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(pal.reset)")
         }
         return out
     }
@@ -957,50 +971,50 @@ final class RelayboxTUI {
         switch overlay {
         case .aiPicker:
             let title = aiPickerForRelease ? " Neue Fassung veröffentlichen " : " KI starten · \(selectedProject?.name ?? "") "
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(title, iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(title, iw, fill: "─"))╮\(pal.reset)")
             for (i, d) in aiPickerDrives.enumerated() {
                 let sel = i == aiPickerIdx
                 let line = " \(sel ? "❯" : " ") [\(i + 1)] \(d.label) (\(d.cliSlug))"
-                boxLines.append("\(Pal.acc)│\(sel ? Pal.selBG : Pal.barBG)\(Pal.text)\(padPlain(line, iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(pal.text)\(padPlain(line, iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ [1-4/Enter] Start · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [1-4/Enter] Start · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .createType:
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Neu anlegen ", iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Neu anlegen ", iw, fill: "─"))╮\(pal.reset)")
             for (i, k) in CreateKind.allCases.enumerated() {
                 let sel = i == createKindIdx
-                boxLines.append("\(Pal.acc)│\(sel ? Pal.selBG : Pal.barBG)\(Pal.text)\(padPlain(" \(sel ? "❯" : " ") [\(i + 1)] \(k.label)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(pal.text)\(padPlain(" \(sel ? "❯" : " ") [\(i + 1)] \(k.label)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ [1-3/Enter] Weiter · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [1-3/Enter] Weiter · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .createForm, .editForm:
             let isEdit = overlay == .editForm
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(isEdit ? " Bearbeiten " : " Neu anlegen ", iw, fill: "─"))╮\(Pal.reset)")
-            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.cyan)\(padPlain(" Titel: \(formTitle)\(formActiveField == 0 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
-            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(" Story: \(formDetails.replacingOccurrences(of: "\n", with: " ⏎ "))\(formActiveField == 1 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(isEdit ? " Bearbeiten " : " Neu anlegen ", iw, fill: "─"))╮\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan)\(padPlain(" Titel: \(formTitle)\(formActiveField == 0 ? "_" : "")", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(padPlain(" Story: \(formDetails.replacingOccurrences(of: "\n", with: " ⏎ "))\(formActiveField == 1 ? "_" : "")", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             if !isEdit && createKindIdx == 2 {
-                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.acc2)\(padPlain(" [\(formSplitFeature ? "x" : " ")] Direkt mit KI splitten (Leertaste)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.acc2)\(padPlain(" [\(formSplitFeature ? "x" : " ")] Direkt mit KI splitten (Leertaste)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ [Tab] Feld · [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [Tab] Feld · [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .itemDetail:
             if let it = selectedItem {
-                boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" \(it.tag) · \(it.stage.label) ", iw, fill: "─"))╮\(Pal.reset)")
-                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(Pal.bold)\(padPlain(" \(it.title)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" \(it.tag) · \(it.stage.label) ", iw, fill: "─"))╮\(pal.reset)")
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(pal.bold)\(padPlain(" \(it.title)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 if !it.details.isEmpty {
-                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
                 for c in it.criteria.prefix(5) {
-                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.ok)\(padPlain(" \(c.checked ? "✓" : "○") \(c.text)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.ok)\(padPlain(" \(c.checked ? "✓" : "○") \(c.text)", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
                 if !it.attachments.isEmpty {
-                    boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.cyan)\(padPlain(" Anhänge: \(it.attachments.joined(separator: ", "))", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan)\(padPlain(" Anhänge: \(it.attachments.joined(separator: ", "))", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
-                boxLines.append("\(Pal.acc)╰\(padPlain("─ [e] Edit [c] Krit. [g] Screenshot [f] Fertig [x] Lösch ", iw, fill: "─"))╯\(Pal.reset)")
+                boxLines.append("\(pal.acc)╰\(padPlain("─ [e] Edit [c] Krit. [g] Screenshot [f] Fertig [x] Lösch ", iw, fill: "─"))╯\(pal.reset)")
             }
         case .addCriterion:
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Abnahmekriterium hinzufügen ", iw, fill: "─"))╮\(Pal.reset)")
-            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(" \(criterionInput)_", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Abnahmekriterium hinzufügen ", iw, fill: "─"))╮\(pal.reset)")
+            boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(padPlain(" \(criterionInput)_", iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ [Enter] Speichern · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .confirmDelete:
-            boxLines.append("\(Pal.err)\(Pal.bold)╭\(padPlain(" Löschen bestätigen ", iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(pal.err)\(pal.bold)╭\(padPlain(" Löschen bestätigen ", iw, fill: "─"))╮\(pal.reset)")
             let what: String
             if pendingDelete.count == 1, let it = pendingDelete.first {
                 what = " \(it.tag) \(it.title)"
@@ -1009,11 +1023,11 @@ final class RelayboxTUI {
                 what = " \(pendingDelete.count) Vorhaben: \(tags)\(pendingDelete.count > 6 ? " …" : "")"
             }
             for line in [what, " wirklich löschen?"] {
-                boxLines.append("\(Pal.err)│\(Pal.barBG)\(Pal.text)\(padPlain(line, iw))\(Pal.reset)\(Pal.err)│\(Pal.reset)")
+                boxLines.append("\(pal.err)│\(pal.barBG)\(pal.text)\(padPlain(line, iw))\(pal.reset)\(pal.err)│\(pal.reset)")
             }
-            boxLines.append("\(Pal.err)╰\(padPlain("─ [j] Löschen · [Enter/Esc] Abbrechen ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.err)╰\(padPlain("─ [j] Löschen · [Enter/Esc] Abbrechen ", iw, fill: "─"))╯\(pal.reset)")
         case .help:
-            boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(" Relaybox Kurztasten ", iw, fill: "─"))╮\(Pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Relaybox Kurztasten ", iw, fill: "─"))╮\(pal.reset)")
             for h in [
                 " ↑/↓ (j/k)  Navigieren        Tab/←/→   Spalte/Aufklappen",
                 " Enter      KI starten        o         Details & Edit",
@@ -1023,9 +1037,9 @@ final class RelayboxTUI {
                 " / / :      Filter / Befehl   r / q     Refresh / Ende",
                 " :archivieren  Projekt archivieren   :archiv  Archiv"
             ] {
-                boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(h, iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(padPlain(h, iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(Pal.acc)╰\(padPlain("─ Beliebige Taste zum Schließen ", iw, fill: "─"))╯\(Pal.reset)")
+            boxLines.append("\(pal.acc)╰\(padPlain("─ Beliebige Taste zum Schließen ", iw, fill: "─"))╯\(pal.reset)")
         case .none: break
         }
         let sr = max(2, (rows - boxLines.count) / 2)
@@ -1152,9 +1166,14 @@ final class RelayboxTUI {
         return clean + String(repeating: fill, count: width - clean.count)
     }
 
+    /// The selected row carries „›“ in its first column (also without colour, where the background can't show it).
+    private func selectionMark(_ row: String, _ selected: Bool) -> String {
+        selected ? "›" + row.dropFirst() : row
+    }
+
     /// The first row of a pane, cut to `width` (a long project name must not run over the frame).
     private func paneHeader(_ text: String, active: Bool, width: Int) -> String {
-        "\(Pal.bg)\(active ? "\(Pal.acc)\(Pal.bold)" : Pal.muted)\(padPlain(text, width))\(Pal.reset)"
+        "\(pal.bg)\(active ? "\(pal.acc)\(pal.bold)" : pal.muted)\(padPlain(text, width))\(pal.reset)"
     }
 
     /// „Keine Treffer für „…“. [Esc] hebt den Filter auf.“, wrapped at word boundaries to the pane width.
@@ -1167,6 +1186,6 @@ final class RelayboxTUI {
             line += line.isEmpty ? String(w) : " \(w)"
         }
         if !line.isEmpty { lines.append(line) }
-        return lines.map { "\(Pal.bg)\(Pal.muted)\(padPlain("  \($0)", width))\(Pal.reset)" }
+        return lines.map { "\(pal.bg)\(pal.muted)\(padPlain("  \($0)", width))\(pal.reset)" }
     }
 }
