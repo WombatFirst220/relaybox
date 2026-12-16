@@ -210,4 +210,33 @@ final class CLIArgumentsTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - rb sync / rb park: which projects
+
+    private func scope(_ args: [String], p: String? = nil, folder: String? = nil) throws -> (project: String?, scopedByFolder: Bool) {
+        try CLIArguments.syncScope(args, explicitProject: p, folderProject: folder).get()
+    }
+
+    func testSyncScope() throws {
+        // --alle / -a: all, also in a project folder and with a -p the cockpit put in front
+        XCTAssertNil(try scope(["--alle"], folder: "rezeptbuch").project)
+        XCTAssertNil(try scope(["-a"], p: "rezeptbuch").project)
+        XCTAssertFalse(try scope(["--alle"], folder: "rezeptbuch").scopedByFolder)
+        // nothing given: the folder's project, with the hint
+        let folder = try scope([], folder: "rezeptbuch")
+        XCTAssertEqual(folder.project, "rezeptbuch")
+        XCTAssertTrue(folder.scopedByFolder)
+        // outside a project: all, no hint
+        let outside = try scope([])
+        XCTAssertNil(outside.project)
+        XCTAssertFalse(outside.scopedByFolder)
+        // named or -p: that one, no hint
+        XCTAssertEqual(try scope(["wetter"], folder: "rezeptbuch").project, "wetter")
+        XCTAssertFalse(try scope(["wetter"], folder: "rezeptbuch").scopedByFolder)
+        XCTAssertEqual(try scope([], p: "wetterstation").project, "wetterstation")
+        XCTAssertFalse(try scope([], p: "wetterstation").scopedByFolder)
+        // a name and --alle together
+        XCTAssertEqual(error(CLIArguments.syncScope(["wetter", "--alle"], explicitProject: nil, folderProject: nil)),
+                       "Entweder ein Projekt nennen oder --alle.")
+    }
 }

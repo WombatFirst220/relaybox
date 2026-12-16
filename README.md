@@ -41,8 +41,8 @@ rb <Projekt>                    Cockpit direkt in einem Projekt öffnen
 rb -p <Projekt> <Befehl>        Befehl für ein Projekt ausführen (sonst gilt der aktuelle Ordner)
 rb <Befehl> --help              Kurzhilfe zu einem Befehl
 
-rb sync [Projekt]               Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
-rb park [Projekt]               Offene Arbeit für die anderen Rechner sichern
+rb sync [Projekt|--alle]        Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
+rb park [Projekt|--alle]        Offene Arbeit für die anderen Rechner sichern
 rb status                       Alle Projekte: Branch, geänderte Dateien, offene Vorhaben
 
 rb ideen [--alle]               Offene Vorhaben des Projekts (--alle: alle Projekte und Eingang)

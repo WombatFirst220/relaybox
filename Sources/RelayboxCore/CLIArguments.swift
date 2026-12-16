@@ -133,6 +133,24 @@ public enum CLIArguments {
         args.prefix { $0 != endOfOptions }.contains { options.contains($0) }
     }
 
+    /// Which projects `rb sync`/`rb park` work on (`args`: the words after the command).
+    /// - `--alle`/`-a`: all, also inside a project folder and before a `-p` the cockpit put in front.
+    /// - a project name: that one; together with `--alle` that's an error.
+    /// - nothing: the project of `-p` or of the current folder (`scopedByFolder` when it's the folder's), else all.
+    /// `project` nil means all projects.
+    public static func syncScope(_ args: [String], explicitProject: String?, folderProject: String?)
+        -> Result<(project: String?, scopedByFolder: Bool), UsageError> {
+        let all = has(anyOf: ["--alle", "-a"], in: args)
+        let named = positionals(args).first
+        if all {
+            guard named == nil else { return .failure(UsageError("Entweder ein Projekt nennen oder --alle.")) }
+            return .success((nil, false))
+        }
+        if let named { return .success((named, false)) }
+        if let explicitProject { return .success((explicitProject, false)) }
+        return .success((folderProject, folderProject != nil))
+    }
+
     /// Takes `-p <Projekt>`/`--projekt <Projekt>` out of a call (only before `--`). A flag without a name after it
     /// is an error.
     public static func splitProjectOption(_ args: [String]) -> Result<(project: String?, rest: [String]), UsageError> {
@@ -186,11 +204,11 @@ public struct CLICommand: Sendable {
 public enum CLICommands {
     public static let all: [CLICommand] = [
         CLICommand(["sync", "pull", "holen"], options: ["--alle", "-a"],
-                   usage: ["rb sync [Projekt]"],
-                   summary: "Neuesten Stand holen (im Projektordner nur dieses Projekt, sonst alle)."),
+                   usage: ["rb sync [Projekt|--alle]"],
+                   summary: "Neuesten Stand holen – im Projektordner nur dieses Projekt, sonst alle (--alle: immer alle)."),
         CLICommand(["park", "sichern"], options: ["--alle", "-a"],
-                   usage: ["rb park [Projekt]"],
-                   summary: "Offene Arbeit für die anderen Rechner sichern (im Projektordner nur dieses Projekt, sonst alle)."),
+                   usage: ["rb park [Projekt|--alle]"],
+                   summary: "Offene Arbeit für die anderen Rechner sichern – im Projektordner nur dieses Projekt, sonst alle (--alle: immer alle)."),
         CLICommand(["status", "st"],
                    usage: ["rb status"],
                    summary: "Alle Projekte: Branch, geänderte Dateien und offene Vorhaben."),

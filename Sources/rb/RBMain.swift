@@ -99,11 +99,13 @@ struct RBMain {
         }
 
         switch cmd {
-        case "sync", "pull", "holen":
-            return WorkflowCommands.sync(ctx: ctx, project: CLIArguments.positionals(sub).first ?? active?.name)
-
-        case "park", "sichern":
-            return WorkflowCommands.park(ctx: ctx, project: CLIArguments.positionals(sub).first ?? active?.name)
+        case "sync", "pull", "holen", "park", "sichern":
+            // `active` is the -p project when one was given, otherwise the current folder's
+            guard let scope = checked(CLIArguments.syncScope(sub, explicitProject: explicitProject != nil ? active?.name : nil,
+                                                             folderProject: explicitProject == nil ? active?.name : nil)) else { return 2 }
+            return ["park", "sichern"].contains(cmd)
+                ? WorkflowCommands.park(ctx: ctx, project: scope.project, scopedByFolder: scope.scopedByFolder)
+                : WorkflowCommands.sync(ctx: ctx, project: scope.project, scopedByFolder: scope.scopedByFolder)
 
         case "status", "st":
             return WorkflowCommands.status(ctx: ctx)

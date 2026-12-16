@@ -20,8 +20,8 @@ public enum CLIHelp {
         rb <Befehl> --help             Kurzhilfe zu einem Befehl
 
       STAND ZWISCHEN RECHNERN (ohne Rechner-Kopplung)
-        rb sync [Projekt]              Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
-        rb park [Projekt]              Offene Arbeit für die anderen Rechner sichern
+        rb sync [Projekt|--alle]       Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
+        rb park [Projekt|--alle]       Offene Arbeit für die anderen Rechner sichern
         rb status                      Alle Projekte: Branch, geänderte Dateien, offene Vorhaben
 
       PROJEKT-BACKLOG

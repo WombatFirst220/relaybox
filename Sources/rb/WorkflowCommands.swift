@@ -83,7 +83,14 @@ enum WorkflowCommands {
         return ctx.namedProject(name).map { [$0] }
     }
 
-    static func sync(ctx: CLIContext, project: String?) -> Int32 {
+    /// After a sync/park that only did the project of the current folder: how to reach all (dimmed).
+    private static func folderScopeHint(_ project: String?, command: String) {
+        guard let project else { return }
+        print("  \(UI.dim("• Nur \(UI.t(project)) (aktueller Ordner). Alle Projekte: rb \(command) --alle"))")
+    }
+
+    /// `scopedByFolder`: only the project of the current folder is synced (no name, no `--alle`) – a hint says so.
+    static func sync(ctx: CLIContext, project: String?, scopedByFolder: Bool = false) -> Int32 {
         guard let targets = targets(ctx, project) else { return 1 }
         guard !targets.isEmpty else {
             UI.warn("Noch keine Projekte im Pool.")
@@ -105,11 +112,13 @@ enum WorkflowCommands {
             }
             ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir)
         }
+        if scopedByFolder { folderScopeHint(project, command: "sync") }
         print()
         return failures == 0 ? 0 : 1
     }
 
-    static func park(ctx: CLIContext, project: String?) -> Int32 {
+    /// `scopedByFolder`: only the project of the current folder is parked (no name, no `--alle`) – a hint says so.
+    static func park(ctx: CLIContext, project: String?, scopedByFolder: Bool = false) -> Int32 {
         guard let targets = targets(ctx, project) else { return 1 }
         guard !targets.isEmpty else {
             UI.warn("Noch keine Projekte im Pool.")
@@ -140,6 +149,7 @@ enum WorkflowCommands {
         if skipped == targets.count {
             UI.warn("Kein Projekt liegt auf diesem Rechner – nichts gesichert.")
         }
+        if scopedByFolder { folderScopeHint(project, command: "park") }
         print()
         return failures == 0 ? 0 : 1
     }
