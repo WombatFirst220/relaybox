@@ -208,26 +208,17 @@ struct ContentView: View {
             Text("Das Projekt verschwindet auf allen deinen Rechnern aus der Projektliste. Der Ordner auf diesem Mac, das Repository und das Backlog im Pool bleiben erhalten. Fügst du den Ordner später wieder hinzu, ist das Backlog wieder da.")
         }
         .sheet(isPresented: $showNewCategory) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Neue Kategorie").font(.headline)
-                TextField("z. B. Arbeit, Privat, Homelab", text: $newCategoryName)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(createCategory)
-                HStack {
-                    Spacer()
-                    Button("Abbrechen") { showNewCategory = false }
-                    Button("Anlegen", action: createCategory)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(newCategoryName.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            .padding(20)
-            .frame(width: 320)
+            NewCategorySheet(name: $newCategoryName, onCancel: { showNewCategory = false }, onCreate: createCategory)
         }
         #if DEBUG
         // a Debug start value (`DebugStart`) opens the settings once, without a click
         .task {
             if store.debugSettingsTab != nil { openSettings() }
+            if store.debugOpenNewCategory {
+                store.debugOpenNewCategory = false
+                newCategoryName = ""
+                showNewCategory = true
+            }
             if let name = store.debugRemoveProject {
                 store.debugRemoveProject = nil
                 projectToRemove = store.projects.first { $0.name == name }
@@ -396,7 +387,9 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// „Anlegen“ (or Return): an empty name creates nothing and keeps the sheet open (the button is grey then).
     private func createCategory() {
+        guard !newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         store.addCategory(name: newCategoryName)
         showNewCategory = false
     }
@@ -434,5 +427,36 @@ struct ContentView: View {
         if panel.runModal() == .OK, let url = panel.url, let result = store.setPool(path: url.path) {
             store.showToast(result.text)
         }
+    }
+}
+
+/// „Neue Kategorie“: Return creates (highlighted default button; nothing while the name is empty), Esc cancels;
+/// the insertion point starts in the name field.
+private struct NewCategorySheet: View {
+    @Binding var name: String
+    let onCancel: () -> Void
+    let onCreate: () -> Void
+    @FocusState private var nameFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Neue Kategorie").font(.headline)
+            // no onSubmit: Return reaches the default button
+            TextField("z. B. Arbeit, Privat, Homelab", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .focused($nameFocused)
+            HStack {
+                Spacer()
+                Button("Abbrechen", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Anlegen", action: onCreate)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 320)
+        .onAppear { nameFocused = true }
     }
 }

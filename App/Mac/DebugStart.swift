@@ -15,7 +15,7 @@ import RelayboxCore
 ///   to the next one (shows what stays and what is reset when the user picks another project)
 /// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
 /// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `entfernen:<Projekt>` | `neue-idee` (in the „Eingang“) |
-///   `neues-feature:<Projekt>` |
+///   `neues-feature:<Projekt>` | `neue-kategorie` |
 ///   `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
 ///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
 /// - `RELAYBOX_DEBUG_KLICK` = comma list of clicks:
@@ -28,6 +28,10 @@ import RelayboxCore
 ///   - `uebernehmen:<Ordner>` – „In neuen Pool übernehmen …“ with this folder picked, 2 s after the step before
 ///     (writes the configuration: only with `RELAYBOX_CONFIG` set and without `RELAYBOX_POOL`, which would hide the
 ///     new pool – otherwise nothing is clicked)
+/// - `RELAYBOX_DEBUG_TASTEN` = comma list of key presses, sent inside the app (no Accessibility permission needed),
+///   the first 3 s after the start, then 1 s apart: `text:<Zeichen>` types them; otherwise a key with optional
+///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `cmd-return`, `cmd-n`, `shift-cmd-n`,
+///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second. Each press is logged on stderr.
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -179,6 +183,35 @@ enum DebugStart {
             }
         }
 
+        if let keys = value("RELAYBOX_DEBUG_TASTEN") {
+            var steps: [@MainActor () -> Void] = []
+            for token in keys.split(separator: ",").map({ String($0).trimmingCharacters(in: .whitespaces) }) {
+                if token.lowercased() == "pause" {
+                    steps.append {}
+                } else if token.lowercased().hasPrefix("text:") {
+                    let text = String(token.dropFirst("text:".count))
+                    steps.append {
+                        report("Taste: Text „\(text)“")
+                        for ch in text { post(String(ch), keyCode: 0, modifiers: []) }
+                    }
+                } else if let (chars, code, mods) = keyPress(token) {
+                    steps.append {
+                        report("Taste: \(token)")
+                        post(chars, keyCode: code, modifiers: mods)
+                    }
+                } else {
+                    report("RELAYBOX_DEBUG_TASTEN: „\(token)“ – unbekannte Taste")
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                for step in steps {
+                    step()
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
+
         if let sheet = value("RELAYBOX_DEBUG_BLATT") {
             if sheet.lowercased().hasPrefix("archivieren:") {
                 let name = String(sheet.dropFirst("archivieren:".count))
@@ -204,11 +237,58 @@ enum DebugStart {
                 case "neue-idee":
                     store.selectedProjectName = RelayboxStore.inboxSelection
                     store.debugOpenNewIdea = true
+                case "neue-kategorie": store.debugOpenNewCategory = true
                 case "einstellungen-pool": store.debugSettingsTab = "pool"
                 case "stand-holen": Task { await store.syncProjects() }
-                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, einstellungen-ki, einstellungen-pool oder stand-holen")
+                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
                 }
             }
+        }
+    }
+
+    /// Presses for `RELAYBOX_DEBUG_TASTEN`: (characters, key code, modifiers) or nil for an unknown key name.
+    static func keyPress(_ token: String) -> (String, UInt16, NSEvent.ModifierFlags)? {
+        var rest = token.lowercased()
+        var mods: NSEvent.ModifierFlags = []
+        let prefixes: [(String, NSEvent.ModifierFlags)] = [("cmd-", .command), ("shift-", .shift), ("opt-", .option), ("ctrl-", .control)]
+        var found = true
+        while found {
+            found = false
+            for (prefix, flag) in prefixes where rest.hasPrefix(prefix) && rest.count > prefix.count {
+                mods.insert(flag)
+                rest.removeFirst(prefix.count)
+                found = true
+            }
+        }
+        let named: [String: (String, UInt16)] = ["return": ("\r", 36), "esc": ("\u{1b}", 53), "tab": ("\t", 48), "space": (" ", 49)]
+        if let hit = named[rest] { return (hit.0, hit.1, mods) }
+        let codes: [Character: UInt16] = [
+            "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+            "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,
+            "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+        ]
+        guard rest.count == 1, let ch = rest.first else { return nil }
+        return (rest, codes[ch] ?? 0, mods)
+    }
+
+    /// Sends one key press to the key window (a sheet, if one is open) through the app's normal event queue – menus,
+    /// default buttons and text fields see it like a real press.
+    static func post(_ chars: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
+        NSApp.activate()
+        let main = NSApp.windows.first { $0.identifier?.rawValue == "main" }
+        guard let window = NSApp.keyWindow ?? main?.attachedSheet ?? main else {
+            report("RELAYBOX_DEBUG_TASTEN: kein Fenster für den Tastendruck")
+            return
+        }
+        var shown = chars
+        if modifiers.contains(.shift), chars.count == 1, chars.first?.isLetter == true { shown = chars.uppercased() }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: shown, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) else { continue }
+            NSApp.postEvent(event, atStart: false)
         }
     }
 

@@ -60,6 +60,8 @@ final class RelayboxStore {
     var debugOpenNewIdea = false
     /// A Debug start value opens „Neues Feature“ on the first board shown (`DebugStart`). Always false in Release.
     var debugOpenNewFeature = false
+    /// A Debug start value opens „Neue Kategorie“ (`DebugStart`). Always false in Release.
+    var debugOpenNewCategory = false
     /// Project whose „Aus Relaybox entfernen …“ question a Debug start value opens (`DebugStart`). Nil in Release.
     var debugRemoveProject: String?
     /// Items (`V-1`, `B-2`) a Debug start value marks on the first board shown (`DebugStart`). Always nil in Release.
