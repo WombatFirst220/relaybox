@@ -684,6 +684,8 @@ enum WorkflowCommands {
             let val = args.count >= 3 ? args[2] : ""
             // only the one role is written (read fresh right before), so other roles and unknown values stay
             let change: (inout Organization) -> Void
+            // a reviewer the new builder rules out is switched in the same step: (old, new, builder)
+            var switched: (DriveKind, DriveKind, DriveKind)?
             if role == "auto-merge" {
                 let on = ["1", "an", "on", "true", "ja"].contains(val.lowercased())
                 change = { $0.cli.autoMergeAfterGreenReview = on }
@@ -692,7 +694,14 @@ enum WorkflowCommands {
                 return 2
             } else if let kind = DriveKind.fromCLI(val) {
                 switch role {
-                case "bauen", "develop": change = { $0.cli.develop = kind }
+                case "bauen", "develop":
+                    let installed = AIRunner.installedDrives()
+                    change = { org in
+                        let before = org.cli.review
+                        let result = org.cli.settingDevelop(kind, installed: installed)
+                        org.cli = result.config
+                        switched = result.changedReviewer.map { (before, $0, kind) }
+                    }
                 case "planen", "plan": change = { $0.cli.plan = kind }
                 case "pruefen", "prüfen", "review":
                     guard kind != .copilot else {
@@ -724,6 +733,12 @@ enum WorkflowCommands {
                 return 1
             }
             UI.ok("Antriebe gespeichert.")
+            if let (old, new, builder) = switched {
+                UI.warn(CLIDriveConfig.reviewerSwitchedMessage(from: old, to: new, developer: builder))
+                if AIRunner.findBinary(new.binaryName) == nil {
+                    UI.warn("\(new.label) ist auf diesem Rechner nicht installiert.")
+                }
+            }
             return 0
         }
 

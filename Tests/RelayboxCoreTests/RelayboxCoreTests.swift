@@ -76,6 +76,33 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertNil(item([]).lastDeveloperDrive)
     }
 
+    func testChangingTheBuilderSwitchesAReviewerItRulesOut() {
+        let cli = CLIDriveConfig(develop: .claude, review: .codex)
+        // installed reviewers first, in the order of allowedReviewDrives
+        let toClaude = cli.settingDevelop(.codex, installed: [.claude, .codex])
+        XCTAssertEqual(toClaude.config.develop, .codex)
+        XCTAssertEqual(toClaude.config.review, .claude)
+        XCTAssertEqual(toClaude.changedReviewer, .claude)
+        XCTAssertEqual(cli.settingDevelop(.codex, installed: [.agy]).config.review, .agy)
+        XCTAssertEqual(cli.settingDevelop(.codex, installed: [.agy]).changedReviewer, .agy)
+        // nothing installed: the usual default reviewer (fixed order)
+        XCTAssertEqual(cli.settingDevelop(.codex, installed: []).config.review, .agy)
+        XCTAssertEqual(cli.settingDevelop(.codex, installed: []).changedReviewer, .agy)
+        // the reviewer may still check the new builder's work: it stays
+        let kept = cli.settingDevelop(.agy, installed: [.claude, .codex, .agy])
+        XCTAssertEqual(kept.config, CLIDriveConfig(develop: .agy, review: .codex))
+        XCTAssertNil(kept.changedReviewer)
+        // the other roles stay as they were
+        let full = CLIDriveConfig(develop: .claude, plan: .agy, review: .codex, design: .agy, autoMergeAfterGreenReview: true)
+        let changed = full.settingDevelop(.codex, installed: [.claude]).config
+        XCTAssertEqual(changed, CLIDriveConfig(develop: .codex, plan: .agy, review: .claude, design: .agy, autoMergeAfterGreenReview: true))
+        XCTAssertTrue(DriveRules.canReview(reviewer: changed.review, developedWith: changed.develop))
+        XCTAssertEqual(
+            CLIDriveConfig.reviewerSwitchedMessage(from: .codex, to: .claude, developer: .codex),
+            "Zweit-KI-Prüfung auf Claude Code umgestellt – ChatGPT (Codex) darf Arbeit von ChatGPT (Codex) nicht prüfen."
+        )
+    }
+
     func testDesignAndAssetsStrictlyGPTorGeminiNeverClaude() {
         XCTAssertFalse(DriveRules.isAllowedForDesign(.claude))
         XCTAssertFalse(DriveRules.isAllowedForDesign(.copilot))

@@ -171,6 +171,24 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         DriveRules.defaultReviewer(forDevelopedWith: developedWith, configured: review)
     }
 
+    /// Sets the builder. A reviewer that may no longer check its work is switched in the same step – to the first
+    /// allowed one that is `installed` (order of `allowedReviewDrives`), else to the usual default reviewer – and
+    /// returned as `changedReviewer` so the caller can say so; nil when the reviewer stays.
+    public func settingDevelop(_ kind: DriveKind, installed: [DriveKind]) -> (config: CLIDriveConfig, changedReviewer: DriveKind?) {
+        var config = self
+        config.develop = kind
+        guard !DriveRules.canReview(reviewer: review, developedWith: kind) else { return (config, nil) }
+        let reviewer = DriveRules.allowedReviewDrives(developedWith: kind).first { installed.contains($0) }
+            ?? DriveRules.defaultReviewer(forDevelopedWith: kind, configured: nil)
+        config.review = reviewer
+        return (config, reviewer)
+    }
+
+    /// The line that tells about a switched reviewer (`settingDevelop`), same in `rb` and the app.
+    public static func reviewerSwitchedMessage(from old: DriveKind, to new: DriveKind, developer: DriveKind) -> String {
+        "Zweit-KI-Prüfung auf \(new.label) umgestellt – \(old.label) darf Arbeit von \(developer.label) nicht prüfen."
+    }
+
     /// The reviewer for work several AIs built on; nil when none may review it.
     public func effectiveReview(developedWith devs: [DriveKind]) -> DriveKind? {
         DriveRules.defaultReviewer(forDevelopedWith: devs, configured: review)

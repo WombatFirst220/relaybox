@@ -22,7 +22,7 @@ struct SettingsView: View {
                 Section("KI-Rollen & Regeln") {
                     Picker("Standard-Antrieb (Entwickeln)", selection: Binding(
                         get: { store.organization.cli.develop },
-                        set: { store.organization.cli.develop = $0; store.saveOrganization() }
+                        set: { store.setDevelopDrive($0) }
                     )) {
                         ForEach(DriveKind.allCases) { Text($0.label).tag($0) }
                     }

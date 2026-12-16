@@ -221,14 +221,29 @@ final class RelayboxStore {
         persistOrganization(pool)
     }
 
+    /// Like `rb antriebe setzen bauen`: a reviewer the new builder rules out is switched in the same step and named.
+    func setDevelopDrive(_ kind: DriveKind) {
+        guard let pool else { return }
+        let before = organization.cli.review
+        let result = organization.cli.settingDevelop(kind, installed: AIRunner.installedDrives())
+        organization.cli = result.config
+        if persistOrganization(pool), let reviewer = result.changedReviewer {
+            showToast(CLIDriveConfig.reviewerSwitchedMessage(from: before, to: reviewer, developer: kind))
+        }
+    }
+
     /// Saves `organization`; on failure says so (reloading then shows what is really stored).
-    private func persistOrganization(_ pool: TaskPool) {
+    @discardableResult
+    private func persistOrganization(_ pool: TaskPool) -> Bool {
+        var saved = true
         do {
             try pool.saveOrganization(organization)
         } catch {
+            saved = false
             showToast("Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
         }
         reloadPool()
+        return saved
     }
 
     // MARK: - Archive (like `rb archivieren`, `rb archiv`, `rb reaktivieren`)
