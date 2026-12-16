@@ -529,7 +529,7 @@ final class RelayboxStore {
             + count(report.features, "Feature", "Features") + ", " + count(report.categories, "Kategorie", "Kategorien")
             + " übernommen, \(report.unchanged) schon vorhanden – unverändert. "
             + "Der alte Ordner \(oldPath) ist unverändert. "
-            + "Auf deinen anderen Rechnern wählst du in den Einstellungen unter „Pool & Ablage“ den neuen Ordner."]
+            + "Auf deinen anderen Rechnern wählst du in den Einstellungen unter „Pool & Rechner“ den neuen Ordner."]
         let shown = 10
         lines += report.skipped.prefix(shown).map { "Nicht übernommen: \($0)" }
         if report.skipped.count > shown {

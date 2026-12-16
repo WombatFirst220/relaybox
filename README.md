@@ -10,7 +10,7 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
 - **Harte Qualitäts- & Antriebsregeln:**
   - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot kann je nach Einstellung mit Modellen mehrerer Hersteller laufen (u. a. Anthropic, OpenAI, Google). Relaybox kann das gewählte Modell nicht sehen und behandelt Copilot deshalb vorsichtig: Copilot prüft nie fremde Arbeit, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe, mit welchem Hersteller gebaut wurde (`--entwickelt-mit claude|codex|agy`), bevor es einen Prüfer eines anderen Herstellers zulässt.
-  - **Design & Assets:** UI-Entwürfe und Bilder laufen ausschließlich über GPT (Codex) oder Gemini (Antigravity) – niemals über Claude.
+  - **Design & Bilder:** UI-Entwürfe und Bilder laufen ausschließlich über GPT (Codex) oder Gemini (Antigravity) – niemals über Claude.
 - **Veröffentlichen per KI-Übergabe:** `rb release [Version]` (oder `R` im Cockpit / Knopf in der Mac-App) übergibt den gesamten Release-Prozess direkt an deine gewählte KI-Sitzung im Projektordner.
 
 ---
@@ -19,7 +19,7 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 
 ### macOS (App + `rb` CLI)
 1. Lade die aktuelle `Relaybox-x.y.z.zip` von den [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases) herunter und ziehe `Relaybox.app` nach `/Programme`.
-2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & CLI (rb)** auf **`rb` installieren**.
+2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & Terminal** auf **`rb` installieren**.
 
 ### Linux (Terminal-Cockpit `rb`)
 Voraussetzung: Swift 6 Toolchain + `git`.
@@ -100,7 +100,7 @@ rb --version                    Fassung anzeigen
 
 Projekte außerhalb des Projekte-Ordners holt `rb sync` auf einem neuen Rechner nicht von selbst: dort einmal selbst
 klonen (oder mit `rb projekt add <Pfad>` neu aufnehmen). Vorhandene Ordner benutzt Relaybox wie gewohnt.
-Rechnername und Projekte-Ordner lassen sich auch in der Mac-App ändern: **Einstellungen › Pool & Ablage › Dieser
+Rechnername und Projekte-Ordner lassen sich auch in der Mac-App ändern: **Einstellungen › Pool & Rechner › Dieser
 Rechner**.
 
 **Farben:** Das Cockpit nutzt seine vollen Farben nur, wenn das Terminal `COLORTERM=truecolor` (oder `24bit`) meldet,

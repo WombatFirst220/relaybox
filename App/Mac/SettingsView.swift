@@ -16,7 +16,7 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var store = store
         TabView(selection: $tab) {
-            // Tab 1: KI & CLI (rb)
+            // Tab 1: KI & Terminal
             Form {
                 Section("Terminal-Befehl (`rb`)") {
                     LabeledContent("Pfad") {
@@ -28,15 +28,15 @@ struct SettingsView: View {
                     if let cliResult { resultLine(cliResult) }
                 }
 
-                Section("KI-Rollen & Regeln") {
-                    Picker("Standard-Antrieb (Entwickeln)", selection: Binding(
+                Section {
+                    Picker("Bauen (Standard-KI zum Entwickeln)", selection: Binding(
                         get: { store.organization.cli.develop },
                         set: { store.setDevelopDrive($0) }
                     )) {
                         ForEach(DriveKind.allCases) { Text($0.label).tag($0) }
                     }
 
-                    Picker("Planen & Feature-Split", selection: Binding(
+                    Picker("Planen & Aufteilen", selection: Binding(
                         get: { store.organization.cli.plan },
                         set: { store.setDrive(\.plan, $0) }
                     )) {
@@ -44,7 +44,7 @@ struct SettingsView: View {
                     }
 
                     let allowedReviewers = DriveRules.allowedReviewDrives(developedWith: store.organization.cli.develop)
-                    Picker("Zweit-KI-Prüfung (anderer Hersteller)", selection: Binding(
+                    Picker("Prüfen (Zweit-KI, immer anderer Hersteller)", selection: Binding(
                         get: { store.organization.cli.effectiveReview(developedWith: store.organization.cli.develop) },
                         set: { store.setDrive(\.review, $0) }
                     )) {
@@ -60,27 +60,34 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Picker("Design & Assets (nur GPT / Gemini)", selection: Binding(
+                    Picker("Design & Bilder (nur GPT oder Gemini)", selection: Binding(
                         get: { store.organization.cli.effectiveDesign },
                         set: { store.setDrive(\.design, $0) }
                     )) {
                         ForEach(DriveRules.allowedDesignDrives) { Text($0.label).tag($0) }
                     }
 
-                    Toggle("Bei grüner Zweitprüfung automatisch abschließen", isOn: Binding(
+                    Toggle("Nach bestandener Prüfung automatisch als Fertig markieren", isOn: Binding(
                         get: { store.organization.cli.autoMergeAfterGreenReview },
                         set: { store.setAutoMerge($0) }
                     ))
                     if let error = store.settingsError {
                         resultLine(ActionResult(ok: false, text: error))
                     }
+                } header: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Welche KI macht was?")
+                        Text("Im Terminal stellt `rb antriebe` dasselbe ein (bauen, planen, pruefen, design).")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fontWeight(.regular)
+                    }
                 }
             }
             .formStyle(.grouped)
-            .tabItem { Label("KI & CLI (rb)", systemImage: "terminal") }
+            .tabItem { Label("KI & Terminal", systemImage: "terminal") }
             .tag("ki")
 
-            // Tab 2: Pool & Ablage
+            // Tab 2: Pool & Rechner
             Form {
                 Section("Gemeinsamer Pool-Ordner") {
                     LabeledContent("Aktueller Pool") {
@@ -191,7 +198,7 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
-            .tabItem { Label("Pool & Ablage", systemImage: "externaldrive") }
+            .tabItem { Label("Pool & Rechner", systemImage: "externaldrive") }
             .tag("pool")
         }
         .frame(width: 560, height: 660)

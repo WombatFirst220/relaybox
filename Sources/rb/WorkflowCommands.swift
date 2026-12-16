@@ -1009,7 +1009,7 @@ enum WorkflowCommands {
                     change = { $0.cli.review = kind }
                 case "design", "asset":
                     guard DriveRules.isAllowedForDesign(kind) else {
-                        UI.err("Für Design & Assets sind nur GPT (codex) oder Gemini (agy) erlaubt – niemals Claude.")
+                        UI.err("Für Design & Bilder sind nur GPT (codex) oder Gemini (agy) erlaubt – niemals Claude.")
                         return 2
                     }
                     change = { $0.cli.design = kind }
