@@ -81,6 +81,7 @@ extension TaskPool {
     }
 
     public func saveArchiveRecord(_ record: ArchiveRecord) throws {
+        try refuseIfMoved()
         try FileManager.default.createDirectory(at: archiveDir, withIntermediateDirectories: true)
         let data = try Self.archiveEncoder.encode(record)
         try data.write(to: archiveDir.appendingPathComponent(Self.archiveFileName(record.name)), options: .atomic)
@@ -88,6 +89,7 @@ extension TaskPool {
 
     /// Removes the record of `name`, sync conflict copies included.
     public func removeArchiveRecord(named name: String) throws {
+        try refuseIfMoved()
         guard let files = try? FileManager.default.contentsOfDirectory(at: archiveDir, includingPropertiesForKeys: nil) else { return }
         for url in files where url.pathExtension == "json" {
             guard let data = try? Data(contentsOf: url),

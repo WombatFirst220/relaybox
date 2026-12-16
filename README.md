@@ -84,6 +84,13 @@ Arbeitskopien per `git worktree` und in Submodulen) und zählt sie nie als Ände
 `rb sync` lässt sich von ihr nicht aufhalten. Ist sie durch eine ältere Fassung doch ins Repo geraten, einmal
 `git rm --cached .relaybox/backlog.md` ausführen und das committen.
 
+### Pool umziehen
+
+`rb pool umziehen <Zielpfad>` (Mac-App: **Einstellungen › Pool umziehen …**) kopiert den Pool, prüft jede Datei und
+stellt erst dann diesen Rechner um. Im alten Ordner liegt danach `UMGEZOGEN.json`: Rechner, die noch mit ihm verbunden
+sind, bekommen einen Hinweis (`rb status`, Cockpit, Mac-App) und ändern dort nichts mehr, bis sie mit
+`rb pool setzen <neuer Ordner>` umgestellt sind.
+
 ### Projekte archivieren
 
 `rb archivieren <Projekt>` (in der Mac-App: Rechtsklick auf das Projekt › **Archivieren …**) räumt ein fertiges

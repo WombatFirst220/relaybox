@@ -148,6 +148,8 @@ final class RelayboxTUI {
     private var filterText = ""
     private var commandBuffer = ""
     private var statusMessage = ""
+    /// The pool moved away (`UMGEZOGEN.json`): shown in the head bar instead of branch and machine.
+    private var movedNotice: String?
     private var origTermios = termios()
     private var inRawMode = false
     /// The window was resized: wipe the screen before the next frame.
@@ -562,6 +564,7 @@ final class RelayboxTUI {
     // MARK: - Data
 
     private func reloadMeta() {
+        movedNotice = PoolMigration.movedMarker(in: ctx.config.poolPath)?.terminalNotice
         ctx.projects = ctx.pool.loadProjects()
         categories = ctx.pool.loadOrganization().categories
         itemCounts = [:]
@@ -711,8 +714,13 @@ final class RelayboxTUI {
         // Top header bar
         let rightMeta = proj.map { "\(branchCache[$0.name] ?? "-") · \(dirtyCache[$0.name] ?? 0) offen · \(ctx.config.machineName)" } ?? ctx.config.machineName
         let topLeft = " ◆ relaybox"
-        let padTop = max(1, cols - topLeft.count - rightMeta.count - 1)
-        out += "\u{1B}[1;1H\(Pal.barBG)\(Pal.acc)\(Pal.bold)\(topLeft)\(Pal.reset)\(Pal.barBG)" + String(repeating: " ", count: padTop) + "\(Pal.muted)\(rightMeta) \(Pal.reset)"
+        if let movedNotice {
+            out += "\u{1B}[1;1H\(Pal.barBG)\(Pal.acc)\(Pal.bold)\(topLeft)\(Pal.reset)\(Pal.barBG)\(Pal.warn)"
+                + padPlain("  ! \(movedNotice)", max(0, cols - topLeft.count)) + Pal.reset
+        } else {
+            let padTop = max(1, cols - topLeft.count - rightMeta.count - 1)
+            out += "\u{1B}[1;1H\(Pal.barBG)\(Pal.acc)\(Pal.bold)\(topLeft)\(Pal.reset)\(Pal.barBG)" + String(repeating: " ", count: padTop) + "\(Pal.muted)\(rightMeta) \(Pal.reset)"
+        }
 
         // Top border
         out += "\u{1B}[2;1H\(Pal.bg)\(Pal.border)╭" + String(repeating: "─", count: leftW) + "┬" + String(repeating: "─", count: rightW) + "╮\(Pal.reset)"

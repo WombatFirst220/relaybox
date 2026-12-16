@@ -60,6 +60,21 @@ struct ContentView: View {
                     Divider()
                 }
 
+                if let moved = store.movedMarker {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(moved.appNotice, systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Neuen Pool-Ordner wählen …") { pickPoolFolder() }
+                            .controlSize(.small)
+                            .help("Hier wird nichts mehr geändert, bis dieser Rechner mit dem neuen Pool-Ordner verbunden ist.")
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.12))
+                    Divider()
+                }
+
                 if store.config == nil {
                     setupView
                 } else if store.isArchiveSelected {

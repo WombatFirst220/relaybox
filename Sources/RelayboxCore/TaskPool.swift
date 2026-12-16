@@ -187,8 +187,12 @@ public final class TaskPool: Sendable {
         case unreadable(String, String)
         /// A project name, id or file name that can't be one path part (`PoolPath.isSafeComponent`) – nothing was written.
         case invalidName(String)
+        /// The pool carries `UMGEZOGEN.json` (it was moved to `folder` on some machine) – nothing was written.
+        case moved(folder: String)
         public var errorDescription: String? {
             switch self {
+            case .moved(let folder):
+                "Dieser Pool ist umgezogen (neuer Ordner: „\(folder)“) – hier wird nichts mehr geändert. Bitte den neuen Ordner verbinden."
             case .invalidName(let name):
                 PoolPath.invalidNameMessage(name)
             case .legacyPool(let p):
@@ -205,7 +209,13 @@ public final class TaskPool: Sendable {
 
     /// Writes `projects.conf` and then removes the sync service's readable conflict copies of it – so `projects` must
     /// be based on `readProjects()`, which merged them.
+    /// A pool that moved away (`UMGEZOGEN.json`) is only read any more: every write starts with this.
+    func refuseIfMoved() throws {
+        if let marker = PoolMigration.movedMarker(in: rootURL.path) { throw PoolError.moved(folder: marker.folder) }
+    }
+
     public func saveProjects(_ projects: [ProjectEntry]) throws {
+        try refuseIfMoved()
         // Older tools read `name folder remote` – our layout would scramble every entry for them.
         if LegacyPoolImport.isLegacyPool(rootURL.path) { throw PoolError.legacyPool(rootURL.path) }
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
@@ -275,6 +285,7 @@ public final class TaskPool: Sendable {
     /// tools (or older versions) also use doesn't lose their settings. Prefer `updateOrganization`, which only
     /// writes what really changed.
     public func saveOrganization(_ org: Organization) throws {
+        try refuseIfMoved()
         var merged = try readOrganizationRaw()
         let ours = try Self.encoder.encode(org)
         if let fresh = try JSONSerialization.jsonObject(with: ours) as? [String: Any] {
@@ -288,6 +299,7 @@ public final class TaskPool: Sendable {
     /// (e.g. a newer AI name) stays in the file until exactly that role is set anew. Throws without writing when the
     /// file exists but can't be read.
     public func updateOrganization(_ change: (inout Organization) throws -> Void) throws {
+        try refuseIfMoved()
         var raw = try readOrganizationRaw()
         let before = Self.decodeOrganization(raw)
         var after = before
@@ -539,6 +551,7 @@ public final class TaskPool: Sendable {
 
     /// `keepUpdated`: keep the item's own `updated` date (imports) instead of stamping now.
     public func saveItem(_ item: WorkItem, keepUpdated: Bool = false) throws {
+        try refuseIfMoved()
         try Self.checkName(item.id)
         if let project = item.project { try Self.checkName(project) }
         var copy = item
@@ -579,6 +592,7 @@ public final class TaskPool: Sendable {
     /// item, or nil when it doesn't exist or already is there.
     @discardableResult
     public func moveItem(id: String, from source: String?, to target: String?) throws -> WorkItem? {
+        try refuseIfMoved()
         if let target { try Self.checkName(target) }
         guard source != target, var item = loadItem(id: id, project: source) else { return nil }
         let fm = FileManager.default
@@ -664,6 +678,7 @@ public final class TaskPool: Sendable {
     }
 
     public func saveFeature(_ feature: Feature) throws {
+        try refuseIfMoved()
         try Self.checkName(feature.id)
         try Self.checkName(feature.project)
         let dir = projectFeaturesDir(feature.project)
@@ -676,6 +691,7 @@ public final class TaskPool: Sendable {
 
     @discardableResult
     public func saveAttachment(data: Data, filename: String, to item: WorkItem) throws -> WorkItem {
+        try refuseIfMoved()
         try Self.checkName(filename)
         try Self.checkName(item.id)
         if let project = item.project, !project.isEmpty { try Self.checkName(project) }

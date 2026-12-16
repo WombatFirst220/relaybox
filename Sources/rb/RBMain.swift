@@ -251,6 +251,13 @@ struct RBMain {
         if sub == "setzen" || sub == "set" {
             guard args.count >= 2 else { UI.err("Nutzung: rb pool setzen <Pfad>"); return 2 }
             do {
+                if let marker = PoolMigration.movedMarker(in: args[1]) {
+                    guard UI.confirm(marker.reuseQuestion, defaultYes: false, onEOF: false) else {
+                        UI.info("Nichts geändert.")
+                        return 1
+                    }
+                    try PoolMigration.clearMovedMarker(in: args[1])
+                }
                 try PoolMigration.setPool(path: args[1])
                 UI.ok("Pool gesetzt auf: \(RelayboxConfig.expandTilde(args[1]))")
                 return 0
@@ -267,6 +274,11 @@ struct RBMain {
                 let rep = try PoolMigration.movePool(from: from, to: args[1])
                 UI.ok("\(rep.copiedFiles) Dateien kopiert, geprüft und umgestellt → \(rep.to)")
                 UI.info("Auf anderen Rechnern einfach ausführen: rb pool setzen \"\(rep.to)\"")
+                if rep.markerWritten {
+                    UI.info("Der alte Ordner ist als umgezogen markiert; andere Rechner bekommen dort einen Hinweis.")
+                } else {
+                    UI.warn("Der alte Ordner ließ sich nicht als umgezogen markieren – bitte den anderen Rechnern Bescheid geben.")
+                }
                 return 0
             } catch {
                 UI.err(error.localizedDescription)

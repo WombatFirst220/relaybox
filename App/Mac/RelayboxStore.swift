@@ -22,6 +22,8 @@ final class RelayboxStore {
     var availableUpdate: GitHubUpdater.ReleaseInfo?
     /// The configured pool is in the older roam/Signalbox layout: its Vorhaben aren't visible until imported.
     var isLegacyPool = false
+    /// The configured pool moved away on some machine (`UMGEZOGEN.json`): it is only read, nothing is written there.
+    var movedMarker: PoolMigration.MovedMarker?
     /// Why the pool's project list can't be read right now (nil: readable). Shown once as a toast when it appears.
     var projectsProblem: String?
     /// Item files in the pool that can't be read right now (all projects and the inbox). Told once per change.
@@ -79,9 +81,11 @@ final class RelayboxStore {
             projects = []
             itemsByProject = [:]
             inboxItems = []
+            movedMarker = nil
             return
         }
         isLegacyPool = LegacyPoolImport.isLegacyPool(cfg.poolPath)
+        movedMarker = PoolMigration.movedMarker(in: cfg.poolPath)
         // reloadPool runs after every edit: tell about an unreadable project list once, not every time
         let problem = pool.projectsProblem()
         if let problem, problem != projectsProblem { showToast(problem) }
@@ -139,6 +143,16 @@ final class RelayboxStore {
 
     func setPool(path: String) {
         do {
+            // like `rb pool setzen`: a folder marked as moved away is only used again after asking
+            if let marker = PoolMigration.movedMarker(in: path) {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = marker.reuseQuestion
+                alert.addButton(withTitle: "Abbrechen")
+                alert.addButton(withTitle: "Wieder benutzen")
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+                try PoolMigration.clearMovedMarker(in: path)
+            }
             try PoolMigration.setPool(path: path)
             reload()
             showToast("Pool verbunden: \(path)")
@@ -152,7 +166,8 @@ final class RelayboxStore {
         do {
             let report = try PoolMigration.movePool(from: from, to: target)
             reload()
-            showToast("\(report.copiedFiles) Dateien umgezogen nach \(report.to)")
+            showToast("\(report.copiedFiles) Dateien umgezogen nach \(report.to)"
+                + (report.markerWritten ? ". Der alte Ordner ist als umgezogen markiert." : ""))
         } catch {
             showToast("Fehler: \(error.localizedDescription)")
         }

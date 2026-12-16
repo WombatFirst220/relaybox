@@ -18,6 +18,76 @@ public enum PoolMigration {
         public let from: String
         public let to: String
         public let copiedFiles: Int
+        /// The old folder got its `UMGEZOGEN.json` (other machines that still use it are told).
+        public var markerWritten: Bool = false
+    }
+
+    // MARK: - Marker in a pool that moved away (`UMGEZOGEN.json`)
+
+    /// Left in the old folder by `movePool`: other machines still connected to it learn that it moved and stop
+    /// writing there. Only the last folder name of the target – an absolute path differs per machine.
+    public struct MovedMarker: Codable, Equatable, Sendable {
+        public var at: Date
+        public var machine: String
+        public var folder: String
+
+        public init(at: Date = Date(), machine: String, folder: String) {
+            self.at = at
+            self.machine = machine
+            self.folder = folder
+        }
+
+        /// The day of the move as TT.MM.JJJJ.
+        public var dateText: String {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "de_DE")
+            f.dateFormat = "dd.MM.yyyy"
+            return f.string(from: at)
+        }
+
+        /// What the app shows in place of the band for an older-format pool.
+        public var appNotice: String {
+            "Dieser Pool ist am \(dateText) auf \(machine) umgezogen (neuer Ordner: „\(folder)“)."
+        }
+
+        /// What `rb status` and the head of the cockpit show (`<Pfad>` is literally that – the path differs per machine).
+        public var terminalNotice: String {
+            appNotice + " Bitte hier den neuen Ordner verbinden: rb pool setzen <Pfad>"
+        }
+
+        /// The question before a marked folder is used again (`rb pool setzen`, the app's confirmation).
+        public var reuseQuestion: String {
+            "Dieser Ordner wurde am \(dateText) als umgezogen markiert. Trotzdem wieder benutzen?"
+        }
+    }
+
+    public static let movedMarkerFileName = "UMGEZOGEN.json"
+
+    private static var markerEncoder: JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }
+
+    /// The marker of a pool that moved away, or nil (none, or not readable as one).
+    public static func movedMarker(in poolPath: String) -> MovedMarker? {
+        let url = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath)).appendingPathComponent(movedMarkerFileName)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return try? d.decode(MovedMarker.self, from: data)
+    }
+
+    public static func writeMovedMarker(_ marker: MovedMarker, in poolPath: String) throws {
+        let url = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath)).appendingPathComponent(movedMarkerFileName)
+        try markerEncoder.encode(marker).write(to: url, options: .atomic)
+    }
+
+    /// Uses a marked folder again: the marker goes.
+    public static func clearMovedMarker(in poolPath: String) throws {
+        let url = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath)).appendingPathComponent(movedMarkerFileName)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
     public enum MigrationError: LocalizedError, Sendable {
@@ -136,7 +206,8 @@ public enum PoolMigration {
             try fm.createDirectory(at: dstURL, withIntermediateDirectories: true)
         }
 
-        let srcFiles = listRegularFiles(in: srcURL)
+        // an old marker of this folder (it was moved away before and used again) stays behind
+        let srcFiles = listRegularFiles(in: srcURL).filter { $0 != movedMarkerFileName }
         let staging = dstURL.appendingPathComponent(stagingPrefix + UUID().uuidString)
         defer { try? fm.removeItem(at: staging) }
         do {
@@ -179,7 +250,11 @@ public enum PoolMigration {
             undoMove()
             throw error
         }
-        return MoveReport(from: srcURL.path, to: dstURL.path, copiedFiles: srcFiles.count)
+        // other machines still connected to the old folder are told there (best effort: the move itself is done)
+        let marker = MovedMarker(machine: RelayboxConfig.load()?.machineName ?? RelayboxConfig.defaultMachineName(),
+                                 folder: dstURL.lastPathComponent)
+        let markerWritten = (try? writeMovedMarker(marker, in: srcURL.path)) != nil
+        return MoveReport(from: srcURL.path, to: dstURL.path, copiedFiles: srcFiles.count, markerWritten: markerWritten)
     }
 
     /// Every file of `files` (relative paths) must be in `copy` with the size it has in `original`.

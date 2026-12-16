@@ -538,6 +538,78 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(RelayboxConfig.configURL.path, usual)
     }
 
+    // MARK: pool that moved away (`UMGEZOGEN.json`)
+
+    func testMovedPoolIsOnlyReadAnyMore() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "B")
+        try pool.addProject(ProjectEntry(name: "Demo"))
+        let item = try pool.createItem(project: "Demo", title: "Vorher")
+        XCTAssertNil(PoolMigration.movedMarker(in: tmp.path))
+
+        let at = Date(timeIntervalSince1970: 1_765_000_000)  // 06.12.2025
+        try PoolMigration.writeMovedMarker(PoolMigration.MovedMarker(at: at, machine: "A", folder: "neu2"), in: tmp.path)
+        let marker = try XCTUnwrap(PoolMigration.movedMarker(in: tmp.path))
+        XCTAssertEqual(marker.machine, "A")
+        XCTAssertEqual(marker.folder, "neu2")
+        XCTAssertEqual(marker.at, at)
+        XCTAssertEqual(marker.terminalNotice,
+                       "Dieser Pool ist am 06.12.2025 auf A umgezogen (neuer Ordner: „neu2“). Bitte hier den neuen Ordner verbinden: rb pool setzen <Pfad>")
+        XCTAssertEqual(marker.appNotice, "Dieser Pool ist am 06.12.2025 auf A umgezogen (neuer Ordner: „neu2“).")
+        XCTAssertEqual(marker.reuseQuestion, "Dieser Ordner wurde am 06.12.2025 als umgezogen markiert. Trotzdem wieder benutzen?")
+        let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: tmp.appendingPathComponent("UMGEZOGEN.json"))) as? [String: Any]
+        XCTAssertEqual(Set(raw?.keys.map { $0 } ?? []), ["at", "machine", "folder"])
+
+        let refused = "Dieser Pool ist umgezogen (neuer Ordner: „neu2“) – hier wird nichts mehr geändert. Bitte den neuen Ordner verbinden."
+        func assertMoved(_ what: String, _ body: () throws -> Void) {
+            XCTAssertThrowsError(try body(), what) { error in
+                XCTAssertEqual(error.localizedDescription, refused, what)
+            }
+        }
+        assertMoved("createItem") { _ = try pool.createItem(project: "Demo", title: "Neu") }
+        assertMoved("addProject") { try pool.addProject(ProjectEntry(name: "Zwei")) }
+        assertMoved("saveOrganization") { try pool.saveOrganization(Organization()) }
+        assertMoved("updateOrganization") { try pool.updateOrganization { $0.cli.autoMergeAfterGreenReview.toggle() } }
+        assertMoved("update") { _ = try pool.update(id: item.id, project: "Demo") { $0.title = "Geändert" } }
+        assertMoved("moveItem") { _ = try pool.moveItem(id: item.id, from: "Demo", to: nil) }
+        assertMoved("saveFeature") { _ = try pool.createFeature(project: "Demo", title: "F") }
+        assertMoved("saveAttachment") { _ = try pool.saveAttachment(data: Data("x".utf8), filename: "a.txt", to: item) }
+        assertMoved("saveArchiveRecord") { try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "", slug: "o/demo", previousVisibility: "PUBLIC", machine: "B")) }
+        assertMoved("removeArchiveRecord") { try pool.removeArchiveRecord(named: "Demo") }
+
+        // reading goes on – nothing changed
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["Demo"])
+        XCTAssertEqual(pool.loadItems(project: "Demo").map(\.title), ["Vorher"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects/Demo/attachments").path))
+
+        // used again on purpose: the marker goes, writing works
+        try PoolMigration.clearMovedMarker(in: tmp.path)
+        XCTAssertNil(PoolMigration.movedMarker(in: tmp.path))
+        XCTAssertNoThrow(try pool.createItem(project: "Demo", title: "Neu"))
+    }
+
+    func testMovePoolMarksTheOldFolderNotTheNewOne() throws {
+        let realBefore = realConfigModificationDate()
+        env.isolateConfig(at: tmp.appendingPathComponent("config"))
+        let src = tmp.appendingPathComponent("alt"), dst = tmp.appendingPathComponent("ziel/neu2")
+        let old = TaskPool(poolPath: src.path, machineName: "A")
+        try old.addProject(ProjectEntry(name: "Demo"))
+        _ = try old.createItem(project: "Demo", title: "Eins")
+        // a marker from an earlier move of this folder doesn't travel along
+        try PoolMigration.writeMovedMarker(PoolMigration.MovedMarker(machine: "X", folder: "frueher"), in: src.path)
+        try RelayboxConfig(poolPath: src.path, projectsDir: "/p", machineName: "A").save()
+
+        let report = try PoolMigration.movePool(from: src.path, to: dst.path)
+        XCTAssertTrue(report.markerWritten)
+        XCTAssertEqual(report.copiedFiles, 2)
+        XCTAssertNil(PoolMigration.movedMarker(in: dst.path))
+        let marker = try XCTUnwrap(PoolMigration.movedMarker(in: src.path))
+        XCTAssertEqual(marker.folder, "neu2")
+        XCTAssertEqual(marker.machine, "A")
+        XCTAssertThrowsError(try old.createItem(project: "Demo", title: "Zwei"))
+        XCTAssertNoThrow(try TaskPool(poolPath: dst.path, machineName: "A").createItem(project: "Demo", title: "Zwei"))
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
     // MARK: legacy pool import
 
     func testLegacyPoolImport() throws {

@@ -133,6 +133,9 @@ enum WorkflowCommands {
             UI.warn("Dieser Pool ist im älteren roam/Signalbox-Format – seine Vorhaben sieht Relaybox nicht.")
             UI.info("Übernehmen: rb pool setzen <neuer Ordner>  und dann  rb pool importieren \"\(ctx.config.poolPath)\"")
         }
+        if let moved = PoolMigration.movedMarker(in: ctx.config.poolPath) {
+            UI.warn(moved.terminalNotice)
+        }
         if let problem = ctx.pool.projectsProblem() {
             UI.err(problem)
             print()
