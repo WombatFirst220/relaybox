@@ -167,4 +167,47 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(CLICommands.find("codex")?.name, "claude")
         XCTAssertNil(CLICommands.find("wetterstation"))
     }
+
+    // MARK: - rb hilfe
+
+    func testHelpNamesEveryCommandAndOption() {
+        let text = CLIHelp.body
+        for needed in ["-p, --projekt", "--mit", "--entwickelt-mit", "rb start", "projekt entfernen", "antriebe setzen",
+                       "--version", "rb <Befehl> --help", "pruef-befehle", "rb install"] {
+            XCTAssertTrue(text.contains(needed), needed)
+        }
+        for gone in ["refs/relaybox", "Multi-Machine", "erledigt"] {
+            XCTAssertFalse(text.contains(gone), gone)
+            XCTAssertFalse(CLIHelp.subtitle.contains(gone), gone)
+        }
+    }
+
+    func testHelpFitsHundredColumns() {
+        let header = "  \(CLIHelp.title(version: "10.10.10"))  ·  \(CLIHelp.subtitle)"
+        XCTAssertLessThanOrEqual(header.count, 100)
+        for line in CLIHelp.body.split(separator: "\n") {
+            XCTAssertLessThanOrEqual(line.count, 100, String(line))
+        }
+    }
+
+    func testHelpSectionTitles() {
+        let titles = CLIHelp.body.split(separator: "\n").map(String.init).filter(CLIHelp.isSectionTitle)
+        XCTAssertEqual(titles.map { $0.trimmingCharacters(in: .whitespaces) },
+                       ["EINSTIEG", "STAND ZWISCHEN RECHNERN (ohne Rechner-Kopplung)", "PROJEKT-BACKLOG", "KI-ARBEIT & QUALITÄT",
+                        "EINRICHTUNG", "ARCHIV (braucht gh, die GitHub CLI)", "OPTIONEN"])
+    }
+
+    /// Every command word in the help is one rb knows (no help line for something that doesn't exist).
+    func testHelpOnlyNamesExistingCommands() {
+        for line in CLIHelp.body.split(separator: "\n") {
+            // only the command column (up to where the explanations start)
+            let words = line.prefix(35).split(separator: " ")
+            guard words.first == "rb", words.count > 1 else { continue }
+            let word = String(words[1])
+            if word.hasPrefix("-") || word.hasPrefix("<") || word.hasPrefix("\"") { continue }
+            for part in word.split(separator: "|") {
+                XCTAssertNotNil(CLICommands.find(String(part)), String(line))
+            }
+        }
+    }
 }

@@ -36,45 +36,61 @@ rb
 ## Wichtigste Befehle (`rb`)
 
 ```text
-rb                              Interaktives Zwei-Spalten-Cockpit starten
-rb <Projekt>                    Direkt ins Cockpit eines Projekts springen
+rb                              Cockpit mit Projekten & Backlog; ? zeigt dort alle Tasten
+rb <Projekt>                    Cockpit direkt in einem Projekt öffnen
+rb -p <Projekt> <Befehl>        Befehl für ein Projekt ausführen (sonst gilt der aktuelle Ordner)
+rb <Befehl> --help              Kurzhilfe zu einem Befehl
 
-rb sync [Projekt]               Neuesten Git-Stand holen (inkl. geparkter Arbeit desselben Branches)
-rb park [Projekt]               Offene Arbeit für andere Rechner sichern
-rb status                       Übersicht aller Projekte, Branches & offenen Vorhaben
+rb sync [Projekt]               Neuesten Stand holen (auch gesicherte Arbeit desselben Branches)
+rb park [Projekt]               Offene Arbeit für die anderen Rechner sichern
+rb status                       Alle Projekte: Branch, geänderte Dateien, offene Vorhaben
 
-rb ideen [--alle]               Offene Ideen und Vorhaben anzeigen
-rb neu "Titel" [-d "Text"]      Neue Idee anlegen (auch: rb bug "Titel")
-rb show <V-Nr>                  Details, Kriterien, Anhänge & Prüfergebnis anzeigen
+rb ideen [--alle]               Offene Vorhaben des Projekts (--alle: alle Projekte und Eingang)
+rb neu "Titel" [-d "Text"]      Neue Idee anlegen (Bug: rb bug "Titel")
+rb show <V-Nr>                  Beschreibung, Kriterien, Anhänge & Prüfergebnis anzeigen
 rb fertig <V-Nr>                Vorhaben als Fertig markieren
 rb zuordnen <V-Nr> <Projekt>    Idee aus dem Eingang einem Projekt geben
 
-rb claude|codex|agy|copilot     KI direkt im Projektordner starten (danach zurück in rb)
-rb vorschlagen                  KI schlägt neue Ideen aus dem Code vor
-rb ausarbeiten <V-Nr>           Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
+rb start [V-Nr|"Auftrag"]       KI auswählen und im Projektordner starten
+rb claude|codex|agy|copilot [V-Nr|"Auftrag"]
+                                Diese KI direkt starten (danach zurück in rb)
+rb vorschlagen                  KI schlägt Ideen fürs Backlog vor
+rb ausarbeiten <V-Nr>           Idee ausarbeiten, ggf. in Feature + Vorhaben teilen
 rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Änderungen
                                 (--auto: bei bestandener Prüfung gleich als Fertig markieren; ohne Terminal
                                 wird nie ungefragt abgeschlossen)
                                 (Tests nur, wenn die KI dort Befehle ausführen darf – sonst sagt sie es)
                                 Die Prüf-KI muss den Ordner nennen, in dem sie gearbeitet hat; passt er nicht
                                 zum Projekt, zählt die Prüfung nicht.
-rb design <V-Nr>                UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
-rb bild "Beschreibung"          Bild/Asset erstellen (nur GPT/Codex oder Gemini/agy)
-rb release [Version]            Neue Fassung veröffentlichen (reine KI-Übergabe)
+rb design <V-Nr>                UI-Entwurf erstellen (nur codex oder agy)
+rb bild "Beschreibung"          Bild/Asset erstellen (nur codex oder agy)
+rb release [Version]            Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
 
-rb projekt add [Pfad]           Lokales Git-Projekt aufnehmen
+rb projekt add [Pfad]           Git-Projekt in Relaybox aufnehmen
+rb projekt entfernen <Projekt>  Projekt aus Relaybox nehmen (Ordner und Backlog bleiben)
 rb pool                         Pool-Ordner anzeigen
-rb pool setzen <Pfad>           Rechner mit bestehendem Pool verbinden
-rb pool umziehen <Zielpfad>     Pool verlustfrei in neuen Sync-Ordner umziehen
+rb pool setzen <Pfad>           Diesen Rechner mit einem Pool verbinden
+rb pool umziehen <Zielpfad>     Pool in einen neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
-rb antriebe                     KI-Rollen & Regeln anzeigen/ändern
-                                (rb antriebe setzen pruef-befehle an|aus: darf die Prüf-KI Tests ausführen?)
+rb antriebe                     KI-Rollen & Regeln anzeigen
+rb antriebe setzen <Rolle> <KI> Rolle: bauen|planen|pruefen|design · KI: claude|codex|agy|copilot
+rb antriebe setzen auto-merge|pruef-befehle an|aus
+                                Nach bestandener Prüfung gleich als Fertig markieren ·
+                                Prüf-KI darf Befehle (z. B. Tests) ausführen
+rb install                      rb nach ~/.local/bin bringen
 
 rb archivieren <Projekt> [--ja]
                                 Projekt archivieren (fragt vorher nach, außer mit --ja)
-rb archiv                       Alle archivierten GitHub-Repos anzeigen (Relaybox-Projekte markiert)
+rb archiv                       Archivierte GitHub-Repos anzeigen (Relaybox-Projekte markiert)
 rb reaktivieren <Name|owner/repo>
                                 Archiviertes Projekt wieder aktivieren (Sichtbarkeit bleibt, wie sie ist)
+
+Optionen:
+-p, --projekt <Name>            Projekt wählen, statt des Ordners, in dem du stehst
+--mit <KI>                      KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design, bild, release;
+                                design und bild: nur codex|agy)
+--entwickelt-mit <KI>           Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
+rb --version                    Fassung anzeigen
 ```
 
 Projekte außerhalb des Projekte-Ordners holt `rb sync` auf einem neuen Rechner nicht von selbst: dort einmal selbst

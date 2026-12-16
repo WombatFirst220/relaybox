@@ -410,52 +410,9 @@ struct RBMain {
     }
 
     private static func printHelp() {
-        UI.header("Relaybox CLI (`rb` \(version))", subtitle: "Multi-Machine Git-Sync · Projekt-Backlog · KI-Terminals")
-        print("""
-
-          \(UI.bold("EINSTIEG"))
-            rb                             Interaktives Zwei-Spalten-Cockpit (Projekte & Backlog)
-            rb <Projekt>                   Direkt ins Cockpit eines Projekts springen
-
-          \(UI.bold("MULTI-RECHNER GIT-SYNC (ohne Rechner-Kopplung)"))
-            rb sync [Projekt]              Neuesten Git-Stand (inkl. refs/relaybox/*) holen
-            rb park [Projekt]              Offene Arbeit für andere Rechner auf refs/relaybox/* sichern
-            rb status                      Übersicht aller Projekte, Branches und offenen Vorhaben
-
-          \(UI.bold("PROJEKT-BACKLOG"))
-            rb ideen [--alle]              Offene Ideen und Vorhaben anzeigen
-            rb neu "Titel" [-d "Text"]     Neue Idee anlegen (auch: rb bug "Titel")
-            rb show <V-Nr>                 Details, Kriterien, Anhänge & Prüfergebnis anzeigen
-            rb fertig <V-Nr>               Vorhaben als erledigt markieren
-            rb zuordnen <V-Nr> <Projekt>   Idee aus dem Eingang einem Projekt geben
-
-          \(UI.bold("KI-ARBEIT & QUALITÄT"))
-            rb claude|codex|agy|copilot    KI direkt im Projektordner starten (danach zurück in rb)
-            rb vorschlagen                 KI schlägt Ideen aus dem Code fürs Backlog vor
-            rb ausarbeiten <V-Nr>          Idee ausarbeiten & ggf. in Feature + Vorhaben splitten
-            rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft die Änderungen
-            rb design <V-Nr>               UI-Entwurf erstellen (nur GPT/Codex oder Gemini/agy)
-            rb bild "Beschreibung"         Asset/Bild erstellen (nur GPT/Codex oder Gemini/agy)
-            rb release [Version]           Neue Fassung veröffentlichen (reine KI-Übergabe)
-
-          \(UI.bold("EINRICHTUNG"))
-            rb projekt add [Pfad]          Lokales Git-Projekt in Relaybox aufnehmen
-            rb pool                        Pool-Ordner anzeigen (kDrive, Nextcloud, Syncthing, iCloud)
-            rb pool setzen <Pfad>          Diesen Rechner mit einem Pool verbinden
-            rb pool umziehen <Zielpfad>    Pool verlustfrei in neuen Sync-Ordner umziehen
-            rb pool importieren <Pfad>     Älteren roam/Signalbox-Pool einmalig übernehmen
-            rb antriebe                    KI-Rollen & Regeln anzeigen/ändern
-            rb install                     `rb` in ~/.local/bin verknüpfen
-
-          \(UI.bold("ARCHIV (braucht gh, die GitHub CLI)"))
-            rb archivieren <Projekt> [--ja]
-                                           Projekt archivieren: auf GitHub privat schalten und archivieren,
-                                           aus Relaybox nehmen (Backlog bleibt im Pool), Ordner in den Papierkorb
-            rb archiv                      Alle archivierten GitHub-Repos anzeigen (Relaybox-Projekte markiert)
-            rb reaktivieren <Name|owner/repo>
-                                           Wieder aktivieren: Projekt & Backlog kommen zurück; Relaybox ändert
-                                           die Sichtbarkeit nicht (ein privat geschaltetes Repo bleibt privat)
-
-        """)
+        UI.header(CLIHelp.title(version: version), subtitle: CLIHelp.subtitle)
+        for line in CLIHelp.body.split(separator: "\n", omittingEmptySubsequences: false) {
+            print(CLIHelp.isSectionTitle(String(line)) ? "  \(UI.bold(String(line.dropFirst(2))))" : String(line))
+        }
     }
 }
