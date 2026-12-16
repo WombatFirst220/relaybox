@@ -11,6 +11,8 @@ public enum GitSync {
         public var timedOut = false
         /// Ctrl-C was pressed while the child ran and was passed on to it (`Shell.run(…forwardInterrupt:)`).
         public var interrupted = false
+        /// The child was ended by `Shell.cancel(group:)` (or not started, because its group was cancelled).
+        public var cancelled = false
         public var ok: Bool { exitCode == 0 }
 
         public init(exitCode: Int32, stdout: String, stderr: String) {
@@ -32,6 +34,8 @@ public enum GitSync {
         case parkDiffers(machine: String)
         /// the git server wants a login that git couldn't ask for (no terminal) or that it refused
         case needsLogin
+        /// stopped from outside (the app's „Abbrechen“, `Shell.cancel(group: GitSync.networkCancelGroup)`)
+        case cancelled
         case other
     }
 
@@ -67,7 +71,19 @@ public enum GitSync {
 
     #if !os(iOS)
     public static func runGit(_ args: [String], cwd: String) -> ShellResult {
-        Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd, timeout: networkTimeout(for: args))
+        let limit = networkTimeout(for: args)
+        return Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd, timeout: limit,
+                         cancelGroup: limit == nil ? nil : networkCancelGroup)
+    }
+
+    /// The cancel group of every git call that talks to the server (`fetch`, `push`, `ls-remote`, `clone`):
+    /// `Shell.cancel(group:)` with it stops them – the app's „Abbrechen“ while „Hole Stand …“/„Sichere Stand …“ runs.
+    public static let networkCancelGroup = "git-netz"
+
+    /// The sentence for a project whose `sync`/`park` was stopped by „Abbrechen“. Not „nichts gesichert“: an
+    /// interrupted push may have reached the server already.
+    static func cancelledMessage(_ project: String) -> String {
+        "\(project): abgebrochen."
     }
 
     /// How long a git call that talks to the server may take before it is ended: a server that accepts the
@@ -284,6 +300,10 @@ public enum GitSync {
         func timedOut(_ args: [String]) -> SyncResult {
             failed(timeoutMessage(project.name, "Sichern", args: args))
         }
+        func stopped(_ r: ShellResult) -> Bool { r.timedOut || r.cancelled }
+        func stop(_ r: ShellResult, _ args: [String]) -> SyncResult {
+            r.cancelled ? failed(cancelledMessage(project.name), .cancelled) : timedOut(args)
+        }
         if project.hasUnsafePath { return failed(invalidFolderMessage(project)) }
         let path = project.localPath(projectsDir: projectsDir)
         guard FileManager.default.fileExists(atPath: path) else {
@@ -321,14 +341,16 @@ public enum GitSync {
         let legacy = "refs/relaybox/\(machine)"
         let legacyArgs = ["ls-remote", "--exit-code", "origin", legacy]
         let legacyProbe = runGit(legacyArgs, cwd: path)
-        if legacyProbe.timedOut { return timedOut(legacyArgs) }
+        if stopped(legacyProbe) { return stop(legacyProbe, legacyArgs) }
         if legacyProbe.ok {
             let dropArgs = ["push", "origin", ":\(legacy)"]
-            if runGit(dropArgs, cwd: path).timedOut { return timedOut(dropArgs) }
+            let drop = runGit(dropArgs, cwd: path)
+            if stopped(drop) { return stop(drop, dropArgs) }
             _ = runGit(["update-ref", "-d", legacy], cwd: path)
         }
         let ref = parkRef(machine: machine, branch: branch)
         let foreign = foreignParkedCommit(ref: ref, branch: branch, in: path)
+        if foreign.cancelled { return failed(cancelledMessage(project.name), .cancelled) }
         if foreign.timedOut { return timedOut(["ls-remote", "origin", ref]) }
         if foreign.id != nil {
             return failed("\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
@@ -339,7 +361,7 @@ public enum GitSync {
         }
         let pushArgs = ["push", "--force", "origin", "HEAD:\(ref)"]
         let push = runGit(pushArgs, cwd: path)
-        if push.timedOut { return timedOut(pushArgs) }
+        if stopped(push) { return stop(push, pushArgs) }
         if !push.ok {
             let message = "\(project.name): Push fehlgeschlagen (\(errorReason(push.stderr, exitCode: push.exitCode)))."
             return isLoginProblem(push.stderr) ? failed(message, .needsLogin, techHint: loginTechHint) : failed(message)
@@ -375,14 +397,14 @@ public enum GitSync {
     /// same name parked there, and a force push would throw its work away. nil when the ref is empty, the commit is
     /// known here (`knowsParkedCommit`), or the server can't be asked (the push then reports that). `timedOut` when the
     /// server didn't answer in time (then `id` is nil and parking must stop).
-    static func foreignParkedCommit(ref: String, branch: String, in dir: String) -> (id: String?, timedOut: Bool) {
+    static func foreignParkedCommit(ref: String, branch: String, in dir: String) -> (id: String?, timedOut: Bool, cancelled: Bool) {
         let remote = runGit(["ls-remote", "origin", ref], cwd: dir)
-        guard remote.ok else { return (nil, remote.timedOut) }
+        guard remote.ok else { return (nil, remote.timedOut, remote.cancelled) }
         let hit = remote.stdout.split(separator: "\n").lazy
             .map { $0.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) } }
             .first { $0.count == 2 && $0[1] == ref }
-        guard let id = hit?[0], !id.isEmpty else { return (nil, false) }
-        return knowsParkedCommit(id, branch: branch, in: dir) ? (nil, false) : (id, false)
+        guard let id = hit?[0], !id.isEmpty else { return (nil, false, false) }
+        return knowsParkedCommit(id, branch: branch, in: dir) ? (nil, false, false) : (id, false, false)
     }
 
     /// True when overwriting the parked commit `id` loses nothing of another machine: this working copy parked it last
@@ -428,6 +450,10 @@ public enum GitSync {
             try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
             let cloneArgs = ["-c", "protocol.ext.allow=never", "clone", "--", project.remote, path]
             let clone = runGit(cloneArgs, cwd: parent)
+            if clone.cancelled {
+                // like after the time limit: git clone removes its half-written folder itself when it is ended
+                return result(false, cancelledMessage(project.name), .cancelled)
+            }
             if clone.timedOut {
                 // git clone removes its half-written folder itself when it is ended (SIGTERM)
                 return result(false, timeoutMessage(project.name, "Holen", args: cloneArgs), .other)
@@ -450,6 +476,10 @@ public enum GitSync {
 
         let fetchArgs = ["fetch", "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*", "+refs/relaybox/*:refs/relaybox/*"]
         let fetch = runGit(fetchArgs, cwd: path)
+        if fetch.cancelled {
+            // git writes the fetched refs only at the end: nothing half-done stays behind
+            return result(false, cancelledMessage(project.name), .cancelled)
+        }
         if fetch.timedOut {
             return result(false, timeoutMessage(project.name, "Abholen", args: fetchArgs), .other)
         }

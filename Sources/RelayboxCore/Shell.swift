@@ -20,8 +20,13 @@ public enum Shell {
     /// the child in its own process group, so the terminal's SIGINT would otherwise leave it running on its own.
     /// While the child runs, SIGINT is passed on to its group (a second Ctrl-C ends it for good); the result then
     /// says `interrupted`. Only for the terminal (`rb`): the signal setting is the whole program's.
+    ///
+    /// With `cancelGroup` the child can be stopped from elsewhere: `cancel(group:)` ends every running child of the
+    /// group (like the time limit: SIGTERM, 3 s later SIGKILL) and every later one of the group isn't started at all,
+    /// until `resetCancel(group:)`. The result then says `cancelled`.
     public static func run(executable: String, arguments: [String], cwd: String? = nil,
-                           timeout: TimeInterval? = nil, forwardInterrupt: Bool = false) -> GitSync.ShellResult {
+                           timeout: TimeInterval? = nil, forwardInterrupt: Bool = false,
+                           cancelGroup: String? = nil) -> GitSync.ShellResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = arguments
@@ -32,11 +37,24 @@ public enum Shell {
         p.standardError = errPipe
         let exited = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in exited.signal() }
+        let cancelled = Flag()
+        var runID: Int?
         do {
-            try p.run()
+            if let cancelGroup {
+                // started and registered in one step: `cancel(group:)` either sees the child or keeps it from starting
+                runID = try CancelRegistry.shared.start(p, flag: cancelled, group: cancelGroup)
+                if runID == nil {
+                    var result = GitSync.ShellResult(exitCode: -1, stdout: "", stderr: "abgebrochen")
+                    result.cancelled = true
+                    return result
+                }
+            } else {
+                try p.run()
+            }
         } catch {
             return GitSync.ShellResult(exitCode: -1, stdout: "", stderr: error.localizedDescription)
         }
+        defer { if let cancelGroup, let runID { CancelRegistry.shared.finish(runID, group: cancelGroup) } }
         // Set up only now that the child runs: it must keep the normal reaction to Ctrl-C itself.
         var previousInterrupt: (@convention(c) (Int32) -> Void)?
         if forwardInterrupt {
@@ -79,11 +97,11 @@ public enum Shell {
         // once every helper is gone – so after SIGTERM, the SIGKILL 3 s later and a short grace, the result is given
         // without it.
         var ended = true
-        if timeout == nil {
+        if timeout == nil, cancelGroup == nil {
             p.waitUntilExit()
         } else {
             while exited.wait(timeout: .now() + 0.25) == .timedOut {
-                if let since = expired.since, Date().timeIntervalSince(since) > 5 {
+                if let since = expired.since ?? cancelled.since, Date().timeIntervalSince(since) > 5 {
                     ended = false
                     break
                 }
@@ -96,7 +114,7 @@ public enum Shell {
             interrupted = InterruptForwarding.count > 0
             InterruptForwarding.target = 0
         }
-        if expired.isSet || interrupted {
+        if expired.isSet || interrupted || cancelled.isSet {
             _ = readers.wait(timeout: .now() + (ended ? 2 : 0))
         } else {
             readers.wait()
@@ -108,9 +126,71 @@ public enum Shell {
         )
         result.timedOut = expired.isSet
         result.interrupted = interrupted
+        result.cancelled = cancelled.isSet && !expired.isSet
         return result
     }
+
+    /// Ends every running child started with `cancelGroup: group` (SIGTERM, 3 s later SIGKILL) and keeps later ones
+    /// of the group from starting until `resetCancel(group:)`.
+    public static func cancel(group: String) {
+        CancelRegistry.shared.cancel(group: group)
+    }
+
+    /// Lets children of `group` start again after `cancel(group:)`.
+    public static func resetCancel(group: String) {
+        CancelRegistry.shared.reset(group: group)
+    }
     #endif
+
+    /// The running children of every cancel group, and the groups that were cancelled; under one lock.
+    private final class CancelRegistry: @unchecked Sendable {
+        static let shared = CancelRegistry()
+        private let lock = NSLock()
+        private var running: [String: [Int: (process: Process, flag: Flag)]] = [:]
+        private var cancelled: Set<String> = []
+        private var nextID = 0
+
+        /// Starts `p` unless `group` is cancelled; the ID to `finish` it with, nil when it wasn't started.
+        func start(_ p: Process, flag: Flag, group: String) throws -> Int? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !cancelled.contains(group) else {
+                flag.set()
+                return nil
+            }
+            try p.run()
+            nextID += 1
+            running[group, default: [:]][nextID] = (p, flag)
+            return nextID
+        }
+
+        func finish(_ id: Int, group: String) {
+            lock.lock()
+            running[group]?[id] = nil
+            lock.unlock()
+        }
+
+        func cancel(group: String) {
+            lock.lock()
+            cancelled.insert(group)
+            let children = Array((running[group] ?? [:]).values)
+            lock.unlock()
+            for child in children where child.process.isRunning {
+                child.flag.set()
+                child.process.terminate()
+                let pid = child.process.processIdentifier
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+                    if child.process.isRunning { kill(pid, SIGKILL) }
+                }
+            }
+        }
+
+        func reset(group: String) {
+            lock.lock()
+            cancelled.remove(group)
+            lock.unlock()
+        }
+    }
 
     /// The child Ctrl-C goes to while `run(…forwardInterrupt: true)` waits for it (negative: its whole process group),
     /// and how often Ctrl-C came. Set before the handler is installed, so the handler only reads plain values.

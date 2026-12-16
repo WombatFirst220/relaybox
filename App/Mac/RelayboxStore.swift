@@ -37,6 +37,10 @@ final class RelayboxStore {
     /// Archived projects whose folder still lies on this Mac (archived on another machine, or the trash failed).
     var archiveLeftoverCount = 0
     var busyMessage: String?
+    /// „Hole Stand …“ / „Sichere Stand …“ runs and can be stopped: „Abbrechen“ stands next to it.
+    var canCancelBusy = false
+    /// Set by „Abbrechen“; the loop over the projects (in the background) looks at it before every project.
+    private let cancelSwitch = CancelSwitch()
     var toastMessage: String?
     /// The button next to the toast (nil: none). Reset with every other toast and when the toast goes away.
     var toastAction: ToastAction?
@@ -1126,9 +1130,34 @@ final class RelayboxStore {
         case .parkDiffers(let machine):
             return "\(res.project): Der gesicherte Stand von \(machine) passt nicht zu diesem – er wurde nicht übernommen. "
                 + "Dort erneut „Stand sichern“, dann passt es wieder."
-        case .needsLogin, .other, .none:
+        case .needsLogin, .cancelled, .other, .none:
             return reportLine(res)
         }
+    }
+
+    /// „Abbrechen“ next to „Hole Stand …“ / „Sichere Stand …“: ends the running git call that talks to the server and
+    /// skips the projects still to come.
+    func cancelBusy() {
+        guard canCancelBusy else { return }
+        cancelSwitch.set()
+        Shell.cancel(group: GitSync.networkCancelGroup)
+    }
+
+    /// Starts a run that „Abbrechen“ can stop; `endCancellable` ends it (also lets git calls start again).
+    private func beginCancellable() {
+        cancelSwitch.reset()
+        Shell.resetCancel(group: GitSync.networkCancelGroup)
+        canCancelBusy = true
+    }
+
+    private func endCancellable() {
+        canCancelBusy = false
+        Shell.resetCancel(group: GitSync.networkCancelGroup)
+    }
+
+    /// The toast after „Abbrechen“: how many projects were done before (`done`), of how many (`all`).
+    nonisolated static func cancelledText(done: Int, all: Int) -> String {
+        "Abgebrochen – \(done) von \(all) \(all == 1 ? "Projekt" : "Projekten") bearbeitet."
     }
 
     /// Like `rb sync`: fetches every project (or one), fast-forwards it and refreshes its `.relaybox/backlog.md`.
@@ -1136,24 +1165,43 @@ final class RelayboxStore {
         guard let cfg = config, let pool, busyMessage == nil else { return }
         let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
         busyMessage = "Hole Stand …"
-        defer { busyMessage = nil }
+        beginCancellable()
+        defer {
+            busyMessage = nil
+            endCancellable()
+        }
+        let stop = cancelSwitch
         let (merged, results) = await Task.detached {
             // like `rb sync`; in an older-format pool saving throws `legacyPool` – then skip quietly
             let merged = (try? pool.mergeProjectConflictCopies()) ?? []
-            let results = targets.map { p in
+            var results: [GitSync.SyncResult] = []
+            for p in targets {
+                if stop.isOn { break }
                 let res = GitSync.sync(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
+                results.append(res)
+                if res.issue == .cancelled { break }
                 pool.renumberDuplicates(project: p.name)  // like `rb sync`
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
-                return res
             }
             return (merged, results)
         }.value
         reload()
         let mergedLine = merged.isEmpty ? "" : "\n" + TaskPool.projectConflictMergedMessage(merged)
         // parked work that differs comes back as ok, but the user has to know about it
-        let problems = results.filter { !$0.ok || $0.issue != .none }
+        let problems = results.filter { (!$0.ok || $0.issue != .none) && $0.issue != .cancelled }
         let current = results.count - problems.count
-        if problems.isEmpty {
+        if cancelSwitch.isOn {
+            let done = results.filter { $0.issue != .cancelled }.count
+            showToast(Self.cancelledText(done: done, all: targets.count) + mergedLine)
+            // only projects that had a problem before „Abbrechen“
+            if !problems.isEmpty {
+                syncReport = SyncReport(
+                    title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich",
+                    lines: problems.map(Self.appLine),
+                    parkTargets: problems.filter { $0.issue == .dirty }.map(\.project)
+                )
+            }
+        } else if problems.isEmpty {
             showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.\(mergedLine)")
         } else {
             showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.\(mergedLine)")
@@ -1172,14 +1220,31 @@ final class RelayboxStore {
         let targets = all.filter { FileManager.default.fileExists(atPath: $0.localPath(projectsDir: cfg.projectsDir)) }
         let skipped = all.count - targets.count
         busyMessage = "Sichere Stand …"
-        defer { busyMessage = nil }
+        beginCancellable()
+        defer {
+            busyMessage = nil
+            endCancellable()
+        }
+        let stop = cancelSwitch
         let results = await Task.detached {
-            targets.map { GitSync.park(project: $0, projectsDir: cfg.projectsDir, machine: cfg.machineName) }
+            var results: [GitSync.SyncResult] = []
+            for p in targets {
+                if stop.isOn { break }
+                let res = GitSync.park(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
+                results.append(res)
+                if res.issue == .cancelled { break }
+            }
+            return results
         }.value
         reload()
-        let failed = results.filter { !$0.ok }
+        let failed = results.filter { !$0.ok && $0.issue != .cancelled }
         let notHere = skipped > 0 ? " (\(skipped) liegen auf diesem Mac nicht vor)" : ""
-        showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
+        if cancelSwitch.isOn {
+            let done = results.filter { $0.issue != .cancelled }.count
+            showToast(Self.cancelledText(done: done, all: targets.count))
+        } else {
+            showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
+        }
         if !failed.isEmpty {
             syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(Self.reportLine))
         }
@@ -1373,4 +1438,13 @@ final class RelayboxStore {
             toastAction = nil
         }
     }
+}
+
+/// „Abbrechen“ for a loop in the background: set on the main thread, read before every project; under a lock.
+final class CancelSwitch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    func set() { lock.lock(); on = true; lock.unlock() }
+    func reset() { lock.lock(); on = false; lock.unlock() }
+    var isOn: Bool { lock.lock(); defer { lock.unlock() }; return on }
 }

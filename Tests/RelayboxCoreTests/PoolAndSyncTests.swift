@@ -1796,6 +1796,35 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(park.message.hasPrefix("Demo: Sichern abgebrochen – der Git-Server hat 1 Sekunde lang"), park.message)
     }
 
+    /// „Abbrechen“ in the app while a server never answers: the running git call ends at once, `sync`/`park` say
+    /// „abgebrochen“ with `.cancelled`, and until the group is let go again no further call of it starts.
+    func testCancelStopsAHangingServer() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        try git(["remote", "add", "origin", "ssh://git@example.invalid/demo.git"], in: repo)
+        try git(["config", "core.sshCommand", "sh -c 'exec sleep 30'"], in: repo)
+        let project = ProjectEntry(name: "Demo", remote: "ssh://git@example.invalid/demo.git")
+        defer { Shell.resetCancel(group: GitSync.networkCancelGroup) }
+
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { Shell.cancel(group: GitSync.networkCancelGroup) }
+        let start = Date()
+        let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        XCTAssertFalse(sync.ok)
+        XCTAssertEqual(sync.message, "Demo: abgebrochen.")
+        XCTAssertEqual(sync.issue, .cancelled)
+
+        // still cancelled: parking doesn't even ask the server
+        let parkStart = Date()
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertLessThan(Date().timeIntervalSince(parkStart), 2)
+        XCTAssertEqual(park.message, "Demo: abgebrochen.")
+        XCTAssertEqual(park.issue, .cancelled)
+        // local git calls aren't in the group
+        XCTAssertTrue(GitSync.runGit(["status", "--porcelain"], cwd: repo.path).ok)
+    }
+
     // MARK: Project folders from the pool
 
     /// A bare remote with one commit on main.

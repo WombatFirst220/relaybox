@@ -74,6 +74,41 @@ final class ShellTests: XCTestCase {
         XCTAssertFalse(r.ok)
     }
 
+    /// `cancel(group:)` ends a running child of the group at once; a run without a group goes on undisturbed; until
+    /// `resetCancel(group:)` no further child of the group starts.
+    func testCancelGroupEndsOnlyItsChildren() {
+        let grouped = ResultBox()
+        let plain = ResultBox()
+        let done = DispatchGroup()
+        done.enter()
+        DispatchQueue.global().async {
+            grouped.result = Shell.run(executable: "/bin/sleep", arguments: ["30"], cancelGroup: "t")
+            done.leave()
+        }
+        done.enter()
+        DispatchQueue.global().async {
+            plain.result = Shell.run(executable: "/bin/sleep", arguments: ["2"])
+            done.leave()
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        let start = Date()
+        Shell.cancel(group: "t")
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertEqual(grouped.result?.cancelled, true)
+        XCTAssertEqual(grouped.result?.ok, false)
+        XCTAssertEqual(plain.result?.cancelled, false)
+        XCTAssertEqual(plain.result?.ok, true, "the run without a group ran to its end")
+
+        let later = Shell.run(executable: "/bin/echo", arguments: ["x"], cancelGroup: "t")
+        XCTAssertTrue(later.cancelled, "not started while the group is cancelled")
+        Shell.resetCancel(group: "t")
+        let again = Shell.run(executable: "/bin/echo", arguments: ["x"], cancelGroup: "t")
+        XCTAssertTrue(again.ok)
+        XCTAssertFalse(again.cancelled)
+        XCTAssertEqual(again.stdout, "x\n")
+    }
+
     /// Only calls that talk to the server get a limit; global options in front are skipped.
     func testGitNetworkTimeouts() {
         XCTAssertEqual(GitSync.networkTimeout(for: ["fetch", "origin"]), 300)

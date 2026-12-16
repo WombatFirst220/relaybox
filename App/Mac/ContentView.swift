@@ -172,6 +172,16 @@ struct ContentView: View {
                     }
                 }
             }
+            // „Hole Stand …“ / „Sichere Stand …“: a server that never answers needn't hold up the app. An item of its
+            // own right behind the text – inside the text's item, every part of it would carry the button's name.
+            if store.canCancelBusy {
+                ToolbarItem {
+                    Button { store.cancelBusy() } label: {
+                        Label("Abbrechen", systemImage: "xmark.circle").labelStyle(.iconOnly)
+                    }
+                    .help("Abbrechen")
+                }
+            }
             ToolbarItem {
                 Button { Task { await store.syncProjects() } } label: {
                     Label("Stand holen", systemImage: "arrow.down.circle")
