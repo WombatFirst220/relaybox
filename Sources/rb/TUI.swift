@@ -250,6 +250,8 @@ final class RelayboxTUI {
                     if markedItemIDs.contains(item.id) { markedItemIDs.remove(item.id) } else { markedItemIDs.insert(item.id) }
                     moveSelection(1)
                     statusMessage = markedItemIDs.isEmpty ? "" : "\(markedItemIDs.count) markiert ([x] Löschen · [f] Fertig · [Esc] Aufheben)"
+                } else if activePane == .projects {
+                    statusMessage = Self.chooseItemFirst
                 }
             case .enter:
                 if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
@@ -261,8 +263,8 @@ final class RelayboxTUI {
                     openAIPicker(forRelease: false)
                 }
             case .char("o"), .char("O"), .char("i"), .char("I"):
-                if selectedItem != nil { overlay = .itemDetail }
-                else { statusMessage = "Erst ein Vorhaben rechts markieren." }
+                if focusedItem != nil { overlay = .itemDetail }
+                else { statusMessage = Self.chooseItemFirst }
             case .char("n"), .char("N"):
                 createKindIdx = 0; formTitle = ""; formDetails = ""; formActiveField = 0; formSplitFeature = true
                 overlay = .createType
@@ -270,9 +272,14 @@ final class RelayboxTUI {
                 if activePane == .items {
                     let targets = bulkOrCurrent()
                     if !targets.isEmpty { pendingDelete = targets; overlay = .confirmDelete }
+                } else {
+                    statusMessage = Self.chooseItemFirst
                 }
             case .char("f"), .char("F"):
-                if let proj = selectedProject {
+                // never on the item last chosen while the project pane is active: no row is highlighted there
+                if activePane == .projects {
+                    statusMessage = Self.chooseItemFirst
+                } else if let proj = selectedProject {
                     let targets = bulkOrCurrent().filter { $0.stage != .done }
                     for it in targets { _ = try? ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                     if !targets.isEmpty {
@@ -294,14 +301,14 @@ final class RelayboxTUI {
             case .char("a"), .char("A"):
                 runExternal { proj in
                     guard let proj else { return }
-                    let ref = selectedItem?.tag ?? UI.ask("Vorhaben-Nr")
+                    let ref = focusedItem?.tag ?? UI.ask("Vorhaben-Nr")
                     if !ref.isEmpty { _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref) }
                 }
             case .char("p"), .char("P"):
                 runExternal { proj in
                     guard let proj else { return }
                     let auto = UI.confirm("Bei grünem Ergebnis direkt als Fertig übernehmen?", defaultYes: false)
-                    _ = WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: selectedItem?.tag, autoMergeFlag: auto, reviewerOverride: nil, developedWithOverride: nil)
+                    _ = WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: focusedItem?.tag, autoMergeFlag: auto, reviewerOverride: nil, developedWithOverride: nil)
                 }
             case .char("d"), .char("D"):
                 runExternal { proj in
@@ -311,7 +318,7 @@ final class RelayboxTUI {
                         let desc = UI.ask("Beschreibung")
                         if !desc.isEmpty { _ = WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: nil) }
                     } else {
-                        let ref = selectedItem?.tag ?? UI.ask("Vorhaben-Nr")
+                        let ref = focusedItem?.tag ?? UI.ask("Vorhaben-Nr")
                         if !ref.isEmpty { _ = WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: nil) }
                     }
                 }
@@ -496,7 +503,7 @@ final class RelayboxTUI {
     private func launchPickedAI(_ kind: DriveKind) {
         guard let proj = selectedProject else { return }
         let isRel = aiPickerForRelease; aiPickerForRelease = false
-        let ref = (activePane == .items) ? selectedItem?.tag : nil
+        let ref = focusedItem?.tag
         leaveTUI()
         if isRel { _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind) }
         else { _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false) }
@@ -666,9 +673,15 @@ final class RelayboxTUI {
         return nil
     }
 
+    /// The item the keys act on: only while the item pane is active (the project pane highlights no item).
+    private var focusedItem: WorkItem? { activePane == .items ? selectedItem : nil }
+
+    private static let chooseItemFirst = "Erst mit [Tab] ein Vorhaben auswählen."
+
     private func bulkOrCurrent() -> [WorkItem] {
+        guard activePane == .items else { return [] }
         if !markedItemIDs.isEmpty { return items.filter { markedItemIDs.contains($0.id) } }
-        return selectedItem.map { [$0] } ?? []
+        return focusedItem.map { [$0] } ?? []
     }
 
     private func moveSelection(_ delta: Int) {
@@ -746,13 +759,15 @@ final class RelayboxTUI {
                     return fit(h, visibleWidth: rightW, plain: "  \(title)")
                 }
                 if r == listH {
-                    let pTitle = selectedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
+                    let pTitle = focusedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
                     return "\(Pal.bg)\(Pal.border)\(padPlain(pTitle, rightW, fill: "─"))\(Pal.reset)"
                 }
                 if r > listH {
                     let pIdx = r - listH - 1
-                    guard let it = selectedItem else {
-                        return pIdx == 0 ? "\(Pal.bg)\(Pal.muted)\(padPlain("  Markiere ein Vorhaben für Details & Kriterien.", rightW))\(Pal.reset)" : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                    guard let it = focusedItem else {
+                        let hint = activePane == .items ? "  Mit ↑/↓ ein Vorhaben auswählen."
+                            : (proj != nil ? "  [Tab] wechselt zu den Vorhaben dieses Projekts." : "")
+                        return pIdx == 0 ? "\(Pal.bg)\(Pal.muted)\(padPlain(hint, rightW))\(Pal.reset)" : "\(Pal.bg)" + String(repeating: " ", count: rightW)
                     }
                     let lines = previewLines(it, width: rightW)
                     return pIdx < lines.count ? lines[pIdx] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
