@@ -414,6 +414,8 @@ struct BoardView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.18)))
     }
 
+    /// A card: the whole card is one button that opens the details (Tab + Space/Return, VoiceOver, click). Its texts
+    /// are drawn above it but let clicks through; the mark box and the two AI buttons stay buttons of their own.
     private func itemCard(_ item: WorkItem, accent: Color) -> some View {
         let isInspected = store.inspectedItemID == item.id
         let isMarked = selectedIDs.contains(item.id)
@@ -428,32 +430,40 @@ struct BoardView: View {
                 }
                 .buttonStyle(.borderless)
 
-                Text(item.tag)
-                    .font(.caption2.monospacedDigit().weight(.bold))
-                    .foregroundStyle(item.isBug ? .red : accent)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill((item.isBug ? Color.red : accent).opacity(0.13)))
+                Group {
+                    Text(item.tag)
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .foregroundStyle(item.isBug ? .red : accent)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill((item.isBug ? Color.red : accent).opacity(0.13)))
 
-                Text(item.title).font(.callout.weight(.semibold)).lineLimit(2)
+                    Text(item.title).font(.callout.weight(.semibold)).lineLimit(2)
+                }
+                .cardText()
                 Spacer(minLength: 0)
             }
 
             if !item.details.isEmpty {
                 Text(item.details).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .cardText()
             }
 
             reviewBadgePill(item.reviewBadge)
+                .cardText()
 
             HStack(spacing: 8) {
-                if !item.criteria.isEmpty {
-                    let done = item.criteria.filter(\.checked).count
-                    Label("\(done)/\(item.criteria.count)", systemImage: "checklist")
-                        .font(.caption2).foregroundStyle(.secondary)
+                Group {
+                    if !item.criteria.isEmpty {
+                        let done = item.criteria.filter(\.checked).count
+                        Label("\(done)/\(item.criteria.count)", systemImage: "checklist")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if !item.attachments.isEmpty {
+                        Label("\(item.attachments.count)", systemImage: "paperclip")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
-                if !item.attachments.isEmpty {
-                    Label("\(item.attachments.count)", systemImage: "paperclip")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
+                .cardText()
                 Spacer()
                 if item.stage != .done {
                     let local = store.isLocal(project)
@@ -473,9 +483,41 @@ struct BoardView: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isInspected ? accent : Color.secondary.opacity(0.15), lineWidth: isInspected ? 2 : 1))
-        .onTapGesture { store.inspectedItemID = item.id }
+        .background {
+            // the card itself: a real button under the texts – focusable, Space/Return and VoiceOver open the details
+            Button { store.inspectedItemID = item.id } label: {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(nsColor: .textBackgroundColor))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isInspected ? accent : Color.secondary.opacity(0.15), lineWidth: isInspected ? 2 : 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(cardLabel(item))
+            .accessibilityHint("Zeigt die Details")
+            .accessibilityAddTraits(isInspected ? .isSelected : [])
+            .accessibilitySortPriority(1)
+        }
+    }
+
+    /// What VoiceOver says for a card, e.g. „V-1, Regenmenge pro Stunde anzeigen, Bauen, Ungeprüft, 1 von 2
+    /// Kriterien erfüllt“.
+    private func cardLabel(_ item: WorkItem) -> String {
+        var parts = [item.tag, item.title, item.stage.label]
+        switch item.reviewBadge {
+        case .passed(let reviewer, _): parts.append("Geprüft von \(reviewer)")
+        case .rejected(let reviewer, _): parts.append("Zurückgegeben von \(reviewer)")
+        case .unreviewed: parts.append("Ungeprüft")
+        case .none: break
+        }
+        if !item.criteria.isEmpty {
+            parts.append("\(item.criteria.filter(\.checked).count) von \(item.criteria.count) Kriterien erfüllt")
+        }
+        switch item.attachments.count {
+        case 0: break
+        case 1: parts.append("1 Anhang")
+        case let n: parts.append("\(n) Anhänge")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func itemRow(_ item: WorkItem) -> some View {
@@ -533,5 +575,12 @@ struct BoardView: View {
 
     private func openCreate(_ kind: CreateKind) {
         creatingKind = kind
+    }
+}
+
+private extension View {
+    /// Text on a card: drawn above the card's button, lets clicks through to it and leaves the words to its label.
+    func cardText() -> some View {
+        allowsHitTesting(false).accessibilityHidden(true)
     }
 }

@@ -32,7 +32,8 @@ import RelayboxCore
 /// - `RELAYBOX_DEBUG_TASTEN` = comma list of key presses, sent inside the app (no Accessibility permission needed),
 ///   the first 3 s after the start, then 1 s apart: `text:<Zeichen>` types them; otherwise a key with optional
 ///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `cmd-return`, `cmd-n`, `shift-cmd-n`,
-///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second; `menue:<Titel>` chooses that menu item as if clicked
+///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second; `klick:<x>x<y>` clicks into the main window at that point
+///   (points from its top left, as in its window picture); `menue:<Titel>` chooses that menu item as if clicked
 ///   (greyed out: nothing happens). Each step is logged on stderr. Shortcuts with Shift don't arrive as made here
 ///   (the menu matches against the real Shift key) – use `menue:` for them.
 /// - `RELAYBOX_DEBUG_MENUE` = `1` – writes the app's menu bar (titles, shortcuts, greyed out or not) to stderr,
@@ -196,6 +197,17 @@ enum DebugStart {
                 } else if token.lowercased().hasPrefix("menue:") {
                     let title = String(token.dropFirst("menue:".count))
                     steps.append { chooseMenuItem(title) }
+                } else if token.lowercased().hasPrefix("klick:") {
+                    // a mouse click at x×y points from the top left of the main window (as in its window picture)
+                    let xy = token.dropFirst("klick:".count).lowercased().split(separator: "x").compactMap { Double($0) }
+                    guard xy.count == 2 else {
+                        report("RELAYBOX_DEBUG_TASTEN: „\(token)“ – erwartet klick:<x>x<y>, z. B. klick:390x288")
+                        continue
+                    }
+                    steps.append {
+                        report("Klick: \(Int(xy[0]))×\(Int(xy[1]))")
+                        click(atX: xy[0], y: xy[1])
+                    }
                 } else if token.lowercased().hasPrefix("text:") {
                     let text = String(token.dropFirst("text:".count))
                     steps.append {
@@ -309,6 +321,23 @@ enum DebugStart {
                 with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, characters: shown, charactersIgnoringModifiers: shown,
                 isARepeat: false, keyCode: keyCode
+            ) else { continue }
+            NSApp.postEvent(event, atStart: false)
+        }
+    }
+
+    /// Sends one left click to the main window through the app's event queue; `x`/`y` in points from its top left.
+    static func click(atX x: Double, y: Double) {
+        NSApp.activate()
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" }) else {
+            report("RELAYBOX_DEBUG_TASTEN: kein Hauptfenster für den Klick")
+            return
+        }
+        let point = NSPoint(x: x, y: window.frame.height - y)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
             ) else { continue }
             NSApp.postEvent(event, atStart: false)
         }
