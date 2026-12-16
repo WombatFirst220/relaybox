@@ -693,6 +693,11 @@ final class RelayboxTUI {
                 // return through run() so its defer restores the terminal and saves the state (exit() would skip it)
                 if line == "q" || line == "quit" { quitRequested = true; return }
                 let toks = ShellWords.split(line)
+                // a typo must not leave the cockpit for a page that only says „Unbekannter Befehl“
+                guard let first = toks.first, CLICommands.runsFromCockpit(first) else {
+                    say(.error, "Unbekannter Befehl „\(TerminalText.line(toks.first ?? line))“. :hilfe zeigt alle Befehle.")
+                    return
+                }
                 runExternal { proj in
                     var full: [String] = []
                     if let proj, !["pool", "antriebe", "status", "hilfe", "install", "archiv", "reaktivieren"].contains(toks.first?.lowercased() ?? "") {
@@ -1085,7 +1090,16 @@ final class RelayboxTUI {
                 out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.cyan)\(fieldView(" /", filterText, active: true, width: cols))\(pal.reset)"
             }
         } else if inputMode == .command {
-            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc)\(fieldView(" :", commandBuffer, active: true, width: cols))\(pal.reset)"
+            // nothing typed yet: what the line is for, as long as it fits (with the project, else without)
+            let keys = " · [Enter] ausführen · [Esc] abbrechen "
+            let forProject = proj.map { "   rb-Befehl für \(TerminalText.line($0.name))\(keys)" }
+            let hint = !commandBuffer.isEmpty ? nil
+                : [forProject, "   rb-Befehl\(keys)"].compactMap { $0 }.first { TerminalText.width(" :_" + $0) <= cols }
+            if let hint {
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc) :_\(pal.muted)\(padPlain(hint, cols - 3))\(pal.reset)"
+            } else {
+                out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc)\(fieldView(" :", commandBuffer, active: true, width: cols))\(pal.reset)"
+            }
         } else if let status {
             let (color, mark) = switch status.kind {
             case .ok: (pal.ok, "✓")

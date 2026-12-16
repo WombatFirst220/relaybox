@@ -306,4 +306,14 @@ public enum CLICommands {
         let low = word.lowercased()
         return all.first { $0.words.contains(low) }
     }
+
+    /// Words `rb` answers besides the commands: help and version.
+    public static let helpAndVersionWords: Set<String> = ["hilfe", "help", "version"]
+
+    /// Whether the cockpit's command line (`:`) hands a line starting with `word` to `rb`: a command, help, version or
+    /// an option (`-p demo status`, `--version`). Anything else is a typo that stays in the cockpit.
+    public static func runsFromCockpit(_ word: String) -> Bool {
+        let low = word.lowercased()
+        return words.contains(low) || helpAndVersionWords.contains(low) || low.hasPrefix("-")
+    }
 }

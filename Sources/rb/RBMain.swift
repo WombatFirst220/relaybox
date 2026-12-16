@@ -12,13 +12,14 @@ struct RBMain {
     }
 
     static func run(args: [String]) -> Int32 {
-        if let first = args.first, ["--version", "-v", "version"].contains(first.lowercased()) {
-            print("relaybox \(version)")
-            return 0
-        }
         guard let split = checked(CLIArguments.splitProjectOption(args)) else { return 2 }
         let explicitProject = split.project
         let rest = split.rest
+        // after `-p` is taken out: the cockpit's `:version` arrives as `rb -p <Projekt> version`
+        if let first = rest.first, ["--version", "-v", "version"].contains(first.lowercased()) {
+            print("relaybox \(version)")
+            return 0
+        }
         if let first = rest.first, ["hilfe", "help", "-h", "--help"].contains(first.lowercased()) {
             printHelp()
             return 0

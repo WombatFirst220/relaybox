@@ -189,6 +189,15 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertNil(CLICommands.find("wetterstation"))
     }
 
+    func testCockpitCommandLineRunsOnlyKnownWords() {
+        for w in ["status", "Neu", "prüfen", "hilfe", "help", "version", "pool", "install", "-p", "--version"] {
+            XCTAssertTrue(CLICommands.runsFromCockpit(w), w)
+        }
+        for w in ["xyz", "wetterstation", "stauts", ""] {
+            XCTAssertFalse(CLICommands.runsFromCockpit(w), w)
+        }
+    }
+
     // MARK: - rb hilfe
 
     func testHelpNamesEveryCommandAndOption() {
