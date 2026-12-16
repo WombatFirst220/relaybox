@@ -152,6 +152,14 @@ final class RelayboxStore {
         items(of: project).filter { $0.stage != .done }.count
     }
 
+    /// The project's folder is on this Mac. True while its Git status is still loading (no flicker at start).
+    func isLocal(_ project: ProjectEntry) -> Bool {
+        gitStatuses[project.name]?.existsLocally ?? true
+    }
+
+    /// Tooltip of everything that needs the project's folder (AI, Terminal, Finder) while it isn't on this Mac.
+    static let notLocalHelp = "Erst holen – das Projekt liegt auf diesem Mac noch nicht vor"
+
     // MARK: - Pool & Projects
 
     func setPool(path: String) {

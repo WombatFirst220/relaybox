@@ -56,6 +56,11 @@ struct BoardView: View {
             .background(.bar)
             Divider()
 
+            if !store.isLocal(project) {
+                notLocalBand
+                Divider()
+            }
+
             // Filter & Bulk Bar – with marked cards and too little room, the mark actions move to a second row
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
@@ -159,44 +164,53 @@ struct BoardView: View {
                     .layoutPriority(1)
                     .help(project.name)
 
-                Button { showSyncPopover.toggle() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: state.symbol)
-                            .font(.caption)
-                            .foregroundStyle(state.color)
-                        Text(git?.branch ?? "-")
-                            .font(.caption.monospaced())
-                        if let d = git?.dirtyCount, d > 0 {
-                            Text("· \(d) geändert").font(.caption).foregroundStyle(.orange)
-                        }
-                        Image(systemName: "chevron.down").font(.system(size: 8))
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(state.text)
-                .accessibilityLabel("Stand: \(state.text)")
-                .popover(isPresented: $showSyncPopover, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Git-Sync · \(project.name)").font(.headline)
-                        Text("Branch: \(git?.branch ?? "-") · \(state.text)")
-                            .font(.caption).foregroundStyle(.secondary)
-                        HStack(spacing: 8) {
-                            Button("Stand holen") {
-                                showSyncPopover = false
-                                Task { await store.syncProjects(projectName: project.name) }
+                if !store.isLocal(project) {
+                    // nothing to fetch into or save from here yet: no chip, no popover – the band below offers „Jetzt holen“
+                    Label("nicht auf diesem Mac", systemImage: state.symbol)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .help(state.text)
+                } else {
+                    Button { showSyncPopover.toggle() } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: state.symbol)
+                                .font(.caption)
+                                .foregroundStyle(state.color)
+                            Text(git?.branch ?? "-")
+                                .font(.caption.monospaced())
+                            if let d = git?.dirtyCount, d > 0 {
+                                Text("· \(d) geändert").font(.caption).foregroundStyle(.orange)
                             }
-                            .buttonStyle(.borderedProminent)
-                            Button("Stand sichern") {
-                                showSyncPopover = false
-                                Task { await store.parkProjects(projectName: project.name) }
-                            }
+                            Image(systemName: "chevron.down").font(.system(size: 8))
                         }
-                        .disabled(store.busyMessage != nil)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
                     }
-                    .padding(14)
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help(state.text)
+                    .accessibilityLabel("Stand: \(state.text)")
+                    .popover(isPresented: $showSyncPopover, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Git-Sync · \(project.name)").font(.headline)
+                            Text("Branch: \(git?.branch ?? "-") · \(state.text)")
+                                .font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button("Stand holen") {
+                                    showSyncPopover = false
+                                    Task { await store.syncProjects(projectName: project.name) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                Button("Stand sichern") {
+                                    showSyncPopover = false
+                                    Task { await store.parkProjects(projectName: project.name) }
+                                }
+                            }
+                            .disabled(store.busyMessage != nil)
+                        }
+                        .padding(14)
+                    }
                 }
             }
 
@@ -210,6 +224,7 @@ struct BoardView: View {
     private func actionButtons(compact: Bool, drives: [DriveKind]) -> some View {
         let activeDrives = drives.isEmpty ? DriveKind.allCases : drives
         let defaultDrive = store.organization.cli.develop
+        let local = store.isLocal(project)
         return HStack(spacing: 8) {
             Menu {
                 ForEach(activeDrives) { kind in
@@ -223,7 +238,8 @@ struct BoardView: View {
             }
             .buttonStyle(.borderedProminent)
             .fixedSize()
-            .help("KI starten")
+            .disabled(!local)
+            .help(local ? "KI starten" : RelayboxStore.notLocalHelp)
             .accessibilityLabel("KI starten")
 
             Menu {
@@ -244,7 +260,8 @@ struct BoardView: View {
                 headerLabel("Aktionen", systemImage: "wand.and.stars", compact: compact)
             }
             .fixedSize()
-            .help("Aktionen")
+            .disabled(!local)
+            .help(local ? "Aktionen" : RelayboxStore.notLocalHelp)
             .accessibilityLabel("Aktionen")
 
             Menu {
@@ -265,15 +282,42 @@ struct BoardView: View {
                     Button {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.localPath(projectsDir: cfg.projectsDir))])
                     } label: { Label("Im Finder zeigen", systemImage: "folder") }
+                    .disabled(!local)
+                    .help(local ? "" : RelayboxStore.notLocalHelp)
                 }
                 Button { store.runRB(project: project, args: []) } label: {
                     Label("Im Terminal (rb) öffnen", systemImage: "rectangle.and.text.magnifyingglass")
                 }
+                .disabled(!local)
+                .help(local ? "" : RelayboxStore.notLocalHelp)
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         }
+    }
+
+    /// Under the header while the project isn't on this Mac: what's going on and – with a Git address – „Jetzt holen“.
+    private var notLocalBand: some View {
+        let hasRemote = !project.remote.isEmpty && project.remote != "-"
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Label(hasRemote
+                  ? "„\(project.name)“ liegt auf diesem Mac noch nicht vor."
+                  : "„\(project.name)“ liegt auf diesem Mac nicht vor und hat keine Git-Adresse.",
+                  systemImage: "arrow.down.circle")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if hasRemote {
+                Button("Jetzt holen") { Task { await store.syncProjects(projectName: project.name) } }
+                    .controlSize(.small)
+                    .disabled(store.busyMessage != nil)
+                    .help("Holt das Projekt auf diesen Mac (wie „Stand holen“)")
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.10))
     }
 
     @ViewBuilder private func headerLabel(_ title: String, systemImage: String, compact: Bool) -> some View {
@@ -411,16 +455,19 @@ struct BoardView: View {
                 }
                 Spacer()
                 if item.stage != .done {
+                    let local = store.isLocal(project)
                     Button {
                         store.runRB(project: project, args: [store.organization.cli.develop.cliSlug, item.tag])
                     } label: { Image(systemName: "terminal") }
-                        .buttonStyle(.borderless).font(.caption).foregroundStyle(.blue)
-                        .help("Mit KI bearbeiten (\(item.tag))")
+                        .buttonStyle(.borderless).font(.caption).foregroundStyle(local ? Color.blue : Color.secondary)
+                        .disabled(!local)
+                        .help(local ? "Mit KI bearbeiten (\(item.tag))" : RelayboxStore.notLocalHelp)
                     Button {
                         store.runRB(project: project, args: ["pruefen", item.tag])
                     } label: { Image(systemName: "checkmark.shield") }
-                        .buttonStyle(.borderless).font(.caption).foregroundStyle(.green)
-                        .help("Mit Zweit-KI prüfen (\(item.tag))")
+                        .buttonStyle(.borderless).font(.caption).foregroundStyle(local ? Color.green : Color.secondary)
+                        .disabled(!local)
+                        .help(local ? "Mit Zweit-KI prüfen (\(item.tag))" : RelayboxStore.notLocalHelp)
                 }
             }
         }

@@ -111,6 +111,9 @@ struct ItemInspectorView: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+                        // the AI works in the project's folder: not before it is on this Mac
+                        .disabled(!store.isLocal(proj))
+                        .help(store.isLocal(proj) ? "" : RelayboxStore.notLocalHelp)
                     }
 
                     // Description
