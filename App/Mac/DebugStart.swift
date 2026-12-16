@@ -38,6 +38,8 @@ import RelayboxCore
 ///   (points from its top left, as in its window picture); `menue:<Titel>` chooses that menu item as if clicked
 ///   (greyed out: nothing happens). Each step is logged on stderr. Shortcuts with Shift don't arrive as made here
 ///   (the menu matches against the real Shift key) – use `menue:` for them.
+/// - `RELAYBOX_DEBUG_ERSCHEINUNG` = `hell` | `dunkel` – the app in light or dark mode, whatever the system uses (for
+///   window pictures in both modes without switching the Mac)
 /// - `RELAYBOX_DEBUG_MELDUNG` = text – shown as a toast 1.5 s after the start (as any message of the app would be:
 ///   its time on screen by length, said by VoiceOver)
 /// - `RELAYBOX_DEBUG_MENUE` = `1` – writes the app's menu bar (titles, shortcuts, greyed out or not) to stderr,
@@ -242,6 +244,14 @@ enum DebugStart {
                 }
                 if dumpAfter { dumpMenu() }
                 if accessibilityAfter { dumpAccessibility() }
+            }
+        }
+
+        if let look = value("RELAYBOX_DEBUG_ERSCHEINUNG") {
+            switch look.lowercased() {
+            case "hell": NSApp.appearance = NSAppearance(named: .aqua)
+            case "dunkel": NSApp.appearance = NSAppearance(named: .darkAqua)
+            default: report("RELAYBOX_DEBUG_ERSCHEINUNG: „\(look)“ – erwartet hell oder dunkel")
             }
         }
 

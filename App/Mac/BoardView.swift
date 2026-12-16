@@ -192,7 +192,7 @@ struct BoardView: View {
                             Text(git?.branch ?? "-")
                                 .font(.caption.monospaced())
                             if let d = git?.dirtyCount, d > 0 {
-                                Text("· \(d) geändert").font(.caption).foregroundStyle(.orange)
+                                Text("· \(d) geändert").font(.caption).foregroundStyle(.primary)
                             }
                             Image(systemName: "chevron.down").font(.system(size: 8))
                         }
@@ -409,11 +409,7 @@ struct BoardView: View {
                 Circle().fill(color).frame(width: 8, height: 8)
                 Text(stage.label.uppercased()).font(.caption.weight(.bold)).foregroundStyle(.secondary)
                     .lineLimit(1).fixedSize()
-                Text("\(list.count)")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(color)
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(color.opacity(0.14)))
+                TintedPill(text: "\(list.count)", color: color, font: .caption2.monospacedDigit().weight(.semibold))
                     .fixedSize()
                 Spacer(minLength: 0)
                 if stage == .ideas {
@@ -460,11 +456,8 @@ struct BoardView: View {
                 .help("Für „Fertig“ oder „Löschen“ markieren")
 
                 Group {
-                    Text(item.tag)
-                        .font(.caption2.monospacedDigit().weight(.bold))
-                        .foregroundStyle(item.isBug ? .red : accent)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Capsule().fill((item.isBug ? Color.red : accent).opacity(0.13)))
+                    TintedPill(text: item.tag, color: item.isBug ? .red : accent,
+                               font: .caption2.monospacedDigit().weight(.bold))
 
                     Text(item.title).font(.callout.weight(.semibold)).lineLimit(2)
                 }
@@ -602,20 +595,11 @@ struct BoardView: View {
     @ViewBuilder private func reviewBadgePill(_ badge: ReviewBadge) -> some View {
         switch badge {
         case .passed(let rev, _):
-            Label("Geprüft (\(rev))", systemImage: "checkmark.seal.fill")
-                .font(.caption2.weight(.semibold)).foregroundStyle(.green)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(Capsule().fill(Color.green.opacity(0.14)))
+            TintedPill(text: "Geprüft (\(rev))", color: .green, systemImage: "checkmark.seal.fill")
         case .rejected(let rev, _):
-            Label("Zurückgegeben (\(rev))", systemImage: "xmark.octagon.fill")
-                .font(.caption2.weight(.semibold)).foregroundStyle(.red)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(Capsule().fill(Color.red.opacity(0.14)))
+            TintedPill(text: "Zurückgegeben (\(rev))", color: .red, systemImage: "xmark.octagon.fill")
         case .unreviewed:
-            Label("Ungeprüft", systemImage: "questionmark.circle")
-                .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(Capsule().fill(Color.orange.opacity(0.14)))
+            TintedPill(text: "Ungeprüft", color: .orange, systemImage: "questionmark.circle")
         case .none:
             EmptyView()
         }
@@ -645,16 +629,13 @@ struct BoardView: View {
     }
 }
 
-/// The V-/B-Nr in a list row: red for bugs, otherwise the accent colour – in a selected row (blue background) in the
-/// row's own text colour, so it stays readable.
+/// The V-/B-Nr in a list row: the same capsule as on the cards (red for bugs, otherwise the accent colour, the text in
+/// the text colour – in a selected row its white).
 struct ItemTagText: View {
     let item: WorkItem
-    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        Text(item.tag)
-            .font(.caption.monospacedDigit().weight(.bold))
-            .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(item.isBug ? Color.red : Color.accentColor))
+        TintedPill(text: item.tag, color: item.isBug ? .red : .accentColor, font: .caption.monospacedDigit().weight(.bold))
     }
 }
 

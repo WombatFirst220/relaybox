@@ -24,11 +24,8 @@ struct ItemInspectorView: View {
             // Header
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 8) {
-                    Text(item.tag)
-                        .font(.caption.monospacedDigit().weight(.bold))
-                        .foregroundStyle(item.isBug ? .red : .accentColor)
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Capsule().fill((item.isBug ? Color.red : Color.accentColor).opacity(0.14)))
+                    TintedPill(text: item.tag, color: item.isBug ? .red : .accentColor,
+                               font: .caption.monospacedDigit().weight(.bold))
                     TextField("Titel", text: $title, axis: .vertical)
                         .font(.headline)
                         .textFieldStyle(.plain)
@@ -241,23 +238,28 @@ struct ItemInspectorView: View {
     @ViewBuilder private var reviewBanner: some View {
         switch item.reviewBadge {
         case .passed(let rev, let sum):
-            Label("Geprüft ✓ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill")
-                .font(.caption.weight(.semibold)).foregroundStyle(.green)
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.green.opacity(0.10)))
+            banner("Geprüft ✓ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill", color: .green)
         case .rejected(let rev, let sum):
-            Label("Zurückgegeben ✗ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill")
-                .font(.caption.weight(.semibold)).foregroundStyle(.red)
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.10)))
+            banner("Zurückgegeben ✗ (\(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill", color: .red)
         case .unreviewed:
-            Label("Fertig gebaut – wartet auf Zweit-KI-Prüfung", systemImage: "questionmark.circle.fill")
-                .font(.caption.weight(.medium)).foregroundStyle(.orange)
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.10)))
+            banner("Fertig gebaut – wartet auf Zweit-KI-Prüfung", systemImage: "questionmark.circle.fill", color: .orange,
+                   weight: .medium)
         case .none:
             EmptyView()
         }
+    }
+
+    /// The review state above the details: the text in the text colour (readable in both modes), the meaning's colour
+    /// in the symbol and the background.
+    private func banner(_ text: String, systemImage: String, color: Color, weight: Font.Weight = .semibold) -> some View {
+        Label {
+            Text(text).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: systemImage).foregroundStyle(color)
+        }
+        .font(.caption.weight(weight))
+        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(color.opacity(0.15)))
     }
 
     /// Images get the photo symbol; PDFs and everything else the document symbol.

@@ -189,11 +189,7 @@ struct ArchiveView: View {
     }
 
     private func badge(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(Capsule().fill(color.opacity(0.14)))
+        TintedPill(text: text, color: color)
     }
 }
 
