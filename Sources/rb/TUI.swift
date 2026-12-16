@@ -281,6 +281,10 @@ final class RelayboxTUI {
                 }
             case .up, .char("k"): moveSelection(-1)
             case .down, .char("j"): moveSelection(1)
+            case .pageUp: moveSelection(-pageSize())
+            case .pageDown: moveSelection(pageSize())
+            case .home, .char("g"): moveSelection(to: 0)
+            case .end, .char("G"): moveSelection(to: Int.max)
             case .char(" "):
                 if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
                     if collapsedCategories.contains(n) { collapsedCategories.remove(n) } else { collapsedCategories.insert(n) }
@@ -864,15 +868,34 @@ final class RelayboxTUI {
     }
 
     private func moveSelection(_ delta: Int) {
+        let current = activePane == .projects ? selectedRowIdx : selectedItemRowIdx
+        let (sum, overflow) = current.addingReportingOverflow(delta)
+        moveSelection(to: overflow ? (delta < 0 ? 0 : Int.max) : sum)
+    }
+
+    /// Puts the selection of the active pane on row `idx`, kept inside the list (0 = first row, `Int.max` = last).
+    private func moveSelection(to idx: Int) {
         if activePane == .projects {
             let r = projectRows(); guard !r.isEmpty else { return }
-            selectedRowIdx = min(max(0, selectedRowIdx + delta), r.count - 1)
+            selectedRowIdx = min(max(0, idx), r.count - 1)
             reloadItems()
         } else {
             let r = itemRows(); guard !r.isEmpty else { return }
-            selectedItemRowIdx = min(max(0, selectedItemRowIdx + delta), r.count - 1)
+            selectedItemRowIdx = min(max(0, idx), r.count - 1)
         }
     }
+
+    /// Rows of the active pane's list that show at once in this window (as `render()` lays them out).
+    private func visibleRows(for pane: Pane) -> Int {
+        let (_, rows) = termSize()
+        let bodyH = max(6, rows - 4)
+        if pane == .projects { return bodyH - 1 }
+        let previewH = rows < 16 ? 2 : 4
+        return max(2, bodyH - previewH) - 1
+    }
+
+    /// Page Up/Down move by the visible rows of the list minus one (one row stays in view).
+    private func pageSize() -> Int { max(1, visibleRows(for: activePane) - 1) }
 
     // MARK: - Render
 
@@ -903,7 +926,7 @@ final class RelayboxTUI {
         // Top border
         out += "\u{1B}[2;1H\(pal.bg)\(pal.border)╭" + String(repeating: "─", count: leftW) + "┬" + String(repeating: "─", count: rightW) + "╮\(pal.reset)"
 
-        let previewH = rows < 16 ? 2 : 4  // a low window keeps more room for the list
+        let previewH = rows < 16 ? 2 : 4  // a low window keeps more room for the list (`visibleRows` mirrors this)
         let listH = max(2, bodyH - previewH)
         // keep the selection on screen: row r of a pane shows entry scroll + r - 1
         projectScroll = ScrollWindow.offset(current: projectScroll, selected: selectedRowIdx, count: pRows.count, visible: bodyH - 1)
@@ -1114,6 +1137,8 @@ final class RelayboxTUI {
     private static let helpLines: [String] = [
         "Bewegen",
         "  ↑ ↓  (j k)     Zeile wählen",
+        "  Bild↑ Bild↓    Seitenweise blättern",
+        "  g  G           Anfang / Ende der Liste (auch Pos1 / Ende)",
         "  Tab  ← →       Spalte wechseln, Gruppe auf-/zuklappen",
         "  Leertaste      Gruppe auf-/zuklappen · Vorhaben markieren",
         "  /              Liste filtern",
@@ -1485,6 +1510,7 @@ final class RelayboxTUI {
 
     private enum Key: Equatable {
         case up, down, left, right, enter, tab, escape, backspace, ctrlC, clearLine, char(Character)
+        case pageUp, pageDown, home, end
         /// Pasted text (see `TerminalKey.paste`).
         case paste(String)
         /// Not keys: the window was resized / stdin is closed.
@@ -1502,6 +1528,10 @@ final class RelayboxTUI {
             case .backspace: self = .backspace
             case .ctrlC: self = .ctrlC
             case .clearLine: self = .clearLine
+            case .pageUp: self = .pageUp
+            case .pageDown: self = .pageDown
+            case .home: self = .home
+            case .end: self = .end
             case .char(let c): self = .char(c)
             case .paste(let t): self = .paste(t)
             }

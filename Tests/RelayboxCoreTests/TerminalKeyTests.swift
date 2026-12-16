@@ -31,7 +31,7 @@ final class TerminalKeyTests: XCTestCase {
     }
 
     func testUnknownSequencesAreSwallowedWholeAndNeverEscape() {
-        for seq in ["[3~", "[H", "[F", "[5~", "[6~", "[Z", "[15~", "OP"] {
+        for seq in ["[3~", "[2~", "[Z", "[15~", "[3;5~", "OP", "[E"] {
             let (key, left) = decode(esc(seq))
             XCTAssertNil(key, "ESC\(seq) must be ignored, not Escape")
             XCTAssertEqual(left, 0, "no byte of ESC\(seq) may leak out as a key")
@@ -43,6 +43,20 @@ final class TerminalKeyTests: XCTestCase {
         // Alt+key: ignored, nothing left over
         XCTAssertEqual(decode(esc("b")).0, nil)
         XCTAssertEqual(decode(esc("b")).1, 0)
+    }
+
+    func testPagingKeys() {
+        let cases: [(String, TerminalKey)] = [
+            ("[5~", .pageUp), ("[6~", .pageDown), ("[5;5~", .pageUp),
+            ("[H", .home), ("[1~", .home), ("[7~", .home), ("OH", .home), ("[1;2H", .home),
+            ("[F", .end), ("[4~", .end), ("[8~", .end), ("OF", .end)
+        ]
+        for (seq, key) in cases {
+            let (k, left) = decode(esc(seq))
+            XCTAssertEqual(k, key, "ESC\(seq)")
+            XCTAssertEqual(left, 0, "no byte of ESC\(seq) may leak out as a key")
+        }
+        XCTAssertNil(decode(esc("[3~")).0, "Delete stays ignored")
     }
 
     func testBracketedPasteIsOneTextNotKeys() {

@@ -3,6 +3,8 @@ import Foundation
 /// A key press decoded from the raw bytes of a terminal in raw mode.
 public enum TerminalKey: Equatable, Sendable {
     case up, down, left, right, enter, tab, escape, backspace, ctrlC
+    /// Page Up / Page Down, Home (Pos1) / End: moving through long lists.
+    case pageUp, pageDown, home, end
     /// Ctrl-U: empties the active input field (as in a shell).
     case clearLine
     case char(Character)
@@ -14,8 +16,8 @@ public enum TerminalKey: Equatable, Sendable {
     public static let maxPasteBytes = 1 << 20
 
     /// Decodes one key press. `first` is the byte already read; `next` returns the following byte if one arrives
-    /// shortly (nil otherwise). Returns nil for input that must be ignored: unknown escape sequences (Delete, Home,
-    /// End, PgUp/PgDn, Shift-Tab, F-keys …) and Alt+key – they are consumed whole, so none of their bytes can leak
+    /// shortly (nil otherwise). Returns nil for input that must be ignored: unknown escape sequences (Delete, Insert,
+    /// Shift-Tab, F-keys …) and Alt+key – they are consumed whole, so none of their bytes can leak
     /// out as single-key commands, and none of them counts as Escape (which would leave a field, close a form or step back).
     /// `nextBlocking` reads the body of a bracketed paste and may wait longer than `next` (large pastes arrive in
     /// chunks); without it `next` is used.
@@ -61,7 +63,10 @@ public enum TerminalKey: Equatable, Sendable {
             var params: [UInt8] = []
             while params.count < 32, let c = next() {
                 if (0x40...0x7E).contains(c) {
-                    if c == UInt8(ascii: "~"), params == Array("200".utf8) { return readPaste(next: nextBlocking) }
+                    if c == UInt8(ascii: "~") {
+                        if params == Array("200".utf8) { return readPaste(next: nextBlocking) }
+                        return tildeKey(params)
+                    }
                     return arrow(c)
                 }
                 params.append(c)
@@ -99,13 +104,29 @@ public enum TerminalKey: Equatable, Sendable {
         return .paste(pasteText(bytes))
     }
 
+    /// Final byte of `ESC [ … X` or `ESC O X` (modifiers in the parameters don't matter): arrows, Home (`H`), End (`F`).
     private static func arrow(_ final: UInt8) -> TerminalKey? {
         switch final {
         case UInt8(ascii: "A"): .up
         case UInt8(ascii: "B"): .down
         case UInt8(ascii: "C"): .right
         case UInt8(ascii: "D"): .left
+        case UInt8(ascii: "H"): .home
+        case UInt8(ascii: "F"): .end
         default: nil
+        }
+    }
+
+    /// `ESC [ n ~` (with an optional `;modifier`): 5/6 Page Up/Down, 1/7 Home, 4/8 End; every other number (3 Delete,
+    /// 2 Insert, F-keys …) is ignored.
+    private static func tildeKey(_ params: [UInt8]) -> TerminalKey? {
+        let number = params.split(separator: UInt8(ascii: ";"), omittingEmptySubsequences: false).first.map(Array.init) ?? []
+        switch String(decoding: number, as: UTF8.self) {
+        case "5": return .pageUp
+        case "6": return .pageDown
+        case "1", "7": return .home
+        case "4", "8": return .end
+        default: return nil
         }
     }
 
