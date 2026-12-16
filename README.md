@@ -109,7 +109,8 @@ mit `gh auth login`.
 3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog und Features bleiben im
    Pool. Ein Archiv-Eintrag im Pool (`archive/`) merkt sich Kategorie und frühere Sichtbarkeit – für alle Rechner.
 4. **Ordner:** Nur auf dem Rechner, der archiviert, kommt der Projektordner in den Papierkorb (macOS) bzw. in den
-   freedesktop-Papierkorb (Linux, `~/.local/share/Trash`). Gelöscht wird nie.
+   freedesktop-Papierkorb (Linux, `~/.local/share/Trash`, auf anderen Laufwerken `.Trash-<uid>` im Wurzelordner
+   des Laufwerks). Gelöscht wird nie.
 
 Geht unterwegs etwas schief (z. B. Papierkorb nicht erreichbar), sagt Relaybox genau, was schon erledigt ist; derselbe
 Befehl macht dort weiter (Mac-App: **Fertig archivieren …** im Archiv). `rb archiv` (Mac-App: **Archiv** in der

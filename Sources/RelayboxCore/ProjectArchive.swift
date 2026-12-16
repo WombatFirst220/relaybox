@@ -472,6 +472,10 @@ public struct ProjectArchive: Sendable {
                     cli: "Selbst in den Papierkorb legen – oder nochmal: rb archivieren \(name)",
                     app: "Selbst in den Papierkorb legen – oder im Archiv nochmal „Fertig archivieren …“."
                 )
+            case .leftForGood(let why):
+                // Trying again would fail the same way – no "nochmal".
+                let hint = "Selbst wegräumen, wenn er nicht mehr gebraucht wird."
+                report.problem("Der Ordner \(Self.displayPath(plan.localFolder)) blieb liegen: \(why).", cli: hint, app: hint)
             }
         } else {
             report.lines.append("Auf diesem Rechner lag kein Ordner – nichts in den Papierkorb.")

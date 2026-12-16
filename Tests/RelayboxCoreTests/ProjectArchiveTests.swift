@@ -401,6 +401,21 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects().count, 2)
     }
 
+    func testTrashImpossibleOnThatDriveIsNotOfferedAgain() throws {
+        try setUpDemoProject()
+        let dir = try makeClone()
+        let arch = archiver(trash: { _ in .leftForGood("auf dem Laufwerk /mnt/data lässt sich kein Papierkorb anlegen") })
+        let report = try arch.archive(try arch.prepareArchive("Demo"))
+        XCTAssertFalse(report.complete)
+        let cli = report.problems.joined(), app = report.appProblems.joined()
+        XCTAssertTrue(cli.contains("blieb liegen: auf dem Laufwerk /mnt/data lässt sich kein Papierkorb anlegen."), cli)
+        XCTAssertTrue(cli.hasSuffix("Selbst wegräumen, wenn er nicht mehr gebraucht wird."), cli)
+        XCTAssertTrue(app.hasSuffix("Selbst wegräumen, wenn er nicht mehr gebraucht wird."), app)
+        XCTAssertFalse(cli.contains("nochmal"), "trying again would fail the same way")
+        XCTAssertFalse(app.contains("nochmal"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path), "never deleted")
+    }
+
     func testTrashFailureIsReportedAndRepeatable() throws {
         try setUpDemoProject()
         let dir = try makeClone()
@@ -852,5 +867,74 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: path + "/datei"))
 
         guard case .left = Trash.moveToFreedesktopTrash(folder, trashHome: home) else { return XCTFail("missing folder can't be trashed") }
+    }
+
+    /// Simulated drives: everything under `drive` is device 2, the rest device 1.
+    private func otherDrive(_ drive: URL, mountedFolder: URL? = nil) -> Trash.DeviceLookup {
+        let prefix = drive.standardizedFileURL.path
+        let own = mountedFolder?.standardizedFileURL.path
+        return { path in
+            if let own, path == own || path.hasPrefix(own + "/") { return 3 }
+            return path == prefix || path.hasPrefix(prefix + "/") ? 2 : 1
+        }
+    }
+
+    func testFreedesktopTrashOnOtherDriveUsesTrashOfThatDrive() throws {
+        let fm = FileManager.default
+        let home = tmp.appendingPathComponent("share/Trash")
+        let drive = tmp.appendingPathComponent("laufwerk")
+        let folder = drive.appendingPathComponent("arbeit/Mein Projekt")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "x".write(to: folder.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        let device = otherDrive(drive)
+        XCTAssertEqual(Trash.mountPoint(of: folder, device: device).path, drive.standardizedFileURL.path)
+
+        let outcome = Trash.moveToFreedesktopTrash(folder, trashHome: home, device: device, uid: 1234)
+        let topdir = drive.appendingPathComponent(".Trash-1234")
+        XCTAssertEqual(outcome, .trashed(topdir.appendingPathComponent("files/Mein Projekt").path))
+        XCTAssertFalse(fm.fileExists(atPath: folder.path))
+        XCTAssertTrue(fm.fileExists(atPath: topdir.appendingPathComponent("files/Mein Projekt/datei").path))
+        XCTAssertFalse(fm.fileExists(atPath: home.path), "the home trash is not used for another drive")
+        let info = try String(contentsOf: topdir.appendingPathComponent("info/Mein Projekt.trashinfo"), encoding: .utf8)
+        XCTAssertTrue(info.hasPrefix("[Trash Info]\nPath=arbeit/Mein%20Projekt\nDeletionDate="), info)
+        let mode = try XCTUnwrap(fm.attributesOfItem(atPath: topdir.path)[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(mode.intValue & 0o777, 0o700)
+    }
+
+    func testFreedesktopTrashOnOtherDriveWithoutTrashLeavesFolderForGood() throws {
+        let fm = FileManager.default
+        let home = tmp.appendingPathComponent("share/Trash")
+        let drive = tmp.appendingPathComponent("laufwerk")
+        let folder = drive.appendingPathComponent("Mein Projekt")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // `.Trash-<uid>` can't be made: a file is in the way (works for root too, unlike missing rights)
+        try "".write(to: drive.appendingPathComponent(".Trash-1234"), atomically: true, encoding: .utf8)
+        let expected = Trash.Outcome.leftForGood("auf dem Laufwerk \(drive.standardizedFileURL.path) lässt sich kein Papierkorb anlegen")
+        XCTAssertEqual(Trash.moveToFreedesktopTrash(folder, trashHome: home, device: otherDrive(drive), uid: 1234), expected)
+        XCTAssertTrue(fm.fileExists(atPath: folder.path), "never deleted, never copied")
+
+        // a link in place of `.Trash-<uid>` is not followed
+        try fm.removeItem(at: drive.appendingPathComponent(".Trash-1234"))
+        let elsewhere = tmp.appendingPathComponent("woanders")
+        try fm.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: drive.appendingPathComponent(".Trash-1234"), withDestinationURL: elsewhere)
+        XCTAssertEqual(Trash.moveToFreedesktopTrash(folder, trashHome: home, device: otherDrive(drive), uid: 1234), expected)
+        XCTAssertTrue(fm.fileExists(atPath: folder.path))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: elsewhere.path), [])
+    }
+
+    func testFreedesktopTrashLeavesMountedFolderForGood() throws {
+        let fm = FileManager.default
+        let home = tmp.appendingPathComponent("share/Trash")
+        let drive = tmp.appendingPathComponent("laufwerk")
+        let folder = drive.appendingPathComponent("Mein Projekt")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // the project folder is itself a drive of its own
+        let device = otherDrive(drive, mountedFolder: folder)
+        XCTAssertEqual(Trash.mountPoint(of: folder, device: device).path, folder.standardizedFileURL.path)
+        XCTAssertEqual(Trash.moveToFreedesktopTrash(folder, trashHome: home, device: device, uid: 1234),
+                       .leftForGood("auf dem Laufwerk \(folder.standardizedFileURL.path) lässt sich kein Papierkorb anlegen"))
+        XCTAssertTrue(fm.fileExists(atPath: folder.path))
+        XCTAssertFalse(fm.fileExists(atPath: folder.appendingPathComponent(".Trash-1234").path))
     }
 }
