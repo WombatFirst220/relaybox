@@ -3,6 +3,8 @@ import XCTest
 @testable import RelayboxCore
 #if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
 #endif
 
 /// Paths a test looked at – shared with `@Sendable` overrides.
@@ -243,6 +245,7 @@ final class PoolFileTests: XCTestCase {
             guard case TaskPool.PoolError.notLocal("V-1.json", .dropbox) = error else { return XCTFail("\(error)") }
         }
         PoolFile.presenceOverride = nil
+        guard getuid() != 0 else { return }  // root reads files without rights
         XCTAssertThrowsError(try PoolFile.read(url)) { error in
             guard case TaskPool.PoolError.unreadable("V-1.json", "keine Leserechte") = error else { return XCTFail("\(error)") }
         }
@@ -305,10 +308,11 @@ final class PoolFileTests: XCTestCase {
             guard case TaskPool.PoolError.notLocal("tasks", .googleDrive) = error else { return XCTFail("\(error)") }
         }
         PoolFile.presenceOverride = nil
+        XCTAssertEqual(try PoolFile.list(tmp.appendingPathComponent("fehlt"), root: tmp), [])
+        guard getuid() != 0 else { return }  // root lists folders without rights
         XCTAssertThrowsError(try PoolFile.list(dir, root: tmp), "listed: no rights") { error in
             guard case TaskPool.PoolError.unreadable("tasks", _) = error else { return XCTFail("\(error)") }
         }
-        XCTAssertEqual(try PoolFile.list(tmp.appendingPathComponent("fehlt"), root: tmp), [])
     }
 
     func testFirstNotLocalBelowAFolder() throws {
