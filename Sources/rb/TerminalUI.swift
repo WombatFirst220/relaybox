@@ -131,11 +131,14 @@ enum UI {
 enum ClipboardAttachment {
     enum ClipError: LocalizedError {
         case noImage
+        /// Linux: neither `wl-paste` nor `xclip` is installed – rb can't read the clipboard at all.
+        case toolMissing
         case saveFailed(String)
 
         var errorDescription: String? {
             switch self {
             case .noImage: "Kein Bild/Screenshot in der Zwischenablage gefunden."
+            case .toolMissing: "Für Bilder aus der Zwischenablage fehlt wl-paste (wl-clipboard) oder xclip."
             case .saveFailed(let msg): "Screenshot konnte nicht gespeichert werden: \(msg)"
             }
         }
@@ -155,7 +158,11 @@ enum ClipboardAttachment {
             data = nil
         }
         #else
-        data = readLinuxClipboardPNG()
+        switch readLinuxClipboardPNG() {
+        case .image(let png): data = png
+        case .noImage: data = nil
+        case .noTool: return .failure(.toolMissing)
+        }
         #endif
 
         guard let pngData = data, !pngData.isEmpty else {
@@ -173,9 +180,18 @@ enum ClipboardAttachment {
     }
 
     #if !os(macOS)
-    private static func readLinuxClipboardPNG() -> Data? {
+    /// What reading the Linux clipboard gave: an image, none, or no tool to ask (so the message can say what's missing).
+    private enum LinuxClipboard {
+        case image(Data)
+        case noImage
+        case noTool
+    }
+
+    private static func readLinuxClipboardPNG() -> LinuxClipboard {
+        var foundTool = false
         for (bin, args) in [("wl-paste", ["--type", "image/png"]), ("xclip", ["-selection", "clipboard", "-t", "image/png", "-o"])] {
             guard let exe = AIRunner.findBinary(bin) else { continue }
+            foundTool = true
             let p = Process()
             p.executableURL = URL(fileURLWithPath: exe)
             p.arguments = args
@@ -185,10 +201,10 @@ enum ClipboardAttachment {
             if (try? p.run()) != nil {
                 let d = pipe.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
-                if p.terminationStatus == 0 && !d.isEmpty { return d }
+                if p.terminationStatus == 0 && !d.isEmpty { return .image(d) }
             }
         }
-        return nil
+        return foundTool ? .noImage : .noTool
     }
     #endif
 }
