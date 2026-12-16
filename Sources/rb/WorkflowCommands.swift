@@ -114,14 +114,29 @@ enum WorkflowCommands {
             UI.warn("Noch keine Projekte im Pool.")
             return 0
         }
+        func isLocal(_ p: ProjectEntry) -> Bool {
+            FileManager.default.fileExists(atPath: p.localPath(projectsDir: ctx.config.projectsDir))
+        }
+        // a project named on purpose that isn't here: say so instead of an empty run that looks like success
+        if project != nil, let p = targets.first, !isLocal(p) {
+            UI.err("\(UI.t(p.name)) liegt nicht auf diesem Rechner – es gibt nichts zu sichern. Holen: rb sync \(UI.t(p.name))")
+            return 1
+        }
         UI.header("Stand sichern (Park)", subtitle: "Rechner: \(ctx.config.machineName)")
         var failures = 0
+        var skipped = 0
         for p in targets {
-            let path = p.localPath(projectsDir: ctx.config.projectsDir)
-            guard FileManager.default.fileExists(atPath: path) else { continue }
+            guard isLocal(p) else {
+                UI.info("\(UI.t(p.name)): nicht auf diesem Rechner – übersprungen.")
+                skipped += 1
+                continue
+            }
             let res = GitSync.park(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
             if res.ok { UI.ok(UI.t(res.message)) } else { UI.warn(UI.t(res.message)); failures += 1 }
             if let hint = res.techHint { UI.info(UI.t(hint)) }
+        }
+        if skipped == targets.count {
+            UI.warn("Kein Projekt liegt auf diesem Rechner – nichts gesichert.")
         }
         print()
         return failures == 0 ? 0 : 1
