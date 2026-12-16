@@ -1810,7 +1810,12 @@ final class PoolAndSyncTests: XCTestCase {
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { Shell.cancel(group: GitSync.networkCancelGroup) }
         let start = Date()
         let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        // on Linux the end of a child ended by a signal is seen later (as with the time limit): more room there
+        #if os(macOS)
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        #else
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        #endif
         XCTAssertFalse(sync.ok)
         XCTAssertEqual(sync.message, "Demo: abgebrochen.")
         XCTAssertEqual(sync.issue, .cancelled)

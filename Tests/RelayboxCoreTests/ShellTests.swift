@@ -94,7 +94,12 @@ final class ShellTests: XCTestCase {
         let start = Date()
         Shell.cancel(group: "t")
         XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+        // on Linux the end of a child ended by a signal is seen later (as with the time limit): more room there
+        #if os(macOS)
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        #else
+        XCTAssertLessThan(Date().timeIntervalSince(start), 6)
+        #endif
         XCTAssertEqual(grouped.result?.cancelled, true)
         XCTAssertEqual(grouped.result?.ok, false)
         XCTAssertEqual(plain.result?.cancelled, false)
