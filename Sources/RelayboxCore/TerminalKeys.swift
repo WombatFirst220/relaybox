@@ -4,32 +4,64 @@ import Foundation
 public enum TerminalKey: Equatable, Sendable {
     case up, down, left, right, enter, tab, escape, backspace, ctrlC
     case char(Character)
+    /// Text the terminal marked as pasted (bracketed paste, `ESC [ 200 ~` … `ESC [ 201 ~`); line ends are `\n`.
+    /// It is text for an input field, never a series of key commands.
+    case paste(String)
+
+    /// Upper bound for one pasted text. Bytes beyond it are read and dropped (so they can't turn into key commands).
+    public static let maxPasteBytes = 1 << 20
 
     /// Decodes one key press. `first` is the byte already read; `next` returns the following byte if one arrives
     /// shortly (nil otherwise). Returns nil for input that must be ignored: unknown escape sequences (Delete, Home,
     /// End, PgUp/PgDn, Shift-Tab, F-keys …) and Alt+key – they are consumed whole, so none of their bytes can leak
     /// out as single-key commands, and none of them counts as Escape (which would quit or close a form).
-    public static func decode(first: UInt8, next: () -> UInt8?) -> TerminalKey? {
+    /// `nextBlocking` reads the body of a bracketed paste and may wait longer than `next` (large pastes arrive in
+    /// chunks); without it `next` is used.
+    public static func decode(first: UInt8, next: () -> UInt8?, nextBlocking: (() -> UInt8?)? = nil) -> TerminalKey? {
         switch first {
         case 3: return .ctrlC
         case 9: return .tab
         case 10, 13: return .enter
         case 127, 8: return .backspace
-        case 27: return decodeEscape(next: next)
+        case 27:
+            if let nextBlocking { return decodeEscape(next: next, nextBlocking: nextBlocking) }
+            return decodeEscape(next: next, nextBlocking: next)
         case 0..<32: return nil
         default: return decodeUTF8(first: first, next: next)
         }
     }
 
-    private static func decodeEscape(next: () -> UInt8?) -> TerminalKey? {
+    /// Text of pasted bytes: UTF-8 (invalid bytes become U+FFFD), `\r\n` and `\r` become `\n`.
+    public static func pasteText(_ bytes: [UInt8]) -> String {
+        String(decoding: bytes, as: UTF8.self)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// Pasted text prepared for an input field: every control character (also tab, ESC, DEL) becomes one space;
+    /// line breaks stay only when `multiline` (they become a space otherwise).
+    public static func fieldText(_ text: String, multiline: Bool) -> String {
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar == "\n" && multiline { out.append(scalar); continue }
+            let v = scalar.value
+            out.append(v < 0x20 || (0x7F...0x9F).contains(v) ? " " : scalar)
+        }
+        return String(out)
+    }
+
+    private static func decodeEscape(next: () -> UInt8?, nextBlocking: () -> UInt8?) -> TerminalKey? {
         guard let b = next() else { return .escape }  // a lone ESC is the Escape key
         switch b {
         case UInt8(ascii: "["):
             // CSI: parameter/intermediate bytes, then one final byte in 0x40–0x7E (e.g. ESC [ 1 ; 5 D, ESC [ 3 ~)
-            var count = 0
-            while count < 32, let c = next() {
-                if (0x40...0x7E).contains(c) { return arrow(c) }
-                count += 1
+            var params: [UInt8] = []
+            while params.count < 32, let c = next() {
+                if (0x40...0x7E).contains(c) {
+                    if c == UInt8(ascii: "~"), params == Array("200".utf8) { return readPaste(next: nextBlocking) }
+                    return arrow(c)
+                }
+                params.append(c)
             }
             return nil
         case UInt8(ascii: "O"):
@@ -42,6 +74,26 @@ public enum TerminalKey: Equatable, Sendable {
             if b >= 0xC0 { _ = decodeUTF8(first: b, next: next) }
             return nil
         }
+    }
+
+    /// Reads a bracketed paste up to its end marker `ESC [ 201 ~` (or until no more bytes come).
+    private static func readPaste(next: () -> UInt8?) -> TerminalKey {
+        let end: [UInt8] = [27] + Array("[201~".utf8)
+        let keep = maxPasteBytes + end.count
+        var bytes: [UInt8] = []
+        var tail: [UInt8] = []  // the last bytes read, to spot the end marker also once `bytes` is full
+        while let b = next() {
+            tail.append(b)
+            if tail.count > end.count { tail.removeFirst() }
+            if tail == end {
+                // the marker's first bytes went into `bytes` (the final "~" did not)
+                if bytes.count < keep { bytes.removeLast(min(end.count - 1, bytes.count)) }
+                break
+            }
+            if bytes.count < keep { bytes.append(b) }
+        }
+        if bytes.count > maxPasteBytes { bytes.removeLast(bytes.count - maxPasteBytes) }
+        return .paste(pasteText(bytes))
     }
 
     private static func arrow(_ final: UInt8) -> TerminalKey? {

@@ -13,8 +13,9 @@ private enum TerminalGuard {
     nonisolated(unsafe) static var wakeReadFD: Int32 = -1
     nonisolated(unsafe) static var wakeWriteFD: Int32 = -1
     nonisolated(unsafe) static var installed = false
-    /// Leaves the alternate screen, shows the cursor, resets colors (prepared up front: no allocation in a handler).
-    nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
+    /// Ends bracketed paste, leaves the alternate screen, shows the cursor, resets colors (prepared up front: no
+    /// allocation in a handler).
+    nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
 
     /// Puts the terminal back the way the user had it (raw mode off, normal screen).
     static func restore() {
@@ -201,7 +202,7 @@ final class RelayboxTUI {
         while true {
             syncSelection()
             render()
-            guard let key = readKey() else { continue }
+            guard let key = readKey(pasteFallback: acceptsText) else { continue }
             if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
             if key == .resize { needsClear = true; continue }
             if overlay != .none { handleOverlay(key); continue }
@@ -212,6 +213,7 @@ final class RelayboxTUI {
             }
 
             switch key {
+            case .paste: statusMessage = Self.pasteOutsideField
             case .char("q"), .ctrlC:
                 return 0
             case .escape:
@@ -333,7 +335,22 @@ final class RelayboxTUI {
         overlay = .aiPicker
     }
 
+    /// Text input is active: a form, the criterion field, the filter or the command line.
+    private var acceptsText: Bool {
+        switch overlay {
+        case .createForm, .editForm, .addCriterion: return true
+        case .none: return inputMode != .normal
+        default: return false
+        }
+    }
+
+    private static let pasteOutsideField = "Einfügen geht nur in einem Eingabefeld."
+
     private func handleOverlay(_ key: Key) {
+        if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion {
+            statusMessage = Self.pasteOutsideField
+            return
+        }
         switch overlay {
         case .none: return
         case .help: overlay = .none
@@ -370,6 +387,11 @@ final class RelayboxTUI {
                 formActiveField = (key == .up) ? max(0, formActiveField - 1) : (formActiveField + 1) % (maxF + 1)
             case .char(" ") where !isEdit && createKindIdx == 2 && formActiveField == 2:
                 formSplitFeature.toggle()
+            case .paste(let text):
+                // title is one line; the story keeps its line breaks
+                if formActiveField == 0 { formTitle += TerminalKey.fieldText(text, multiline: false) }
+                else if formActiveField == 1 { formDetails += TerminalKey.fieldText(text, multiline: true) }
+                else { statusMessage = Self.pasteOutsideField }
             case .backspace:
                 if formActiveField == 0, !formTitle.isEmpty { formTitle.removeLast() }
                 else if formActiveField == 1, !formDetails.isEmpty { formDetails.removeLast() }
@@ -409,6 +431,7 @@ final class RelayboxTUI {
             switch key {
             case .escape: overlay = .itemDetail
             case .backspace: if !criterionInput.isEmpty { criterionInput.removeLast() }
+            case .paste(let text): criterionInput += TerminalKey.fieldText(text, multiline: false)
             case .enter:
                 let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !t.isEmpty, let item = selectedItem {
@@ -483,6 +506,7 @@ final class RelayboxTUI {
             switch key {
             case .escape, .enter: inputMode = .normal
             case .backspace: if !filterText.isEmpty { changeFilter { $0.removeLast() } }
+            case .paste(let text): changeFilter { $0 += TerminalKey.fieldText(text, multiline: false) }
             case .char(let c): changeFilter { $0.append(c) }
             default: break
             }
@@ -490,6 +514,7 @@ final class RelayboxTUI {
             switch key {
             case .escape: inputMode = .normal; commandBuffer = ""
             case .backspace: if !commandBuffer.isEmpty { commandBuffer.removeLast() }
+            case .paste(let text): commandBuffer += TerminalKey.fieldText(text, multiline: false)
             case .enter:
                 let line = commandBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
                 inputMode = .normal; commandBuffer = ""
@@ -817,7 +842,7 @@ final class RelayboxTUI {
             let isEdit = overlay == .editForm
             boxLines.append("\(Pal.acc)\(Pal.bold)╭\(padPlain(isEdit ? " Bearbeiten " : " Neu anlegen ", iw, fill: "─"))╮\(Pal.reset)")
             boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.cyan)\(padPlain(" Titel: \(formTitle)\(formActiveField == 0 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
-            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(" Story: \(formDetails)\(formActiveField == 1 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
+            boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.text)\(padPlain(" Story: \(formDetails.replacingOccurrences(of: "\n", with: " ⏎ "))\(formActiveField == 1 ? "_" : "")", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
             if !isEdit && createKindIdx == 2 {
                 boxLines.append("\(Pal.acc)│\(Pal.barBG)\(Pal.acc2)\(padPlain(" [\(formSplitFeature ? "x" : " ")] Direkt mit KI splitten (Leertaste)", iw))\(Pal.reset)\(Pal.acc)│\(Pal.reset)")
             }
@@ -870,6 +895,8 @@ final class RelayboxTUI {
 
     private enum Key: Equatable {
         case up, down, left, right, enter, tab, escape, backspace, ctrlC, char(Character)
+        /// Pasted text (see `TerminalKey.paste`).
+        case paste(String)
         /// Not keys: the window was resized / stdin is closed.
         case resize, eof
 
@@ -885,6 +912,7 @@ final class RelayboxTUI {
             case .backspace: self = .backspace
             case .ctrlC: self = .ctrlC
             case .char(let c): self = .char(c)
+            case .paste(let t): self = .paste(t)
             }
         }
     }
@@ -904,13 +932,14 @@ final class RelayboxTUI {
         inRawMode = true
         TerminalGuard.saved = origTermios
         TerminalGuard.rawActive = true
-        let s = "\u{1B}[?1049h\u{1B}[?25l"
+        // bracketed paste: the terminal marks pasted text, so it can't run as key commands
+        let s = "\u{1B}[?1049h\u{1B}[?25l\u{1B}[?2004h"
         _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
     }
 
     private func leaveTUI() {
         guard inRawMode else { return }
-        let s = "\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m"
+        let s = "\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m"
         _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &origTermios)
         inRawMode = false
@@ -918,7 +947,10 @@ final class RelayboxTUI {
     }
 
     /// Waits for a key or a resize. nil: nothing usable (ignored sequence, interrupted wait).
-    private func readKey() -> Key? {
+    /// `pasteFallback`: a text field is active. For terminals without bracketed paste, an Enter that is directly
+    /// followed by more waiting bytes is the line break of a paste – it and everything waiting become one `.paste`,
+    /// so a pasted line break can't save the form and send the rest through the key commands.
+    private func readKey(pasteFallback: Bool) -> Key? {
         var fds = [
             pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
             pollfd(fd: TerminalGuard.wakeReadFD, events: Int16(POLLIN), revents: 0)
@@ -936,7 +968,19 @@ final class RelayboxTUI {
         let n = read(STDIN_FILENO, &b, 1)
         if n == 0 { return .eof }
         if n < 0 { return errno == EINTR || errno == EAGAIN ? nil : .eof }
-        return TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: 25) }).map(Key.init)
+        let key = TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: 25) },
+                                     nextBlocking: { Self.readByte(timeoutMs: 1000) })
+        if pasteFallback, key == .enter, let rest = Self.readPending(), !rest.isEmpty {
+            return .paste(TerminalKey.pasteText([b] + rest))
+        }
+        return key.map(Key.init)
+    }
+
+    /// The bytes already waiting on stdin (without waiting for more), at most `TerminalKey.maxPasteBytes`.
+    private static func readPending() -> [UInt8]? {
+        var bytes: [UInt8] = []
+        while bytes.count < TerminalKey.maxPasteBytes, let b = readByte(timeoutMs: 0) { bytes.append(b) }
+        return bytes
     }
 
     /// The next byte of stdin if it arrives within `timeoutMs` (the rest of an escape sequence or UTF-8 character).

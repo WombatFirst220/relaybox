@@ -5,9 +5,13 @@ import XCTest
 final class TerminalKeyTests: XCTestCase {
     /// Decodes `bytes` as one key press and returns it plus how many bytes were left unread.
     private func decode(_ bytes: [UInt8]) -> (TerminalKey?, Int) {
-        var rest = Array(bytes.dropFirst())
-        let key = TerminalKey.decode(first: bytes[0]) { rest.isEmpty ? nil : rest.removeFirst() }
-        return (key, rest.count)
+        var pos = 1
+        let key = TerminalKey.decode(first: bytes[0]) {
+            guard pos < bytes.count else { return nil }
+            defer { pos += 1 }
+            return bytes[pos]
+        }
+        return (key, bytes.count - pos)
     }
 
     private func esc(_ s: String) -> [UInt8] { [27] + Array(s.utf8) }
@@ -38,6 +42,56 @@ final class TerminalKeyTests: XCTestCase {
         // Alt+key: ignored, nothing left over
         XCTAssertEqual(decode(esc("b")).0, nil)
         XCTAssertEqual(decode(esc("b")).1, 0)
+    }
+
+    func testBracketedPasteIsOneTextNotKeys() {
+        let (key, left) = decode(esc("[200~") + Array("Titel\nx y\n".utf8) + esc("[201~"))
+        XCTAssertEqual(key, .paste("Titel\nx y\n"))
+        XCTAssertEqual(left, 0, "the end marker is consumed")
+        // what follows the paste is a key again
+        let (k2, left2) = decode(esc("[200~") + Array("x".utf8) + esc("[201~") + Array("q".utf8))
+        XCTAssertEqual(k2, .paste("x"))
+        XCTAssertEqual(left2, 1)
+        // carriage returns (what terminals send for line breaks) become \n, UTF-8 is kept
+        XCTAssertEqual(decode(esc("[200~") + Array("a\r\nb\rä".utf8) + esc("[201~")).0, .paste("a\nb\nä"))
+        XCTAssertEqual(decode(esc("[200~") + esc("[201~")).0, .paste(""))
+    }
+
+    func testPasteWithoutEndMarkerKeepsWhatWasRead() {
+        let (key, left) = decode(esc("[200~") + Array("xy\nfj".utf8))
+        XCTAssertEqual(key, .paste("xy\nfj"), "no single keys come out of an unfinished paste")
+        XCTAssertEqual(left, 0)
+        // an incomplete end marker is text, not Escape
+        XCTAssertEqual(decode(esc("[200~") + Array("a".utf8) + esc("[201")).0, .paste("a\u{1B}[201"))
+    }
+
+    func testOtherTildeSequencesStayIgnored() {
+        XCTAssertNil(decode(esc("[3~")).0)
+        XCTAssertNil(decode(esc("[201~")).0, "a stray end marker is no key")
+        XCTAssertNil(decode(esc("[2000~")).0)
+    }
+
+    func testPasteBodyUsesTheBlockingReader() {
+        var head = Array("[200~".utf8)
+        var body = Array("abc".utf8) + esc("[201~")
+        let key = TerminalKey.decode(first: 27, next: { head.isEmpty ? nil : head.removeFirst() },
+                                     nextBlocking: { body.isEmpty ? nil : body.removeFirst() })
+        XCTAssertEqual(key, .paste("abc"))
+        XCTAssertTrue(body.isEmpty)
+    }
+
+    func testOversizedPasteIsCutAndDrainedToTheEnd() {
+        let big = [UInt8](repeating: UInt8(ascii: "a"), count: TerminalKey.maxPasteBytes + 10)
+        let (key, left) = decode(esc("[200~") + big + Array("xq".utf8) + esc("[201~") + Array("z".utf8))
+        guard case .paste(let text) = key else { return XCTFail("expected a paste") }
+        XCTAssertEqual(text.utf8.count, TerminalKey.maxPasteBytes)
+        XCTAssertEqual(left, 1, "bytes past the limit are dropped, not handed out as keys")
+    }
+
+    func testFieldText() {
+        XCTAssertEqual(TerminalKey.fieldText("a\nb\tc\u{1B}d", multiline: false), "a b c d")
+        XCTAssertEqual(TerminalKey.fieldText("a\nb\tc", multiline: true), "a\nb c")
+        XCTAssertEqual(TerminalKey.fieldText("ä\u{7F}ö", multiline: false), "ä ö")
     }
 }
 
