@@ -273,7 +273,7 @@ public enum PoolMigration {
         }
         // a file the sync service keeps only online would be loaded by copying (or block it): refuse before the target
         // is touched – it stays as it is
-        if let notLocal = PoolFile.firstNotLocal(below: srcURL) {
+        if let notLocal = try PoolFile.firstNotLocal(below: srcURL) {
             throw TaskPool.PoolError.notLocal(notLocal.path, notLocal.service)
         }
         if fm.fileExists(atPath: dstURL.path) {

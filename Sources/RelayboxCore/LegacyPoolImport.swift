@@ -69,7 +69,7 @@ public enum LegacyPoolImport {
         guard isLegacyPool(src.path) else { throw ImportError.notALegacyPool(src.path) }
         // a file the sync service keeps only online would be missing from the import (or block it): refuse before
         // anything is written into the new pool
-        if let notLocal = PoolFile.firstNotLocal(below: src) {
+        if let notLocal = try PoolFile.firstNotLocal(below: src) {
             throw TaskPool.PoolError.notLocal(notLocal.path, notLocal.service)
         }
         var report = Report()

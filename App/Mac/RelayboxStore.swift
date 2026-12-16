@@ -379,7 +379,11 @@ final class RelayboxStore {
             }
         }
         return Task {
-            let snapshot = await Task.detached { Self.readPool(cfg) }.value
+            let snapshot = await Task.detached {
+                // „Neu einlesen“ tries the pool again, also after a time limit ran out (`PoolFile.stalled`)
+                PoolFile.resetStall()
+                return Self.readPool(cfg)
+            }.value
             // a newer read started meanwhile (another reload, or an edit during this one): its result wins
             guard generation == poolGeneration else { return }
             apply(snapshot, poolPath: cfg.poolPath)

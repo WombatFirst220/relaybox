@@ -188,7 +188,8 @@ public final class TaskPool: Sendable {
         /// A pool file (or folder) the sync service keeps only online so far (name, service) – it was not opened,
         /// nothing was written.
         case notLocal(String, OnDemandService)
-        /// Reading a pool file took longer than allowed (name) – it counts as there, but not readable.
+        /// Looking at, reading or listing a pool file took longer than allowed, or an earlier access of this run did
+        /// (`PoolFile.stalled`) (name) – it counts as there, but not readable, like `notLocal`; nothing was written.
         case timedOut(String)
         public var errorDescription: String? {
             switch self {
@@ -986,9 +987,11 @@ public final class TaskPool: Sendable {
     }
 
     /// The content of an attachment – never opened while the sync service keeps it only online (`PoolError.notLocal`).
+    /// It may take `PoolFile.attachmentLimit` seconds (a big picture on a slow drive is no hang); a limit that runs out
+    /// throws `PoolError.timedOut` but doesn't make the rest of the run give up.
     public func readAttachment(filename: String, of item: WorkItem) throws -> Data {
         guard let url = attachmentURL(filename: filename, of: item) else { throw PoolError.invalidName(filename) }
-        return try PoolFile.read(url, root: rootURL)
+        return try PoolFile.read(url, root: rootURL, limit: PoolFile.attachmentLimit, stalls: false)
     }
 
     /// The attachment files of an item in its folder (sorted, no hidden files) – a folder the sync service keeps only

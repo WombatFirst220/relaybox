@@ -388,6 +388,7 @@ final class RelayboxTUI {
                     }
                 }
             case .char("r"):
+                PoolFile.resetStall()  // the pool may answer again (a time limit ran out earlier)
                 reloadAll(); say(.ok, "Aktualisiert.")
             case .char("R"):
                 openAIPicker(forRelease: true)

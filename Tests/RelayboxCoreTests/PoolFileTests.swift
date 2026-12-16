@@ -33,6 +33,8 @@ final class PoolFileTests: XCTestCase {
         tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-poolfile-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         env.set(PoolFile.debugOnlineOnlyVariable, nil)
+        env.set(PoolFile.readPauseVariable, nil)
+        PoolFile.resetReaderForTests()
     }
 
     override func tearDownWithError() throws {
@@ -41,7 +43,10 @@ final class PoolFileTests: XCTestCase {
         PoolFile.ubiquitousOverride = nil
         PoolFile.beforeOpenHook = nil
         PoolFile.descriptorPresenceOverride = nil
+        PoolFile.openErrorOverride = nil
+        PoolFile.limitOverride = nil
         env.restore()
+        PoolFile.resetReaderForTests()
         try? FileManager.default.removeItem(at: tmp)
     }
 
@@ -318,12 +323,172 @@ final class PoolFileTests: XCTestCase {
     func testFirstNotLocalBelowAFolder() throws {
         _ = try write("a/b/c.json")
         _ = try write("a/d.json")
-        XCTAssertNil(PoolFile.firstNotLocal(below: tmp))
+        XCTAssertNil(try PoolFile.firstNotLocal(below: tmp))
         PoolFile.presenceOverride = { $0.lastPathComponent == "c.json" ? .loading(.box) : nil }
-        let hit = try XCTUnwrap(PoolFile.firstNotLocal(below: tmp))
+        let hit = try XCTUnwrap(try PoolFile.firstNotLocal(below: tmp))
         XCTAssertEqual(hit.path, "a/b/c.json")
         XCTAssertEqual(hit.service, .box)
         PoolFile.presenceOverride = { $0.lastPathComponent == "b" ? .onlineOnly(.iCloud) : nil }
-        XCTAssertEqual(PoolFile.firstNotLocal(below: tmp)?.path, "a/b")
+        XCTAssertEqual(try PoolFile.firstNotLocal(below: tmp)?.path, "a/b")
     }
+
+    // MARK: time limit (one reader thread)
+
+    private func assertTimedOut(_ name: String, file: StaticString = #filePath, line: UInt = #line, _ body: () throws -> Void) {
+        XCTAssertThrowsError(try body(), file: file, line: line) { error in
+            guard case TaskPool.PoolError.timedOut(name) = error else { return XCTFail("\(error)", file: file, line: line) }
+        }
+    }
+
+    private func seconds(_ body: () -> Void) -> TimeInterval {
+        let start = Date()
+        body()
+        return Date().timeIntervalSince(start)
+    }
+
+    func testReadRunsIntoTheLimitAndTheRestOfTheRunGivesUpAtOnce() throws {
+        let first = try write("eins.json", "1")
+        let second = try write("zwei.json", "2")
+        env.set(PoolFile.readPauseVariable, "2")
+        PoolFile.resetReaderForTests()  // a new reader reads the pause
+        XCTAssertLessThan(seconds { assertTimedOut("eins.json") { _ = try PoolFile.read(first, limit: 0.2) } }, 1)
+        XCTAssertTrue(PoolFile.stalled)
+        XCTAssertLessThan(seconds { assertTimedOut("zwei.json") { _ = try PoolFile.read(second) } }, 0.1, "not even opened")
+        assertTimedOut("tmp") { _ = try PoolFile.list(tmp.deletingLastPathComponent().appendingPathComponent("tmp")) }
+        env.set(PoolFile.readPauseVariable, nil)
+        PoolFile.resetStall()
+        XCTAssertFalse(PoolFile.stalled)
+        XCTAssertEqual(try PoolFile.read(second), Data("2".utf8), "read again after resetStall")
+    }
+
+    func testAttachmentMayTakeLongerAndNeverStallsTheRun() throws {
+        let picture = try write("bild.png", "png")
+        env.set(PoolFile.readPauseVariable, "2")
+        PoolFile.resetReaderForTests()
+        XCTAssertEqual(try PoolFile.read(picture, root: nil, limit: PoolFile.attachmentLimit, stalls: false), Data("png".utf8))
+        XCTAssertFalse(PoolFile.stalled)
+        // an attachment limit that runs out: timed out, but the run goes on with a new reader
+        PoolFile.resetReaderForTests()
+        assertTimedOut("bild.png") { _ = try PoolFile.read(picture, root: nil, limit: 0.2, stalls: false) }
+        XCTAssertFalse(PoolFile.stalled)
+        env.set(PoolFile.readPauseVariable, nil)
+        XCTAssertEqual(try PoolFile.read(try write("notiz.json", "n")), Data("n".utf8))
+    }
+
+    func testAttachmentThroughThePoolUsesTheLongLimit() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        var item = try pool.createItem(project: "demo", title: "Mit Bild")
+        let picture = tmp.appendingPathComponent("projects/demo/attachments/\(item.id)/bild.png")
+        try FileManager.default.createDirectory(at: picture.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("png".utf8).write(to: picture)
+        item.attachments = ["bild.png"]
+        PoolFile.limitOverride = 0.2
+        env.set(PoolFile.readPauseVariable, "1")
+        PoolFile.resetReaderForTests()
+        XCTAssertEqual(try pool.readAttachment(filename: "bild.png", of: item), Data("png".utf8))
+        XCTAssertFalse(PoolFile.stalled)
+    }
+
+    func testBlockingLookRunsIntoTheLimitToo() throws {
+        let url = try write("haengt.json")
+        PoolFile.presenceOverride = { url in
+            if url.lastPathComponent == "haengt.json" { Thread.sleep(forTimeInterval: 2) }
+            return nil
+        }
+        XCTAssertLessThan(seconds { assertTimedOut("haengt.json") { _ = try PoolFile.read(url, limit: 0.2) } }, 1)
+        XCTAssertTrue(PoolFile.stalled)
+        XCTAssertLessThan(seconds { assertTimedOut("haengt.json") { _ = try PoolFile.presence(of: url) } }, 0.1)
+    }
+
+    func testJobWaitingBehindASlowOneIsTakenOutAndNeverRuns() throws {
+        let slow = try write("langsam.json", "l")
+        let queued = try write("wartet.json", "w")
+        let third = try write("danach.json", "d")
+        let looked = PathLog()
+        PoolFile.presenceOverride = { url in
+            looked.add(url.lastPathComponent)
+            if url.lastPathComponent == "langsam.json" { Thread.sleep(forTimeInterval: 1) }
+            return nil
+        }
+        let slowDone = DispatchSemaphore(value: 0)
+        let slowResult = ResultBox<Data>()
+        Thread.detachNewThread {
+            slowResult.result = Result { try PoolFile.read(slow, limit: 5) }
+            slowDone.signal()
+        }
+        while looked.count("langsam.json") == 0 { Thread.sleep(forTimeInterval: 0.01) }  // it runs
+        let waited = seconds { assertTimedOut("wartet.json") { _ = try PoolFile.read(queued, limit: 0.2) } }
+        XCTAssertLessThan(waited, 0.9, "taken out after its limit in the queue, not after the slow one")
+        XCTAssertFalse(PoolFile.stalled, "nothing blocked – the queue was only full")
+        XCTAssertEqual(slowDone.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(try slowResult.result?.get(), Data("l".utf8))
+        XCTAssertEqual(try PoolFile.read(third, limit: 0.5), Data("d".utf8))
+        XCTAssertEqual(looked.count("wartet.json"), 0, "the job that was taken out never ran")
+    }
+
+    func testListAndPresenceGoThroughTheReaderToo() throws {
+        let dir = tmp.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let onReader = PathLog()
+        PoolFile.presenceOverride = { url in
+            if PoolReader.isCurrentThread { onReader.add(url.lastPathComponent) }
+            return nil
+        }
+        XCTAssertEqual(try PoolFile.list(dir, root: tmp), [])
+        XCTAssertEqual(try PoolFile.presence(of: dir), .local)
+        XCTAssertEqual(onReader.count("tasks"), 2)
+        XCTAssertFalse(PoolReader.isCurrentThread)
+    }
+
+    #if canImport(Darwin)
+    func testRefusedLoadingOfADatalessEntryMeansOnlyOnline() throws {
+        let file = try write("Library/CloudStorage/OneDrive-Privat/Pool/V.json")
+        let root = file.deletingLastPathComponent()
+        PoolFile.ubiquitousOverride = { _ in false }
+        // lstat of the file: the system refused to load a folder on the way
+        PoolFile.lstatOverride = { $0 == file.path ? .failed(EDEADLK) : nil }
+        XCTAssertEqual(try PoolFile.presence(of: file, root: root), .onlineOnly(.oneDrive))
+        XCTAssertThrowsError(try PoolFile.read(file, root: root)) { error in
+            guard case TaskPool.PoolError.notLocal("V.json", .oneDrive) = error else { return XCTFail("\(error)") }
+        }
+        // lstat of the pool folder itself
+        PoolFile.lstatOverride = { $0 == root.path ? .failed(EDEADLK) : nil }
+        XCTAssertEqual(try PoolFile.presence(of: file, root: root), .onlineOnly(.oneDrive))
+        // open
+        PoolFile.lstatOverride = nil
+        PoolFile.openErrorOverride = { $0.lastPathComponent == "V.json" ? EDEADLK : nil }
+        XCTAssertThrowsError(try PoolFile.read(file, root: root)) { error in
+            guard case TaskPool.PoolError.notLocal("V.json", .oneDrive) = error else { return XCTFail("\(error)") }
+        }
+        // outside the system's folders the service is unknown
+        let plain = try write("V2.json")
+        PoolFile.openErrorOverride = { $0.lastPathComponent == "V2.json" ? EDEADLK : nil }
+        XCTAssertThrowsError(try PoolFile.read(plain)) { error in
+            guard case TaskPool.PoolError.notLocal("V2.json", .other(name: nil)) = error else { return XCTFail("\(error)") }
+        }
+        // another error stays „not readable“
+        PoolFile.openErrorOverride = { _ in EIO }
+        XCTAssertThrowsError(try PoolFile.read(plain)) { error in
+            guard case TaskPool.PoolError.unreadable("V2.json", _) = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testLoadingDatalessFilesIsOffOnlyOnTheReaderThread() throws {
+        let here = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
+        let process = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS)
+        let onReader = try PoolFile.onReader("x", limit: 5) {
+            getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
+        }
+        XCTAssertEqual(onReader, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        XCTAssertEqual(here, IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT)
+        XCTAssertEqual(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS), process,
+                       "never for the whole process")
+        XCTAssertNotEqual(process, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        // a new reader (after a limit ran out) sets it again
+        PoolFile.resetReaderForTests()
+        XCTAssertEqual(try PoolFile.onReader("x", limit: 5) {
+            getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
+        }, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+    }
+    #endif
 }

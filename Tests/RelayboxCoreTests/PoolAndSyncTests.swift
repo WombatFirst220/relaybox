@@ -15,7 +15,9 @@ final class PoolAndSyncTests: XCTestCase {
         PoolFile.presenceOverride = nil
         PoolFile.lstatOverride = nil
         PoolFile.ubiquitousOverride = nil
+        PoolFile.limitOverride = nil
         env.restore()
+        PoolFile.resetReaderForTests()
         try? FileManager.default.removeItem(at: tmp)
     }
 
@@ -2024,6 +2026,26 @@ final class PoolAndSyncTests: XCTestCase {
             XCTAssertNotNil(pool.projectsProblem())
             XCTAssertEqual(try Data(contentsOf: conf), before)
         }
+    }
+
+    func testProjectListThatDoesntAnswerIsNeverNoProjects() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.addProject(ProjectEntry(name: "A"))
+        let conf = tmp.appendingPathComponent("projects.conf")
+        let before = try Data(contentsOf: conf)
+        PoolFile.limitOverride = 0.2
+        env.set(PoolFile.readPauseVariable, "1")
+        PoolFile.resetReaderForTests()
+        XCTAssertThrowsError(try pool.readProjects()) { error in
+            guard case TaskPool.PoolError.timedOut = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertTrue(PoolFile.stalled)
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "B")))
+        XCTAssertNotNil(pool.projectsProblem())
+        XCTAssertEqual(try Data(contentsOf: conf), before)
+        // items that can't be looked at in time give no number either
+        XCTAssertThrowsError(try pool.createItem(project: "A", title: "Neu"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects/A/tasks").path))
     }
 
     func testOnlyANextcloudPlaceholderOfTheProjectList() throws {

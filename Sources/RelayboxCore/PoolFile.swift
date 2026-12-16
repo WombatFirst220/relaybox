@@ -94,10 +94,12 @@ public enum PoolFile {
 
     /// Whether the sync service keeps `folder` on this machine for good: kDrive `P` → true, `U`/`E` → false; nil when
     /// nothing says so (other services, other systems).
+    /// Asked on the reader thread; no answer in time is nil.
     public static func keptLocal(folder: URL) -> Bool? {
-        guard let pin = attribute(kDrivePinAttribute, at: folder.path, followLinks: true), let first = pin.first else {
-            return nil
-        }
+        let pin = (try? onReader(folder.lastPathComponent, limit: limit) {
+            attribute(kDrivePinAttribute, at: folder.path, followLinks: true)
+        }) ?? nil
+        guard let pin, let first = pin.first else { return nil }
         switch first {
         case "P": return true
         case "U", "E": return false
@@ -145,22 +147,37 @@ public enum PoolFile {
 
     /// The content of a pool file. A file the sync service keeps only online (or is still loading) is never opened:
     /// `PoolError.notLocal`. A missing file throws `CocoaError.fileReadNoSuchFile`; everything else that keeps it
-    /// from being read safely – no rights, no regular file, only zero bytes – is `PoolError.unreadable`.
-    public static func read(_ url: URL, root: URL? = nil) throws -> Data {
-        guard let data = try readIfPresent(url, root: root) else {
+    /// from being read safely – no rights, no regular file, only zero bytes – is `PoolError.unreadable`. Looking and
+    /// reading run on the reader thread and may take `limit` seconds (`PoolError.timedOut`, see `onReader`).
+    public static func read(_ url: URL, root: URL? = nil, limit: TimeInterval = PoolFile.limit) throws -> Data {
+        try read(url, root: root, limit: limit, stalls: true)
+    }
+
+    /// `read` with `stalls: false` for attachments: a big file on a slow drive is no hang – a limit that runs out
+    /// doesn't make the rest of the run give up (`stalled`).
+    static func read(_ url: URL, root: URL?, limit: TimeInterval, stalls: Bool) throws -> Data {
+        guard let data = try readIfPresent(url, root: root, memo: nil, limit: limit, stalls: stalls) else {
             throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
         }
         return data
     }
 
     /// Like `read`, but nil when the file doesn't exist (and no placeholder of it lies next to it).
-    public static func readIfPresent(_ url: URL, root: URL? = nil) throws -> Data? {
-        try readIfPresent(url, root: root, memo: nil)
+    public static func readIfPresent(_ url: URL, root: URL? = nil, limit: TimeInterval = PoolFile.limit) throws -> Data? {
+        try readIfPresent(url, root: root, memo: nil, limit: limit)
     }
 
-    static func readIfPresent(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
+    static func readIfPresent(_ url: URL, root: URL?, memo: FolderMemo?, limit: TimeInterval = PoolFile.limit,
+                              stalls: Bool = true) throws -> Data? {
+        try onReader(url.lastPathComponent, limit: limit, stalls: stalls) {
+            try readNow(url, root: root, memo: memo)
+        }
+    }
+
+    /// The reading itself (on the reader thread).
+    private static func readNow(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
         let name = url.lastPathComponent
-        switch try presence(of: url, root: root, memo: memo) {
+        switch try presenceNow(of: url, root: root, memo: memo) {
         case .onlineOnly(let service), .loading(let service):
             throw TaskPool.PoolError.notLocal(name, service)
         case .missing:
@@ -183,10 +200,17 @@ public enum PoolFile {
     /// real – and only then reads.
     private static func openAndRead(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
         let name = url.lastPathComponent
-        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        let fd: Int32
+        if let injected = openErrorOverride?(url) {
+            errno = injected
+            fd = -1
+        } else {
+            fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        }
         guard fd >= 0 else {
             let code = errno
             if code == ENOENT || code == ENOTDIR { return nil }
+            if isDatalessError(code) { throw TaskPool.PoolError.notLocal(name, datalessService(url, root: root, memo: memo)) }
             throw TaskPool.PoolError.unreadable(name, reason(code))
         }
         defer { close(fd) }
@@ -212,6 +236,7 @@ public enum PoolFile {
             } else {
                 let code = errno
                 if code == EINTR { continue }
+                if isDatalessError(code) { throw TaskPool.PoolError.notLocal(name, datalessService(url, root: root, memo: memo)) }
                 throw TaskPool.PoolError.unreadable(name, reason(code))
             }
         }
@@ -264,13 +289,20 @@ public enum PoolFile {
     /// The entries of a pool folder – the one place that lists pool folders. A folder that lies only online is not
     /// listed (that would make the service load it and block): `PoolError.notLocal`. A missing folder is empty; one
     /// that can't be listed is `PoolError.unreadable`.
-    public static func list(_ dir: URL, root: URL? = nil) throws -> [URL] {
-        try list(dir, root: root, memo: nil)
+    public static func list(_ dir: URL, root: URL? = nil, limit: TimeInterval = PoolFile.limit) throws -> [URL] {
+        try list(dir, root: root, memo: nil, limit: limit)
     }
 
-    static func list(_ dir: URL, root: URL?, memo: FolderMemo?) throws -> [URL] {
+    static func list(_ dir: URL, root: URL?, memo: FolderMemo?, limit: TimeInterval = PoolFile.limit) throws -> [URL] {
+        try onReader(dir.lastPathComponent, limit: limit) {
+            try listNow(dir, root: root, memo: memo)
+        }
+    }
+
+    /// The listing itself (on the reader thread).
+    private static func listNow(_ dir: URL, root: URL?, memo: FolderMemo?) throws -> [URL] {
         let name = dir.lastPathComponent
-        switch try presence(of: dir, root: root, memo: memo) {
+        switch try presenceNow(of: dir, root: root, memo: memo) {
         case .onlineOnly(let service), .loading(let service):
             throw TaskPool.PoolError.notLocal(name, service)
         case .missing:
@@ -283,49 +315,76 @@ public enum PoolFile {
         } catch CocoaError.fileReadNoSuchFile {
             return []
         } catch {
+            if let code = posixCode(of: error), isDatalessError(code) {
+                throw TaskPool.PoolError.notLocal(name, datalessService(dir, root: root, memo: memo))
+            }
             throw TaskPool.PoolError.unreadable(name, (error as NSError).localizedFailureReason ?? error.localizedDescription)
         }
     }
 
+    /// The errno behind a Foundation error (itself or the underlying one), if there is one.
+    static func posixCode(of error: Error) -> Int32? {
+        let ns = error as NSError
+        if ns.domain == NSPOSIXErrorDomain { return Int32(ns.code) }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError, underlying.domain == NSPOSIXErrorDomain {
+            return Int32(underlying.code)
+        }
+        return nil
+    }
+
     /// The first entry below `root` that isn't local (path relative to `root`, service) – nil when everything is.
     /// Files are only looked at, never opened; a folder that isn't local isn't listed. Folders that can't be listed
-    /// for another reason are left to whoever reads them next.
-    static func firstNotLocal(below root: URL) -> (path: String, service: OnDemandService)? {
+    /// for another reason are left to whoever reads them next. Throws `PoolError.timedOut` when the pool doesn't
+    /// answer in time – that is never „everything is local“.
+    static func firstNotLocal(below root: URL) throws -> (path: String, service: OnDemandService)? {
         let memo = FolderMemo()
         let rootPath = root.standardizedFileURL.path
         func relative(_ url: URL) -> String {
             let path = url.standardizedFileURL.path
             return path.hasPrefix(rootPath + "/") ? String(path.dropFirst(rootPath.count + 1)) : url.lastPathComponent
         }
-        func walk(_ dir: URL) -> (path: String, service: OnDemandService)? {
+        func walk(_ dir: URL) throws -> (path: String, service: OnDemandService)? {
             let entries: [URL]
             do {
                 entries = try list(dir, root: root, memo: memo)
             } catch TaskPool.PoolError.notLocal(_, let service) {
                 return (relative(dir), service)
+            } catch let error as TaskPool.PoolError {
+                if case .timedOut = error { throw error }
+                return nil
             } catch {
                 return nil
             }
             for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                guard let presence = try? presence(of: entry, root: root, memo: memo) else { continue }
+                let presence: FilePresence
+                do {
+                    presence = try self.presence(of: entry, root: root, memo: memo)
+                } catch let error as TaskPool.PoolError {
+                    if case .timedOut = error { throw error }
+                    continue
+                }
                 switch presence {
                 case .onlineOnly(let service), .loading(let service):
                     return (relative(entry), service)
                 case .missing:
                     continue
                 case .local:
-                    if case .found(_, directory: true) = lstatOutcome(entry.standardizedFileURL.path), let hit = walk(entry) {
+                    if case .found(_, directory: true) = lstatOutcome(entry.standardizedFileURL.path), let hit = try walk(entry) {
                         return hit
                     }
                 }
             }
             return nil
         }
-        if let presence = try? presence(of: root), presence != .local, presence != .missing {
-            if case .onlineOnly(let service) = presence { return (root.lastPathComponent, service) }
-            if case .loading(let service) = presence { return (root.lastPathComponent, service) }
+        do {
+            switch try presence(of: root) {
+            case .onlineOnly(let service), .loading(let service): return (root.lastPathComponent, service)
+            case .local, .missing: break
+            }
+        } catch let error as TaskPool.PoolError {
+            if case .timedOut = error { throw error }
         }
-        return walk(root)
+        return try walk(root)
     }
 
     // MARK: - Looking without opening
@@ -384,19 +443,27 @@ public enum PoolFile {
     /// Tests only: answers „does this entry belong to iCloud Drive?“ (nil = ask the system).
     nonisolated(unsafe) static var ubiquitousOverride: (@Sendable (URL) -> Bool?)?
 
-    /// Whether `url` lies only online, is being loaded, is local or doesn't exist – without opening it.
-    public static func presence(of url: URL) throws -> FilePresence {
-        try presence(of: url, root: nil, memo: nil)
+    /// Whether `url` lies only online, is being loaded, is local or doesn't exist – without opening it. Runs on the
+    /// reader thread (on a dead drive even `lstat` hangs): `PoolError.timedOut` after `limit` seconds.
+    public static func presence(of url: URL, limit: TimeInterval = PoolFile.limit) throws -> FilePresence {
+        try presence(of: url, root: nil, memo: nil, limit: limit)
     }
 
     /// Like `presence(of:)`; with the pool folder `root`, the folders from `root` down to the file are looked at
     /// first: inside a folder that lies only online everything is only online – the file itself is then not even
     /// looked up (looking up a name in such a folder makes the service load the folder and blocks).
-    public static func presence(of url: URL, root: URL?) throws -> FilePresence {
-        try presence(of: url, root: root, memo: nil)
+    public static func presence(of url: URL, root: URL?, limit: TimeInterval = PoolFile.limit) throws -> FilePresence {
+        try presence(of: url, root: root, memo: nil, limit: limit)
     }
 
-    static func presence(of url: URL, root: URL?, memo: FolderMemo?) throws -> FilePresence {
+    static func presence(of url: URL, root: URL?, memo: FolderMemo?, limit: TimeInterval = PoolFile.limit) throws -> FilePresence {
+        try onReader(url.lastPathComponent, limit: limit) {
+            try presenceNow(of: url, root: root, memo: memo)
+        }
+    }
+
+    /// The looking itself (on the reader thread).
+    static func presenceNow(of url: URL, root: URL?, memo: FolderMemo?) throws -> FilePresence {
         if let answer = presenceOverride?(url) { return answer }
         let name = url.lastPathComponent
         if let service = debugOnlineOnly(name: name) { return .onlineOnly(service) }
@@ -409,6 +476,9 @@ public enum PoolFile {
             return kDrive
         }
         switch lstatOutcome(path) {
+        case .failed(let code) where isDatalessError(code):
+            // the system refused to load a dataless folder on the way (macOS, reader thread – see `onReader`)
+            return .onlineOnly(datalessService(url, root: root, memo: memo))
         case .failed(let code):
             throw TaskPool.PoolError.unreadable(name, reason(code))
         case .found(dataless: true, _):
@@ -443,6 +513,8 @@ public enum PoolFile {
             switch outcome {
             case .missing:
                 return .missing
+            case .failed(let code) where isDatalessError(code):
+                return .onlineOnly(datalessService(URL(fileURLWithPath: dir), root: root, memo: memo))
             case .failed(let code):
                 throw TaskPool.PoolError.unreadable((dir as NSString).lastPathComponent, reason(code))
             case .found(dataless: true, _):
@@ -526,5 +598,301 @@ public enum PoolFile {
     static func reason(_ code: Int32) -> String {
         if code == EACCES || code == EPERM { return "keine Leserechte" }
         return String(cString: strerror(code))
+    }
+}
+
+// MARK: - Time limit: one reader thread
+
+extension PoolFile {
+    /// How long one look, read or listing of a pool file may take (seconds).
+    public static let defaultLimit: TimeInterval = 5
+    /// Attachments may take longer: a big picture on a slow network drive is no hang.
+    public static let attachmentLimit: TimeInterval = 60
+    /// At most this many reader threads may hang at once; after that the run stays `stalled`.
+    static let maxHangingReaders = 8
+    /// `RELAYBOX_DEBUG_LESEPAUSE=<Sek>` – the first job of every reader thread waits that long first (shows a slow or
+    /// blocking sync folder without a real one; from the limit on it runs into the time limit).
+    public static let readPauseVariable = "RELAYBOX_DEBUG_LESEPAUSE"
+
+    /// Tests only: replaces `defaultLimit` for every call that doesn't name a limit.
+    nonisolated(unsafe) static var limitOverride: TimeInterval?
+    /// Tests only: makes `open` fail with this errno (nil = open as usual).
+    nonisolated(unsafe) static var openErrorOverride: (@Sendable (URL) -> Int32?)?
+
+    /// The limit for calls that don't name one.
+    public static var limit: TimeInterval { limitOverride ?? defaultLimit }
+
+    /// A limit ran out in this run: every further look, read or listing throws `PoolError.timedOut` at once, without
+    /// touching the pool – until `resetStall()`.
+    public static var stalled: Bool { ReaderPool.shared.isStalled }
+
+    /// Lets the pool be tried again (the app's „Neu einlesen“, `r` in the cockpit): clears `stalled` and starts a new
+    /// reader thread – unless `maxHangingReaders` threads hang already (then it stays `stalled`).
+    public static func resetStall() {
+        ReaderPool.shared.resetStall()
+    }
+
+    /// Tests only: a fresh reader thread (it reads `RELAYBOX_DEBUG_LESEPAUSE` anew), nothing stalled.
+    static func resetReaderForTests() {
+        ReaderPool.shared.resetForTests()
+    }
+
+    /// Whether this errno means „the system refused to load a dataless entry“: the reader thread turned loading
+    /// off (macOS, `IOPOL_MATERIALIZE_DATALESS_FILES_OFF`), and `lstat`, `open`, `read` or a listing then fail with
+    /// `EDEADLK` instead of making the File Provider service load – the entry lies only online.
+    static func isDatalessError(_ code: Int32) -> Bool {
+        #if canImport(Darwin)
+        return code == EDEADLK
+        #else
+        return false
+        #endif
+    }
+
+    /// Runs `work` on the one reader thread and waits at most `limit` seconds for it – counted from the moment it is
+    /// its turn, not from queueing. Every access to the pool goes through here, so `rb`, the cockpit and the app never
+    /// hang on a file the sync service doesn't hand out, a dead network drive or a service Relaybox doesn't know.
+    /// - A job that waited `limit` seconds in the queue without starting is taken out and never runs:
+    ///   `PoolError.timedOut`, nothing stalled (nothing blocked – the queue was only full).
+    /// - A job that runs longer than `limit`: `PoolError.timedOut`; the thread is given up (it may go on hanging) and,
+    ///   with `stalls`, the run is `stalled`. Without `stalls` (attachments) a new reader takes over the queue.
+    /// - `stalled` already: `PoolError.timedOut` at once.
+    /// Called on the reader thread itself (a job that needs another look), `work` just runs.
+    static func onReader<T>(_ name: String, limit: TimeInterval, stalls: Bool = true, _ work: @escaping () throws -> T) throws -> T {
+        if PoolReader.isCurrentThread { return try work() }
+        let box = ResultBox<T>()
+        let job = ReaderJob { box.result = Result { try work() } }
+        guard ReaderPool.shared.submit(job) else { throw TaskPool.PoolError.timedOut(name) }
+        var deadline = DispatchTime.now() + max(0, limit)
+        while true {
+            if job.done.wait(timeout: deadline) == .success {
+                guard let result = box.result else { throw TaskPool.PoolError.timedOut(name) }  // taken out, never ran
+                return try result.get()
+            }
+            switch job.current {
+            case (.waiting, _):
+                if job.takeOutIfWaiting() { throw TaskPool.PoolError.timedOut(name) }
+                // it started just now: wait for it from its start on
+                deadline = DispatchTime.now()
+            case (.running(let start), let reader):
+                let end = start + max(0, limit)
+                if end > DispatchTime.now() {
+                    deadline = end
+                    continue
+                }
+                if let reader { ReaderPool.shared.giveUp(reader, stalls: stalls) }
+                throw TaskPool.PoolError.timedOut(name)
+            case (.done, _), (.takenOut, _):
+                deadline = DispatchTime.now() + max(0, limit)  // the semaphore says so at once
+            }
+        }
+    }
+}
+
+/// The result of one job, written on the reader thread before `done` is signalled.
+final class ResultBox<T>: @unchecked Sendable {
+    var result: Result<T, Error>?
+}
+
+/// One job for the reader thread. Its state has its own lock: a job may move to another reader before it starts.
+final class ReaderJob: @unchecked Sendable {
+    enum State: Equatable {
+        case waiting
+        case running(since: DispatchTime)
+        case done
+        case takenOut
+    }
+
+    let work: () -> Void
+    let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var state = State.waiting
+    private var runner: PoolReader?
+
+    init(_ work: @escaping () -> Void) {
+        self.work = work
+    }
+
+    /// The state and the reader that runs the job (once it runs).
+    var current: (State, PoolReader?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (state, runner)
+    }
+
+    /// Marks the job as running on `reader` – false when it was taken out meanwhile (it must not run then).
+    func start(on reader: PoolReader) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state == .waiting else { return false }
+        state = .running(since: DispatchTime.now())
+        runner = reader
+        return true
+    }
+
+    /// Takes the job out while it hasn't started – false when it has.
+    func takeOutIfWaiting() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state == .waiting else { return false }
+        state = .takenOut
+        return true
+    }
+
+    func finish() {
+        lock.lock()
+        state = .done
+        runner = nil
+        lock.unlock()
+        done.signal()
+    }
+}
+
+/// One reader thread with its queue. Once given up (it hangs) or retired, it ends after its current job.
+final class PoolReader: @unchecked Sendable {
+    private static let threadKey = "relaybox.pool-reader"
+    private let condition = NSCondition()
+    private var queue: [ReaderJob] = []
+    private var finished = false
+    private var hangs = false
+    /// Seconds the first job waits (`RELAYBOX_DEBUG_LESEPAUSE`), read when the reader is made.
+    private let firstPause: TimeInterval
+
+    init() {
+        if let raw = getenv(PoolFile.readPauseVariable), let seconds = Double(String(cString: raw)), seconds > 0 {
+            firstPause = seconds
+        } else {
+            firstPause = 0
+        }
+        let thread = Thread { [self] in run() }
+        thread.name = Self.threadKey
+        thread.start()
+    }
+
+    /// Whether the calling thread is a reader thread.
+    static var isCurrentThread: Bool {
+        Thread.current.threadDictionary[threadKey] != nil
+    }
+
+    func enqueue(_ jobs: [ReaderJob]) {
+        condition.lock()
+        queue.append(contentsOf: jobs)
+        condition.signal()
+        condition.unlock()
+    }
+
+    /// Ends this reader after its current job and hands back the jobs that haven't started. `hanging`: it is given
+    /// up because a job takes too long (counted until the thread really ends).
+    func finish(hanging: Bool) -> [ReaderJob] {
+        condition.lock()
+        defer { condition.unlock() }
+        finished = true
+        hangs = hanging
+        let left = queue
+        queue = []
+        condition.signal()
+        return left
+    }
+
+    private func run() {
+        Thread.current.threadDictionary[Self.threadKey] = true
+        #if canImport(Darwin)
+        // never make a File Provider service load a dataless file or folder from here: `EDEADLK` instead
+        // (only this thread – a child process like `rb pool laden` may still load)
+        _ = setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        #endif
+        var pause = firstPause
+        while true {
+            condition.lock()
+            while queue.isEmpty && !finished { condition.wait() }
+            if finished {
+                let hung = hangs
+                condition.unlock()
+                if hung { ReaderPool.shared.hangingReaderEnded() }
+                return
+            }
+            let job = queue.removeFirst()
+            condition.unlock()
+            guard job.start(on: self) else { continue }  // its caller stopped waiting
+            if pause > 0 {
+                Thread.sleep(forTimeInterval: pause)
+                pause = 0
+            }
+            job.work()
+            job.finish()
+        }
+    }
+}
+
+/// The process's reader thread, `stalled` and the count of hanging readers.
+final class ReaderPool: @unchecked Sendable {
+    static let shared = ReaderPool()
+
+    private let lock = NSLock()
+    private var current: PoolReader?
+    private var stalled = false
+    private var hanging = 0
+
+    var isStalled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stalled
+    }
+
+    /// Queues `job` on the current reader (started when needed) – false when the run is `stalled`.
+    func submit(_ job: ReaderJob) -> Bool {
+        lock.lock()
+        guard !stalled else {
+            lock.unlock()
+            return false
+        }
+        let reader = current ?? PoolReader()
+        current = reader
+        lock.unlock()
+        reader.enqueue([job])
+        return true
+    }
+
+    /// A job on `reader` ran out of time: the reader is given up. With `stalls` (or when too many hang) the run is
+    /// `stalled` and the waiting jobs are taken out; otherwise a new reader takes them over.
+    func giveUp(_ reader: PoolReader, stalls: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard current === reader else {
+            if stalls { stalled = true }  // given up already by another caller
+            return
+        }
+        current = nil
+        hanging += 1
+        let left = reader.finish(hanging: true)
+        if stalls || hanging >= PoolFile.maxHangingReaders { stalled = true }
+        if stalled {
+            for job in left where job.takeOutIfWaiting() { job.done.signal() }
+        } else if !left.isEmpty {
+            let next = PoolReader()
+            current = next
+            next.enqueue(left)
+        }
+    }
+
+    func hangingReaderEnded() {
+        lock.lock()
+        hanging = max(0, hanging - 1)
+        lock.unlock()
+    }
+
+    func resetStall() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard stalled, hanging < PoolFile.maxHangingReaders else { return }
+        stalled = false
+    }
+
+    func resetForTests() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let reader = current { _ = reader.finish(hanging: false) }
+        current = nil
+        stalled = false
+        hanging = 0
     }
 }
