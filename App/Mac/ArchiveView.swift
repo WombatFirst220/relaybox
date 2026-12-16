@@ -34,16 +34,7 @@ struct ArchiveView: View {
             Divider()
 
             if let problem = store.archiveListing?.githubProblem {
-                HStack(alignment: .firstTextBaseline) {
-                    Label(problem.message, systemImage: "exclamationmark.triangle.fill")
-                    if !problem.appHint.isEmpty {
-                        Text(problem.appHint).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .font(.callout)
-                .padding(.horizontal, 16).padding(.vertical, 8)
-                .background(Color.orange.opacity(0.12))
+                problemBand(problem)
                 Divider()
             }
 
@@ -105,6 +96,54 @@ struct ArchiveView: View {
             Button("Abbrechen", role: .cancel) {}
         } message: { entry in
             Text(reactivateMessage(entry))
+        }
+    }
+
+    /// GitHub couldn't be asked: what is wrong (bold), below it what to do (grey), both wrapping – and on the right
+    /// the button that helps, where there is one. Only the app's words (no `gh` commands, no English from `gh`).
+    private func problemBand(_ problem: ArchiveError) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(problem.appText).fontWeight(.medium)
+                if let hint = Self.bandHint(problem) {
+                    Text(hint).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            switch problem.kind {
+            case .ghMissing:
+                Link("Zur Anleitung", destination: URL(string: "https://cli.github.com")!)
+                    .buttonStyle(.bordered)
+                    .fixedSize()
+                    .help("Öffnet die Seite der GitHub CLI im Browser")
+            case .ghNotLoggedIn:
+                Button("Im Terminal anmelden") { store.runInTerminal(Self.loginCommand) }
+                    .fixedSize()
+                    .help("Startet die Anmeldung der GitHub CLI im Terminal")
+            case .githubUnreachable, .other:
+                EmptyView()
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Color.orange.opacity(0.12))
+    }
+
+    /// Fixed – nothing from the pool flows into it.
+    static let loginCommand = "gh auth login --hostname github.com"
+
+    /// The grey line of the band: the app's hint, after installing or logging in followed by „Neu laden“ (the
+    /// same hints in the dialogs of archiving and reactivating have no „Neu laden“ to press).
+    static func bandHint(_ problem: ArchiveError) -> String? {
+        let hint = problem.appHint
+        switch problem.kind {
+        case .ghMissing, .ghNotLoggedIn:
+            return hint.isEmpty ? "Danach „Neu laden“." : "\(hint) Danach „Neu laden“."
+        case .githubUnreachable, .other:
+            return hint.isEmpty ? nil : hint
         }
     }
 

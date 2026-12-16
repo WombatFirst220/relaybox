@@ -726,7 +726,7 @@ final class RelayboxStore {
         case .success(let plan):
             archivePlan = plan
         case .failure(let e):
-            syncReport = SyncReport(title: "„\(name)“ lässt sich noch nicht archivieren", lines: [e.message, e.appHint].filter { !$0.isEmpty })
+            syncReport = SyncReport(title: "„\(name)“ lässt sich noch nicht archivieren", lines: [e.appText, e.appHint].filter { !$0.isEmpty })
         }
     }
 
@@ -759,7 +759,7 @@ final class RelayboxStore {
                 lines: report.lines + report.appProblems.map { "Noch offen: \($0)" }
             )
         case .failure(let e):
-            syncReport = SyncReport(title: "„\(plan.project.name)“ wurde nicht archiviert", lines: [e.message, e.appHint].filter { !$0.isEmpty })
+            syncReport = SyncReport(title: "„\(plan.project.name)“ wurde nicht archiviert", lines: [e.appText, e.appHint].filter { !$0.isEmpty })
         }
         if archiveListing != nil { await loadArchive() }
     }
@@ -799,7 +799,7 @@ final class RelayboxStore {
                 lines: report.lines + report.appProblems.map { "Noch offen: \($0)" }
             )
         case .failure(let e):
-            syncReport = SyncReport(title: "„\(entry.name)“ wurde nicht wieder aktiviert", lines: [e.message, e.appHint].filter { !$0.isEmpty })
+            syncReport = SyncReport(title: "„\(entry.name)“ wurde nicht wieder aktiviert", lines: [e.appText, e.appHint].filter { !$0.isEmpty })
         }
         await loadArchive()
     }
@@ -1054,7 +1054,12 @@ final class RelayboxStore {
             showToast("„\(project.name)“ liegt auf diesem Mac nicht vor – erst „Stand holen“.")
             return
         }
-        let cmd = TerminalLaunch.commandLine(rbPath: rbBinaryPath(), folder: folder, project: project.name, args: args)
+        runInTerminal(TerminalLaunch.commandLine(rbPath: rbBinaryPath(), folder: folder, project: project.name, args: args))
+    }
+
+    /// Runs a fixed command line in a new Terminal window (e.g. the login of the GitHub CLI): through Apple Events,
+    /// otherwise a `.command` file, as a last resort the clipboard.
+    func runInTerminal(_ cmd: String) {
         #if DEBUG
         if DebugStart.logsTerminalCommands {
             DebugStart.logTerminalCommand(cmd)

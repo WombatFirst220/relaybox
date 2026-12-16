@@ -184,15 +184,29 @@ public struct GitHubCLI: Sendable {
         guard isInstalled else {
             return ArchiveError(
                 "Das Programm gh (GitHub CLI) fehlt auf diesem Rechner.",
-                hint: "gh installieren (z. B. brew install gh oder über die Paketverwaltung) und mit gh auth login anmelden."
+                hint: "gh installieren (z. B. brew install gh oder über die Paketverwaltung) und mit gh auth login anmelden.",
+                appHint: "Installiere es von cli.github.com und melde dich dort einmal bei GitHub an.",
+                appMessage: "Für das Archiv braucht Relaybox das kostenlose Programm „GitHub CLI“ (gh) – es fehlt auf diesem Mac.",
+                kind: .ghMissing
             )
         }
         let r = run(["auth", "status", "--hostname", "github.com"])
         if r.exitCode == 127 || r.exitCode == -1 {
-            return ArchiveError("gh (GitHub CLI) ließ sich nicht starten.", hint: "gh neu installieren und nochmal versuchen.")
+            return ArchiveError(
+                "gh (GitHub CLI) ließ sich nicht starten.",
+                hint: "gh neu installieren und nochmal versuchen.",
+                appHint: "Die GitHub CLI neu installieren (cli.github.com), dann nochmal.",
+                appMessage: "Die GitHub CLI (gh) ließ sich auf diesem Mac nicht starten."
+            )
         }
         guard r.ok else {
-            return ArchiveError("gh ist nicht bei GitHub angemeldet.", hint: "Im Terminal gh auth login ausführen, dann nochmal.")
+            return ArchiveError(
+                "gh ist nicht bei GitHub angemeldet.",
+                hint: "Im Terminal gh auth login ausführen, dann nochmal.",
+                appHint: "Die Anmeldung läuft im Terminal und fragt dich Schritt für Schritt.",
+                appMessage: "Die GitHub CLI (gh) ist auf diesem Mac nicht bei GitHub angemeldet.",
+                kind: .ghNotLoggedIn
+            )
         }
         return nil
     }
@@ -202,11 +216,16 @@ public struct GitHubCLI: Sendable {
         guard r.ok else {
             return .failure(ArchiveError(
                 "GitHub kennt \(slug.full) nicht oder du hast keinen Zugriff (\(Self.firstLine(r))).",
-                hint: "Adresse und Anmeldung (gh auth status) prüfen."
+                hint: "Adresse und Anmeldung (gh auth status) prüfen.",
+                appHint: "Adresse prüfen und ob dein GitHub-Konto Zugriff hat."
             ))
         }
         guard let state = try? JSONDecoder().decode(RepoState.self, from: Data(r.stdout.utf8)) else {
-            return .failure(ArchiveError("gh hat für \(slug.full) eine unerwartete Antwort geliefert.", hint: "gh aktualisieren und nochmal versuchen."))
+            return .failure(ArchiveError(
+                "gh hat für \(slug.full) eine unerwartete Antwort geliefert.",
+                hint: "gh aktualisieren und nochmal versuchen.",
+                appHint: "Die GitHub CLI aktualisieren (cli.github.com), dann nochmal."
+            ))
         }
         return .success(state)
     }
@@ -229,7 +248,13 @@ public struct GitHubCLI: Sendable {
     public func listArchived(owner: String? = nil) -> Result<[ArchivedRepo], ArchiveError> {
         let r = run(["repo", "list"] + (owner.map { [$0] } ?? []) + ["--archived", "--limit", "1000", "--json", "nameWithOwner,visibility,description,pushedAt,url"])
         guard r.ok else {
-            return .failure(ArchiveError("Die archivierten Repos ließen sich nicht von GitHub holen (\(Self.firstLine(r))).", hint: "Netz und Anmeldung (gh auth status) prüfen."))
+            return .failure(ArchiveError(
+                "Die archivierten Repos ließen sich nicht von GitHub holen (\(Self.firstLine(r))).",
+                hint: "Netz und Anmeldung (gh auth status) prüfen.",
+                appHint: Self.unreachableAppHint,
+                appMessage: Self.unreachableAppMessage,
+                kind: .githubUnreachable
+            ))
         }
         struct Raw: Decodable {
             var nameWithOwner: String
@@ -239,7 +264,11 @@ public struct GitHubCLI: Sendable {
             var url: String?
         }
         guard let raw = try? JSONDecoder().decode([Raw].self, from: Data(r.stdout.utf8)) else {
-            return .failure(ArchiveError("gh hat eine unerwartete Liste geliefert.", hint: "gh aktualisieren und nochmal versuchen."))
+            return .failure(ArchiveError(
+                "gh hat eine unerwartete Liste geliefert.",
+                hint: "gh aktualisieren und nochmal versuchen.",
+                appHint: "Die GitHub CLI aktualisieren (cli.github.com), dann „Neu laden“."
+            ))
         }
         let iso = ISO8601DateFormatter()
         return .success(raw.compactMap { item in
@@ -264,6 +293,10 @@ public struct GitHubCLI: Sendable {
         }
     }
 
+    /// The archive's list couldn't be fetched: the app's words (the English text of `gh` stays in `message`).
+    public static let unreachableAppMessage = "GitHub war nicht erreichbar – das Archiv zeigt nur, was im Pool vermerkt ist."
+    public static let unreachableAppHint = "Internetverbindung prüfen, dann „Neu laden“."
+
     static func firstLine(_ r: GitSync.ShellResult) -> String {
         let text = r.stderr.isEmpty ? r.stdout : r.stderr
         let line = text.split(separator: "\n").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
@@ -272,24 +305,40 @@ public struct GitHubCLI: Sendable {
 }
 
 /// Why archiving or reactivating can't go ahead: one sentence what is wrong, plus what to do about it – `hint` for
-/// the terminal (may name `rb`/`git` commands), `appHint` in the Mac app's words (no commands).
+/// the terminal (may name `rb`/`git` commands), `appHint` in the Mac app's words (no commands). `appMessage`: the
+/// app's sentence where `message` holds terminal words or English text of `gh` (nil: `message` is fine for both).
 public struct ArchiveError: LocalizedError, Equatable, Sendable {
+    /// What the app can offer: a guide for a missing `gh`, the login in the Terminal, or nothing to click.
+    public enum Kind: Sendable, Equatable {
+        case other, ghMissing, ghNotLoggedIn, githubUnreachable
+    }
+
     public let message: String
     public let hint: String
     public let appHint: String
+    public let appMessage: String?
+    public let kind: Kind
 
-    public init(_ message: String, hint: String = "", appHint: String? = nil) {
+    public init(_ message: String, hint: String = "", appHint: String? = nil, appMessage: String? = nil, kind: Kind = .other) {
         self.message = message
         self.hint = hint
         self.appHint = appHint ?? hint
+        self.appMessage = appMessage
+        self.kind = kind
     }
+
+    /// The sentence the app shows.
+    public var appText: String { appMessage ?? message }
 
     public var errorDescription: String? { hint.isEmpty ? message : "\(message) \(hint)" }
 
     /// The same problem, saying that nothing was changed (for archiving and reactivating).
     public var nothingChanged: ArchiveError {
         guard !message.contains("nichts geändert") else { return self }
-        let base = message.hasSuffix(".") ? String(message.dropLast()) : message
-        return ArchiveError("\(base) – es wurde nichts geändert.", hint: hint, appHint: appHint)
+        func unchanged(_ text: String) -> String {
+            let base = text.hasSuffix(".") ? String(text.dropLast()) : text
+            return "\(base) – es wurde nichts geändert."
+        }
+        return ArchiveError(unchanged(message), hint: hint, appHint: appHint, appMessage: appMessage.map(unchanged), kind: kind)
     }
 }

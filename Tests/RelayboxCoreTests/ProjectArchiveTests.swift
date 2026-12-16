@@ -14,6 +14,8 @@ final class FakeGitHub: @unchecked Sendable {
     var orgs: [String] = []
     /// Old `gh` versions have no `gh org list`.
     var orgListWorks = true
+    /// `gh repo list` fails as without a network.
+    var listFails = false
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -69,6 +71,9 @@ final class FakeGitHub: @unchecked Sendable {
             case ("org", "list"):
                 return orgListWorks ? ok(orgs.map { $0 + "\n" }.joined()) : fail("unknown command \"org\" for \"gh\"")
             case ("repo", "list"):
+                guard !listFails else {
+                    return fail("error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com")
+                }
                 let owner = args.count > 2 && !args[2].hasPrefix("--") ? args[2].lowercased() : nil
                 let orgSet = Set(orgs.map { $0.lowercased() })
                 let items = repos.values.filter { r in
@@ -560,6 +565,55 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertNotNil(offline.githubProblem)
         XCTAssertEqual(offline.entries.map(\.slug.full), ["acme/demo", "acme/weg"])
         XCTAssertNil(offline.entries[0].isArchivedOnGitHub)
+    }
+
+    func testGitHubProblemsSayInAppWordsWhatHelps() throws {
+        // what each kind of problem says in the terminal stays as it was
+        func check(_ e: ArchiveError?, kind: ArchiveError.Kind, message: String, hint: String, file: StaticString = #filePath, line: UInt = #line) {
+            guard let e else { return XCTFail("kein Problem", file: file, line: line) }
+            XCTAssertEqual(e.kind, kind, file: file, line: line)
+            XCTAssertTrue(e.message.contains(message), e.message, file: file, line: line)
+            XCTAssertEqual(e.hint, hint, file: file, line: line)
+            // the app's words: no commands, no English text of gh
+            for text in [e.appText, e.appHint] {
+                XCTAssertFalse(text.isEmpty, file: file, line: line)
+                for command in ["gh auth", "brew", "rb ", "git ", "error connecting"] {
+                    XCTAssertFalse(text.contains(command), "„\(command)“ in „\(text)“", file: file, line: line)
+                }
+            }
+        }
+        gh.installed = false
+        check(gh.cli.readinessProblem(), kind: .ghMissing, message: "Das Programm gh (GitHub CLI) fehlt auf diesem Rechner.",
+              hint: "gh installieren (z. B. brew install gh oder über die Paketverwaltung) und mit gh auth login anmelden.")
+        gh.installed = true
+        gh.loggedIn = false
+        check(gh.cli.readinessProblem(), kind: .ghNotLoggedIn, message: "gh ist nicht bei GitHub angemeldet.",
+              hint: "Im Terminal gh auth login ausführen, dann nochmal.")
+        gh.loggedIn = true
+        XCTAssertNil(gh.cli.readinessProblem())
+        gh.listFails = true
+        guard case .failure(let listError) = gh.cli.listArchived() else { return XCTFail("Liste trotz Netzfehler") }
+        check(listError, kind: .githubUnreachable, message: "Die archivierten Repos ließen sich nicht von GitHub holen (error connecting",
+              hint: "Netz und Anmeldung (gh auth status) prüfen.")
+        XCTAssertEqual(listError.appText, "GitHub war nicht erreichbar – das Archiv zeigt nur, was im Pool vermerkt ist.")
+        XCTAssertEqual(listError.appHint, "Internetverbindung prüfen, dann „Neu laden“.")
+
+        // the archive's listing hands the kind on; the dialogs keep the app's sentence with „nichts geändert“
+        try setUpDemoProject(visibility: "PRIVATE")
+        XCTAssertEqual(archiver().listArchived().githubProblem?.kind, .githubUnreachable)
+        gh.listFails = false
+        gh.loggedIn = false
+        XCTAssertEqual(archiver().listArchived().githubProblem?.kind, .ghNotLoggedIn)
+        let unchanged = gh.cli.readinessProblem()?.nothingChanged
+        XCTAssertEqual(unchanged?.kind, .ghNotLoggedIn)
+        XCTAssertEqual(unchanged?.appText, "Die GitHub CLI (gh) ist auf diesem Mac nicht bei GitHub angemeldet – es wurde nichts geändert.")
+        XCTAssertEqual(unchanged?.message, "gh ist nicht bei GitHub angemeldet – es wurde nichts geändert.")
+
+        // a repository GitHub doesn't show: the app names no command either
+        gh.loggedIn = true
+        guard case .failure(let viewError) = gh.cli.repoState(GitHubSlug(owner: "acme", repo: "fehlt")!) else { return XCTFail() }
+        XCTAssertEqual(viewError.appHint, "Adresse prüfen und ob dein GitHub-Konto Zugriff hat.")
+        XCTAssertEqual(viewError.hint, "Adresse und Anmeldung (gh auth status) prüfen.")
     }
 
     // MARK: reactivate

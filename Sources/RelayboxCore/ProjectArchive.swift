@@ -325,7 +325,9 @@ public struct ProjectArchive: Sendable {
     public func prepareArchive(_ query: String) throws -> ArchivePlan {
         try refuseLegacyPool()
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { throw ArchiveError("Welches Projekt? Bitte den Namen angeben.", hint: "rb status zeigt alle Projekte.") }
+        guard !q.isEmpty else {
+            throw ArchiveError("Welches Projekt? Bitte den Namen angeben.", hint: "rb status zeigt alle Projekte.", appHint: "Die Projekte stehen links in der Seitenleiste.")
+        }
         let projects = pool.loadProjects()
         let record = pool.loadArchiveRecord(named: q)
         let entry: ProjectEntry
@@ -429,7 +431,7 @@ public struct ProjectArchive: Sendable {
                 let r = gh.makePrivate(slug)
                 guard r.ok else {
                     undoRecord()
-                    throw ArchiveError("GitHub hat \(slug.full) nicht auf privat geschaltet (\(GitHubCLI.firstLine(r))) – es wurde nichts geändert.", hint: "Dafür braucht es Admin-Rechte am Repo; gh auth status zeigt die Anmeldung.")
+                    throw ArchiveError("GitHub hat \(slug.full) nicht auf privat geschaltet (\(GitHubCLI.firstLine(r))) – es wurde nichts geändert.", hint: "Dafür braucht es Admin-Rechte am Repo; gh auth status zeigt die Anmeldung.", appHint: Self.adminAppHint)
                 }
                 madePrivate = true
             }
@@ -437,7 +439,7 @@ public struct ProjectArchive: Sendable {
             guard a.ok else {
                 guard madePrivate else {
                     undoRecord()
-                    throw ArchiveError("GitHub hat \(slug.full) nicht archiviert (\(GitHubCLI.firstLine(a))) – es wurde nichts geändert.", hint: "Dafür braucht es Admin-Rechte am Repo; gh auth status zeigt die Anmeldung.")
+                    throw ArchiveError("GitHub hat \(slug.full) nicht archiviert (\(GitHubCLI.firstLine(a))) – es wurde nichts geändert.", hint: "Dafür braucht es Admin-Rechte am Repo; gh auth status zeigt die Anmeldung.", appHint: Self.adminAppHint)
                 }
                 report.lines.append("Auf GitHub privat geschaltet: \(slug.full).")
                 report.problem("Archivieren auf GitHub ging nicht (\(GitHubCLI.firstLine(a))) – das Projekt bleibt in Relaybox, der Ordner bleibt liegen.", cli: retryListed.cli, app: retryListed.app)
@@ -482,6 +484,11 @@ public struct ProjectArchive: Sendable {
         }
         return report
     }
+
+    /// GitHub refused a change of the repository: the app's words for „gh auth status zeigt die Anmeldung“.
+    static let adminAppHint = "Dafür braucht es Admin-Rechte am Repo – und die GitHub CLI muss mit diesem Konto angemeldet sein."
+    /// Where the app shows all archived repositories (the terminal says `rb archiv`).
+    static let archiveListAppHint = "Alle archivierten Repos zeigt das „Archiv“ in der Seitenleiste."
 
     // MARK: List
 
@@ -565,7 +572,9 @@ public struct ProjectArchive: Sendable {
     public func reactivate(_ query: String) throws -> ReactivationReport {
         try refuseLegacyPool()
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { throw ArchiveError("Welches Projekt? Bitte Namen oder owner/repo angeben.", hint: "rb archiv zeigt alle archivierten Repos.") }
+        guard !q.isEmpty else {
+            throw ArchiveError("Welches Projekt? Bitte Namen oder owner/repo angeben.", hint: "rb archiv zeigt alle archivierten Repos.", appHint: Self.archiveListAppHint)
+        }
         let records = pool.loadArchiveRecords()
         let typed = GitHubSlug.parse(input: q)
         var record = records.first { $0.name.lowercased() == q.lowercased() }
@@ -582,7 +591,7 @@ public struct ProjectArchive: Sendable {
             let hits = try archivedRepos().get().filter { $0.slug.repo.lowercased() == q.lowercased() }
             guard hits.count == 1 else {
                 throw hits.isEmpty
-                    ? ArchiveError("Ein archiviertes Projekt „\(q)“ gibt es nicht.", hint: "rb archiv zeigt alle archivierten Repos; auch owner/repo geht.")
+                    ? ArchiveError("Ein archiviertes Projekt „\(q)“ gibt es nicht.", hint: "rb archiv zeigt alle archivierten Repos; auch owner/repo geht.", appHint: Self.archiveListAppHint)
                     : ArchiveError("„\(q)“ passt auf mehrere archivierte Repos: \(hits.map(\.slug.full).joined(separator: ", ")).", hint: "Bitte als owner/repo angeben.")
             }
             slug = hits[0].slug
@@ -629,7 +638,7 @@ public struct ProjectArchive: Sendable {
         if state.isArchived {
             let r = gh.unarchive(slug)
             guard r.ok else {
-                throw ArchiveError("GitHub hat \(slug.full) nicht wieder aktiviert (\(GitHubCLI.firstLine(r))) – es wurde nichts geändert.", hint: "Dafür braucht es Admin-Rechte am Repo; gh auth status zeigt die Anmeldung.")
+                throw ArchiveError("GitHub hat \(slug.full) nicht wieder aktiviert (\(GitHubCLI.firstLine(r))) – es wurde nichts geändert.", hint: "Dafür braucht es Admin-Rechte am Repo; gh auth status zeigt die Anmeldung.", appHint: Self.adminAppHint)
             }
             report.lines.append("Auf GitHub wieder aktiv: \(slug.full)\(visibility).")
         } else {
