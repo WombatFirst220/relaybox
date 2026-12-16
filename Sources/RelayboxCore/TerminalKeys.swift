@@ -240,3 +240,17 @@ public enum KeyBar {
         return leftText + String(repeating: " ", count: max(0, width - leftText.count - rightText.count)) + rightText
     }
 }
+
+/// The note „Filter „…““ in a pane header of the cockpit.
+public enum FilterLabel {
+    /// `before` + „Filter „<filter>““ + `after` in at most `width` characters: if it is too long, the filter text is
+    /// shortened with „…“ (at least one character of it stays). nil if even that doesn't fit.
+    public static func fit(before: String, filter: String, after: String, width: Int) -> String? {
+        let full = "\(before)Filter „\(filter)“\(after)"
+        if full.count <= width { return full }
+        let fixed = before.count + "Filter „…“".count + after.count
+        let keep = width - fixed
+        guard keep >= 1, keep < filter.count else { return nil }
+        return "\(before)Filter „\(filter.prefix(keep))…“\(after)"
+    }
+}

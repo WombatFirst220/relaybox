@@ -146,6 +146,8 @@ final class RelayboxTUI {
 
     private var inputMode: InputMode = .normal
     private var filterText = ""
+    /// The filter as it was before `/`: Esc in the filter field brings it back.
+    private var filterBeforeEdit = ""
     private var commandBuffer = ""
     /// Kind of a status line message: success (green „✓“), hint (yellow „!“) or error (red „✗“).
     private enum StatusKind { case ok, hint, error }
@@ -294,7 +296,7 @@ final class RelayboxTUI {
                         if saved { say(.ok, "\(targets.count) Vorhaben als Fertig markiert.") }
                     }
                 }
-            case .char("/"): inputMode = .filter
+            case .char("/"): filterBeforeEdit = filterText; inputMode = .filter
             case .char(":"): inputMode = .command; commandBuffer = ""
             case .char("?"): overlay = .help
             case .char("s"), .char("S"):
@@ -554,7 +556,8 @@ final class RelayboxTUI {
         switch inputMode {
         case .filter:
             switch key {
-            case .escape, .enter: inputMode = .normal
+            case .enter: inputMode = .normal
+            case .escape: changeFilter { $0 = filterBeforeEdit }; inputMode = .normal
             case .backspace: if !filterText.isEmpty { changeFilter { $0.removeLast() } }
             case .paste(let text): changeFilter { $0 += TerminalKey.fieldText(text, multiline: false) }
             case .char(let c): changeFilter { $0.append(c) }
@@ -627,10 +630,19 @@ final class RelayboxTUI {
     }
 
     /// Changes the filter text and keeps the project selection on the same project while it is still listed.
+    /// In the item pane the selection goes to the first matching item; once the filter is gone again it stays on the
+    /// item that was selected (the one just found).
     private func changeFilter(_ change: (inout String) -> Void) {
         let keep = selectedProject?.name
+        let keepItem = activePane == .items ? selectedItem?.id : nil
         change(&filterText)
         if activePane == .projects, let keep, !selectProject(named: keep) { selectedRowIdx = 0 }
+        if activePane == .items {
+            let rows = itemRows()
+            let same = rows.firstIndex { if case .item(let it) = $0 { return it.id == keepItem } else { return false } }
+            let first = rows.firstIndex { if case .item = $0 { return true } else { return false } }
+            if filterText.isEmpty, let same { selectedItemRowIdx = same } else if let first { selectedItemRowIdx = first }
+        }
     }
 
     /// Clamps both selections to their lists and reloads the items when the selected project changed
@@ -794,8 +806,21 @@ final class RelayboxTUI {
             let rowNum = 3 + r
             let leftStr: String = {
                 if r == 0 {
-                    let h = activePane == .projects ? "\(Pal.acc)\(Pal.bold)› PROJEKTE (\(ctx.projects.count))\(pMarks)" : "\(Pal.muted)  PROJEKTE (\(ctx.projects.count))\(pMarks)"
-                    return fit(h, visibleWidth: leftW, plain: "  PROJEKTE (\(ctx.projects.count))\(pMarks)")
+                    let active = activePane == .projects
+                    let lead = active ? "› " : "  "
+                    let plain = "PROJEKTE (\(ctx.projects.count))"
+                    var title = lead + plain
+                    if active, !filterText.isEmpty {
+                        let room = leftW - pMarks.count
+                        title = FilterLabel.fit(before: "\(lead)\(plain) · ", filter: filterText, after: "", width: room)
+                            ?? FilterLabel.fit(before: "\(lead)PROJEKTE · ", filter: filterText, after: "", width: room)
+                            ?? title
+                    }
+                    return paneHeader(title + pMarks, active: active, width: leftW)
+                }
+                if activePane == .projects, !filterText.isEmpty, pRows.isEmpty {
+                    let lines = noMatchLines(width: leftW)
+                    return r - 1 < lines.count ? lines[r - 1] : String(repeating: " ", count: leftW)
                 }
                 let idx = projectScroll + r - 1
                 guard idx < pRows.count else { return String(repeating: " ", count: leftW) }
@@ -816,9 +841,16 @@ final class RelayboxTUI {
 
             let rightStr: String = {
                 if r == 0 {
-                    let title = (proj.map { "BACKLOG · \(TerminalText.line($0.name))" } ?? "BACKLOG") + iMarks
-                    let h = activePane == .items ? "\(Pal.acc)\(Pal.bold)› \(title)" : "\(Pal.muted)  \(title)"
-                    return fit(h, visibleWidth: rightW, plain: "  \(title)")
+                    let active = activePane == .items
+                    var title = (active ? "› " : "  ") + (proj.map { "BACKLOG · \(TerminalText.line($0.name))" } ?? "BACKLOG")
+                    if active, !filterText.isEmpty {
+                        let hits = iRows.reduce(0) { if case .item = $1 { return $0 + 1 } else { return $0 } }
+                        let room = rightW - iMarks.count
+                        title = FilterLabel.fit(before: "\(title) · ", filter: filterText, after: " (\(hits) von \(items.count))", width: room)
+                            ?? FilterLabel.fit(before: "\(title) · ", filter: filterText, after: "", width: room)
+                            ?? title
+                    }
+                    return paneHeader(title + iMarks, active: active, width: rightW)
                 }
                 if r == listH {
                     let pTitle = focusedItem.map { "─ VORSCHAU · \($0.tag) · \($0.stage.label) " } ?? "─ VORSCHAU "
@@ -827,12 +859,16 @@ final class RelayboxTUI {
                 if r > listH {
                     let pIdx = r - listH - 1
                     guard let it = focusedItem else {
-                        let hint = activePane == .items ? "  Mit ↑/↓ ein Vorhaben auswählen."
+                        let hint = activePane == .items ? (iRows.isEmpty ? "" : "  Mit ↑/↓ ein Vorhaben auswählen.")
                             : (proj != nil ? "  [Tab] wechselt zu den Vorhaben dieses Projekts." : "")
                         return pIdx == 0 ? "\(Pal.bg)\(Pal.muted)\(padPlain(hint, rightW))\(Pal.reset)" : "\(Pal.bg)" + String(repeating: " ", count: rightW)
                     }
                     let lines = previewLines(it, width: rightW)
                     return pIdx < lines.count ? lines[pIdx] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
+                }
+                if activePane == .items, !filterText.isEmpty, iRows.isEmpty {
+                    let lines = noMatchLines(width: rightW)
+                    return r - 1 < lines.count ? lines[r - 1] : "\(Pal.bg)" + String(repeating: " ", count: rightW)
                 }
                 let idx = itemScroll + r - 1
                 guard idx < iRows.count else { return "\(Pal.bg)" + String(repeating: " ", count: rightW) }
@@ -868,7 +904,14 @@ final class RelayboxTUI {
         // Key bar / input bar
         let barRow = botRow + 1
         if inputMode == .filter {
-            out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.cyan) /\(filterText)_\(Pal.reset)\u{1B}[K"
+            let input = " /\(filterText)_"
+            let hint = "[Enter] übernehmen · [Esc] abbrechen "
+            if input.count + 3 + hint.count <= cols {
+                out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.cyan)\(padPlain(input, cols - hint.count))\(Pal.muted)\(hint)\(Pal.reset)"
+            } else {
+                // too narrow for the hint: the end of the input stays visible
+                out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.cyan)\(padPlain(String(input.suffix(cols)), cols))\(Pal.reset)"
+            }
         } else if inputMode == .command {
             out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.acc) :\(commandBuffer)_\(Pal.reset)\u{1B}[K"
         } else if let status {
@@ -1109,8 +1152,21 @@ final class RelayboxTUI {
         return clean + String(repeating: fill, count: width - clean.count)
     }
 
-    private func fit(_ styled: String, visibleWidth: Int, plain: String) -> String {
-        let pad = max(0, visibleWidth - plain.count)
-        return "\(Pal.bg)\(styled)" + String(repeating: " ", count: pad) + Pal.reset
+    /// The first row of a pane, cut to `width` (a long project name must not run over the frame).
+    private func paneHeader(_ text: String, active: Bool, width: Int) -> String {
+        "\(Pal.bg)\(active ? "\(Pal.acc)\(Pal.bold)" : Pal.muted)\(padPlain(text, width))\(Pal.reset)"
+    }
+
+    /// „Keine Treffer für „…“. [Esc] hebt den Filter auf.“, wrapped at word boundaries to the pane width.
+    private func noMatchLines(width: Int) -> [String] {
+        let words = "Keine Treffer für „\(TerminalText.line(filterText))“. [Esc] hebt den Filter auf.".split(separator: " ")
+        var lines: [String] = []
+        var line = ""
+        for w in words {
+            if !line.isEmpty, line.count + 1 + w.count > width - 2 { lines.append(line); line = "" }
+            line += line.isEmpty ? String(w) : " \(w)"
+        }
+        if !line.isEmpty { lines.append(line) }
+        return lines.map { "\(Pal.bg)\(Pal.muted)\(padPlain("  \($0)", width))\(Pal.reset)" }
     }
 }

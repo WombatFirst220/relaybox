@@ -212,3 +212,18 @@ final class KeyBarTests: XCTestCase {
         XCTAssertEqual(KeyBar.fit(left: itemKeys, right: right, width: 0), "")
     }
 }
+
+final class FilterLabelTests: XCTestCase {
+    func testFilterNoteIsShortenedToTheWidthOrLeftOut() {
+        let before = "› BACKLOG · wetterstation · "
+        XCTAssertEqual(FilterLabel.fit(before: before, filter: "regen", after: " (1 von 4)", width: 60),
+                       "› BACKLOG · wetterstation · Filter „regen“ (1 von 4)")
+        // 52 characters in a 51-wide pane: the filter text is shortened, the count stays
+        let short = FilterLabel.fit(before: before, filter: "regen", after: " (1 von 4)", width: 51)
+        XCTAssertEqual(short, "› BACKLOG · wetterstation · Filter „reg…“ (1 von 4)")
+        XCTAssertEqual(short?.count, 51)
+        // not even one character of the filter fits: nil (the caller leaves the note out)
+        XCTAssertNil(FilterLabel.fit(before: before, filter: "regen", after: " (1 von 4)", width: 40))
+        XCTAssertEqual(FilterLabel.fit(before: "› PROJEKTE · ", filter: "wet", after: "", width: 26), "› PROJEKTE · Filter „wet“")
+    }
+}
