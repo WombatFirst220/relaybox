@@ -45,6 +45,30 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "<dein Sync-Ordner>/Relaybox-Pool")
     }
 
+    func testDetectSyncFoldersKeepsTwoFoldersOfOneServiceApart() throws {
+        let home = tmp.appendingPathComponent("home").path
+        for dir in ["kDrive", "OneDrive", "Library/CloudStorage/OneDrive-Firma"] {
+            try FileManager.default.createDirectory(atPath: home + "/" + dir, withIntermediateDirectories: true)
+        }
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertEqual(detected.count, 3)
+        let oneDrive = detected.filter { $0.service == "OneDrive" }
+        XCTAssertEqual(oneDrive.count, 2)
+        XCTAssertEqual(Set(oneDrive.map(\.path)).count, 2)
+        XCTAssertEqual(detected.map { PoolMigration.displayName(of: $0, among: detected) },
+                       ["OneDrive (OneDrive)", "kDrive", "OneDrive (OneDrive-Firma)"])
+    }
+
+    func testDetectSyncFoldersListsALinkedFolderOnce() throws {
+        let home = tmp.appendingPathComponent("home").path
+        let target = home + "/Library/CloudStorage/OneDrive-Privat"
+        try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: home + "/OneDrive", withDestinationPath: target)
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertEqual(detected.map(\.service), ["OneDrive"])
+        XCTAssertEqual(PoolMigration.displayName(of: detected[0], among: detected), "OneDrive")
+    }
+
     // MARK: projects.conf
 
     func testProjectsConfReadsRelayboxAndOlderLayout() {

@@ -122,9 +122,11 @@ public enum PoolMigration {
         var found: [DetectedFolder] = []
         var seen = Set<String>()
 
+        // a link such as `~/OneDrive` → `~/Library/CloudStorage/OneDrive-…` is the same folder: listed once
         func add(_ service: String, _ path: String) {
             var isDir: ObjCBool = false
-            if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue, seen.insert(path).inserted {
+            let key = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue, seen.insert(key).inserted {
                 found.append(DetectedFolder(service: service, path: path))
             }
         }
@@ -156,6 +158,14 @@ public enum PoolMigration {
         let icloud = URL(fileURLWithPath: home).appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs").path
         add("iCloud Drive", icloud)
         return found
+    }
+
+    /// The name of a detected folder on its button: the service – or, when `all` holds more than one folder of that
+    /// service, the service with the folder's name („OneDrive (OneDrive-Firma)“).
+    public static func displayName(of folder: DetectedFolder, among all: [DetectedFolder]) -> String {
+        let sameService = all.filter { $0.service == folder.service }.count
+        guard sameService > 1 else { return folder.service }
+        return "\(folder.service) (\(URL(fileURLWithPath: folder.path).lastPathComponent))"
     }
 
     /// The pool path to show in setup hints (`rb pool setzen <…>`): `Relaybox-Pool` in the first detected sync folder,

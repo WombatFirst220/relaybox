@@ -419,9 +419,22 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
-            Button("Pool-Ordner wählen …") { pickPoolFolder() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            let detected = store.detectedSyncFolders
+            if detected.isEmpty {
+                Button("Pool-Ordner wählen …") { pickPoolFolder() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+            } else {
+                VStack(spacing: 8) {
+                    Text("Gefunden auf diesem Mac:").font(.callout).foregroundStyle(.secondary)
+                    ForEach(detected) { folder in
+                        Button("\(store.label(for: folder)) …") { pickPoolFolder(startingAt: folder.path) }
+                            .controlSize(.large)
+                            .help("Ordnerauswahl in \(folder.path) öffnen – dort einen Ordner für den Pool wählen oder anlegen")
+                    }
+                }
+                Button("Anderen Ordner wählen …") { pickPoolFolder() }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -457,12 +470,14 @@ struct ContentView: View {
         }
     }
 
-    private func pickPoolFolder() {
+    /// `startingAt`: the folder the picker opens in (a detected sync folder); nil: where it opened last time.
+    private func pickPoolFolder(startingAt start: String? = nil) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "Pool wählen"
+        if let start { panel.directoryURL = URL(fileURLWithPath: start, isDirectory: true) }
         if panel.runModal() == .OK, let url = panel.url, let result = store.setPool(path: url.path) {
             store.showToast(result.text)
         }

@@ -94,9 +94,25 @@ struct SettingsView: View {
                         }
                     }
                     if let poolResult { resultLine(poolResult) }
-                    let detected = PoolMigration.detectSyncFolders()
-                    if !detected.isEmpty {
-                        Text("Erkannte Sync-Ordner: " + detected.map(\.service).joined(separator: ", "))
+                }
+
+                if !store.detectedSyncFolders.isEmpty {
+                    Section {
+                        WrappingRow(spacing: 8) {
+                            ForEach(store.detectedSyncFolders) { folder in
+                                Button("\(store.label(for: folder)) …") {
+                                    pickFolder(title: "Neuen Pool-Ordner wählen", startingAt: folder.path) {
+                                        if let r = store.movePool(to: $0) { poolResult = r }
+                                    }
+                                }
+                                .help("„Pool umziehen …“ in \(folder.path) beginnen")
+                            }
+                        }
+                        .disabled(store.config == nil)
+                    } header: {
+                        Text("Erkannte Sync-Ordner")
+                    } footer: {
+                        Text("Öffnet „Pool umziehen …“ in diesem Ordner.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -141,14 +157,61 @@ struct SettingsView: View {
             .textSelection(.enabled)
     }
 
-    private func pickFolder(title: String, completion: (String) -> Void) {
+    /// `startingAt`: the folder the picker opens in (a detected sync folder); nil: where it opened last time.
+    private func pickFolder(title: String, startingAt start: String? = nil, completion: (String) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = title
+        if let start { panel.directoryURL = URL(fileURLWithPath: start, isDirectory: true) }
         if panel.runModal() == .OK, let url = panel.url {
             completion(url.path)
         }
+    }
+}
+
+/// Lays its views out left to right and starts a new line when the next one doesn't fit (the detected sync folders).
+private struct WrappingRow: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map { $0.width }.max() ?? 0
+        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let needed = current.indices.isEmpty ? size.width : current.width + spacing + size.width
+            if needed > width, !current.indices.isEmpty {
+                rows.append(current)
+                current = Row()
+            }
+            current.width = current.indices.isEmpty ? size.width : current.width + spacing + size.width
+            current.height = max(current.height, size.height)
+            current.indices.append(index)
+        }
+        if !current.indices.isEmpty { rows.append(current) }
+        return rows
     }
 }

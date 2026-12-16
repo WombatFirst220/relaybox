@@ -48,6 +48,14 @@ final class RelayboxStore {
         case undoDiscard
     }
     var availableUpdate: GitHubUpdater.ReleaseInfo?
+    /// Sync folders found on this Mac (kDrive, OneDrive, iCloud Drive …) – looked for once at the start; offered as
+    /// starting points for the pool on the welcome screen and in the settings.
+    let detectedSyncFolders = PoolMigration.detectSyncFolders()
+
+    /// „OneDrive“, or „OneDrive (OneDrive-Firma)“ when more than one OneDrive folder was found.
+    func label(for folder: PoolMigration.DetectedFolder) -> String {
+        PoolMigration.displayName(of: folder, among: detectedSyncFolders)
+    }
     /// The configured pool is in the older roam/Signalbox layout: its Vorhaben aren't visible until imported.
     var isLegacyPool = false
     /// The configured pool moved away on some machine (`UMGEZOGEN.json`): it is only read, nothing is written there.
