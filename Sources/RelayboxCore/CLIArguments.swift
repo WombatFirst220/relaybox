@@ -292,7 +292,7 @@ public enum CLICommands {
                    summary: "Pool-Ordner und Projekte-Ordner anzeigen oder ändern, diesen Rechner verbinden, den Pool umziehen oder einen älteren übernehmen."),
         CLICommand(["install"],
                    usage: ["rb install"],
-                   summary: "Befehl rb nach ~/.local/bin bringen."),
+                   summary: "Befehl rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)."),
     ]
 
     /// Every word that calls a command; such a word is never taken as a project name.

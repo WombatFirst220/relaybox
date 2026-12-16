@@ -160,3 +160,16 @@ final class TerminalColorTests: XCTestCase {
         XCTAssertFalse(TerminalColor.allowed(environment: ["TERM": "dumb", "NO_COLOR": ""]))
     }
 }
+
+final class PathCheckTests: XCTestCase {
+    func testFolderInSearchPath() {
+        let path = "/usr/local/bin:/home/x/.local/bin:/usr/bin"
+        XCTAssertTrue(PathCheck.contains(dir: "/home/x/.local/bin", in: path))
+        XCTAssertTrue(PathCheck.contains(dir: "/home/x/.local/bin/", in: path))
+        XCTAssertTrue(PathCheck.contains(dir: "/home/x/.local/bin", in: "/usr/bin:/home/x/.local/bin/"))
+        XCTAssertFalse(PathCheck.contains(dir: "/home/x/.local/bin", in: "/usr/local/bin:/usr/bin"))
+        XCTAssertFalse(PathCheck.contains(dir: "/home/x/.local/bin", in: "/home/x/.local/bin2:/home/x/.local"))
+        XCTAssertFalse(PathCheck.contains(dir: "/home/x/.local/bin", in: ""))
+        XCTAssertFalse(PathCheck.contains(dir: "", in: "::/usr/bin"))
+    }
+}

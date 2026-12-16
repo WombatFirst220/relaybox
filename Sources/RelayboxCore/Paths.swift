@@ -32,3 +32,18 @@ public enum RelayboxPaths {
     /// The configuration folder of this process (see `configDir(environment:)`).
     public static var configDir: URL { configDir(environment: ProcessInfo.processInfo.environment) }
 }
+
+/// Whether a folder is in a search path such as `$PATH` – so `rb install` can say when `rb` would not be found.
+public enum PathCheck {
+    /// `true` when `dir` is one of the `:`-separated entries of `path`. A trailing `/` on either side doesn't matter.
+    public static func contains(dir: String, in path: String) -> Bool {
+        func trimmed(_ s: String) -> String {
+            var p = s
+            while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+            return p
+        }
+        let wanted = trimmed(dir)
+        guard !wanted.isEmpty else { return false }
+        return path.split(separator: ":", omittingEmptySubsequences: true).contains { trimmed(String($0)) == wanted }
+    }
+}

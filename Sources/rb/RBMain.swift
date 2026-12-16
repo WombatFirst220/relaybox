@@ -388,26 +388,69 @@ struct RBMain {
         }
     }
 
+    /// `rb install`: brings `rb` to `~/.local/bin`. macOS links to the running binary (in the app bundle, so app
+    /// updates bring a new `rb` along); Linux copies it, so a later `rm -rf .build` doesn't take `rb` away.
     private static func installSymlink() -> Int32 {
         // argv[0] is just "rb" when started via PATH, or the link itself when started as ~/.local/bin/rb:
-        // only the real, resolved binary is a valid link target.
+        // only the real, resolved binary is a valid source.
         guard let exe = ownExecutablePath() else { UI.err("Konnte eigenen Pfad nicht ermitteln."); return 1 }
+        let fm = FileManager.default
         let binDir = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
-        if FileManager.default.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
+        #if os(Linux)
+        let targetIsLink = (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil
+        if !targetIsLink, fm.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
+            UI.ok("Befehl `rb` ist schon eingerichtet: \(target.path)")
+            warnIfNotInPath(binDir.path)
+            return 0
+        }
+        // copy next to the target first and swap it in by renaming: a running `rb` is never overwritten,
+        // and a half-written copy never sits at ~/.local/bin/rb
+        let fresh = binDir.appendingPathComponent("rb.neu")
+        do {
+            try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+            if (try? fm.attributesOfItem(atPath: fresh.path)) != nil { try fm.removeItem(at: fresh) }
+            try fm.copyItem(atPath: exe, toPath: fresh.path)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fresh.path)
+            guard rename(fresh.path, target.path) == 0 else {
+                try? fm.removeItem(at: fresh)
+                UI.err("Konnte \(target.path) nicht ersetzen.")
+                return 1
+            }
+            UI.ok("Befehl `rb` installiert: \(target.path) (Kopie von \(exe))")
+            warnIfNotInPath(binDir.path)
+            return 0
+        } catch {
+            try? fm.removeItem(at: fresh)
+            UI.err(UI.t(error.localizedDescription))
+            return 1
+        }
+        #else
+        if fm.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
             UI.ok("Befehl `rb` ist schon eingerichtet: \(target.path) → \(exe)")
+            warnIfNotInPath(binDir.path)
             return 0
         }
         do {
-            try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-            if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil { try FileManager.default.removeItem(at: target) }
-            try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
+            try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+            if (try? fm.attributesOfItem(atPath: target.path)) != nil { try fm.removeItem(at: target) }
+            try fm.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
             UI.ok("Befehl `rb` eingerichtet: \(target.path) → \(exe)")
+            warnIfNotInPath(binDir.path)
             return 0
         } catch {
             UI.err(UI.t(error.localizedDescription))
             return 1
         }
+        #endif
+    }
+
+    /// After `rb install`: if the folder isn't in `$PATH`, the shell won't find `rb` there – say so and how to fix it.
+    private static func warnIfNotInPath(_ dir: String) {
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        guard !PathCheck.contains(dir: dir, in: path) else { return }
+        UI.warn("\(ProjectArchive.displayPath(dir)) ist noch nicht im Suchpfad (PATH) – `rb` wird so nicht gefunden.")
+        print("    Für dieses Terminal: export PATH=\"$HOME/.local/bin:$PATH\"")
     }
 
     /// The path of the running binary with all symlinks resolved.
