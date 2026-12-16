@@ -631,6 +631,150 @@ final class ConflictCopyTests: XCTestCase {
         XCTAssertEqual(left, ["\(item.id)-2.json", "\(item.id).json"].sorted(), "conflict copies removed after the merged save")
         XCTAssertEqual(pool.loadItem(id: item.id, project: "Demo")?.lastDeveloperDrive, .codex)
     }
+
+    private func tempPool(_ name: String) -> (URL, TaskPool) {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-\(name)-\(UUID().uuidString)")
+        return (tmp, TaskPool(poolPath: tmp.path, machineName: "A"))
+    }
+
+    func testConflictCopyWithoutDescriptionKeepsDescriptionAndCriteria() throws {
+        let (tmp, pool) = tempPool("conf-desc")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let dir = tmp.appendingPathComponent("projects/Demo/tasks")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let id = "item-1"
+        // machine A: long description and two criteria; machine B (5 s later): only moved the item to "Bauen"
+        let a = """
+        {"id":"\(id)","number":1,"project":"Demo","title":"Login","details":"Lange Beschreibung von Rechner A mit allen Einzelheiten",
+         "stage":"ideas","criteria":[{"id":"c1","text":"Anmelden klappt","checked":false},{"id":"c2","text":"Fehlermeldung","checked":false}],
+         "created":"2026-12-15T21:00:00Z","updated":"2026-12-15T22:00:00Z"}
+        """
+        let b = """
+        {"id":"\(id)","number":1,"project":"Demo","title":"Login","stage":"build",
+         "criteria":[{"id":"c1","text":"Anmelden klappt (B)","checked":true}],
+         "created":"2026-12-15T21:00:00Z","updated":"2026-12-15T22:00:05Z"}
+        """
+        try a.write(to: dir.appendingPathComponent("\(id).json"), atomically: true, encoding: .utf8)
+        try b.write(to: dir.appendingPathComponent("\(id).sync-conflict-20261215-220005-ABCDEFG.json"), atomically: true, encoding: .utf8)
+
+        let merged = try XCTUnwrap(pool.loadItem(id: id, project: "Demo"))
+        XCTAssertEqual(merged.stage, .build, "the newer copy wins the stage")
+        XCTAssertEqual(merged.details, "Lange Beschreibung von Rechner A mit allen Einzelheiten", "an empty description never wins")
+        XCTAssertEqual(merged.criteria.map(\.id), ["c1", "c2"], "criteria of both copies, winner's order first")
+        XCTAssertEqual(merged.criteria.first?.text, "Anmelden klappt (B)", "text of the winner")
+        XCTAssertEqual(merged.criteria.first?.checked, true, "ticked when one copy ticked it")
+        XCTAssertFalse(merged.notes.contains { $0.id.hasPrefix("merge-") }, "same title, one description empty: no note")
+
+        // the next save removes the conflict copy – the description must survive it
+        try pool.update(id: id, project: "Demo") { $0.stage = .done }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["\(id).json"])
+        let saved = try String(contentsOf: dir.appendingPathComponent("\(id).json"), encoding: .utf8)
+        XCTAssertTrue(saved.contains("Lange Beschreibung"))
+        XCTAssertEqual(pool.loadItem(id: id, project: "Demo")?.criteria.count, 2)
+    }
+
+    func testDifferingTitleAndDescriptionAreKeptAsOneNoteInAnyOrder() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = WorkItem(id: "x", number: 3, project: "Demo", title: "Titel A", details: "Beschreibung A",
+                         criteria: [Criterion(id: "c1", text: "eins")], created: t0, updated: t0)
+        var b = a
+        b.title = "Titel B"
+        b.details = "Beschreibung B"
+        b.stage = .build
+        b.updated = t0.addingTimeInterval(5)
+
+        let ab = TaskPool.merge(a, b)
+        XCTAssertEqual(ab, TaskPool.merge(b, a), "same result whichever copy comes first")
+        XCTAssertEqual(ab.title, "Titel B")
+        XCTAssertEqual(ab.details, "Beschreibung B")
+        XCTAssertEqual(ab.stage, .build)
+        let notes = ab.notes.filter { $0.id.hasPrefix("merge-") }
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertEqual(notes.first?.text,
+                       "Zwei Rechner haben dieses Vorhaben gleichzeitig geändert. Nicht übernommener Stand – Titel: „Titel A“ · Beschreibung: Beschreibung A")
+        XCTAssertEqual(notes.first?.date, t0, "dated like the copy that lost")
+        XCTAssertEqual(notes.first?.machine, "")
+        XCTAssertEqual(TaskPool.merge(ab, a).notes.filter { $0.id.hasPrefix("merge-") }.count, 1, "never twice")
+
+        // only the title differs: the note names only the title
+        var c = a
+        c.title = "Titel C"
+        c.updated = t0.addingTimeInterval(9)
+        XCTAssertEqual(TaskPool.merge(a, c).notes.map(\.text),
+                       ["Zwei Rechner haben dieses Vorhaben gleichzeitig geändert. Nicht übernommener Stand – Titel: „Titel A“"])
+
+        // a tie in `updated` is decided the same way in both orders
+        var tie = b
+        tie.updated = a.updated
+        XCTAssertEqual(TaskPool.merge(a, tie), TaskPool.merge(tie, a))
+        var tie2 = a
+        tie2.title = "Titel Z"
+        XCTAssertEqual(TaskPool.merge(a, tie2), TaskPool.merge(tie2, a))
+        XCTAssertEqual(TaskPool.merge(a, tie2).title, "Titel Z")
+    }
+
+    func testLoadingAndSavingTwiceAddsNoSecondNote() throws {
+        let (tmp, pool) = tempPool("conf-twice")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let item = try pool.createItem(project: "Demo", title: "Original", details: "Text von A")
+        let dir = tmp.appendingPathComponent("projects/Demo/tasks")
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        var other = item
+        other.title = "Umbenannt auf B"
+        other.updated = item.updated.addingTimeInterval(-30)
+        try enc.encode(other).write(to: dir.appendingPathComponent("\(item.id) 2.json"))
+
+        func mergeNotes() -> Int { pool.loadItem(id: item.id, project: "Demo")?.notes.filter { $0.id.hasPrefix("merge-") }.count ?? -1 }
+        XCTAssertEqual(mergeNotes(), 1)
+        // a save that doesn't clean up (the copy arrives again from the sync service) and a normal one
+        try pool.saveItem(try XCTUnwrap(pool.loadItem(id: item.id, project: "Demo")))
+        try enc.encode(other).write(to: dir.appendingPathComponent("\(item.id) 2.json"))
+        XCTAssertEqual(mergeNotes(), 1)
+        try pool.update(id: item.id, project: "Demo") { $0.stage = .build }
+        XCTAssertEqual(mergeNotes(), 1)
+        XCTAssertEqual(pool.loadItem(id: item.id, project: "Demo")?.title, "Original")
+    }
+
+    func testThreeCopiesMergeTheSameWhateverTheFileOrder() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = WorkItem(id: "x", number: 1, project: "Demo", title: "Gleich", details: "",
+                         criteria: [Criterion(id: "c1", text: "eins")], created: t0, updated: t0)
+        var b = a
+        b.title = "Anders"
+        b.details = "von B"
+        b.criteria = [Criterion(id: "c2", text: "zwei", checked: true)]
+        b.notes = [ItemNote(id: "nb", date: t0.addingTimeInterval(1), machine: "B", text: "Notiz B")]
+        b.updated = t0.addingTimeInterval(1)
+        var c = a
+        c.stage = .build
+        c.criteria = [Criterion(id: "c1", text: "eins (C)"), Criterion(id: "c3", text: "drei")]
+        c.attachments = ["bild.png"]
+        c.updated = t0.addingTimeInterval(2)
+
+        let orders = [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]
+        let results = orders.map(TaskPool.mergeAll)
+        for r in results { XCTAssertEqual(r, results[0]) }
+        let r = results[0]
+        XCTAssertEqual(r.stage, .build)
+        XCTAssertEqual(r.title, "Gleich")
+        XCTAssertEqual(r.details, "von B")
+        XCTAssertEqual(r.criteria.map(\.id), ["c1", "c3", "c2"])
+        XCTAssertEqual(r.attachments, ["bild.png"])
+
+        // the same through the pool, with the files named so that each copy once comes first
+        for (n, order) in orders.enumerated() {
+            let (tmp, pool) = tempPool("conf-three-\(n)")
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            let dir = tmp.appendingPathComponent("projects/Demo/tasks")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+            for (i, copy) in order.enumerated() {
+                let name = i == 0 ? "x.json" : "x \(i + 1).json"
+                try enc.encode(copy).write(to: dir.appendingPathComponent(name))
+            }
+            XCTAssertEqual(pool.loadItem(id: "x", project: "Demo"), r)
+        }
+    }
 }
 
 final class NumberCollisionTests: XCTestCase {

@@ -4,7 +4,9 @@ import Foundation
 /// Every WorkItem and Feature is its own small JSON file, so sync services (kDrive, Nextcloud,
 /// Syncthing, Dropbox, iCloud Drive) only conflict when two machines change the *same* item while
 /// apart. The conflict copies they then create (`<id>.sync-conflict-….json`, `<id> (conflicted copy …).json`,
-/// `<id> 2.json`) are merged into one item on load and removed with the next save of that item.
+/// `<id> 2.json`) are merged into one item on load (`mergeAll`: nothing written by either machine is silently lost –
+/// criteria are united, an empty description is filled, a differing title/description is kept as a note) and removed
+/// with the next save of that item.
 public final class TaskPool: Sendable {
     public let rootURL: URL
     public let machineName: String
@@ -266,7 +268,7 @@ public final class TaskPool: Sendable {
         guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
             return ItemScan(items: [], unreadable: [], looseNumbers: [])
         }
-        var byID: [String: WorkItem] = [:]
+        var byID: [String: [WorkItem]] = [:]
         var unreadable: [String] = []
         var loose: [Int] = []
         for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where url.pathExtension == "json" {
@@ -276,13 +278,13 @@ public final class TaskPool: Sendable {
             }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let item = Self.decodeItem(data, fileDate: modified) {
-                byID[item.id] = byID[item.id].map { Self.merge($0, item) } ?? item
+                byID[item.id, default: []].append(item)
             } else {
                 unreadable.append(url.lastPathComponent)
                 if let n = Self.looseNumber(in: data) { loose.append(n) }
             }
         }
-        let items = byID.values.sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+        let items = byID.values.map(Self.mergeAll).sorted { ($0.created, $0.id) < ($1.created, $1.id) }
         return ItemScan(items: items, unreadable: unreadable, looseNumbers: loose)
     }
 
@@ -305,16 +307,82 @@ public final class TaskPool: Sendable {
         return Int(text[range])
     }
 
-    /// Two copies of one item (a sync service's conflict copy): the more recently updated one wins, and the notes
-    /// and attachments of both are kept – a developer note or a review verdict is never dropped.
+    /// Two copies of one item (a sync service's conflict copy). Same result whichever comes first: see `mergeAll`.
     static func merge(_ a: WorkItem, _ b: WorkItem) -> WorkItem {
-        var base = a.updated >= b.updated ? a : b
-        let other = a.updated >= b.updated ? b : a
-        var seen = Set(base.notes.map(\.id))
-        for n in other.notes where seen.insert(n.id).inserted { base.notes.append(n) }
-        base.notes = base.notes.enumerated().sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }.map(\.element)
-        for f in other.attachments where !base.attachments.contains(f) { base.attachments.append(f) }
-        return base
+        mergeAll([a, b])
+    }
+
+    /// All copies of one item merged into one – the result doesn't depend on the order of the copies (file names
+    /// differ per sync service). The newest copy (`isNewer`) wins stage, bug flag, discarded flag, number, title and
+    /// description; from every other copy
+    /// - notes and attachments are kept (a developer note or a review verdict is never dropped),
+    /// - criteria are united by id (the winner's order first, the others' missing ones behind; text of the winner,
+    ///   ticked when any copy ticked it),
+    /// - its description is used when the winner's is empty,
+    /// - a title or (both non-empty) description that differs is kept as one note (`mergeNote`), so nothing typed on
+    ///   either machine is lost when the conflict copies are removed with the next save.
+    static func mergeAll(_ copies: [WorkItem]) -> WorkItem {
+        let ranked = copies.sorted { isNewer($0, than: $1) }
+        guard var result = ranked.first else { preconditionFailure("mergeAll needs at least one copy") }
+        for other in ranked.dropFirst() {
+            if result.details.isEmpty, !other.details.isEmpty {
+                result.details = other.details
+            }
+            var lost: [String] = []
+            if other.title != result.title { lost.append("Titel: „\(other.title)“") }
+            if !other.details.isEmpty, other.details != result.details { lost.append("Beschreibung: \(other.details)") }
+
+            for c in other.criteria {
+                if let i = result.criteria.firstIndex(where: { $0.id == c.id }) {
+                    if c.checked { result.criteria[i].checked = true }
+                } else {
+                    result.criteria.append(c)
+                }
+            }
+            var seen = Set(result.notes.map(\.id))
+            for n in other.notes where seen.insert(n.id).inserted { result.notes.append(n) }
+            if !lost.isEmpty {
+                let note = mergeNote(lost: lost, from: other)
+                if seen.insert(note.id).inserted { result.notes.append(note) }
+            }
+            for f in other.attachments where !result.attachments.contains(f) { result.attachments.append(f) }
+        }
+        result.notes = result.notes.enumerated()
+            .sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }
+            .map(\.element)
+        return result
+    }
+
+    /// The note keeping what a losing copy had in title/description. Its id comes from a stable hash of that copy's
+    /// title and description, so loading (and saving) the same conflict copies again never adds it twice.
+    static func mergeNote(lost: [String], from other: WorkItem) -> ItemNote {
+        let id = "merge-" + fnv1a64(other.title + "\u{0}" + other.details)
+        let text = "Zwei Rechner haben dieses Vorhaben gleichzeitig geändert. Nicht übernommener Stand – "
+            + lost.joined(separator: " · ")
+        return ItemNote(id: id, date: other.updated, machine: "", text: text)
+    }
+
+    /// FNV-1a (64 bit) as 16 hex digits – stable across processes and platforms, unlike `hashValue`.
+    static func fnv1a64(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        let hex = String(hash, radix: 16)
+        return String(repeating: "0", count: 16 - hex.count) + hex
+    }
+
+    /// Strict order for picking the winning copy, the same on every machine: the later `updated`; on a tie the longer
+    /// encoded content, then the greater title, then the greater description, then the encoded bytes.
+    static func isNewer(_ a: WorkItem, than b: WorkItem) -> Bool {
+        if a.updated != b.updated { return a.updated > b.updated }
+        let ea = (try? encoder.encode(a)) ?? Data()
+        let eb = (try? encoder.encode(b)) ?? Data()
+        if ea.count != eb.count { return ea.count > eb.count }
+        if a.title != b.title { return a.title > b.title }
+        if a.details != b.details { return a.details > b.details }
+        return eb.lexicographicallyPrecedes(ea)
     }
 
     /// Deletes the sync conflict copies of an item (other files in `dir` holding the same id). Only called right
