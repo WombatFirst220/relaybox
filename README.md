@@ -199,6 +199,38 @@ In den Details: e Bearbeiten · c Kriterium · g Bild aus der Zwischenablage · 
 
 KI-Sitzungen starten nur auf Tastendruck – Relaybox baut nie von selbst.
 
+## Wo liegt was?
+
+**Auf jedem Rechner:**
+
+- `~/.config/relaybox/config` – `POOL=` Sync-Ordner, `PROJECTS=` Ordner mit deinen Projekten (Standard `~/Developer`),
+  `MACHINE=` Name dieses Rechners (Standard: Hostname; erlaubt sind Buchstaben, Ziffern, `-`, `_`, `.`). Zwei Rechner
+  dürfen nicht denselben Namen tragen. Unter Linux liegt die Konfiguration unter `$XDG_CONFIG_HOME/relaybox`, wenn
+  `XDG_CONFIG_HOME` gesetzt ist.
+- `~/.config/relaybox/tui-state.json` – zuletzt gewähltes Projekt, zugeklappte Kategorien.
+- `<Projekt>/.relaybox/backlog.md` – Spiegel des Backlogs für die KI, wird nicht eingecheckt.
+
+Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **Einstellungen › Pool & Rechner**
+(Abschnitt **Dieser Rechner**). Den Projekte-Ordner ändert `rb pool projekte <Ordner>`.
+
+**Im Pool (für alle Rechner):** `projects.conf` (Projektliste), `organize.json` (Kategorien, KI-Rollen),
+`projects/<Name>/tasks`, `projects/<Name>/features` und `projects/<Name>/attachments`, `inbox/` (mit
+`inbox/attachments/`), `archive/`. Diese Dateien schreibt nur Relaybox. Nach einem Pool-Umzug liegt im alten Ordner
+`UMGEZOGEN.json`; die anderen Rechner bekommen dort einen Hinweis.
+
+**Für Tests und Skripte** gehen `RELAYBOX_POOL` und `RELAYBOX_PROJECTS` vor der Konfigurationsdatei;
+`RELAYBOX_CONFIG=/absoluter/Pfad/config` legt die Konfigurationsdatei selbst an einen anderen Ort – `rb` liest und
+schreibt dann nur diese Datei. Ist die Variable gesetzt, aber kein absoluter Pfad (leer, relativ), bricht `rb` ab,
+statt auf die echte Datei auszuweichen.
+
+**iCloud Drive:** Lass den Pool-Ordner im Finder dauerhaft auf den Mac laden. Sonst wartet `rb` auf einem frisch
+verbundenen Rechner beim ersten Lesen, bis iCloud alle Dateien geladen hat. Wartet `rb` länger als zwei Sekunden auf
+den Pool, sagt es das.
+
+**Aktualisieren:** macOS – neue ZIP von den Releases; Linux – `git pull && ./scripts/install-linux.sh`. Ob es eine
+neuere Fassung gibt, zeigt `rb update`. **Entfernen:** App in den Papierkorb, `~/.local/bin/rb` und
+`~/.config/relaybox` löschen; der Pool-Ordner bleibt.
+
 ## Aus dem Quellcode bauen
 
 ```bash
@@ -211,11 +243,7 @@ cd App && xcodegen generate
 xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release build
 ```
 
-Für Tests und Skripte: `RELAYBOX_CONFIG=/absoluter/Pfad/config` legt die Konfigurationsdatei (sonst
-`~/.config/relaybox/config`, unter Linux `$XDG_CONFIG_HOME/relaybox/config`, wenn gesetzt; `~` ist `$HOME`) an einen
-anderen Ort – `rb` liest und schreibt dann nur diese Datei. Ist die Variable gesetzt, aber kein absoluter Pfad (leer,
-relativ), bricht `rb` ab, statt auf die echte Datei auszuweichen.
-`RELAYBOX_POOL` und `RELAYBOX_PROJECTS` gehen den Werten aus der Konfigurationsdatei vor.
+Wie man Relaybox für Tests von der eigenen Einrichtung trennt, steht unter [Wo liegt was?](#wo-liegt-was).
 
 ## Lizenz
 
