@@ -202,3 +202,14 @@ public enum ShellWords {
         return words
     }
 }
+
+/// Whether terminal output may be coloured at all (before asking whether the stream is a terminal).
+/// Conventions: `NO_COLOR` set to a non-empty value turns colour off (an empty `NO_COLOR` does not, see
+/// no-color.org); `TERM=dumb` turns it off as well. `rb` and the cockpit both ask here.
+public enum TerminalColor {
+    public static func allowed(environment: [String: String]) -> Bool {
+        if let noColor = environment["NO_COLOR"], !noColor.isEmpty { return false }
+        if environment["TERM"] == "dumb" { return false }
+        return true
+    }
+}

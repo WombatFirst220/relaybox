@@ -148,3 +148,15 @@ final class ShellWordsTests: XCTestCase {
         XCTAssertEqual(pool.loadItems(project: "demo").first?.title, item.title)
     }
 }
+
+final class TerminalColorTests: XCTestCase {
+    func testColorFollowsNoColorAndDumbTerminalConventions() {
+        XCTAssertTrue(TerminalColor.allowed(environment: [:]))
+        XCTAssertTrue(TerminalColor.allowed(environment: ["TERM": "xterm-256color"]))
+        XCTAssertFalse(TerminalColor.allowed(environment: ["NO_COLOR": "1"]))
+        // an empty NO_COLOR does not count (no-color.org)
+        XCTAssertTrue(TerminalColor.allowed(environment: ["NO_COLOR": ""]))
+        XCTAssertFalse(TerminalColor.allowed(environment: ["TERM": "dumb"]))
+        XCTAssertFalse(TerminalColor.allowed(environment: ["TERM": "dumb", "NO_COLOR": ""]))
+    }
+}

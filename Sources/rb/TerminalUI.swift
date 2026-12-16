@@ -10,9 +10,13 @@ import Glibc
 #endif
 
 enum UI {
-    static let useColor: Bool = {
-        if ProcessInfo.processInfo.environment["NO_COLOR"] != nil { return false }
-        return isatty(STDOUT_FILENO) != 0
+    /// Colour is decided per stream: text on stdout only when stdout is a terminal, error lines on stderr only when
+    /// stderr is one – and neither with a non-empty `NO_COLOR` or `TERM=dumb` (`TerminalColor.allowed`).
+    static let useColorOut: Bool = {
+        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && isatty(STDOUT_FILENO) != 0
+    }()
+    static let useColorErr: Bool = {
+        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && isatty(STDERR_FILENO) != 0
     }()
 
     /// stdout is a terminal (git may ask for a login there).
@@ -26,8 +30,8 @@ enum UI {
         Console.flush()
     }
 
-    static func ansi(_ code: String, _ text: String) -> String {
-        useColor ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text
+    static func ansi(_ code: String, _ text: String, enabled: Bool = useColorOut) -> String {
+        enabled ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text
     }
 
     /// Pool/git/AI text in a one-line spot, without control characters (`TerminalText.line`).
@@ -42,6 +46,12 @@ enum UI {
     static func yellow(_ s: String) -> String { ansi("33", s) }
     static func red(_ s: String) -> String { ansi("31", s) }
     static func magenta(_ s: String) -> String { ansi("35", s) }
+    /// Styles for text that goes to stderr (coloured only when stderr is a terminal).
+    enum ToErr {
+        static func dim(_ s: String) -> String { ansi("2", s, enabled: useColorErr) }
+        static func cyan(_ s: String) -> String { ansi("36", s, enabled: useColorErr) }
+        static func red(_ s: String) -> String { ansi("31", s, enabled: useColorErr) }
+    }
 
     /// Pads to a visible width. Colored strings (ANSI escapes) are never cut, so a reset code can't get lost.
     static func pad(_ s: String, to width: Int) -> String {
@@ -90,9 +100,9 @@ enum UI {
     static func ok(_ msg: String) { print("  \(green("✓")) \(msg)") }
     static func info(_ msg: String) { print("  \(cyan("•")) \(msg)") }
     static func warn(_ msg: String) { print("  \(yellow("!")) \(msg)") }
-    static func err(_ msg: String) { Console.flush(); Console.writeError("  \(red("✗")) \(msg)\n") }
+    static func err(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.red("✗")) \(msg)\n") }
     /// A hint that belongs to an error (`err`): same look as `info`, but on stderr with it.
-    static func errHint(_ msg: String) { Console.flush(); Console.writeError("  \(cyan("•")) \(msg)\n") }
+    static func errHint(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.cyan("•")) \(msg)\n") }
 
     /// Asks for one line. An empty answer gives `defaultValue`; end of input (no terminal, closed pipe)
     /// gives `eofValue` when set, otherwise also `defaultValue`.
