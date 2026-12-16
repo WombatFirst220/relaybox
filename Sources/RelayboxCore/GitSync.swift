@@ -150,6 +150,20 @@ public enum GitSync {
     /// Pathspec for "everything in this working copy except the backlog mirror" (run from the project folder).
     public static let pathspecWithoutBacklog = ["--", ".", ":(exclude)\(backlogMirror)"]
 
+    /// Stages every change of the working copy except the backlog mirror (`git add -A`). The mirror must not be named
+    /// in the pathspec: git refuses a path that is ignored (`info/exclude`, the usual case) with exit code 1 even as an
+    /// exclusion. A plain `add -A` leaves an ignored mirror alone; where it is tracked (older versions) or not ignored,
+    /// it is taken out of the index again afterwards.
+    @discardableResult
+    public static func stageAllExceptBacklog(in dir: String) -> ShellResult {
+        let add = runGit(["add", "-A", "--", "."], cwd: dir)
+        guard add.ok else { return add }
+        if runGit(["ls-files", "--error-unmatch", "--", backlogMirror], cwd: dir).ok {
+            _ = runGit(["reset", "-q", "--", backlogMirror], cwd: dir)
+        }
+        return add
+    }
+
     /// Why the state of a working copy couldn't be told (git's own reason).
     public struct StateError: Error, Equatable, Sendable {
         public let reason: String
@@ -287,7 +301,7 @@ public enum GitSync {
             return failed("\(project.name): Der Zustand des Ordners ließ sich nicht prüfen (\(error.reason)) – nichts gesichert.")
         }
         if dirty > 0 {
-            let add = runGit(["add", "-A"] + pathspecWithoutBacklog, cwd: path)
+            let add = stageAllExceptBacklog(in: path)
             if !add.ok {
                 return failed("\(project.name): Konnte Stand nicht sichern – \(errorReason(add.stderr, exitCode: add.exitCode)). "
                     + "Es wurde nichts gesichert.")

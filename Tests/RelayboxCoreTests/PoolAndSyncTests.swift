@@ -1327,6 +1327,57 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), try git(["rev-parse", "HEAD"], in: a))
     }
 
+    /// The usual state: the mirror was written (and is ignored through `info/exclude`) – park must still save the rest.
+    func testParkSavesChangesNextToTheIgnoredBacklogMirror() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "A")
+        try pool.createItem(project: "Demo", title: "Neu")
+        pool.syncBacklogFile(project: project, projectsDir: devA.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a.appendingPathComponent(".relaybox/backlog.md").path))
+        try "neu".write(to: a.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        let before = try git(["rev-parse", "HEAD"], in: a)
+
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-list", "--count", "\(before)..HEAD"], in: a), "1", "exactly one new commit")
+        XCTAssertEqual(try git(["show", "--name-only", "--format=", "HEAD"], in: a), "datei", "the mirror is not in it")
+        XCTAssertEqual(try git(["rev-parse", GitSync.parkRef(machine: "A", branch: "main")], in: remote),
+                       try git(["rev-parse", "HEAD"], in: a))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a.appendingPathComponent(".relaybox/backlog.md").path))
+    }
+
+    func testParkSavesChangesNextToTheBacklogMirrorInAWorktree() throws {
+        let (_, devA, a, _, _, remote) = try twoClones()
+        try git(["worktree", "add", "-q", "-b", "zweig", devA.appendingPathComponent("Zweig").path], in: a)
+        let worktree = devA.appendingPathComponent("Zweig")
+        let project = ProjectEntry(name: "Zweig", remote: remote.path)
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "A")
+        try pool.createItem(project: "Zweig", title: "Neu")
+        pool.syncBacklogFile(project: project, projectsDir: devA.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: worktree.appendingPathComponent(".relaybox/backlog.md").path))
+        try "neu".write(to: worktree.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        let before = try git(["rev-parse", "HEAD"], in: worktree)
+
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["rev-list", "--count", "\(before)..HEAD"], in: worktree), "1")
+        XCTAssertEqual(try git(["show", "--name-only", "--format=", "HEAD"], in: worktree), "datei")
+        XCTAssertEqual(try git(["rev-parse", GitSync.parkRef(machine: "A", branch: "zweig")], in: remote),
+                       try git(["rev-parse", "HEAD"], in: worktree))
+    }
+
+    /// A mirror that isn't ignored (no exclude line) is left out of the commit as well.
+    func testParkLeavesAnUnignoredBacklogMirrorOut() throws {
+        let (project, devA, a, _, _, _) = try twoClones()
+        try FileManager.default.createDirectory(at: a.appendingPathComponent(".relaybox"), withIntermediateDirectories: true)
+        try "spiegel".write(to: a.appendingPathComponent(".relaybox/backlog.md"), atomically: true, encoding: .utf8)
+        try "neu".write(to: a.appendingPathComponent("datei"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(try git(["show", "--name-only", "--format=", "HEAD"], in: a), "datei")
+        XCTAssertFalse(GitSync.runGit(["ls-files", "--error-unmatch", "--", ".relaybox/backlog.md"], cwd: a.path).ok)
+    }
+
     func testFailedCloneNamesTheCauseNotGitsAdvice() throws {
         let missing = ProjectEntry(name: "Weg", remote: tmp.appendingPathComponent("gibtsnicht.git").path)
         let r = GitSync.sync(project: missing, projectsDir: tmp.appendingPathComponent("C").path, machine: "C")

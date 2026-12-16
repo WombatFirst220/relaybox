@@ -452,7 +452,7 @@ enum WorkflowCommands {
             if dirty > 0 {
                 UI.warn("Im Arbeitsordner liegen noch \(dirty) uncommittete Dateien.")
                 if UI.confirm("Änderungen jetzt lokal committen (`\(item.tag): \(UI.t(item.title))`)?", defaultYes: true) {
-                    _ = GitSync.runGit(["add", "-A"] + GitSync.pathspecWithoutBacklog, cwd: cwd)
+                    GitSync.stageAllExceptBacklog(in: cwd)
                     let cm = GitSync.runGit(["commit", "-m", "\(item.tag): \(item.title)"], cwd: cwd)
                     if cm.ok { UI.ok("Lokal committet.") }
                     else { UI.warn("Commit fehlgeschlagen: \(UI.t(cm.stderr.trimmingCharacters(in: .whitespacesAndNewlines)))") }
