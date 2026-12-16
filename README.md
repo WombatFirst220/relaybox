@@ -75,6 +75,7 @@ rb pool setzen <Pfad> [--projekte <Ordner>]
 rb pool projekte <Ordner>       Ordner, in dem die Projekte auf diesem Rechner liegen
 rb pool umziehen <Zielpfad>     Pool in einen neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
+rb rechner [Name]               Namen dieses Rechners zeigen oder ändern (gesicherte Stände ziehen mit um)
 rb antriebe                     KI-Rollen & Regeln anzeigen
 rb antriebe setzen <Rolle> <KI> Rolle: bauen|planen|pruefen|design · KI: claude|codex|agy|copilot
 rb antriebe setzen auto-merge|pruef-befehle an|aus

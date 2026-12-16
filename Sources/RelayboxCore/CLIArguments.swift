@@ -293,6 +293,10 @@ public enum CLICommands {
                    usage: ["rb pool", "rb pool setzen <Pfad> [--projekte <Ordner>]", "rb pool projekte <Ordner>",
                            "rb pool umziehen <Zielpfad>", "rb pool importieren <Pfad>"],
                    summary: "Pool-Ordner und Projekte-Ordner anzeigen oder ändern, diesen Rechner verbinden, den Pool umziehen oder einen älteren übernehmen."),
+        CLICommand(["rechner", "machine"], valueOptions: ["--von"],
+                   usage: ["rb rechner [Name]", "rb rechner <Name> --von <alter Name>"],
+                   summary: "Namen dieses Rechners zeigen oder ändern; die gesicherten Stände ziehen mit um "
+                       + "(--von: Stände eines alten Namens nachträglich übertragen)."),
         CLICommand(["install"],
                    usage: ["rb install"],
                    summary: "Befehl rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)."),

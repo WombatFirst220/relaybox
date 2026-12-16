@@ -14,7 +14,7 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 
 ## Struktur
 
-- `Sources/RelayboxCore/` – Plattformübergreifender Swift-6-Kern (macOS & Linux): `DriveRules`, `Models`, `TaskPool`, `PoolMigration`, `LegacyPoolImport`, `GitSync`, `AIRunner`, `GitHubUpdater`, `ProjectArchive` (+ `GitHubCLI`, `Trash`), `TerminalLaunch` (Terminal-Aufruf von `rb` aus der Mac-App: Shell-Quoting, AppleScript, `.command`-Datei), `SlowNotice` (Hinweis, wenn das Lesen des Pools länger dauert).
+- `Sources/RelayboxCore/` – Plattformübergreifender Swift-6-Kern (macOS & Linux): `DriveRules`, `Models`, `TaskPool`, `PoolMigration`, `LegacyPoolImport`, `GitSync`, `AIRunner`, `GitHubUpdater`, `ProjectArchive` (+ `GitHubCLI`, `Trash`), `TerminalLaunch` (Terminal-Aufruf von `rb` aus der Mac-App: Shell-Quoting, AppleScript, `.command`-Datei), `SlowNotice` (Hinweis, wenn das Lesen des Pools länger dauert), `MachineRename` (Rechnername ändern; gesicherte Stände ziehen mit um).
 - `Sources/rb/` – Natives Terminal-Cockpit (`RBMain`, `TUI`, `WorkflowCommands`, `ArchiveCommands`, `TerminalUI`).
 - `App/Mac/` – Altlastenfreie SwiftUI-Mac-App (Menüleiste + 3 Spalten `Ideen | Bauen | Fertig` + Inspektor + 2 Einstellungs-Reiter).
 - `Tests/RelayboxCoreTests/` – Unit-Tests für Antriebsregeln, Pool-CRUD, Prüf-Badges, Pool-Umzug und Update-Vergleich.

@@ -702,7 +702,7 @@ final class RelayboxTUI {
                 }
                 runExternal { proj in
                     var full: [String] = []
-                    if let proj, !["pool", "antriebe", "status", "hilfe", "install", "archiv", "reaktivieren"].contains(toks.first?.lowercased() ?? "") {
+                    if let proj, !["pool", "antriebe", "status", "hilfe", "install", "archiv", "reaktivieren", "rechner", "machine"].contains(toks.first?.lowercased() ?? "") {
                         full += ["-p", proj.name]
                     }
                     _ = RBMain.run(args: full + toks)

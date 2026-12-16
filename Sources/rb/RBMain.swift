@@ -48,6 +48,9 @@ struct RBMain {
         if rest.first?.lowercased() == "pool" {
             return poolCommand(args: Array(rest.dropFirst()))
         }
+        if ["rechner", "machine"].contains(rest.first?.lowercased() ?? "") {
+            return machineCommand(args: Array(rest.dropFirst()))
+        }
 
         guard let ctx = UI.whilePoolLoads({ CLIContext.load() }) else {
             UI.header("Willkommen bei Relaybox", subtitle: "Schnelle Ersteinrichtung")
@@ -389,6 +392,103 @@ struct RBMain {
         print("  \(UI.dim("Projekte:  rb pool projekte ~/code"))")
         print()
         return 0
+    }
+
+    /// `rb rechner [Name] [--von <alter Name>]`: shows this machine's name or gives it a new one – the parked states of
+    /// the projects on this machine move along (`MachineRename`).
+    private static func machineCommand(args: [String]) -> Int32 {
+        guard let from = checked(CLIArguments.optionValue("--von", in: args, what: "der alte Name, z. B.: rb rechner <Name> --von <alter Name>"))
+        else { return 2 }
+        let typed = CLIArguments.positionals(args, valueOptions: ["--von"]).joined(separator: " ")
+        // without a pool there are no projects, but the name can still be set
+        let loaded = RelayboxConfig.load()
+        let fileName = RelayboxConfig.loadFile()["MACHINE"].map(RelayboxConfig.sanitizedMachineName) ?? ""
+        let config = loaded ?? RelayboxConfig(poolPath: "", projectsDir: "", machineName: fileName)
+        if typed.isEmpty {
+            guard from == nil else {
+                UI.err("Nutzung: rb rechner <Name> --von <alter Name>")
+                return 2
+            }
+            print()
+            print("  Dieser Rechner heißt: \(UI.bold(UI.t(config.machineName)))")
+            print("  \(UI.dim("Unter diesem Namen sichert „rb park“ deine Arbeit. Ändern: rb rechner <neuer Name>"))")
+            print()
+            return 0
+        }
+        var projects: [ProjectEntry] = []
+        if let loaded, loaded.poolFolderExists {
+            let pool = TaskPool(poolPath: loaded.poolPath, machineName: loaded.machineName)
+            if let problem = pool.projectsProblem() {
+                // without the list nobody knows which states to move: change nothing
+                UI.err(UI.t(problem))
+                UI.errHint("Es wurde nichts geändert.")
+                return 1
+            }
+            projects = UI.whilePoolLoads { pool.loadProjects() }
+        }
+        var askedFree = false
+        let old = UI.t(from.map(RelayboxConfig.sanitizedMachineName) ?? config.machineName)
+        let report = MachineRename.run(config: config, projects: projects, newName: typed, oldName: from) { step in
+            switch step {
+            case .checking:
+                guard !askedFree, UI.isTerminal else { return }
+                askedFree = true
+                print("  \(UI.dim("• Frage die Git-Server, ob der Name frei ist …"))")
+                Console.flush()
+            case .renamed(let name, let cleaned):
+                if cleaned { UI.info("Als Name gilt: \(UI.bold(UI.t(name)))") }
+            case .moving(let project):
+                UI.announce(project)
+            case .done(let p):
+                printMoved(p, old: old, new: UI.t(RelayboxConfig.sanitizedMachineName(typed)))
+            }
+        }
+        switch report.problem {
+        case .emptyName?:
+            UI.err("Der Name darf nicht leer sein.")
+            return 2
+        case .notOwnName(let current)?:
+            UI.err("--von überträgt nur auf den jetzigen Namen dieses Rechners („\(UI.t(current))“): rb rechner \(UI.t(current)) --von <alter Name>")
+            return 2
+        case .nameTaken(let project)?:
+            UI.err("Unter dem Namen „\(UI.t(report.name))“ liegen auf dem Server schon gesicherte Stände (Projekt \(UI.t(project))) – "
+                + "heißt ein anderer Rechner so? Bitte einen anderen Namen wählen. Es wurde nichts geändert.")
+            return 1
+        case .saveFailed(let reason)?:
+            UI.err("Konnte den Namen nicht speichern (\(UI.t(reason))). Es wurde nichts geändert.")
+            return 1
+        case nil:
+            break
+        }
+        if report.unchanged {
+            if report.nameWasCleaned { UI.info("Als Name gilt: \(UI.bold(UI.t(report.name)))") }
+            UI.info(from == nil ? "Dieser Rechner heißt schon „\(UI.t(report.name))“."
+                                : "Alter und neuer Name sind gleich – nichts zu übertragen.")
+            return 0
+        }
+        let new = UI.t(report.name)
+        UI.ok(from == nil ? "Dieser Rechner heißt jetzt „\(new)“." : "Von „\(old)“ auf „\(new)“ übertragen.")
+        return report.hasFailures ? 1 : 0
+    }
+
+    /// One project's line after `rb rechner`.
+    private static func printMoved(_ p: MachineRename.ProjectResult, old: String, new: String) {
+        let name = UI.t(p.name)
+        switch p.outcome {
+        case .moved(0) where p.notOurs == 0:
+            UI.info("\(name): nichts gesichert.")
+        case .moved(let n):
+            if n > 0 { UI.ok("\(name): \(n == 1 ? "1 gesicherter Stand" : "\(n) gesicherte Stände") auf den neuen Namen übertragen.") }
+            if p.notOurs > 0 {
+                let one = p.notOurs == 1
+                UI.info("\(name): \(one ? "1 gesicherter Stand stammt" : "\(p.notOurs) gesicherte Stände stammen") nicht aus diesem "
+                    + "Ordner – \(one ? "bleibt" : "bleiben") unter „\(old)“ („rb sync“ holt \(one ? "ihn" : "sie") wie die eines anderen Rechners).")
+            }
+        case .notHere:
+            UI.info("\(name): liegt nicht auf diesem Rechner – übersprungen.")
+        case .failed(let reason):
+            UI.warn("\(name): \(UI.t(reason)) – der Stand bleibt unter „\(old)“ liegen. Nachholen: rb rechner \(new) --von \(old)")
+        }
     }
 
     /// After the projects folder changed: where rb now looks – and that a `RELAYBOX_PROJECTS` still wins.

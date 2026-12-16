@@ -333,7 +333,7 @@ public enum GitSync {
         if foreign.id != nil {
             return failed("\(project.name): Unter dem Rechnernamen „\(machine)“ liegt auf dem Server schon ein gesicherter Stand, "
                 + "den dieser Rechner nicht kennt – heißen zwei Rechner gleich? Bitte einem der beiden einen eigenen Namen geben "
-                + "(MACHINE= in \(ProjectArchive.displayPath(RelayboxConfig.configURL.path))), dann nochmal. Es wurde nichts überschrieben. "
+                + "(rb rechner <neuer Name>, in der Mac-App: Einstellungen › Dieser Rechner), dann nochmal. Es wurde nichts überschrieben. "
                 + "War es dieser Rechner selbst (Ordner neu geholt)? Dann ebenso: diesem Rechner einen neuen Namen geben und "
                 + "„Stand holen“ – der alte Stand wird dann wie der eines anderen Rechners abgeholt.")
         }
@@ -564,6 +564,79 @@ public enum GitSync {
             let seconds = TimeInterval(line[line.index(after: space)...]) ?? 0
             return ParkedRef(ref: ref, machine: parsed.machine, branch: parsed.branch, committed: Date(timeIntervalSince1970: seconds))
         }
+    }
+
+    /// Why the server couldn't be asked or refused (for `parkedRefs(of:in:)` and `moveParkedRefs`).
+    public struct ServerProblem: Error, Equatable, Sendable {
+        public let reason: String
+    }
+
+    /// The parked states of `machine` on the server: `git ls-remote origin "refs/relaybox/<machine>/*"`, as ref and
+    /// commit ID. A project without `origin` has none. Failure: why the server couldn't be asked.
+    public static func parkedRefs(of machine: String, in dir: String) -> Result<[(ref: String, sha: String)], ServerProblem> {
+        guard !remoteURL(in: dir).isEmpty else { return .success([]) }
+        let prefix = "refs/relaybox/\(machine)/"
+        let args = ["ls-remote", "origin", prefix + "*"]
+        let r = runGit(args, cwd: dir)
+        if r.timedOut {
+            return .failure(ServerProblem(reason: "der Git-Server hat \(durationText(networkTimeout(for: args) ?? fetchTimeout)) lang nicht geantwortet"))
+        }
+        guard r.ok else { return .failure(ServerProblem(reason: errorReason(r.stderr, exitCode: r.exitCode))) }
+        let refs: [(ref: String, sha: String)] = r.stdout.split(separator: "\n").compactMap { line in
+            let cols = line.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            // `*` of ls-remote also matches deeper names: only `<prefix><encoded branch>` is a parked state
+            guard cols.count == 2, cols[1].hasPrefix(prefix), parseParkRef(cols[1])?.machine == machine else { return nil }
+            return (ref: cols[1], sha: cols[0])
+        }
+        return .success(refs)
+    }
+
+    /// What `moveParkedRefs` did.
+    public struct ParkMove: Equatable, Sendable {
+        /// States now under the new name.
+        public var moved = 0
+        /// States under the old name this working copy doesn't know as its own (`knowsParkedCommit`): left there.
+        public var notOurs = 0
+    }
+
+    /// Moves the parked states of `old` on the server to the same branch under `new` (`rb rechner`): one atomic push per
+    /// ref creates the new ref and deletes the old one; locally the old ref goes, the new one is set. Only states this
+    /// working copy knows as its own move – one it doesn't know belongs to a same-named machine (or to this machine
+    /// before its folder was cloned anew, RB-10) and stays under `old`, where `sync` treats it like any other machine's.
+    /// An existing ref under `new` is never overwritten (the push then fails). Failure: why (states moved until then
+    /// stay moved, the rest stays under `old`).
+    public static func moveParkedRefs(from old: String, to new: String, in dir: String) -> Result<ParkMove, ServerProblem> {
+        let list: [(ref: String, sha: String)]
+        switch parkedRefs(of: old, in: dir) {
+        case .success(let refs): list = refs
+        case .failure(let problem): return .failure(ServerProblem(reason: "Server nicht erreichbar (\(problem.reason))"))
+        }
+        let oldPrefix = "refs/relaybox/\(old)/"
+        var result = ParkMove()
+        for entry in list {
+            guard let branch = parseParkRef(entry.ref)?.branch, knowsParkedCommit(entry.sha, branch: branch, in: dir) else {
+                result.notOurs += 1
+                continue
+            }
+            let newRef = "refs/relaybox/\(new)/\(entry.ref.dropFirst(oldPrefix.count))"
+            // remembered as parked here, but the object is gone (cleaned up): fetch it, or the push has nothing to send
+            if !runGit(["cat-file", "-e", entry.sha + "^{commit}"], cwd: dir).ok {
+                let fetch = runGit(["fetch", "origin", entry.ref], cwd: dir)
+                if !fetch.ok {
+                    let reason = fetch.timedOut ? "keine Antwort vom Git-Server" : errorReason(fetch.stderr, exitCode: fetch.exitCode)
+                    return .failure(ServerProblem(reason: "Abholen fehlgeschlagen (\(reason))"))
+                }
+            }
+            let push = runGit(["push", "--atomic", "origin", "\(entry.sha):\(newRef)", ":\(entry.ref)"], cwd: dir)
+            if !push.ok {
+                let reason = push.timedOut ? "keine Antwort vom Git-Server" : errorReason(push.stderr, exitCode: push.exitCode)
+                return .failure(ServerProblem(reason: "Übertragen fehlgeschlagen (\(reason))"))
+            }
+            _ = runGit(["update-ref", newRef, entry.sha], cwd: dir)
+            _ = runGit(["update-ref", "-d", entry.ref], cwd: dir)
+            result.moved += 1
+        }
+        return .success(result)
     }
 
     /// Parked work younger than this on another branch is pointed out by `sync` – older work would only be noise

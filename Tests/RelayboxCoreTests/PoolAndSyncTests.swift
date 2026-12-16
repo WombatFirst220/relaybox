@@ -1262,6 +1262,142 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: c), parkedBefore)
     }
 
+    // MARK: rb rechner (RB-122)
+
+    private func serverRefs(_ remote: URL) throws -> [String] {
+        try git(["for-each-ref", "--format=%(refname)", "refs/relaybox/"], in: remote).split(separator: "\n").map(String.init)
+    }
+
+    func testParkedStatesMoveToTheNewNameAndTheNameIsCheckedFirst() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        try git(["checkout", "-q", "-b", "feature/x"], in: a)
+        try "auf x".write(to: a.appendingPathComponent("x.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        try git(["checkout", "-q", "main"], in: a)
+        try "auf main".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        let mainID = try git(["rev-parse", "refs/relaybox/alt/main"], in: remote)
+        let featureID = try git(["rev-parse", "refs/relaybox/alt/feature%2Fx"], in: remote)
+
+        XCTAssertEqual(try GitSync.parkedRefs(of: "alt", in: a.path).get().map(\.ref).sorted(),
+                       ["refs/relaybox/alt/feature%2Fx", "refs/relaybox/alt/main"])
+        XCTAssertEqual(try GitSync.parkedRefs(of: "neu", in: a.path).get().count, 0)
+        XCTAssertEqual(try GitSync.moveParkedRefs(from: "alt", to: "neu", in: a.path).get(), GitSync.ParkMove(moved: 2, notOurs: 0))
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/neu/feature%2Fx", "refs/relaybox/neu/main"])
+        XCTAssertEqual(try git(["rev-parse", "refs/relaybox/neu/main"], in: remote), mainID)
+        XCTAssertEqual(try git(["rev-parse", "refs/relaybox/neu/feature%2Fx"], in: remote), featureID)
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/alt/main"], cwd: a.path).ok, "old local ref gone")
+
+        // parking again under the new name works (the remembered commit belongs to the branch, not to the name)
+        try "mehr".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "neu").ok)
+        // another machine syncs: no note about a state that „weicht ab“, the old name is gone there as well
+        let synced = GitSync.sync(project: project, projectsDir: devB.path, machine: "b")
+        XCTAssertTrue(synced.ok, synced.message)
+        XCTAssertFalse(synced.message.contains("alt"), synced.message)
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/alt/main"], cwd: b.path).ok)
+
+        // a second machine that parks as „neu“: the name is taken – the base of the ✗ message of `rb rechner`
+        XCTAssertFalse(try GitSync.parkedRefs(of: "neu", in: b.path).get().isEmpty)
+    }
+
+    func testStatesThisFolderDoesNotKnowStayUnderTheOldName() throws {
+        let (project, devA, a, devB, b, remote) = try twoClones()
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "gleich").ok)
+        let parkedByA = try git(["rev-parse", "refs/relaybox/gleich/main"], in: remote)
+        // B carries the same name and gives itself a new one: A's work stays where it is
+        _ = GitSync.sync(project: project, projectsDir: devB.path, machine: "gleich")
+        XCTAssertEqual(try GitSync.moveParkedRefs(from: "gleich", to: "b", in: b.path).get(), GitSync.ParkMove(moved: 0, notOurs: 1))
+        XCTAssertEqual(try git(["rev-parse", "refs/relaybox/gleich/main"], in: remote), parkedByA)
+        XCTAssertEqual(try serverRefs(remote), ["refs/relaybox/gleich/main"])
+    }
+
+    func testProjectWithoutOriginHasNothingParked() throws {
+        let dir = tmp.appendingPathComponent("ohne")
+        try makeRepo(dir)
+        XCTAssertEqual(try GitSync.parkedRefs(of: "a", in: dir.path).get().count, 0)
+        XCTAssertEqual(try GitSync.moveParkedRefs(from: "a", to: "b", in: dir.path).get(), GitSync.ParkMove())
+    }
+
+    func testMachineRenameWritesOnlyTheNameAndMovesTheStates() throws {
+        let realBefore = realConfigModificationDate()
+        let (project, devA, a, devB, _, remote) = try twoClones()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try "# von Hand\nPOOL=\"/p\"\nPROJECTS=\"~/code\"\nMACHINE=\"alt\"\n".write(to: file, atomically: true, encoding: .utf8)
+        env.set("RELAYBOX_POOL", "/umgebung/pool")
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        let config = RelayboxConfig(poolPath: "/umgebung/pool", projectsDir: devA.path, machineName: "alt")
+        let elsewhere = ProjectEntry(name: "Anderswo", remote: remote.path)
+
+        var steps: [MachineRename.Step] = []
+        let report = MachineRename.run(config: config, projects: [project, elsewhere], newName: " neu ") { steps.append($0) }
+        XCTAssertNil(report.problem)
+        XCTAssertFalse(report.nameWasCleaned)
+        XCTAssertEqual(report.projects, [MachineRename.ProjectResult(name: "Demo", outcome: .moved(1)),
+                                         MachineRename.ProjectResult(name: "Anderswo", outcome: .notHere)])
+        XCTAssertEqual(steps, [.checking(project: "Demo"), .renamed(name: "neu", cleaned: false), .moving(project: "Demo"),
+                               .done(MachineRename.ProjectResult(name: "Demo", outcome: .moved(1))),
+                               .done(MachineRename.ProjectResult(name: "Anderswo", outcome: .notHere))])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                       "# von Hand\nPOOL=\"/p\"\nPROJECTS=\"~/code\"\nMACHINE=\"neu\"\n")
+        XCTAssertEqual(try serverRefs(remote), ["refs/relaybox/neu/main"])
+
+        // same name again: nothing to do
+        let again = MachineRename.run(config: RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "neu"),
+                                      projects: [project], newName: "neu")
+        XCTAssertTrue(again.unchanged)
+        XCTAssertEqual(again.projects, [])
+
+        // a name another machine parks under is refused, and nothing changes
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devB.path, machine: "b-rechner").ok)
+        let taken = MachineRename.run(config: RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "neu"),
+                                      projects: [project], newName: "b rechner")
+        XCTAssertEqual(taken.problem, .nameTaken(project: "Demo"))
+        XCTAssertTrue(taken.nameWasCleaned)
+        XCTAssertEqual(RelayboxConfig.loadFile()["MACHINE"], "neu")
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/b-rechner/main", "refs/relaybox/neu/main"])
+
+        // nothing left of the name; `--von` only towards this machine's own name
+        XCTAssertEqual(MachineRename.run(config: config, projects: [], newName: " . ").problem, .emptyName)
+        XCTAssertEqual(MachineRename.run(config: config, projects: [], newName: "x", oldName: "neu").problem,
+                       .notOwnName(current: "alt"))
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testMachineRenameFromAnOldNameOnlyMoves() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try "POOL=\"/p\"\nMACHINE=\"neu\"\n".write(to: file, atomically: true, encoding: .utf8)
+        try "von A".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        let config = RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "neu")
+        let report = MachineRename.run(config: config, projects: [project], newName: "neu", oldName: "alt")
+        XCTAssertNil(report.problem)
+        XCTAssertEqual(report.previous, "alt")
+        XCTAssertEqual(report.projects, [MachineRename.ProjectResult(name: "Demo", outcome: .moved(1))])
+        XCTAssertEqual(try serverRefs(remote), ["refs/relaybox/neu/main"])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "POOL=\"/p\"\nMACHINE=\"neu\"\n")
+    }
+
+    func testUnreachableServerIsReportedPerProject() throws {
+        let (project, devA, a, _, _, _) = try twoClones()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try git(["remote", "set-url", "origin", tmp.appendingPathComponent("weg.git").path], in: a)
+        let report = MachineRename.run(config: RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "alt"),
+                                       projects: [project], newName: "neu")
+        XCTAssertNil(report.problem, "an unreachable server doesn't stop the rename")
+        XCTAssertTrue(report.hasFailures)
+        guard case .failed(let reason) = report.projects.first?.outcome else { return XCTFail("\(report.projects)") }
+        XCTAssertTrue(reason.hasPrefix("Server nicht erreichbar ("), reason)
+        XCTAssertEqual(RelayboxConfig.loadFile()["MACHINE"], "neu")
+        XCTAssertNil(RelayboxConfig.loadFile()["POOL"], "no POOL written when the file had none")
+    }
+
     /// A parked commit that a branch on the server contains can be overwritten: nothing gets lost.
     func testParkedCommitContainedInAServerBranchIsNoForeignWork() throws {
         let (project, devA, a, devB, b, remote) = try twoClones()

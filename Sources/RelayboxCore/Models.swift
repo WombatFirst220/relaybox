@@ -543,10 +543,10 @@ public struct RelayboxConfig: Equatable, Sendable {
         return RelayboxConfig(poolPath: pool, projectsDir: projects, machineName: machine)
     }
 
-    /// Writes `POOL` – and `PROJECTS`/`MACHINE` only when a value is given – into the file. Every other line of it
+    /// Writes `POOL`, `PROJECTS` and `MACHINE` – each only when a value is given – into the file. Every other line of it
     /// (comments, settings of newer versions) stays as it is. Refuses values with a quote or a line break
     /// (`ConfigError.invalidPath`) without writing anything.
-    public static func saveFile(pool: String, projects: String?, machine: String?, to url: URL = configURL) throws {
+    public static func saveFile(pool: String?, projects: String?, machine: String?, to url: URL = configURL) throws {
         let values: [(String, String)] = [("POOL", pool), ("PROJECTS", projects), ("MACHINE", machine)].compactMap { key, value in
             value.map { (key, $0) }
         }
