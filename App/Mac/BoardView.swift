@@ -112,6 +112,11 @@ struct BoardView: View {
                         Section {
                             if !isCollapsed(stage) {
                                 ForEach(items) { item in itemRow(item) }
+                                if items.isEmpty {
+                                    // as in the empty column – instead of a blank gap under „Bauen (0)“
+                                    Text(emptyColumnText(stage))
+                                        .font(.caption).foregroundStyle(.tertiary)
+                                }
                             }
                         } header: {
                             stageHeader(stage, count: items.count)
@@ -520,28 +525,28 @@ struct BoardView: View {
     private func itemCard(_ item: WorkItem, accent: Color) -> some View {
         let isInspected = store.inspectedItemID == item.id
         let isMarked = selectedIDs.contains(item.id)
+        let pill = TintedPill(text: item.tag, color: item.isBug ? .red : accent,
+                              font: .caption2.monospacedDigit().weight(.bold)).cardText()
+        let title = Text(item.title).font(.callout.weight(.semibold)).cardText()
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Button {
-                    if isMarked { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
-                } label: {
-                    Image(systemName: isMarked ? "checkmark.square.fill" : "square")
-                        .font(.caption)
-                        .foregroundStyle(isMarked ? Color.accentColor : Color.secondary)
+            // Title beside the number while it gets at least ~110 pt; in a narrow column (small window, details
+            // open) it moves below the number and gets the whole card width – instead of „Luft-druck…“.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    markBox(item, isMarked: isMarked)
+                    pill
+                    title.lineLimit(2)
+                        .frame(minWidth: 110, idealWidth: 110, maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("\(item.tag) markieren")
-                .accessibilityValue(isMarked ? "markiert" : "nicht markiert")
-                .help("Für „Fertig“ oder „Löschen“ markieren")
-
-                Group {
-                    TintedPill(text: item.tag, color: item.isBug ? .red : accent,
-                               font: .caption2.monospacedDigit().weight(.bold))
-
-                    Text(item.title).font(.callout.weight(.semibold)).lineLimit(2)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        markBox(item, isMarked: isMarked)
+                        pill
+                        Spacer(minLength: 0)
+                    }
+                    title.lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .cardText()
-                Spacer(minLength: 0)
             }
 
             if !item.details.isEmpty {
@@ -584,6 +589,21 @@ struct BoardView: View {
             .accessibilityAddTraits(isInspected ? .isSelected : [])
             .accessibilitySortPriority(1)
         }
+    }
+
+    /// The mark box of a card: marks it for „Fertig“ or „Löschen“.
+    private func markBox(_ item: WorkItem, isMarked: Bool) -> some View {
+        Button {
+            if isMarked { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
+        } label: {
+            Image(systemName: isMarked ? "checkmark.square.fill" : "square")
+                .font(.caption)
+                .foregroundStyle(isMarked ? Color.accentColor : Color.secondary)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("\(item.tag) markieren")
+        .accessibilityValue(isMarked ? "markiert" : "nicht markiert")
+        .help("Für „Fertig“ oder „Löschen“ markieren")
     }
 
     /// What VoiceOver says for a card, e.g. „V-1, Regenmenge pro Stunde anzeigen, Bauen, Ungeprüft, 1 von 2
