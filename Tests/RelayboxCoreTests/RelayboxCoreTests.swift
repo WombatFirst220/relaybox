@@ -289,6 +289,26 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertFalse(GitHubUpdater.isNewer("1.0.0", than: "1.0.0"))
         XCTAssertFalse(GitHubUpdater.isNewer("0.9.9", than: "1.0.0"))
     }
+
+    func testVersionComparisonWithPreReleases() {
+        // the finished version is newer than its pre-release; a pre-release is only offered to pre-release users
+        XCTAssertTrue(GitHubUpdater.isNewer("1.1.0", than: "1.1.0-beta"))
+        XCTAssertFalse(GitHubUpdater.isNewer("1.1.0-beta", than: "1.0.0"))
+        XCTAssertTrue(GitHubUpdater.isNewer("1.1.0-beta.2", than: "1.1.0-beta.1"))
+        XCTAssertTrue(GitHubUpdater.isNewer("1.1.0-beta.10", than: "1.1.0-beta.2"))
+        XCTAssertFalse(GitHubUpdater.isNewer("1.1.0-beta.2", than: "1.1.0-beta.10"))
+        XCTAssertTrue(GitHubUpdater.isNewer("1.1.0-rc1", than: "1.1.0-beta.10"))
+        XCTAssertTrue(GitHubUpdater.isNewer("1.2.0-beta", than: "1.1.0-beta"))
+        XCTAssertFalse(GitHubUpdater.isNewer("1.2.0-beta", than: "1.2.0"))
+        XCTAssertFalse(GitHubUpdater.isNewer("1.1.0-beta", than: "1.1.0-beta"))
+        // prefix, missing places, more than one digit, extra text after the number
+        XCTAssertTrue(GitHubUpdater.isNewer("v1.0.1", than: "1.0.0"))
+        XCTAssertTrue(GitHubUpdater.isNewer("1.0.10", than: "1.0.9"))
+        XCTAssertTrue(GitHubUpdater.isNewer("2.0", than: "1.9.9"))
+        XCTAssertFalse(GitHubUpdater.isNewer("1.0", than: "1.0.0"))
+        XCTAssertFalse(GitHubUpdater.isNewer("1.0.0", than: "1.0.0"))
+        XCTAssertTrue(GitHubUpdater.isNewer("1.0.1 (2)", than: "1.0.0"))
+    }
 }
 
 final class AIRunnerArgumentTests: XCTestCase {

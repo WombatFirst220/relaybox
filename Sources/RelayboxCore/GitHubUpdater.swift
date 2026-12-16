@@ -60,15 +60,43 @@ public enum GitHubUpdater {
     }
     #endif
 
+    /// Ist `remote` neuer als `current`? Eine Fassung ist eine Zahlenfolge (`1.2.0`, fehlende Stellen = 0) mit
+    /// optionalem Zusatz nach `-` oder `+` (`1.2.0-beta.2`). Bei gleicher Zahlenfolge ist die Fassung ohne Zusatz
+    /// neuer; zwei Zusätze werden als Text mit Zahlenvergleich geordnet (`beta.2` < `beta.10` < `rc1`).
+    /// Eine Fassung mit Zusatz gilt nur als neuer, wenn die installierte selbst einen Zusatz trägt – so wird eine
+    /// Vorabfassung niemandem angeboten, der eine fertige Fassung nutzt.
     public static func isNewer(_ remote: String, than current: String) -> Bool {
-        let r = remote.split(separator: ".").compactMap { Int($0) }
-        let c = current.split(separator: ".").compactMap { Int($0) }
-        let count = max(r.count, c.count)
+        let r = parts(remote)
+        let c = parts(current)
+        if r.suffix != nil && c.suffix == nil { return false }
+        let count = max(r.numbers.count, c.numbers.count)
         for i in 0..<count {
-            let rv = i < r.count ? r[i] : 0
-            let cv = i < c.count ? c[i] : 0
+            let rv = i < r.numbers.count ? r.numbers[i] : 0
+            let cv = i < c.numbers.count ? c.numbers[i] : 0
             if rv != cv { return rv > cv }
         }
-        return false
+        switch (r.suffix, c.suffix) {
+        case (nil, .some): return true
+        case let (.some(rs), .some(cs)):
+            return rs.compare(cs, options: [.numeric, .caseInsensitive]) == .orderedDescending
+        default: return false
+        }
+    }
+
+    /// Zerlegt „v1.2.0-beta.2“ in `[1, 2, 0]` und „beta.2“: führendes `v` weg, am ersten `-` oder `+` teilen,
+    /// vorn je Stelle nur die führenden Ziffern lesen (ohne Ziffern: 0). Ein leerer Zusatz zählt als keiner.
+    private static func parts(_ v: String) -> (numbers: [Int], suffix: String?) {
+        var s = Substring(v.trimmingCharacters(in: .whitespaces))
+        if s.first == "v" || s.first == "V" { s = s.dropFirst() }
+        var suffix: String?
+        if let cut = s.firstIndex(where: { $0 == "-" || $0 == "+" }) {
+            let rest = s[s.index(after: cut)...]
+            suffix = rest.isEmpty ? nil : String(rest)
+            s = s[..<cut]
+        }
+        let numbers = s.split(separator: ".", omittingEmptySubsequences: false).map { part -> Int in
+            Int(String(part.prefix(while: { $0.isASCII && $0.isNumber }))) ?? 0
+        }
+        return (numbers, suffix)
     }
 }
