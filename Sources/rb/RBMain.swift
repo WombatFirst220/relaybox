@@ -59,8 +59,11 @@ struct RBMain {
                 }
             }
             print()
-            UI.info("Einrichten:  rb pool setzen ~/kDrive/Relaybox-Pool")
+            if detected.isEmpty { UI.info(PoolMigration.noSyncFolderHint) }
+            UI.info("Einrichten:  rb pool setzen \(PoolMigration.examplePoolPath(detected: detected))")
+            #if os(macOS)
             UI.info("Oder öffne einmal Relaybox.app.")
+            #endif
             print()
             return 1
         }
@@ -373,8 +376,10 @@ struct RBMain {
             for d in detected { print("  \(UI.cyan("•")) \(UI.pad(d.service, to: 16)) \(UI.dim(d.path))") }
         }
         print()
-        print("  \(UI.dim("Umziehen:  rb pool umziehen ~/kDrive/Relaybox-Pool"))")
-        print("  \(UI.dim("Verbinden: rb pool setzen ~/kDrive/Relaybox-Pool"))")
+        let example = PoolMigration.examplePoolPath(detected: detected)
+        if detected.isEmpty { print("  \(UI.dim(PoolMigration.noSyncFolderHint))") }
+        print("  \(UI.dim("Umziehen:  rb pool umziehen \(example)"))")
+        print("  \(UI.dim("Verbinden: rb pool setzen \(example)"))")
         print("  \(UI.dim("Projekte:  rb pool projekte ~/code"))")
         print()
         return 0

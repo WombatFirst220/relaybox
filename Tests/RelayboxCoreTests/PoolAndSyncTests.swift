@@ -16,6 +16,35 @@ final class PoolAndSyncTests: XCTestCase {
         try? FileManager.default.removeItem(at: tmp)
     }
 
+    // MARK: setup hints
+
+    func testExamplePoolPathUsesTheFirstDetectedSyncFolder() throws {
+        let home = tmp.appendingPathComponent("home").path
+        try FileManager.default.createDirectory(atPath: home + "/Nextcloud", withIntermediateDirectories: true)
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "~/Nextcloud/Relaybox-Pool")
+    }
+
+    func testExamplePoolPathWithASpaceIsQuoted() throws {
+        let home = tmp.appendingPathComponent("home").path
+        try FileManager.default.createDirectory(atPath: home + "/Library/Mobile Documents/com~apple~CloudDocs",
+                                                withIntermediateDirectories: true)
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home),
+                       "\"~/Library/Mobile Documents/com~apple~CloudDocs/Relaybox-Pool\"")
+        // a folder outside home keeps its full path
+        let outside = PoolMigration.DetectedFolder(service: "Syncthing", path: "/mnt/sync")
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: [outside], home: home), "/mnt/sync/Relaybox-Pool")
+    }
+
+    func testExamplePoolPathWithoutSyncFolderIsAPlaceholder() throws {
+        let home = tmp.appendingPathComponent("home").path
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let detected = PoolMigration.detectSyncFolders(home: home)
+        XCTAssertTrue(detected.isEmpty)
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "<dein Sync-Ordner>/Relaybox-Pool")
+    }
+
     // MARK: projects.conf
 
     func testProjectsConfReadsRelayboxAndOlderLayout() {

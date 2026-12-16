@@ -158,6 +158,20 @@ public enum PoolMigration {
         return found
     }
 
+    /// The pool path to show in setup hints (`rb pool setzen <…>`): `Relaybox-Pool` in the first detected sync folder,
+    /// written with `~` when it lies in `home` and in double quotes when it contains a space (rb expands the `~` itself).
+    /// Without a detected folder a placeholder that can't be copied by mistake.
+    public static func examplePoolPath(detected: [DetectedFolder], home: String = RelayboxPaths.home) -> String {
+        guard let first = detected.first else { return "<dein Sync-Ordner>/Relaybox-Pool" }
+        var path = URL(fileURLWithPath: first.path).appendingPathComponent("Relaybox-Pool").path
+        if path.hasPrefix(home + "/") { path = "~" + path.dropFirst(home.count) }
+        return path.contains(" ") ? "\"\(path)\"" : path
+    }
+
+    /// Said before the placeholder of `examplePoolPath` when no sync folder was detected.
+    public static let noSyncFolderHint =
+        "Kein Sync-Ordner erkannt – nimm einen Ordner, den dein Sync-Dienst (kDrive, Nextcloud, Syncthing, Dropbox …) auf allen Rechnern abgleicht."
+
     /// Connects this machine to the pool at `path`. In the configuration file only `POOL` changes (and `PROJECTS`
     /// when `projectsDir` is given); the other lines stay as they are in the file – environment variables such as
     /// `RELAYBOX_PROJECTS` never end up in it.

@@ -16,7 +16,7 @@ chmod +x "$BIN/rb"
 echo "✓ rb installiert unter $BIN/rb"
 case ":$PATH:" in
   *":$BIN:"*)
-    echo "  Einrichten: rb pool setzen ~/kDrive/Relaybox-Pool"
+    echo "  Einrichten: rb pool   (zeigt erkannte Sync-Ordner und den passenden Befehl)"
     echo "  Starten:    rb"
     ;;
   *)
@@ -26,6 +26,6 @@ case ":$PATH:" in
     echo "    echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile"
     echo "  Für dieses Terminal sofort:"
     echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
-    echo "  Bis dahin geht es auch mit vollem Pfad: $BIN/rb pool setzen ~/kDrive/Relaybox-Pool"
+    echo "  Einrichten: rb pool   (zeigt erkannte Sync-Ordner und den passenden Befehl)"
     ;;
 esac
