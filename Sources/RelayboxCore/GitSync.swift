@@ -345,7 +345,7 @@ public enum GitSync {
         if let pushed = commitID("HEAD", in: path) {
             _ = runGit(["config", "--local", parkedConfigKey(branch: branch), pushed], cwd: path)
         }
-        let saved = dirty > 0 ? "\(dirty) Dateien" : "aktueller Commit"
+        let saved = dirty == 0 ? "aktueller Commit" : dirty == 1 ? "1 Datei" : "\(dirty) Dateien"
         return SyncResult(ok: true, message: "\(project.name): Stand gesichert (\(saved)) → \(branch) auf \(machine)",
                           issue: .none, project: project.name)
     }

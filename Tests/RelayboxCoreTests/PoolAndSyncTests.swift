@@ -909,6 +909,7 @@ final class PoolAndSyncTests: XCTestCase {
         try "wip".write(to: a.appendingPathComponent("wip"), atomically: true, encoding: .utf8)
         let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
         XCTAssertTrue(parked.ok, parked.message)
+        XCTAssertEqual(parked.message, "Demo: Stand gesichert (1 Datei) → feature/x auf A")
         XCTAssertFalse(GitSync.runGit(["ls-remote", "--exit-code", "origin", "refs/relaybox/A"], cwd: a.path).ok)
 
         let mainBefore = try git(["rev-parse", "HEAD"], in: b)
@@ -924,11 +925,15 @@ final class PoolAndSyncTests: XCTestCase {
         try git(["switch", "-q", "-c", "feature"], in: a)
         let p2 = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
         XCTAssertTrue(p2.ok, p2.message)
+        XCTAssertEqual(p2.message, "Demo: Stand gesichert (aktueller Commit) → feature auf A")
 
         // A parks on main → B fast-forwards
         try git(["switch", "-q", "main"], in: a)
         try "more".write(to: a.appendingPathComponent("more"), atomically: true, encoding: .utf8)
-        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "A").ok)
+        try "andere".write(to: a.appendingPathComponent("andere"), atomically: true, encoding: .utf8)
+        let p3 = GitSync.park(project: project, projectsDir: devA.path, machine: "A")
+        XCTAssertTrue(p3.ok, p3.message)
+        XCTAssertEqual(p3.message, "Demo: Stand gesichert (2 Dateien) → main auf A")
         let s2 = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
         XCTAssertTrue(s2.ok, s2.message)
         XCTAssertEqual(try git(["rev-parse", "HEAD"], in: b), try git(["rev-parse", "HEAD"], in: a))
