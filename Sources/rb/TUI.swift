@@ -148,6 +148,8 @@ final class RelayboxTUI {
     private var aiPickerDrives: [DriveKind] = []
     private var aiPickerIdx = 0
     private var aiPickerForRelease = false
+    /// The build AI set when the picker opened (shown as „· Standard“, preselected).
+    private var aiPickerDefault: DriveKind?
 
     private var createKindIdx = 0
     private var formTitle = ""
@@ -398,7 +400,9 @@ final class RelayboxTUI {
         guard requireProject() != nil else { return }
         aiPickerDrives = AIRunner.installedDrives()
         guard !aiPickerDrives.isEmpty else { say(.error, "Keine KI-CLI gefunden."); return }
-        aiPickerIdx = aiPickerDrives.firstIndex(of: ctx.pool.loadOrganization().cli.develop) ?? 0
+        let standard = ctx.pool.loadOrganization().cli.develop
+        aiPickerDefault = standard
+        aiPickerIdx = aiPickerDrives.firstIndex(of: standard) ?? 0
         aiPickerForRelease = forRelease
         overlay = .aiPicker
     }
@@ -1432,20 +1436,33 @@ final class RelayboxTUI {
         return text
     }
 
+    /// The picker's title says what the AI starts for: the release, the focused item (its title cut with „…“ so the
+    /// frame keeps at least one „─“ of `width`) or the project alone – the same choice `launchPickedAI` makes.
+    private func aiPickerTitle(width: Int) -> String {
+        let name = TerminalText.line(selectedProject?.name ?? "")
+        if aiPickerForRelease { return " Neue Fassung veröffentlichen · \(name) " }
+        guard let it = focusedItem else { return " KI starten · \(name) (ohne Vorhaben) " }
+        let head = " KI starten · \(name) · \(it.tag) "
+        let title = TerminalText.line(it.title)
+        let room = width - 2 - TerminalText.width(head)  // a space and one „─“ after the title
+        guard TerminalText.width(title) > room else { return head + title + " " }
+        return head + (room > 1 ? TerminalText.prefix(title, width: room - 1) + "…" : "") + " "
+    }
+
     private func renderOverlay(cols: Int, rows: Int) -> String {
         var boxLines: [String] = []
         var w = min(cols - 4, 62)
         let iw = w - 2
         switch overlay {
         case .aiPicker:
-            let title = aiPickerForRelease ? " Neue Fassung veröffentlichen " : " KI starten · \(selectedProject?.name ?? "") "
-            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(title, iw, fill: "─"))╮\(pal.reset)")
+            boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(aiPickerTitle(width: iw), iw, fill: "─"))╮\(pal.reset)")
             for (i, d) in aiPickerDrives.enumerated() {
                 let sel = i == aiPickerIdx
-                let line = " \(sel ? "❯" : " ") [\(i + 1)] \(d.label) (\(d.cliSlug))"
+                let line = " \(sel ? "❯" : " ") [\(i + 1)] \(d.label) · \(d.cliSlug)\(d == aiPickerDefault ? " · Standard" : "")"
                 boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(pal.text)\(padPlain(line, iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            boxLines.append("\(pal.acc)╰\(padPlain("─ [1-4/Enter] Start · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
+            let keys = aiPickerDrives.count == 1 ? "[Enter]" : "[1-\(aiPickerDrives.count)/Enter]"
+            boxLines.append("\(pal.acc)╰\(padPlain("─ \(keys) Start · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
         case .createType:
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Neu anlegen ", iw, fill: "─"))╮\(pal.reset)")
             for (i, k) in CreateKind.allCases.enumerated() {
