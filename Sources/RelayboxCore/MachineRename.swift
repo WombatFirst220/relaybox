@@ -21,6 +21,9 @@ public enum MachineRename {
         /// States under the old name this folder doesn't know as its own (another machine of the same name, or this one
         /// before the folder was cloned anew): they stay under the old name.
         public var notOurs = 0
+        /// The server of this project couldn't be asked whether the new name is free (the rename went on anyway, like
+        /// for a project whose states can't be moved now): say so, a same-named machine would show up only later.
+        public var nameUnchecked = false
     }
 
     /// What `run` is doing, as it happens (the terminal prints along).
@@ -100,13 +103,21 @@ public enum MachineRename {
         }
 
         let local = projects.filter { isHere($0, config: config) }
+        // servers that couldn't be asked whether the name is free: the rename goes on (the states there stay under the
+        // old name, to be moved later with `--von`), but the project's line says the name wasn't checked there
+        var unchecked: Set<String> = []
         // (b) only a rename checks the name: with `--von` this machine parks under it already
         if oldName == nil {
             for p in local {
                 step(.checking(project: p.name))
-                if case .success(let refs) = GitSync.parkedRefs(of: clean, in: path(p, config)), !refs.isEmpty {
+                switch GitSync.parkedRefs(of: clean, in: path(p, config)) {
+                case .success(let refs) where !refs.isEmpty:
                     report.problem = .nameTaken(project: p.name)
                     return report
+                case .success:
+                    break
+                case .failure:
+                    unchecked.insert(p.name)
                 }
             }
             do {
@@ -125,9 +136,12 @@ public enum MachineRename {
                 result = ProjectResult(name: p.name, outcome: .notHere)
             } else {
                 step(.moving(project: p.name))
+                let nameUnchecked = unchecked.contains(p.name)
                 switch GitSync.moveParkedRefs(from: previous, to: clean, in: path(p, config)) {
-                case .success(let move): result = ProjectResult(name: p.name, outcome: .moved(move.moved), notOurs: move.notOurs)
-                case .failure(let problem): result = ProjectResult(name: p.name, outcome: .failed(problem.reason))
+                case .success(let move):
+                    result = ProjectResult(name: p.name, outcome: .moved(move.moved), notOurs: move.notOurs, nameUnchecked: nameUnchecked)
+                case .failure(let problem):
+                    result = ProjectResult(name: p.name, outcome: .failed(problem.reason), nameUnchecked: nameUnchecked)
                 }
             }
             report.projects.append(result)

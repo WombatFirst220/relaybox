@@ -1388,6 +1388,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(report.nameWasCleaned)
         XCTAssertEqual(report.projects, [MachineRename.ProjectResult(name: "Demo", outcome: .moved(1)),
                                          MachineRename.ProjectResult(name: "Anderswo", outcome: .notHere)])
+        XCTAssertFalse(report.projects.contains(where: \.nameUnchecked), "a reachable server checks the name")
         XCTAssertEqual(steps, [.checking(project: "Demo"), .renamed(name: "neu", cleaned: false), .moving(project: "Demo"),
                                .done(MachineRename.ProjectResult(name: "Demo", outcome: .moved(1))),
                                .done(MachineRename.ProjectResult(name: "Anderswo", outcome: .notHere))])
@@ -1444,6 +1445,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(report.hasFailures)
         guard case .failed(let reason) = report.projects.first?.outcome else { return XCTFail("\(report.projects)") }
         XCTAssertTrue(reason.hasPrefix("Server nicht erreichbar ("), reason)
+        XCTAssertEqual(report.projects.first?.nameUnchecked, true, "the project's line says the name wasn't checked there")
         XCTAssertEqual(RelayboxConfig.loadFile()["MACHINE"], "neu")
         XCTAssertNil(RelayboxConfig.loadFile()["POOL"], "no POOL written when the file had none")
     }

@@ -702,6 +702,10 @@ final class RelayboxStore {
             default:
                 break
             }
+            if p.nameUnchecked {
+                lines.append("\(p.name): Ob „\(report.name)“ dort schon ein anderer Rechner nutzt, ließ sich nicht prüfen – "
+                    + "falls ja, meldet „Stand sichern“ das und überschreibt nichts.")
+            }
         }
         return ActionResult(ok: !report.hasFailures, text: lines.joined(separator: "\n"))
     }

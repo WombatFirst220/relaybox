@@ -513,6 +513,10 @@ struct RBMain {
         case .failed(let reason):
             UI.warn("\(name): \(UI.t(reason)) – der Stand bleibt unter „\(old)“ liegen. Nachholen: rb rechner \(new) --von \(old)")
         }
+        if p.nameUnchecked {
+            UI.warn("\(name): Ob „\(new)“ dort schon ein anderer Rechner nutzt, ließ sich nicht prüfen – falls ja, "
+                + "meldet „rb park“ das und überschreibt nichts.")
+        }
     }
 
     /// After the projects folder changed: where rb now looks – and that a `RELAYBOX_PROJECTS` still wins.
