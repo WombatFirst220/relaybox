@@ -717,7 +717,7 @@ final class RelayboxStore {
         return ActionResult(ok: !report.hasFailures, text: lines.joined(separator: "\n"))
     }
 
-    /// Like `rb projekte-ordner <Pfad>`: where the projects lie on this Mac (and where projects of other machines are
+    /// Like `rb pool projekte <Ordner>`: where the projects lie on this Mac (and where projects of other machines are
     /// fetched to). Only `PROJECTS=` of the configuration changes; no project is moved.
     func setProjectsFolder(_ path: String) -> ActionResult {
         do {

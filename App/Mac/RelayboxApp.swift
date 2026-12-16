@@ -51,7 +51,7 @@ struct RelayboxApp: App {
                     .keyboardShortcut("2", modifiers: .command)
                     .disabled(!store.showsBoard)
                 // no Esc shortcut here: in the main menu it would catch Esc in the whole window (fields, sheets);
-                // Esc closes the details through `onExitCommand` instead
+                // Esc closes the details through the key monitor in `ContentView.handleEscape` instead
                 Button("Details schließen") { store.inspectedItemID = nil }
                     .disabled(store.inspectedItemID == nil)
             }
