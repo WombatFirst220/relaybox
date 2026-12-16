@@ -81,16 +81,18 @@ public enum LegacyPoolImport {
         // Categories (organize.json → categories)
         if let data = try? Data(contentsOf: src.appendingPathComponent("organize.json")),
            let legacyOrg = try? JSONDecoder().decode(Organization.self, from: data), !legacyOrg.categories.isEmpty {
-            var org = pool.loadOrganization()
-            for cat in legacyOrg.categories {
-                if let i = org.categories.firstIndex(where: { $0.name == cat.name }) {
-                    for p in cat.projects where !org.categories[i].projects.contains(p) { org.categories[i].projects.append(p) }
-                } else {
-                    org.categories.append(cat)
-                    report.categories += 1
+            var added = 0
+            try pool.updateOrganization { org in
+                for cat in legacyOrg.categories {
+                    if let i = org.categories.firstIndex(where: { $0.name == cat.name }) {
+                        for p in cat.projects where !org.categories[i].projects.contains(p) { org.categories[i].projects.append(p) }
+                    } else {
+                        org.categories.append(cat)
+                        added += 1
+                    }
                 }
             }
-            try pool.saveOrganization(org)
+            report.categories += added
         }
 
         // Features and Vorhaben per project folder found in the old pool

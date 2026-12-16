@@ -128,6 +128,8 @@ public final class TaskPool: Sendable {
             switch self {
             case .legacyPool(let p):
                 "\(p) ist ein Pool im älteren roam/Signalbox-Format; seine Projektliste schreibt Relaybox nicht um. Bitte einen neuen Pool setzen und mit `rb pool importieren` übernehmen."
+            case .unreadable("organize.json", _):
+                "Die Einstellungen im Pool (organize.json) lassen sich gerade nicht lesen – es wurde nichts geändert. Ist der Sync-Ordner fertig geladen? Dann nochmal."
             case .unreadable("projects.conf", let reason):
                 "Die Projektliste im Pool lässt sich gerade nicht lesen (\(reason)) – es wurde nichts geändert. Ist der Sync-Ordner fertig geladen? Dann nochmal."
             case .unreadable(let file, let reason):
@@ -161,13 +163,14 @@ public final class TaskPool: Sendable {
 
     public func removeProject(named name: String) throws {
         var list = try readProjects()
+        _ = try readOrganizationRaw()  // both files must be readable before either is changed
         list.removeAll { $0.name == name }
         try saveProjects(list)
-        var org = loadOrganization()
-        for i in org.categories.indices {
-            org.categories[i].projects.removeAll { $0 == name }
+        try updateOrganization { org in
+            for i in org.categories.indices {
+                org.categories[i].projects.removeAll { $0 == name }
+            }
         }
-        try saveOrganization(org)
     }
 
     // MARK: - Organization (`organize.json`)
@@ -180,17 +183,69 @@ public final class TaskPool: Sendable {
         return org
     }
 
+    /// The raw content of `organize.json`: `[:]` when the file doesn't exist; throws `PoolError.unreadable` when it
+    /// exists but isn't a readable JSON object (cut off, not yet downloaded, no rights) – it must not be written then.
+    func readOrganizationRaw() throws -> [String: Any] {
+        guard FileManager.default.fileExists(atPath: organizeURL.path) else { return [:] }
+        let data: Data
+        do {
+            data = try Data(contentsOf: organizeURL)
+        } catch {
+            throw PoolError.unreadable("organize.json", error.localizedDescription)
+        }
+        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw PoolError.unreadable("organize.json", "kein gültiges JSON")
+        }
+        return raw
+    }
+
     /// Writes `categories` and `cli` and keeps every other key already in `organize.json`, so a pool that other
-    /// tools (or older versions) also use doesn't lose their settings.
+    /// tools (or older versions) also use doesn't lose their settings. Prefer `updateOrganization`, which only
+    /// writes what really changed.
     public func saveOrganization(_ org: Organization) throws {
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        var merged = try readOrganizationRaw()
         let ours = try Self.encoder.encode(org)
-        var merged = (try? Data(contentsOf: organizeURL))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         if let fresh = try JSONSerialization.jsonObject(with: ours) as? [String: Any] {
             for (k, v) in fresh { merged[k] = v }
         }
-        let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
+        try writeOrganizationRaw(merged)
+    }
+
+    /// Read-modify-write of `organize.json`: reads it fresh, applies `change` and writes back only what changed –
+    /// `categories` as a whole, and in `cli` only the roles whose value changed. A value this version doesn't know
+    /// (e.g. a newer AI name) stays in the file until exactly that role is set anew. Throws without writing when the
+    /// file exists but can't be read.
+    public func updateOrganization(_ change: (inout Organization) throws -> Void) throws {
+        var raw = try readOrganizationRaw()
+        let before = Self.decodeOrganization(raw)
+        var after = before
+        try change(&after)
+        if after.categories != before.categories {
+            raw["categories"] = try JSONSerialization.jsonObject(with: Self.encoder.encode(after.categories))
+        }
+        if after.cli != before.cli {
+            var cli = raw["cli"] as? [String: Any] ?? [:]
+            if after.cli.develop != before.cli.develop { cli["develop"] = after.cli.develop.rawValue }
+            if after.cli.plan != before.cli.plan { cli["plan"] = after.cli.plan.rawValue }
+            if after.cli.review != before.cli.review { cli["review"] = after.cli.review.rawValue }
+            if after.cli.design != before.cli.design { cli["design"] = after.cli.design.rawValue }
+            if after.cli.autoMergeAfterGreenReview != before.cli.autoMergeAfterGreenReview {
+                cli["autoMergeAfterGreenReview"] = after.cli.autoMergeAfterGreenReview
+            }
+            raw["cli"] = cli
+        }
+        try writeOrganizationRaw(raw)
+    }
+
+    private static func decodeOrganization(_ raw: [String: Any]) -> Organization {
+        guard let data = try? JSONSerialization.data(withJSONObject: raw),
+              let org = try? decoder.decode(Organization.self, from: data) else { return Organization() }
+        return org
+    }
+
+    private func writeOrganizationRaw(_ raw: [String: Any]) throws {
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: organizeURL, options: .atomic)
     }
 

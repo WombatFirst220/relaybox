@@ -117,6 +117,25 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         self.autoMergeAfterGreenReview = autoMergeAfterGreenReview
     }
 
+    private enum CodingKeys: String, CodingKey { case develop, plan, review, design, autoMergeAfterGreenReview }
+
+    /// Field by field: an unknown AI name (a newer version on another machine) or a missing key falls back to the
+    /// default for that one field only – the others keep their values. The rules (cross review, design) apply as in
+    /// `init`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = CLIDriveConfig()
+        func drive(_ key: CodingKeys) -> DriveKind? { (try? c.decodeIfPresent(DriveKind.self, forKey: key)) ?? nil }
+        self.init(
+            develop: drive(.develop) ?? fallback.develop,
+            plan: drive(.plan) ?? fallback.plan,
+            review: drive(.review) ?? fallback.review,
+            design: drive(.design) ?? fallback.design,
+            autoMergeAfterGreenReview: ((try? c.decodeIfPresent(Bool.self, forKey: .autoMergeAfterGreenReview)) ?? nil)
+                ?? fallback.autoMergeAfterGreenReview
+        )
+    }
+
     public var effectiveDesign: DriveKind {
         DriveRules.sanitizedDesignDrive(design)
     }

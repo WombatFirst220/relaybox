@@ -108,6 +108,66 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadOrganization().cli.design, .agy)
     }
 
+    private func organizeJSON() throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: Data(contentsOf: tmp.appendingPathComponent("organize.json"))) as? [String: Any] ?? [:]
+    }
+
+    func testUnknownDriveValueOnlyResetsItsOwnFieldAndSurvivesSaving() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        try #"{"categories":[{"name":"K","projects":["A"]}],"cli":{"develop":"claude","plan":"claude","review":"gemini3","design":"agy","autoMergeAfterGreenReview":true}}"#
+            .write(to: url, atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let cli = pool.loadOrganization().cli
+        XCTAssertTrue(cli.autoMergeAfterGreenReview)
+        XCTAssertEqual(cli.design, .agy)
+        XCTAssertEqual(cli.review, .codex, "unknown reviewer: that one field falls back to the default")
+
+        try pool.updateOrganization { $0.cli.plan = .codex }
+        let raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["review"] as? String, "gemini3", "a value this version doesn't know stays in the file")
+        XCTAssertEqual(raw["autoMergeAfterGreenReview"] as? Bool, true)
+        XCTAssertEqual(raw["plan"] as? String, "codex")
+        XCTAssertEqual(raw["design"] as? String, "agy")
+        XCTAssertNotNil(try organizeJSON()["categories"] as? [[String: Any]])
+        XCTAssertEqual(pool.loadOrganization().categories, [ProjectCategory(name: "K", projects: ["A"])])
+
+        // setting exactly that role replaces the unknown value
+        try pool.updateOrganization { $0.cli.review = .agy }
+        XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["review"] as? String, "agy")
+    }
+
+    func testChangingTheBuilderKeepsTheCrossReviewRule() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        try #"{"cli":{"develop":"claude","review":"gemini3"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.updateOrganization { $0.cli.develop = .codex }
+        let cli = pool.loadOrganization().cli
+        XCTAssertEqual(cli.develop, .codex)
+        XCTAssertTrue(DriveRules.canReview(reviewer: cli.review, developedWith: cli.develop), "reviewer \(cli.review) for codex")
+        XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["develop"] as? String, "codex")
+    }
+
+    func testUnreadableOrganizeJSONIsNeverOverwritten() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        let cut = Data(#"{"categories":[{"name":"K","projects":["A","#.utf8)
+        try cut.write(to: url)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        XCTAssertThrowsError(try pool.updateOrganization { $0.cli.plan = .codex }) { error in
+            XCTAssertTrue(error.localizedDescription.contains("organize.json"), error.localizedDescription)
+        }
+        XCTAssertThrowsError(try pool.saveOrganization(Organization()))
+        try pool.saveProjects([ProjectEntry(name: "A")])
+        XCTAssertThrowsError(try pool.removeProject(named: "A"))
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["A"], "nothing changes when one of the two files can't be read")
+        XCTAssertEqual(try Data(contentsOf: url), cut)
+    }
+
+    func testMissingOrganizeJSONIsCreated() throws {
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("neu").path, machineName: "m")
+        try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: [])] }
+        XCTAssertEqual(pool.loadOrganization().categories.map(\.name), ["K"])
+    }
+
     // MARK: review verdict
 
     func testReviewVerdictUsesLastResultLine() {

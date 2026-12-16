@@ -639,38 +639,43 @@ enum WorkflowCommands {
     }
 
     static func drivesCommand(ctx: CLIContext, args: [String]) -> Int32 {
-        var org = ctx.pool.loadOrganization()
+        let org = ctx.pool.loadOrganization()
         if args.count >= 2, args[0].lowercased() == "setzen" || args[0].lowercased() == "set" {
             let role = args[1].lowercased()
             let val = args.count >= 3 ? args[2] : ""
+            // only the one role is written (read fresh right before), so other roles and unknown values stay
+            let change: (inout Organization) -> Void
             if role == "auto-merge" {
-                org.cli.autoMergeAfterGreenReview = ["1", "an", "on", "true", "ja"].contains(val.lowercased())
+                let on = ["1", "an", "on", "true", "ja"].contains(val.lowercased())
+                change = { $0.cli.autoMergeAfterGreenReview = on }
             } else if DriveKind.fromCLI(val) == nil {
                 UI.err("Unbekannte KI „\(val)“. Erlaubt: claude, codex, agy, copilot.")
                 return 2
             } else if let kind = DriveKind.fromCLI(val) {
                 switch role {
-                case "bauen", "develop": org.cli.develop = kind
-                case "planen", "plan": org.cli.plan = kind
+                case "bauen", "develop": change = { $0.cli.develop = kind }
+                case "planen", "plan": change = { $0.cli.plan = kind }
                 case "pruefen", "prüfen", "review":
                     guard DriveRules.canReview(reviewer: kind, developedWith: org.cli.develop) else {
                         UI.err("Prüfer darf nicht vom selben Hersteller wie der Bau-Antrieb (\(org.cli.develop.label)) sein.")
                         return 2
                     }
-                    org.cli.review = kind
+                    change = { $0.cli.review = kind }
                 case "design", "asset":
                     guard DriveRules.isAllowedForDesign(kind) else {
                         UI.err("Für Design & Assets sind nur GPT (codex) oder Gemini (agy) erlaubt – niemals Claude.")
                         return 2
                     }
-                    org.cli.design = kind
+                    change = { $0.cli.design = kind }
                 default:
                     UI.err("Unbekannte Rolle „\(role)“ (bauen, planen, pruefen, design, auto-merge).")
                     return 2
                 }
+            } else {
+                return 2
             }
             do {
-                try ctx.pool.saveOrganization(org)
+                try ctx.pool.updateOrganization(change)
             } catch {
                 UI.err("Konnte Antriebe nicht speichern: \(error.localizedDescription)")
                 return 1

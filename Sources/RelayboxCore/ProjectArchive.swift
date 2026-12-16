@@ -590,18 +590,19 @@ public struct ProjectArchive: Sendable {
                 return report
             }
         }
-        var org = pool.loadOrganization()
         var categoryNote = ""
-        if let current = org.category(of: entry.name) {
+        if let current = pool.loadOrganization().category(of: entry.name) {
             categoryNote = " (Kategorie \(current))"
         } else if let cat = record?.category, !cat.isEmpty {
-            if let idx = org.categories.firstIndex(where: { $0.name == cat }) {
-                org.categories[idx].projects.append(entry.name)
-            } else {
-                org.categories.append(ProjectCategory(name: cat, projects: [entry.name]))
-            }
             do {
-                try pool.saveOrganization(org)
+                try pool.updateOrganization { org in
+                    guard org.category(of: entry.name) == nil else { return }
+                    if let idx = org.categories.firstIndex(where: { $0.name == cat }) {
+                        org.categories[idx].projects.append(entry.name)
+                    } else {
+                        org.categories.append(ProjectCategory(name: cat, projects: [entry.name]))
+                    }
+                }
                 categoryNote = " (Kategorie \(cat))"
             } catch {
                 report.problem("Die Kategorie „\(cat)“ ließ sich nicht wiederherstellen (\(error.localizedDescription)) – bitte von Hand zuordnen.", cli: "", app: "")
