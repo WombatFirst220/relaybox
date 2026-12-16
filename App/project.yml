@@ -53,3 +53,7 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_ENTITLEMENTS: Mac/Relaybox.entitlements
         INFOPLIST_KEY_NSAppleEventsUsageDescription: "Relaybox öffnet KI-Sitzungen und rb im Terminal."
+      configs:
+        # the Debug build doesn't share its settings (window size, layout …) with an installed Relaybox
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: dev.relaybox.mac.debug

@@ -30,6 +30,11 @@ final class RelayboxStore {
     var projectsProblem: String?
     /// Item files in the pool that can't be read right now (all projects and the inbox). Told once per change.
     var unreadableItemCount = 0
+    /// Board layout set by a Debug start value (`DebugStart`): used instead of the saved one and never saved.
+    /// Always nil in a Release build.
+    var debugLayout: String?
+    /// Settings tab (`ki`/`pool`) a Debug start value opens at start (`DebugStart`). Always nil in a Release build.
+    var debugSettingsTab: String?
 
     var pool: TaskPool? {
         config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
@@ -68,6 +73,9 @@ final class RelayboxStore {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reload() }
         }
+        #if DEBUG
+        DebugStart.apply(to: self)
+        #endif
     }
 
     /// Pool and Git status. The Git part runs in the background; nothing here blocks the window.
@@ -306,7 +314,8 @@ final class RelayboxStore {
         await prepareArchive(named: entry.name)
     }
 
-    private func prepareArchive(named name: String) async {
+    /// Also used by `DebugStart` (the confirmation as a window picture without a click).
+    func prepareArchive(named name: String) async {
         guard let archiver = archiver() else { return }
         guard busyMessage == nil else {
             showToast("Relaybox ist gerade beschäftigt – bitte gleich nochmal.")

@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(RelayboxStore.self) private var store
+    @Environment(\.openSettings) private var openSettings
     @AppStorage("collapsedCategories") private var collapsedRaw = ""
     @State private var showNewCategory = false
     @State private var newCategoryName = ""
@@ -191,6 +192,12 @@ struct ContentView: View {
             .padding(20)
             .frame(width: 320)
         }
+        #if DEBUG
+        // a Debug start value (`DebugStart`) opens the settings once, without a click
+        .task {
+            if store.debugSettingsTab != nil { openSettings() }
+        }
+        #endif
     }
 
     static let minWidth: CGFloat = 880

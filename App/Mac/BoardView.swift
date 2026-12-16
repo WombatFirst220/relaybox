@@ -8,7 +8,7 @@ struct BoardView: View {
 
     @State private var search = ""
     @State private var onlyBugs = false
-    @AppStorage("boardLayout") private var layout = "columns"
+    @AppStorage("boardLayout") private var savedLayout = "columns"
     @State private var selectedIDs: Set<String> = []
     @State private var creatingKind: CreateKind?
     @State private var newTitle = ""
@@ -86,7 +86,7 @@ struct BoardView: View {
             .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 6)
 
             // 3 Calm Columns: Ideen | Bauen | Fertig (or List)
-            if layout == "list" {
+            if layout.wrappedValue == "list" {
                 List(filteredItems) { item in
                     itemRow(item)
                 }
@@ -314,8 +314,16 @@ struct BoardView: View {
         Button("Auswahl aufheben") { selectedIDs.removeAll() }.controlSize(.small)
     }
 
+    /// The saved layout – or, in a Debug build started with a layout (`DebugStart`), that one, without saving it.
+    private var layout: Binding<String> {
+        Binding(
+            get: { store.debugLayout ?? savedLayout },
+            set: { if store.debugLayout != nil { store.debugLayout = $0 } else { savedLayout = $0 } }
+        )
+    }
+
     private var layoutPicker: some View {
-        Picker("Ansicht", selection: $layout) {
+        Picker("Ansicht", selection: layout) {
             Image(systemName: "rectangle.split.3x1").tag("columns")
             Image(systemName: "list.bullet").tag("list")
         }

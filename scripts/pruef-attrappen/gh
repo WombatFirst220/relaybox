@@ -1,0 +1,112 @@
+#!/bin/bash
+# gh-Attrappe – nur für Fensterbilder (scripts/fensterbild.sh), nie für echte Arbeit.
+# Beantwortet die gh-Aufrufe, die Relaybox beim Anzeigen des Archivs und vor dem Archivieren macht, mit festen
+# Beispieldaten des erfundenen Kontos „beispiel“ (und der Organisation „beispiel-verein“):
+#   gh auth status …                     angemeldet
+#   gh repo list [Besitzer] --archived … archivierte Repos als JSON
+#   gh org list …                        Organisationen
+#   gh repo view <besitzer/repo> --json visibility,isArchived
+# Alles andere (archivieren, reaktivieren, Sichtbarkeit ändern …) lehnt sie ab und ändert nichts.
+# GH_ATTRAPPE=ok (Standard) | nicht-angemeldet | netzfehler schaltet die Fehlerfälle.
+# Jeder Aufruf wird in GH_ATTRAPPE_LOG protokolliert (Standard: ${TMPDIR:-/tmp}/gh-attrappe.log).
+set -u
+MODE=${GH_ATTRAPPE:-ok}
+LOG=${GH_ATTRAPPE_LOG:-${TMPDIR:-/tmp}/gh-attrappe.log}
+printf '%s [%s] gh %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$MODE" "$*" >> "$LOG" 2>/dev/null || true
+
+netzfehler() {
+  echo "error connecting to api.github.com" >&2
+  echo "check your internet connection or https://githubstatus.com" >&2
+  exit 1
+}
+
+# ein Repo als JSON-Objekt: <besitzer/repo> <Sichtbarkeit> <geändert am> <Beschreibung>
+repo_json() {
+  local desc=${4//\\/\\\\}
+  desc=${desc//\"/\\\"}
+  printf '{"nameWithOwner":"%s","visibility":"%s","description":"%s","pushedAt":"%sT09:30:00Z","url":"https://github.com/%s"}' \
+    "$1" "$2" "$desc" "$3" "$1"
+}
+
+# archivierte Repos des eigenen Kontos: zwei Relaybox-Projekte (siehe archive/ im Test-Pool) und 22 weitere
+own_repos() {
+  repo_json beispiel/fotoarchiv PRIVATE 2025-11-02 "Fotos der Familie nach Jahr und Ort sortiert"
+  printf ','
+  repo_json beispiel/messdaten-auswertung-fuer-die-jahresberichte-der-wetterstationen-im-alpenvorland PRIVATE 2025-06-18 \
+    "Auswertung der Messreihen für die Jahresberichte"
+  local names="bastelkiste budgetplaner chorkalender dia-scanner einkaufszettel fahrtenbuch gartenplan geburtstagsliste \
+haushaltsbuch kochkurs-folien lesezeichen-sammler modellbahn-steuerung nachbarschaftshilfe notenarchiv \
+pflanzen-giessplan quizabend reiseplaner schachuhr spieleabend stromzaehler-auslesen umzugsliste vokabeltrainer"
+  local i=0 n desc vis
+  for n in $names; do
+    i=$((i + 1))
+    case $((i % 4)) in
+      0) desc="" ;;
+      1) desc="Kleines Werkzeug für zu Hause" ;;
+      2) desc="Ein früher Versuch, der nie fertig wurde – mit einer sehr langen Beschreibung, die zeigt, wie die Ansicht mit viel Text in einer Zeile umgeht, wenn das Fenster schmal ist" ;;
+      3) desc="Vorlage aus einem Kurs" ;;
+    esac
+    if [ $((i % 3)) = 0 ]; then vis=PUBLIC; else vis=PRIVATE; fi
+    printf ','
+    repo_json "beispiel/$n" "$vis" "2024-$(printf '%02d' $(( (i % 12) + 1 )))-1$((i % 10))" "$desc"
+  done
+}
+
+# archivierte Repos der Organisation „beispiel-verein“: drei weitere
+org_repos() {
+  repo_json beispiel-verein/mitgliederliste PRIVATE 2025-01-20 "Mitgliederverwaltung des Vereins"
+  printf ','
+  repo_json beispiel-verein/sommerfest-2023 PUBLIC 2023-08-30 "Anmeldung und Helferplan fürs Sommerfest"
+  printf ','
+  repo_json beispiel-verein/alte-webseite PUBLIC 2022-04-05 ""
+}
+
+case "${1:-} ${2:-}" in
+  "auth status")
+    if [ "$MODE" = nicht-angemeldet ]; then
+      echo "You are not logged into any GitHub hosts. To log in, run: gh auth login" >&2
+      exit 1
+    fi
+    echo "github.com"
+    echo "  ✓ Logged in to github.com account beispiel (keyring)"
+    exit 0
+    ;;
+  "repo list")
+    [ "$MODE" = netzfehler ] && netzfehler
+    [ "$MODE" = nicht-angemeldet ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
+    owner=""
+    case "${3:-}" in --*|"") ;; *) owner=$3 ;; esac
+    printf '['
+    case "$owner" in
+      ""|beispiel) own_repos ;;
+      beispiel-verein) org_repos ;;
+    esac
+    printf ']\n'
+    exit 0
+    ;;
+  "org list")
+    [ "$MODE" = netzfehler ] && netzfehler
+    [ "$MODE" = nicht-angemeldet ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
+    echo "beispiel-verein"
+    exit 0
+    ;;
+  "repo view")
+    [ "$MODE" = netzfehler ] && netzfehler
+    [ "$MODE" = nicht-angemeldet ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
+    case "${3:-}" in
+      beispiel/wetterstation) echo '{"isArchived":false,"visibility":"PUBLIC"}' ;;
+      beispiel/rezeptbuch|beispiel/vereinsseite) echo '{"isArchived":false,"visibility":"PRIVATE"}' ;;
+      beispiel/fotoarchiv|beispiel/messdaten-auswertung-fuer-die-jahresberichte-der-wetterstationen-im-alpenvorland)
+        echo '{"isArchived":true,"visibility":"PRIVATE"}' ;;
+      *)
+        echo "GraphQL: Could not resolve to a Repository with the name '${3:-}'. (repository)" >&2
+        exit 1
+        ;;
+    esac
+    exit 0
+    ;;
+  *)
+    echo "gh-Attrappe: „gh $*“ wird nicht nachgestellt – es wurde nichts geändert." >&2
+    exit 1
+    ;;
+esac

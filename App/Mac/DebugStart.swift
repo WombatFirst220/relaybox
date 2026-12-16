@@ -1,0 +1,83 @@
+#if DEBUG
+import AppKit
+import Foundation
+import RelayboxCore
+
+/// Start values for window pictures without a click – only in the Debug build (`scripts/fensterbild.sh`).
+/// Read once at start from the environment:
+/// - `RELAYBOX_DEBUG_AUSWAHL` = `eingang` | `archiv` | `<Projektname>` – what the sidebar selects
+/// - `RELAYBOX_DEBUG_VORHABEN` = `V-3` / `B-2` – the inspector for this item of the selected project (or the inbox)
+/// - `RELAYBOX_DEBUG_ANSICHT` = `spalten` | `liste` – the board's layout (not saved)
+/// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
+/// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `einstellungen-ki` | `einstellungen-pool`
+/// A Release build knows none of this: the whole file is Debug only.
+@MainActor
+enum DebugStart {
+    static func apply(to store: RelayboxStore) {
+        let env = ProcessInfo.processInfo.environment
+        func value(_ key: String) -> String? {
+            guard let raw = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return raw
+        }
+
+        if let selection = value("RELAYBOX_DEBUG_AUSWAHL") {
+            switch selection.lowercased() {
+            case "eingang": store.selectedProjectName = RelayboxStore.inboxSelection
+            case "archiv": store.selectedProjectName = RelayboxStore.archiveSelection
+            default:
+                let hit = store.projects.first { $0.name.lowercased() == selection.lowercased() }
+                if let hit { store.selectedProjectName = hit.name } else { report("RELAYBOX_DEBUG_AUSWAHL: kein Projekt „\(selection)“") }
+            }
+        }
+
+        if let tag = value("RELAYBOX_DEBUG_VORHABEN") {
+            let items = store.isInboxSelected ? store.inboxItems : store.selectedProject.map { store.items(of: $0.name) } ?? []
+            if let item = items.first(where: { $0.tag.lowercased() == tag.lowercased() }) {
+                store.inspectedItemID = item.id
+            } else {
+                report("RELAYBOX_DEBUG_VORHABEN: kein Vorhaben \(tag) in der Auswahl")
+            }
+        }
+
+        if let layout = value("RELAYBOX_DEBUG_ANSICHT") {
+            switch layout.lowercased() {
+            case "spalten": store.debugLayout = "columns"
+            case "liste": store.debugLayout = "list"
+            default: report("RELAYBOX_DEBUG_ANSICHT: „\(layout)“ – erwartet spalten oder liste")
+            }
+        }
+
+        if let size = value("RELAYBOX_DEBUG_GROESSE") {
+            let parts = size.lowercased().split(separator: "x").compactMap { Double($0) }
+            if parts.count == 2, parts[0] > 0, parts[1] > 0 {
+                let target = NSSize(width: parts[0], height: parts[1])
+                Task { @MainActor in
+                    // the window exists only once the scene is on screen
+                    try? await Task.sleep(for: .seconds(0.8))
+                    NSApp.windows.first { $0.identifier?.rawValue == "main" }?.setContentSize(target)
+                }
+            } else {
+                report("RELAYBOX_DEBUG_GROESSE: „\(size)“ – erwartet z. B. 880x560")
+            }
+        }
+
+        if let sheet = value("RELAYBOX_DEBUG_BLATT") {
+            if sheet.lowercased().hasPrefix("archivieren:") {
+                let name = String(sheet.dropFirst("archivieren:".count))
+                Task { await store.prepareArchive(named: name) }
+            } else {
+                switch sheet.lowercased() {
+                case "einstellungen-ki": store.debugSettingsTab = "ki"
+                case "einstellungen-pool": store.debugSettingsTab = "pool"
+                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, einstellungen-ki oder einstellungen-pool")
+                }
+            }
+        }
+    }
+
+    /// A start value that doesn't fit: said on stderr of the Debug build (the script shows it), nothing else happens.
+    private static func report(_ text: String) {
+        FileHandle.standardError.write(Data("Relaybox (Debug): \(text)\n".utf8))
+    }
+}
+#endif

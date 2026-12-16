@@ -4,10 +4,11 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(RelayboxStore.self) private var store
+    @State private var tab = "ki"
 
     var body: some View {
         @Bindable var store = store
-        TabView {
+        TabView(selection: $tab) {
             // Tab 1: KI & CLI (rb)
             Form {
                 Section("Terminal-Befehl (`rb`)") {
@@ -66,6 +67,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("KI & CLI (rb)", systemImage: "terminal") }
+            .tag("ki")
 
             // Tab 2: Pool & Ablage
             Form {
@@ -100,8 +102,16 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("Pool & Ablage", systemImage: "externaldrive") }
+            .tag("pool")
         }
         .frame(width: 560, height: 480)
+        .onAppear {
+            // a Debug start value (`DebugStart`) chooses the tab once
+            if let start = store.debugSettingsTab {
+                tab = start
+                store.debugSettingsTab = nil
+            }
+        }
     }
 
     private func pickFolder(title: String, completion: (String) -> Void) {
