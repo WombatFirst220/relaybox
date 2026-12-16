@@ -4,6 +4,16 @@ import Observation
 import RelayboxCore
 import SwiftUI
 
+/// The outcome of an action started in the settings: shown right under its button until the next action runs.
+struct ActionResult: Equatable {
+    var ok: Bool
+    var text: String
+
+    static func failed(_ error: Error) -> ActionResult {
+        ActionResult(ok: false, text: "Das hat nicht geklappt: \(error.localizedDescription)")
+    }
+}
+
 @Observable
 @MainActor
 final class RelayboxStore {
@@ -35,6 +45,10 @@ final class RelayboxStore {
     var debugLayout: String?
     /// Settings tab (`ki`/`pool`) a Debug start value opens at start (`DebugStart`). Always nil in a Release build.
     var debugSettingsTab: String?
+    /// Settings button a Debug start value clicks once the settings appear (`DebugStart`). Always nil in a Release build.
+    var debugSettingsClick: String?
+    /// Why the last change of the AI roles wasn't saved (shown in the settings next to them); nil after a save.
+    var settingsError: String?
 
     var pool: TaskPool? {
         config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
@@ -162,7 +176,9 @@ final class RelayboxStore {
 
     // MARK: - Pool & Projects
 
-    func setPool(path: String) {
+    /// Connects this Mac with an existing pool folder. Nil: cancelled at the question about a moved-away folder.
+    @discardableResult
+    func setPool(path: String) -> ActionResult? {
         do {
             // like `rb pool setzen`: a folder marked as moved away is only used again after asking
             if let marker = PoolMigration.movedMarker(in: path) {
@@ -171,26 +187,30 @@ final class RelayboxStore {
                 alert.messageText = marker.reuseQuestion
                 alert.addButton(withTitle: "Abbrechen")
                 alert.addButton(withTitle: "Wieder benutzen")
-                guard alert.runModal() == .alertSecondButtonReturn else { return }
+                guard alert.runModal() == .alertSecondButtonReturn else { return nil }
                 try PoolMigration.clearMovedMarker(in: path)
             }
             try PoolMigration.setPool(path: path)
             reload()
-            showToast("Pool verbunden: \(path)")
+            return ActionResult(ok: true, text: "Pool verbunden: \(path)")
         } catch {
-            showToast("Fehler: \(error.localizedDescription)")
+            return .failed(error)
         }
     }
 
-    func movePool(to target: String) {
-        guard let from = config?.poolPath else { return }
+    /// Copies the pool to `target` and connects this Mac with it. Nil: there is no pool yet.
+    @discardableResult
+    func movePool(to target: String) -> ActionResult? {
+        guard let from = config?.poolPath else { return nil }
         do {
             let report = try PoolMigration.movePool(from: from, to: target)
             reload()
-            showToast("\(report.copiedFiles) Dateien umgezogen nach \(report.to)"
-                + (report.markerWritten ? ". Der alte Ordner ist als umgezogen markiert." : ""))
+            let files = report.copiedFiles == 1 ? "1 Datei" : "\(report.copiedFiles) Dateien"
+            return ActionResult(ok: true, text: "\(files) umgezogen nach \(report.to). " + (report.markerWritten
+                ? "Der alte Ordner ist als umgezogen markiert; die anderen Rechner bekommen dort einen Hinweis."
+                : "Der alte Ordner bleibt liegen – du kannst ihn löschen, wenn alle Rechner umgestellt sind."))
         } catch {
-            showToast("Fehler: \(error.localizedDescription)")
+            return .failed(error)
         }
     }
 
@@ -292,9 +312,13 @@ final class RelayboxStore {
         var saved = true
         do {
             try pool.updateOrganization(change)
+            settingsError = nil
         } catch {
             saved = false
-            showToast("Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
+            let text = "Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?"
+            // the toast is drawn only in the main window: the settings show it next to the AI roles as well
+            settingsError = text
+            showToast(text)
         }
         reloadPool()
         return saved
@@ -670,27 +694,27 @@ final class RelayboxStore {
         return true
     }
 
-    func installCLISymlink() {
+    /// Links `~/.local/bin/rb` to the `rb` inside this app; the settings show the result under the button.
+    @discardableResult
+    func installCLISymlink() -> ActionResult {
         let binDir = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
         let found = rbBinaryPath()
         guard found.hasPrefix("/") else {
-            showToast("In dieser App fehlt das eingebettete `rb` – bitte Relaybox neu installieren.")
-            return
+            return ActionResult(ok: false, text: "In dieser App fehlt der eingebettete Terminal-Befehl „rb“ – bitte Relaybox neu installieren.")
         }
         let exe = URL(fileURLWithPath: found).resolvingSymlinksInPath().path
         // never replace the link with a link to itself (rbBinaryPath falls back to ~/.local/bin/rb)
         if FileManager.default.fileExists(atPath: target.path), target.resolvingSymlinksInPath().path == exe {
-            showToast("Befehl `rb` ist schon eingerichtet.")
-            return
+            return ActionResult(ok: true, text: "Der Terminal-Befehl „rb“ war schon eingerichtet.")
         }
         do {
             try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
             if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil { try FileManager.default.removeItem(at: target) }
             try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: exe)
-            showToast("Befehl `rb` in ~/.local/bin eingerichtet.")
+            return ActionResult(ok: true, text: "Der Terminal-Befehl „rb“ ist eingerichtet (~/.local/bin/rb).")
         } catch {
-            showToast("Fehler: \(error.localizedDescription)")
+            return .failed(error)
         }
     }
 
@@ -698,7 +722,7 @@ final class RelayboxStore {
         availableUpdate = await GitHubUpdater.checkLatest(currentVersion: Self.appVersion)
     }
 
-    private func showToast(_ msg: String) {
+    func showToast(_ msg: String) {
         toastMessage = msg
         Task {
             try? await Task.sleep(for: .seconds(3.5))

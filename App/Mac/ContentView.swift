@@ -237,7 +237,7 @@ struct ContentView: View {
                         }
                     }
                     .tag(RelayboxStore.inboxSelection)
-                    .help("Ideen ohne Projekt, z. B. mit `rb neu` außerhalb eines Projektordners angelegt")
+                    .help("Ideen ohne Projekt, z. B. mit „rb neu“ außerhalb eines Projektordners angelegt")
                 }
             }
             if store.organization.categories.isEmpty {
@@ -388,8 +388,8 @@ struct ContentView: View {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "Pool wählen"
-        if panel.runModal() == .OK, let url = panel.url {
-            store.setPool(path: url.path)
+        if panel.runModal() == .OK, let url = panel.url, let result = store.setPool(path: url.path) {
+            store.showToast(result.text)
         }
     }
 }

@@ -5,6 +5,9 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(RelayboxStore.self) private var store
     @State private var tab = "ki"
+    /// Results of the last actions here – the main window's toast isn't visible from the settings.
+    @State private var cliResult: ActionResult?
+    @State private var poolResult: ActionResult?
 
     var body: some View {
         @Bindable var store = store
@@ -16,8 +19,9 @@ struct SettingsView: View {
                         Text(store.rbBinaryPath()).font(.caption.monospaced()).textSelection(.enabled)
                     }
                     Button("`rb` in ~/.local/bin installieren") {
-                        store.installCLISymlink()
+                        cliResult = store.installCLISymlink()
                     }
+                    if let cliResult { resultLine(cliResult) }
                 }
 
                 Section("KI-Rollen & Regeln") {
@@ -63,6 +67,9 @@ struct SettingsView: View {
                         get: { store.organization.cli.autoMergeAfterGreenReview },
                         set: { store.setAutoMerge($0) }
                     ))
+                    if let error = store.settingsError {
+                        resultLine(ActionResult(ok: false, text: error))
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -78,10 +85,15 @@ struct SettingsView: View {
                             .textSelection(.enabled)
                     }
                     HStack(spacing: 10) {
-                        Button("Pool umziehen …") { pickFolder(title: "Neuen Pool-Ordner wählen") { store.movePool(to: $0) } }
-                            .disabled(store.config == nil)
-                        Button("Bestehenden Pool wählen …") { pickFolder(title: "Pool-Ordner wählen") { store.setPool(path: $0) } }
+                        Button("Pool umziehen …") {
+                            pickFolder(title: "Neuen Pool-Ordner wählen") { if let r = store.movePool(to: $0) { poolResult = r } }
+                        }
+                        .disabled(store.config == nil)
+                        Button("Bestehenden Pool wählen …") {
+                            pickFolder(title: "Pool-Ordner wählen") { if let r = store.setPool(path: $0) { poolResult = r } }
+                        }
                     }
+                    if let poolResult { resultLine(poolResult) }
                     let detected = PoolMigration.detectSyncFolders()
                     if !detected.isEmpty {
                         Text("Erkannte Sync-Ordner: " + detected.map(\.service).joined(separator: ", "))
@@ -111,7 +123,22 @@ struct SettingsView: View {
                 tab = start
                 store.debugSettingsTab = nil
             }
+            #if DEBUG
+            if store.debugSettingsClick == "rb-installieren" {
+                store.debugSettingsClick = nil
+                cliResult = store.installCLISymlink()
+            }
+            #endif
         }
+    }
+
+    /// One small line under a button: green with a check on success, orange with a warning sign otherwise.
+    private func resultLine(_ result: ActionResult) -> some View {
+        Label(result.text, systemImage: result.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(result.ok ? Color.green : Color.orange)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 
     private func pickFolder(title: String, completion: (String) -> Void) {

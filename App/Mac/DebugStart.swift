@@ -11,6 +11,8 @@ import RelayboxCore
 /// - `RELAYBOX_DEBUG_GROESSE` = `880x560` – content size of the main window
 /// - `RELAYBOX_DEBUG_BLATT` = `archivieren:<Projekt>` | `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
 ///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
+/// - `RELAYBOX_DEBUG_KLICK` = `rb-installieren` – opens the settings (tab „ki“) and clicks „rb … installieren“ there
+///   (writes `$HOME/.local/bin/rb`: only with a scratch `HOME` – with the account's real home nothing is clicked)
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -59,6 +61,22 @@ enum DebugStart {
                 }
             } else {
                 report("RELAYBOX_DEBUG_GROESSE: „\(size)“ – erwartet z. B. 880x560")
+            }
+        }
+
+        if let click = value("RELAYBOX_DEBUG_KLICK") {
+            switch click.lowercased() {
+            case "rb-installieren":
+                // never replace the real ~/.local/bin/rb with a link into a Debug build
+                guard let account = getpwuid(getuid()).flatMap({ String(validatingCString: $0.pointee.pw_dir) }),
+                      URL(fileURLWithPath: RelayboxPaths.home).standardizedFileURL.path
+                        != URL(fileURLWithPath: account).standardizedFileURL.path else {
+                    report("RELAYBOX_DEBUG_KLICK=rb-installieren nur mit einem Wegwerf-HOME (HOME=<Temp-Ordner>) – nichts geklickt")
+                    break
+                }
+                store.debugSettingsClick = "rb-installieren"
+                if store.debugSettingsTab == nil { store.debugSettingsTab = "ki" }
+            default: report("RELAYBOX_DEBUG_KLICK: „\(click)“ – erwartet rb-installieren")
             }
         }
 
