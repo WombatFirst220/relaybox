@@ -262,8 +262,8 @@ public enum GitSync {
 
     /// Pulls latest `origin` + parked work of the *same branch* from other machines into the local checkout.
     public static func sync(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
-        func result(_ ok: Bool, _ message: String, _ issue: SyncIssue) -> SyncResult {
-            SyncResult(ok: ok, message: message, issue: issue, project: project.name)
+        func result(_ ok: Bool, _ message: String, _ issue: SyncIssue, techHint: String? = nil) -> SyncResult {
+            SyncResult(ok: ok, message: message, issue: issue, techHint: techHint, project: project.name)
         }
         let path = project.localPath(projectsDir: projectsDir)
         let fm = FileManager.default
@@ -301,12 +301,16 @@ public enum GitSync {
 
         var notes: [String] = []
         var differs: String?  // the first machine whose parked work couldn't be taken over
+        var differingRefs: [String] = []
         // 1. origin/<branch>
         let upstream = runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd: path)
         if upstream.ok {
             let ff = runGit(["merge", "--ff-only", "@{u}"], cwd: path)
             if !ff.ok {
                 return result(false, "\(project.name): \(branch) und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).", .diverged)
+            }
+            if ownParkIsOutdated(machine: machine, branch: branch, in: path) {
+                notes.append("der früher gesicherte Stand dieses Rechners ist überholt; „Stand sichern“ aktualisiert ihn")
             }
         } else {
             notes.append("kein Upstream")
@@ -317,7 +321,10 @@ public enum GitSync {
         func finished(_ head: String) -> SyncResult {
             let parts = notes + otherBranchHints(parked, machine: machine, branch: branch, in: path)
             let suffix = parts.isEmpty ? "" : " – " + parts.joined(separator: ", ")
-            return result(true, "\(project.name): \(head)\(suffix).", differs.map { .parkDiffers(machine: $0) } ?? .none)
+            let look = differingRefs.isEmpty ? nil
+                : "ansehen: " + differingRefs.map { "git log HEAD..\($0)" }.joined(separator: "; ")
+            return result(true, "\(project.name): \(head)\(suffix).", differs.map { .parkDiffers(machine: $0) } ?? .none,
+                          techHint: look)
         }
         for entry in parked where entry.machine != machine && entry.branch == branch {
             // already contained? then nothing to take over
@@ -326,10 +333,25 @@ public enum GitSync {
             if ff.ok {
                 return finished("Stand von \(entry.machine) übernommen (\(branch))")
             }
-            notes.append("Stand von \(entry.machine) weicht ab – nicht übernommen")
+            // typically that machine parked and then brought the same work to the server as another commit
+            // (amend, squash): its next „Stand sichern“ replaces the old parked state
+            notes.append("Stand von \(entry.machine) weicht ab – nicht übernommen (dort erneut „Stand sichern“, dann passt es wieder)")
+            differingRefs.append(entry.ref)
             if differs == nil { differs = entry.machine }
         }
         return finished("Aktuell (\(branch))")
+    }
+
+    /// True when this machine's own parked state of `branch` is left behind: it isn't contained in HEAD, while HEAD is
+    /// completely on the server (and the working copy clean) – the work went up as other commits (amend, squash), and
+    /// other machines are told the parked state „weicht ab“ until it is parked again. Never pushes anything itself.
+    static func ownParkIsOutdated(machine: String, branch: String, in dir: String) -> Bool {
+        let ref = parkRef(machine: machine, branch: branch)
+        guard runGit(["rev-parse", "--verify", "--quiet", ref], cwd: dir).ok,
+              !runGit(["merge-base", "--is-ancestor", ref, "HEAD"], cwd: dir).ok else { return false }
+        let unpushed = runGit(["rev-list", "--count", "@{u}..HEAD"], cwd: dir)
+        guard unpushed.ok, unpushed.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "0" else { return false }
+        return gitDirtyCount(in: dir) == 0
     }
 
     /// A parked ref as `sync` reads it: newest first, with its commit time.

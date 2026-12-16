@@ -672,11 +672,47 @@ final class PoolAndSyncTests: XCTestCase {
         let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
         XCTAssertTrue(res.ok, res.message)
         XCTAssertEqual(res.issue, .parkDiffers(machine: "A"))
-        XCTAssertEqual(res.message, "Demo: Aktuell (main) – Stand von A weicht ab – nicht übernommen.")
+        XCTAssertEqual(res.message, "Demo: Aktuell (main) – Stand von A weicht ab – nicht übernommen "
+                       + "(dort erneut „Stand sichern“, dann passt es wieder).")
+        XCTAssertEqual(res.techHint, "ansehen: git log HEAD..refs/relaybox/A/main")
 
         let failedPark = GitSync.park(project: ProjectEntry(name: "Fehlt"), projectsDir: devB.path, machine: "B")
         XCTAssertFalse(failedPark.ok)
         XCTAssertEqual(failedPark.issue, .other)
+    }
+
+    func testParkedStateLeftBehindByARewrittenCommitSaysWhatToDo() throws {
+        let (project, devA, a, devB, _, _) = try twoClones()
+        try "zwischen".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let parked = GitSync.park(project: project, projectsDir: devA.path, machine: "a")
+        XCTAssertTrue(parked.ok, parked.message)
+        // the same work goes up as another commit
+        try git(["reset", "-q", "--soft", "HEAD~1"], in: a)
+        try git(["commit", "-qm", "fertig"], in: a)
+        try git(["push", "-q", "origin", "main"], in: a)
+
+        for _ in 0..<2 {
+            let onB = GitSync.sync(project: project, projectsDir: devB.path, machine: "b")
+            XCTAssertTrue(onB.ok, onB.message)
+            XCTAssertEqual(onB.issue, .parkDiffers(machine: "a"))
+            XCTAssertTrue(onB.message.contains("weicht ab"), onB.message)
+            XCTAssertTrue(onB.message.contains("dort erneut „Stand sichern“"), onB.message)
+            XCTAssertFalse(onB.message.contains("git "), "git commands only go into techHint")
+            XCTAssertTrue(onB.techHint?.contains("git log HEAD..refs/relaybox/a/main") == true, onB.techHint ?? "-")
+        }
+
+        let onA = GitSync.sync(project: project, projectsDir: devA.path, machine: "a")
+        XCTAssertTrue(onA.ok, onA.message)
+        XCTAssertEqual(onA.message, "Demo: Aktuell (main) – der früher gesicherte Stand dieses Rechners ist überholt; "
+                       + "„Stand sichern“ aktualisiert ihn.")
+        XCTAssertNil(onA.techHint)
+
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "a").ok)
+        let after = GitSync.sync(project: project, projectsDir: devB.path, machine: "b")
+        XCTAssertEqual(after.message, "Demo: Aktuell (main).")
+        XCTAssertEqual(after.issue, .none)
+        XCTAssertNil(after.techHint)
+        XCTAssertEqual(GitSync.sync(project: project, projectsDir: devA.path, machine: "a").message, "Demo: Aktuell (main).")
     }
 
     func testSyncPointsToParkedWorkOnAnotherBranch() throws {
