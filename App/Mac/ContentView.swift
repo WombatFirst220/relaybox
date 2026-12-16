@@ -190,7 +190,8 @@ struct ContentView: View {
                 Button { store.reload() } label: {
                     Label("Neu einlesen", systemImage: "arrow.clockwise")
                 }
-                .help("Liest Backlog und Projektstände neu ein (⌥⌘R)")
+                .disabled(store.config == nil)
+                .help(store.config == nil ? Self.noPoolHelp : "Liest Backlog und Projektstände neu ein (⌥⌘R)")
             }
         }
         .alert(store.syncReport?.title ?? "", isPresented: Binding(
@@ -284,6 +285,8 @@ struct ContentView: View {
     }
 
     static let minWidth: CGFloat = 880
+    /// Tooltip of everything that needs a pool while none is set up yet.
+    static let noPoolHelp = "Erst einen Pool-Ordner wählen"
     static let minWidthWithInspector: CGFloat = 1040
     static let boardMinWidth: CGFloat = 420
 
@@ -361,7 +364,8 @@ struct ContentView: View {
         }
         .listStyle(.sidebar)
         .dropDestination(for: URL.self) { urls, _ in
-            guard let first = urls.first else { return false }
+            // without a pool there is nowhere to keep the project: don't take the folder
+            guard store.config != nil, let first = urls.first else { return false }
             store.addProject(folder: first)
             return true
         }
@@ -369,8 +373,12 @@ struct ContentView: View {
             HStack(spacing: 14) {
                 Button { pickProjectFolder() } label: { Label("Projekt", systemImage: "plus") }
                     .buttonStyle(.borderless)
+                    .disabled(store.config == nil)
+                    .help(store.config == nil ? Self.noPoolHelp : "Einen Projektordner zu Relaybox hinzufügen")
                 Button { newCategoryName = ""; showNewCategory = true } label: { Label("Kategorie", systemImage: "folder.badge.plus") }
                     .buttonStyle(.borderless)
+                    .disabled(store.config == nil)
+                    .help(store.config == nil ? Self.noPoolHelp : "Eine Kategorie anlegen, um Projekte in der Seitenleiste zu gruppieren")
                 Spacer()
             }
             .padding(.horizontal, 12).padding(.vertical, 8)

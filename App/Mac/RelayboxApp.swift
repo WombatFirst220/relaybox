@@ -30,6 +30,7 @@ struct RelayboxApp: App {
                     .disabled(store.config == nil || store.busyMessage != nil)
                 Button("Neu einlesen") { store.reload() }
                     .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(store.config == nil)
             }
             // next to Undo/Redo, which stay for text (⌘Z in a text field is not touched)
             CommandGroup(after: .undoRedo) {

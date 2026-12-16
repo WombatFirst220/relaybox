@@ -614,6 +614,7 @@ enum DebugStart {
                 if !value.isEmpty, value != name { line += " Wert „\(value)“" }
                 if !help.isEmpty, help != name { line += " Tooltip „\(help)“" }
                 if controls.contains(role), name.isEmpty { line += "  OHNE NAMEN" }
+                if controls.contains(role), (attribute(element, kAXEnabledAttribute) as? Bool) == false { line += "  (gesperrt)" }
                 lines.append(line)
                 next = depth + 1
             }

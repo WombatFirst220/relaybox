@@ -3,7 +3,7 @@
 # Projekten, nimmt NUR sein Fenster auf und beendet ihn wieder.
 #
 # Nutzung: scripts/fensterbild.sh <bild.png> [--pool <Ordner>] [--neu] [--warten <Sek>] [--fenster <Titel>]
-#                                 [--gh-attrappe ok|nicht-angemeldet|netzfehler] [--projekte-aus-datei]
+#                                 [--gh-attrappe ok|nicht-angemeldet|netzfehler] [--projekte-aus-datei] [--ohne-pool]
 #   --pool         Test-Pool (Standard: ${TMPDIR:-/tmp}/relaybox-fensterbild/pool). Daneben liegen
 #                  <Pool>-projekte, <Pool>-remotes, <Pool>-config und <Pool>-arbeit (Protokolle).
 #   --neu          Test-Pool samt Beispielprojekten neu anlegen (sonst nur, wenn er fehlt)
@@ -13,6 +13,8 @@
 #   --gh-attrappe  Archiv-Einträge im Test-Pool anlegen und die gh-Attrappe in diesem Modus antworten lassen
 #   --projekte-aus-datei  die App ohne RELAYBOX_PROJECTS starten: Es gilt PROJECTS= der Test-Konfiguration, und der
 #                  Projekte-Ordner lässt sich in den Einstellungen ändern (schreibt nur <Pool>-config)
+#   --ohne-pool    die App wie beim ersten Start: leere Konfiguration (<Pool>-config-leer, vor jedem Start geleert),
+#                  ohne RELAYBOX_POOL/RELAYBOX_PROJECTS – der Willkommensbildschirm
 #
 # Zustände ohne Klick: RELAYBOX_DEBUG_* aus der Umgebung werden an die App durchgereicht (nur Debug-Build, siehe
 # App/Mac/DebugStart.swift), z. B. RELAYBOX_DEBUG_AUSWAHL=archiv scripts/fensterbild.sh archiv.png --gh-attrappe ok
@@ -29,7 +31,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 usage() {
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-2}"
 }
 
@@ -44,6 +46,7 @@ WAIT=4
 TITLE=""
 GHMODE=""
 PROJECTS_FROM_FILE=0
+NO_POOL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --pool) POOL=${2:?--pool braucht einen Ordner}; shift 2 ;;
@@ -55,6 +58,7 @@ while [ $# -gt 0 ]; do
       case "$GHMODE" in ok|nicht-angemeldet|netzfehler) ;; *) echo "--gh-attrappe: ok, nicht-angemeldet oder netzfehler" >&2; exit 2 ;; esac
       shift 2 ;;
     --projekte-aus-datei) PROJECTS_FROM_FILE=1; shift ;;
+    --ohne-pool) NO_POOL=1; shift ;;
     -h|--help) usage 0 ;;
     *) echo "Unbekannt: $1" >&2; usage ;;
   esac
@@ -149,6 +153,11 @@ fi
 defaults delete dev.relaybox.mac.debug "NSWindow Frame main" >/dev/null 2>&1 || true
 # PROJECTS= in <Pool>-config nennt denselben Ordner; ohne die Variable lässt er sich in der App ändern
 [ "$PROJECTS_FROM_FILE" = 1 ] && unset RELAYBOX_PROJECTS
+if [ "$NO_POOL" = 1 ]; then
+  : > "$POOL-config-leer"
+  export RELAYBOX_CONFIG="$POOL-config-leer"
+  unset RELAYBOX_POOL RELAYBOX_PROJECTS
+fi
 "$APP" -ApplePersistenceIgnoreState YES > "$WORK/app.log" 2>&1 &
 PID=$!
 trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true' EXIT
