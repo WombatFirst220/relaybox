@@ -173,3 +173,42 @@ final class PathCheckTests: XCTestCase {
         XCTAssertFalse(PathCheck.contains(dir: "", in: "::/usr/bin"))
     }
 }
+
+final class KeyBarTests: XCTestCase {
+    /// The lists of the cockpit's item pane (`RelayboxTUI.itemKeys`, `alwaysKeys`).
+    private let itemKeys = [
+        "[↑↓] Wählen", "[Tab] Projekte", "[o] Details", "[n] Neu", "[f] Fertig", "[Enter] KI starten",
+        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design"
+    ]
+    private let right = ["[?] Hilfe", "[q] Ende"]
+
+    /// The left entries a bar shows (split at the two-space gaps), without the right part.
+    private func leftEntries(_ bar: String) -> [String] {
+        String(bar.dropLast("[?] Hilfe  [q] Ende".count)).trimmingCharacters(in: .whitespaces)
+            .components(separatedBy: "  ").filter { !$0.isEmpty }
+    }
+
+    func testBarHasExactWidthEndsWithQuitAndShowsOnlyWholeEntries() {
+        for width in [30, 80, 100, 200] {
+            let bar = KeyBar.fit(left: itemKeys, right: right, width: width)
+            XCTAssertEqual(bar.count, width, "width \(width)")
+            XCTAssertTrue(bar.hasSuffix("[?] Hilfe  [q] Ende"), "width \(width): \(bar)")
+            let shown = leftEntries(bar)
+            XCTAssertEqual(shown, Array(itemKeys.prefix(shown.count)), "width \(width): whole entries in order")
+            if !shown.isEmpty {
+                // at least two spaces between the left entries and the right part
+                XCTAssertTrue(bar.contains(shown.last! + "  "), "width \(width)")
+            }
+        }
+        XCTAssertEqual(leftEntries(KeyBar.fit(left: itemKeys, right: right, width: 200)), itemKeys, "all entries at 200")
+        XCTAssertEqual(KeyBar.fit(left: itemKeys, right: right, width: 80),
+                       " [↑↓] Wählen  [Tab] Projekte  [o] Details  [n] Neu" + String(repeating: " ", count: 11) + "[?] Hilfe  [q] Ende")
+        XCTAssertEqual(leftEntries(KeyBar.fit(left: itemKeys, right: right, width: 30)), [], "30: only help and quit")
+    }
+
+    func testTooNarrowKeepsQuitAsLongAsPossible() {
+        XCTAssertEqual(KeyBar.fit(left: itemKeys, right: right, width: 12), "    [q] Ende")
+        XCTAssertEqual(KeyBar.fit(left: itemKeys, right: right, width: 5), "[q] E")
+        XCTAssertEqual(KeyBar.fit(left: itemKeys, right: right, width: 0), "")
+    }
+}

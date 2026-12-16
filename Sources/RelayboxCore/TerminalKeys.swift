@@ -213,3 +213,30 @@ public enum TerminalColor {
         return true
     }
 }
+
+/// The key bar at the bottom of the cockpit: the keys of the active pane on the left, the always-needed keys
+/// (help, quit) on the right.
+public enum KeyBar {
+    /// One line of exactly `width` characters. `right` (entries two spaces apart) is right-aligned and always shown;
+    /// of `left` (after one leading space, two spaces apart) only as many entries as fit in their order, each whole or
+    /// not at all, with at least two spaces before `right`. If even `right` doesn't fit, its first entries are dropped
+    /// (the last one, „quit“, stays as long as possible) and finally it is cut.
+    public static func fit(left: [String], right: [String], width: Int) -> String {
+        guard width > 0 else { return "" }
+        var rightEntries = right
+        var rightText = rightEntries.joined(separator: "  ")
+        while rightText.count > width, rightEntries.count > 1 {
+            rightEntries.removeFirst()
+            rightText = rightEntries.joined(separator: "  ")
+        }
+        if rightText.count > width { rightText = String(rightText.prefix(width)) }
+        let room = width - rightText.count - (rightText.isEmpty ? 0 : 2)  // two spaces before the right part
+        var leftText = ""
+        for entry in left {
+            let candidate = leftText.isEmpty ? " \(entry)" : "\(leftText)  \(entry)"
+            if candidate.count > room { break }
+            leftText = candidate
+        }
+        return leftText + String(repeating: " ", count: max(0, width - leftText.count - rightText.count)) + rightText
+    }
+}

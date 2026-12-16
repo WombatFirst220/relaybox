@@ -722,6 +722,19 @@ final class RelayboxTUI {
 
     private static let chooseItemFirst = "Erst mit [Tab] ein Vorhaben auswählen."
 
+    /// Key bar of the project pane, most important first (the bar shows as many as fit).
+    private static let projectKeys = [
+        "[↑↓] Wählen", "[Tab] Vorhaben", "[Enter] KI starten", "[n] Neu", "[s] Holen", "[u] Sichern",
+        "[/] Filter", "[v] Vorschläge", "[R] Release"
+    ]
+    /// Key bar of the item pane, most important first.
+    private static let itemKeys = [
+        "[↑↓] Wählen", "[Tab] Projekte", "[o] Details", "[n] Neu", "[f] Fertig", "[Enter] KI starten",
+        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design"
+    ]
+    /// Always at the right end of the key bar, whatever the width.
+    private static let alwaysKeys = ["[?] Hilfe", "[q] Ende"]
+
     private func bulkOrCurrent() -> [WorkItem] {
         guard activePane == .items else { return [] }
         if !markedItemIDs.isEmpty { return items.filter { markedItemIDs.contains($0.id) } }
@@ -870,7 +883,7 @@ final class RelayboxTUI {
             let line = "\(markedItemIDs.count) markiert · [x] Löschen · [f] Fertig · [Esc] Aufheben"
             out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.acc) \(padPlain(line, cols - 1))\(Pal.reset)"
         } else {
-            let keys = " [↑↓] Wählen  [Tab] Spalte  [Enter] KI  [o] Details  [n] Neu  [Space] Mark.  [p] Prüfen  [R] Release  [s] Sync  [u] Park  [?] Hilfe  [q] Ende"
+            let keys = KeyBar.fit(left: activePane == .projects ? Self.projectKeys : Self.itemKeys, right: Self.alwaysKeys, width: cols)
             out += "\u{1B}[\(barRow);1H\(Pal.barBG)\(Pal.text)\(padPlain(keys, cols))\(Pal.reset)"
         }
 
