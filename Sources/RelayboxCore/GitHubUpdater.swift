@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 /// Checks GitHub Releases for newer versions of Relaybox — no private update server required.
 public enum GitHubUpdater {
@@ -15,6 +12,10 @@ public enum GitHubUpdater {
         public let downloadURL: URL?
     }
 
+    // Die Abfrage selbst gibt es nur auf Apple-Systemen: Unter Linux braucht URLSession
+    // FoundationNetworking und damit libcurl – das statisch gebaute `rb` liefe sonst nur
+    // auf Rechnern mit installiertem libcurl4.
+    #if canImport(Darwin)
     private struct GitHubReleaseDTO: Decodable {
         struct Asset: Decodable {
             let name: String
@@ -57,6 +58,7 @@ public enum GitHubUpdater {
             downloadURL: dlURL
         )
     }
+    #endif
 
     public static func isNewer(_ remote: String, than current: String) -> Bool {
         let r = remote.split(separator: ".").compactMap { Int($0) }
