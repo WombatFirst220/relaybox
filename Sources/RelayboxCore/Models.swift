@@ -437,23 +437,48 @@ public struct RelayboxConfig: Equatable, Sendable {
         return name
     }
 
+    public enum ConfigError: LocalizedError, Equatable, Sendable {
+        /// A value that can't stand between `"…"` in the file (a quote or a line break) – nothing was written.
+        case invalidPath(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidPath:
+                "Der Pfad enthält ein Anführungszeichen oder einen Zeilenumbruch – bitte einen anderen Ordner wählen."
+            }
+        }
+    }
+
+    /// The values exactly as they stand in the file (`POOL`, `PROJECTS`, `MACHINE` …): no `~` resolved, no
+    /// environment variables laid over them. Empty when there is no file.
+    public static func loadFile(from url: URL = configURL) -> [String: String] {
+        var map: [String: String] = [:]
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return map }
+        for line in raw.components(separatedBy: .newlines) {
+            guard let (key, value) = parseLine(line) else { continue }
+            map[key] = value
+        }
+        return map
+    }
+
+    private static func parseLine(_ line: String) -> (String, String)? {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty || t.hasPrefix("#") { return nil }
+        guard let eq = t.firstIndex(of: "=") else { return nil }
+        let k = String(t[..<eq]).trimmingCharacters(in: .whitespaces)
+        var v = String(t[t.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+        if v.count >= 2, (v.hasPrefix("\"") && v.hasSuffix("\"")) || (v.hasPrefix("'") && v.hasSuffix("'")) {
+            v = String(v.dropFirst().dropLast())
+        }
+        return (k, v)
+    }
+
+    /// The configuration as Relaybox uses it: the file's values with `~` resolved, `RELAYBOX_POOL` and
+    /// `RELAYBOX_PROJECTS` laid over them. nil without a pool.
     public static func load(from url: URL = configURL) -> RelayboxConfig? {
         let envPool = ProcessInfo.processInfo.environment["RELAYBOX_POOL"]
         let envProjects = ProcessInfo.processInfo.environment["RELAYBOX_PROJECTS"]
-        var map: [String: String] = [:]
-        if let raw = try? String(contentsOf: url, encoding: .utf8) {
-            for line in raw.components(separatedBy: .newlines) {
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if t.isEmpty || t.hasPrefix("#") { continue }
-                guard let eq = t.firstIndex(of: "=") else { continue }
-                let k = String(t[..<eq]).trimmingCharacters(in: .whitespaces)
-                var v = String(t[t.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-                if (v.hasPrefix("\"") && v.hasSuffix("\"")) || (v.hasPrefix("'") && v.hasSuffix("'")) {
-                    v = String(v.dropFirst().dropLast())
-                }
-                map[k] = expandTilde(v)
-            }
-        }
+        let map = loadFile(from: url).mapValues(expandTilde)
         let pool = envPool.map(expandTilde) ?? map["POOL"] ?? ""
         guard !pool.isEmpty else { return nil }
         let projects = envProjects.map(expandTilde) ?? map["PROJECTS"] ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path
@@ -461,16 +486,38 @@ public struct RelayboxConfig: Equatable, Sendable {
         return RelayboxConfig(poolPath: pool, projectsDir: projects, machineName: machine)
     }
 
+    /// Writes `POOL` – and `PROJECTS`/`MACHINE` only when a value is given – into the file. Every other line of it
+    /// (comments, settings of newer versions) stays as it is. Refuses values with a quote or a line break
+    /// (`ConfigError.invalidPath`) without writing anything.
+    public static func saveFile(pool: String, projects: String?, machine: String?, to url: URL = configURL) throws {
+        let values: [(String, String)] = [("POOL", pool), ("PROJECTS", projects), ("MACHINE", machine)].compactMap { key, value in
+            value.map { (key, $0) }
+        }
+        for (_, value) in values where value.contains("\"") || value.contains(where: \.isNewline) {
+            throw ConfigError.invalidPath(value)
+        }
+        var lines: [String] = []
+        if let raw = try? String(contentsOf: url, encoding: .utf8) {
+            lines = raw.components(separatedBy: "\n")
+            while lines.last?.isEmpty == true { lines.removeLast() }
+        }
+        if lines.isEmpty { lines = ["# Relaybox local configuration (per machine)"] }
+        for (key, value) in values {
+            let line = "\(key)=\"\(value)\""
+            if let idx = lines.firstIndex(where: { parseLine($0)?.0 == key }) {
+                lines[idx] = line
+                // a key written twice by hand: the first one now holds the value, the others would win on reading
+                lines = lines.enumerated().filter { $0.offset <= idx || parseLine($0.element)?.0 != key }.map(\.element)
+            } else {
+                lines.append(line)
+            }
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
     public func save(to url: URL = RelayboxConfig.configURL) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let content = """
-        # Relaybox local configuration (per machine)
-        POOL="\(poolPath)"
-        PROJECTS="\(projectsDir)"
-        MACHINE="\(machineName)"
-        """
-        try content.write(to: url, atomically: true, encoding: .utf8)
+        try Self.saveFile(pool: poolPath, projects: projectsDir, machine: machineName, to: url)
     }
 
     public static func expandTilde(_ path: String) -> String {

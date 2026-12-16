@@ -158,19 +158,22 @@ public enum PoolMigration {
         return found
     }
 
+    /// Connects this machine to the pool at `path`. In the configuration file only `POOL` changes (and `PROJECTS`
+    /// when `projectsDir` is given); the other lines stay as they are in the file – environment variables such as
+    /// `RELAYBOX_PROJECTS` never end up in it.
     public static func setPool(path: String, projectsDir: String? = nil) throws {
         let expanded = RelayboxConfig.expandTilde(path)
-        let fm = FileManager.default
-        try fm.createDirectory(atPath: expanded, withIntermediateDirectories: true)
-        var cfg = RelayboxConfig.load() ?? RelayboxConfig(
-            poolPath: expanded,
-            projectsDir: projectsDir ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path
-        )
-        cfg.poolPath = expanded
-        if let projectsDir, !projectsDir.isEmpty {
-            cfg.projectsDir = RelayboxConfig.expandTilde(projectsDir)
+        let file = RelayboxConfig.loadFile()
+        var projects = file["PROJECTS"] ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path
+        if let projectsDir, !projectsDir.isEmpty { projects = RelayboxConfig.expandTilde(projectsDir) }
+        var machine = file["MACHINE"] ?? RelayboxConfig.defaultMachineName()
+        // a quote typed into MACHINE= by hand mustn't block connecting the pool: it becomes what reading makes of it
+        if machine.contains("\"") { machine = RelayboxConfig.sanitizedMachineName(machine) }
+        for value in [expanded, projects] where value.contains("\"") || value.contains(where: \.isNewline) {
+            throw RelayboxConfig.ConfigError.invalidPath(value)
         }
-        try cfg.save()
+        try FileManager.default.createDirectory(atPath: expanded, withIntermediateDirectories: true)
+        try RelayboxConfig.saveFile(pool: expanded, projects: projects, machine: machine)
     }
 
     /// Name prefix of the folder a move copies into first (inside the target). Only when every file arrived complete

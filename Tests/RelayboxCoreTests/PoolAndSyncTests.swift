@@ -538,6 +538,68 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(RelayboxConfig.configURL.path, usual)
     }
 
+    func testSetPoolChangesOnlyPoolInTheFileAndNoEnvironmentValues() throws {
+        let realBefore = realConfigModificationDate()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try """
+        # von Hand
+        POOL="/alt/pool"
+        PROJECTS="/a"
+        MACHINE="rechner-a"
+        NEUER_SCHALTER=1
+
+        """.write(to: file, atomically: true, encoding: .utf8)
+        env.set("RELAYBOX_PROJECTS", "/b")
+        env.set("RELAYBOX_POOL", "/c/pool")
+        let target = tmp.appendingPathComponent("pool")
+
+        try PoolMigration.setPool(path: target.path)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), """
+        # von Hand
+        POOL="\(target.path)"
+        PROJECTS="/a"
+        MACHINE="rechner-a"
+        NEUER_SCHALTER=1
+
+        """)
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], "/a")
+        XCTAssertEqual(RelayboxConfig.load()?.projectsDir, "/b", "the environment still wins on reading")
+
+        // given on purpose, PROJECTS changes; `~` in the file stays as it is
+        try PoolMigration.setPool(path: target.path, projectsDir: "/d")
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], "/d")
+        try "POOL=\"/p\"\nPROJECTS=\"~/projekte\"\n".write(to: file, atomically: true, encoding: .utf8)
+        try PoolMigration.setPool(path: target.path)
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], "~/projekte")
+        // no PROJECTS/MACHINE in the file: the defaults are written out (not the environment's value)
+        try "POOL=\"~/pool\"\n".write(to: file, atomically: true, encoding: .utf8)
+        try PoolMigration.setPool(path: target.path)
+        let written = RelayboxConfig.loadFile()
+        XCTAssertEqual(written["POOL"], target.path)
+        XCTAssertEqual(written["PROJECTS"], URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Developer").path)
+        XCTAssertEqual(written["MACHINE"], RelayboxConfig.defaultMachineName())
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testPathsWithQuoteOrLineBreakAreRefused() throws {
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        try "POOL=\"/p\"\nPROJECTS=\"/a\"\n".write(to: file, atomically: true, encoding: .utf8)
+        let before = try Data(contentsOf: file)
+        for bad in [tmp.appendingPathComponent("po\"ol").path, tmp.appendingPathComponent("po\nol").path] {
+            XCTAssertThrowsError(try PoolMigration.setPool(path: bad)) { error in
+                XCTAssertEqual(error as? RelayboxConfig.ConfigError, .invalidPath(bad))
+                XCTAssertEqual(error.localizedDescription,
+                               "Der Pfad enthält ein Anführungszeichen oder einen Zeilenumbruch – bitte einen anderen Ordner wählen.")
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: bad), "no folder created for a refused path")
+        }
+        XCTAssertThrowsError(try PoolMigration.setPool(path: tmp.path, projectsDir: "/x/\"y"))
+        XCTAssertThrowsError(try RelayboxConfig(poolPath: "/x/po\"ol", projectsDir: "/a").save())
+        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
+
     // MARK: pool that moved away (`UMGEZOGEN.json`)
 
     func testMovedPoolIsOnlyReadAnyMore() throws {
