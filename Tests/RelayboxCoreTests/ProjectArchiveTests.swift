@@ -597,6 +597,29 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects().map(\.name), ["Demo"], "the project itself is back")
     }
 
+    func testReactivateTakesTheRecordedAddressOnlyWhenItIsTheCheckedRepository() throws {
+        // the folder already lies here as a clone of acme/demo: nothing is cloned, only the entry counts
+        try makeClone("Demo", slug: "acme/demo")
+        gh.add("acme/demo", visibility: "PRIVATE", archived: true)
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/Evil/Other.git", slug: "Acme/Demo",
+                                                 previousVisibility: "PRIVATE", machine: "anderer"))
+        let report = try archiver().reactivate("Demo")
+        XCTAssertTrue(report.complete, report.problems.joined(separator: "\n"))
+        XCTAssertEqual(pool.loadProjects(), [ProjectEntry(name: "Demo", remote: "https://github.com/Acme/Demo.git")])
+        XCTAssertTrue(report.lines.contains("Die Adresse im Archiv-Eintrag passte nicht zu Acme/Demo – Relaybox nimmt https://github.com/Acme/Demo.git."),
+                      report.lines.joined(separator: "\n"))
+
+        // the same repository over SSH (other spelling) stays as it was recorded
+        try pool.removeProject(named: "Demo")
+        gh.add("acme/demo", visibility: "PRIVATE", archived: true)
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "git@github.com:acme/demo.git", slug: "Acme/Demo",
+                                                 previousVisibility: "PRIVATE", machine: "anderer"))
+        let again = try archiver().reactivate("Demo")
+        XCTAssertTrue(again.complete, again.problems.joined(separator: "\n"))
+        XCTAssertEqual(pool.loadProjects(), [ProjectEntry(name: "Demo", remote: "git@github.com:acme/demo.git")])
+        XCTAssertFalse(again.lines.joined().contains("passte nicht"))
+    }
+
     func testReactivateRepoArchivedOutsideRelaybox() throws {
         gh.add("acme/alt", visibility: "PUBLIC", archived: true)
         gh.add("other/alt2", visibility: "PRIVATE", archived: true)

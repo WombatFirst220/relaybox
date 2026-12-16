@@ -597,9 +597,13 @@ public struct ProjectArchive: Sendable {
                 appHint: "Das andere Projekt erst entfernen oder umbenennen."
             )
         }
+        // the record's address is only taken over when it points to the repository checked above (an SSH alias of
+        // this machine counts) – otherwise the clone could come from somewhere else than what was just unarchived
+        let recordedRemote = record.map(\.remote).flatMap { $0.isEmpty ? nil : $0 }
+        let recordedFits = recordedRemote.flatMap { GitHubSlug.parseResolvingAliases(remote: $0) }?.sameRepo(as: slug) == true
         let entry: ProjectEntry = existing ?? ProjectEntry(
             name: name,
-            remote: record.map(\.remote).flatMap { $0.isEmpty ? nil : $0 } ?? slug.httpsRemote,
+            remote: recordedFits ? (recordedRemote ?? slug.httpsRemote) : slug.httpsRemote,
             relativePath: record?.relativePath
         )
         // a folder of that name that belongs to something else must not be taken over
@@ -639,6 +643,9 @@ public struct ProjectArchive: Sendable {
                     app: "Nochmal mit „Wieder aktivieren“ im Archiv."
                 )
                 return report
+            }
+            if recordedRemote != nil, !recordedFits {
+                report.lines.append("Die Adresse im Archiv-Eintrag passte nicht zu \(slug.full) – Relaybox nimmt \(slug.httpsRemote).")
             }
         }
         var categoryNote = ""
