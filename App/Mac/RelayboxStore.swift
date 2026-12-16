@@ -935,7 +935,8 @@ final class RelayboxStore {
             showToast("Kein Bild in der Zwischenablage.")
             return
         }
-        let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"
+        // a file name, not a text: fixed digits whatever the Mac's language
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyyMMdd-HHmmss"
         let name = "screenshot-\(df.string(from: Date())).png"
         do {
             try pool.saveAttachment(data: data, filename: name, to: item)

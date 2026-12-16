@@ -331,7 +331,7 @@ struct ItemInspectorView: View {
         case .reviewPassed: ("checkmark.seal.fill", .green)
         case .reviewRejected: ("xmark.octagon.fill", .red)
         }
-        let when = n.date.formatted(date: .numeric, time: .shortened)
+        let when = DisplayDate.dayAndTime(n.date)
         return VStack(alignment: .leading, spacing: 2) {
             if let symbol {
                 Label {

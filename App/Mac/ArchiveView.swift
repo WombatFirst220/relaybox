@@ -9,13 +9,6 @@ struct ArchiveView: View {
     /// The entry whose „… wieder aktivieren?“ question is open.
     @State private var entryToReactivate: ArchiveEntry?
 
-    private static let dateFormat: DateFormatter = {
-        let df = DateFormatter()
-        df.dateStyle = .medium
-        df.timeStyle = .none
-        return df
-    }()
-
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -216,11 +209,11 @@ struct ArchiveView: View {
                 VStack(alignment: .leading, spacing: 4) { badges(entry) }
             }
             if let rec = entry.record {
-                Text("Archiviert am \(Self.dateFormat.string(from: rec.archivedAt)) auf \(rec.machine)\(rec.category.map { " · Kategorie \($0)" } ?? "")")
+                Text("Archiviert am \(DisplayDate.day(rec.archivedAt)) auf \(rec.machine)\(rec.category.map { " · Kategorie \($0)" } ?? "")")
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
             } else if let repo = entry.repo {
-                let changed = repo.pushedAt.map { "Zuletzt geändert am \(Self.dateFormat.string(from: $0))" } ?? ""
+                let changed = repo.pushedAt.map { "Zuletzt geändert am \(DisplayDate.day($0))" } ?? ""
                 let text = [changed, repo.description].filter { !$0.isEmpty }.joined(separator: " · ")
                 if !text.isEmpty {
                     Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
