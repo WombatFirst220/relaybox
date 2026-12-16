@@ -97,8 +97,12 @@ struct BoardView: View {
             }
             .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 6)
 
-            // 3 Calm Columns: Ideen | Bauen | Fertig (or List)
-            if layout.wrappedValue == "list" {
+            // 3 Calm Columns: Ideen | Bauen | Fertig (or List) – or, with nothing to show, why and what to do
+            if store.items(of: project.name).isEmpty {
+                emptyBoard
+            } else if filteredItems.isEmpty {
+                noMatch
+            } else if layout.wrappedValue == "list" {
                 // the standard selection: click or arrow up/down picks the item the details show; one section per
                 // stage, in working order, each folds with its header (not `Section(isExpanded:)`: outside the
                 // sidebar style it shows no disclosure triangle)
@@ -403,6 +407,59 @@ struct BoardView: View {
         .help("Ansicht: Spalten oder Liste")
     }
 
+    /// A project without any item: how it starts.
+    private var emptyBoard: some View {
+        let local = store.isLocal(project)
+        return ContentUnavailableView {
+            Label("Noch keine Vorhaben", systemImage: "lightbulb")
+        } description: {
+            Text("Halte die erste Idee fest – oder lass dir von der KI welche vorschlagen.")
+        } actions: {
+            HStack(spacing: 10) {
+                Button("Neue Idee") { openCreate(.idea) }
+                    .buttonStyle(.borderedProminent)
+                // starts an AI session in the Terminal – only on this click; needs the project's folder
+                Button("Ideen vorschlagen") { store.runRB(project: project, args: ["vorschlagen"]) }
+                    .disabled(!local)
+                    .help(local ? "Die KI schlägt im Terminal Ideen für \(project.name) vor" : RelayboxStore.notLocalHelp)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Items exist, but the filter and/or „Nur Bugs“ hide all of them.
+    private var noMatch: some View {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text: String
+        if q.isEmpty {
+            text = "In \(project.name) gibt es keine Bugs."
+        } else if onlyBugs {
+            text = "Für „\(q)“ gibt es in \(project.name) keinen Bug."
+        } else {
+            text = "Für „\(q)“ gibt es in \(project.name) kein Vorhaben."
+        }
+        return ContentUnavailableView {
+            Label("Kein Treffer", systemImage: "magnifyingglass")
+        } description: {
+            Text(text)
+        } actions: {
+            Button("Filter zurücksetzen") {
+                search = ""
+                onlyBugs = false
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// The grey line in an empty column of an otherwise filled board.
+    private func emptyColumnText(_ stage: Stage) -> String {
+        switch stage {
+        case .ideas: "Keine offenen Ideen"
+        case .build: "Gerade wird nichts gebaut"
+        case .done: "Noch nichts fertig"
+        }
+    }
+
     private func stageColumn(_ stage: Stage, color: Color) -> some View {
         let list = filteredItems.filter { $0.stage == stage }
         return VStack(alignment: .leading, spacing: 8) {
@@ -422,6 +479,12 @@ struct BoardView: View {
             }
             .padding(.horizontal, 4)
 
+            if list.isEmpty {
+                Text(emptyColumnText(stage))
+                    .font(.caption).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 12)
+            }
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(list) { item in
