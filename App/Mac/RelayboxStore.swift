@@ -56,6 +56,8 @@ final class RelayboxStore {
     var debugSettingsTab: String?
     /// Settings button a Debug start value clicks once the settings appear (`DebugStart`). Always nil in a Release build.
     var debugSettingsClick: String?
+    /// Project whose „Aus Relaybox entfernen …“ question a Debug start value opens (`DebugStart`). Nil in Release.
+    var debugRemoveProject: String?
     /// Items (`V-1`, `B-2`) a Debug start value marks on the first board shown (`DebugStart`). Always nil in Release.
     var debugMarks: [String]?
     /// Filter text a Debug start value puts into the first board shown (`DebugStart`). Always nil in Release.
@@ -254,16 +256,21 @@ final class RelayboxStore {
         }
     }
 
+    /// Like `rb projekt entfernen`: takes the project off the list on every machine; folder, repository and the
+    /// backlog in the pool stay. The sidebar asks first.
     func removeProject(_ name: String) {
         guard let pool else { return }
+        let removed: Bool
         do {
-            try pool.removeProject(named: name)
+            removed = try pool.removeProject(named: name)
         } catch {
             showToast("Konnte „\(name)“ nicht entfernen: \(error.localizedDescription)")
             return
         }
         if selectedProjectName == name { selectedProjectName = nil }
         reloadPool()
+        // gone already (e.g. removed on another machine meanwhile): nothing was written
+        showToast(removed ? "„\(name)“ ist aus Relaybox entfernt." : "„\(name)“ stand schon nicht mehr in der Projektliste.")
     }
 
     func addCategory(name: String) {

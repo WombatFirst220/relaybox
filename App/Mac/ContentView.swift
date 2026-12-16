@@ -8,6 +8,8 @@ struct ContentView: View {
     @AppStorage("collapsedCategories") private var collapsedRaw = ""
     @State private var showNewCategory = false
     @State private var newCategoryName = ""
+    /// The project „Aus Relaybox entfernen …“ asks about (nil: no question open).
+    @State private var projectToRemove: ProjectEntry?
 
     private var collapsedSet: Set<String> {
         Set(collapsedRaw.split(separator: "\n").map(String.init))
@@ -194,6 +196,19 @@ struct ContentView: View {
                 ArchiveConfirmSheet(plan: plan)
             }
         }
+        .confirmationDialog(
+            "„\(projectToRemove?.name ?? "")“ aus Relaybox entfernen?",
+            isPresented: Binding(get: { projectToRemove != nil }, set: { if !$0 { projectToRemove = nil } }),
+            titleVisibility: .visible,
+            presenting: projectToRemove
+        ) { project in
+            Button("Entfernen", role: .destructive) { store.removeProject(project.name) }
+            // Return and Esc both cancel: removing needs a deliberate click
+            Button("Abbrechen", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+        } message: { _ in
+            Text("Das Projekt verschwindet auf allen deinen Rechnern aus der Projektliste. Der Ordner auf diesem Mac, das Repository und das Backlog im Pool bleiben erhalten. Fügst du den Ordner später wieder hinzu, ist das Backlog wieder da.")
+        }
         .sheet(isPresented: $showNewCategory) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Neue Kategorie").font(.headline)
@@ -215,6 +230,10 @@ struct ContentView: View {
         // a Debug start value (`DebugStart`) opens the settings once, without a click
         .task {
             if store.debugSettingsTab != nil { openSettings() }
+            if let name = store.debugRemoveProject {
+                store.debugRemoveProject = nil
+                projectToRemove = store.projects.first { $0.name == name }
+            }
         }
         #endif
     }
@@ -354,9 +373,10 @@ struct ContentView: View {
             }
             .disabled(store.busyMessage != nil)
             .help("Auf GitHub privat schalten und archivieren, aus Relaybox nehmen (Backlog bleibt), Ordner in den Papierkorb")
-            Button("Aus Relaybox entfernen", role: .destructive) {
-                store.removeProject(project.name)
+            Button("Aus Relaybox entfernen …", role: .destructive) {
+                projectToRemove = project
             }
+            .help("Nimmt das Projekt auf allen Rechnern aus der Projektliste – Ordner, Repository und Backlog bleiben")
         }
     }
 
