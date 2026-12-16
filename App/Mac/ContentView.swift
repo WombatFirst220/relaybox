@@ -186,14 +186,14 @@ struct ContentView: View {
                 Button { Task { await store.syncProjects() } } label: {
                     Label("Stand holen", systemImage: "arrow.down.circle")
                 }
-                .disabled(store.config == nil || store.busyMessage != nil)
+                .disabled(!store.canSync)
                 .help("Holt den aktuellen Stand deiner anderen Rechner für alle Projekte (⌘R)")
             }
             ToolbarItem {
                 Button { Task { await store.parkProjects() } } label: {
                     Label("Stand sichern", systemImage: "arrow.up.circle")
                 }
-                .disabled(store.config == nil || store.busyMessage != nil)
+                .disabled(!store.canSync)
                 .help("Sichert angefangene Arbeit aller Projekte, damit ein anderer Rechner weitermachen kann (⇧⌘S)")
             }
             ToolbarItem {
@@ -594,7 +594,7 @@ struct MainMenuState: Equatable {
         showsBoard = store.showsBoard
         hasDetails = store.inspectedItemID != nil
         canUndoDiscard = !store.lastDiscarded.isEmpty
-        canSync = store.config != nil && store.busyMessage == nil
+        canSync = store.canSync
     }
 
     /// Lets every menu of the menu bar update itself, as AppKit does right before it opens one.

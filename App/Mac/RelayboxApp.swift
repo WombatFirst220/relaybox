@@ -24,10 +24,10 @@ struct RelayboxApp: App {
                 Divider()
                 Button("Stand holen") { Task { await store.syncProjects() } }
                     .keyboardShortcut("r", modifiers: .command)
-                    .disabled(store.config == nil || store.busyMessage != nil)
+                    .disabled(!store.canSync)
                 Button("Stand sichern") { Task { await store.parkProjects() } }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
-                    .disabled(store.config == nil || store.busyMessage != nil)
+                    .disabled(!store.canSync)
                 Button("Neu einlesen") { store.reload() }
                     .keyboardShortcut("r", modifiers: [.command, .option])
                     .disabled(store.config == nil)
@@ -71,9 +71,9 @@ struct RelayboxApp: App {
             }
             Divider()
             Button("Stand holen (alle Projekte)") { Task { await store.syncProjects() } }
-                .disabled(store.config == nil || store.busyMessage != nil)
+                .disabled(!store.canSync)
             Button("Stand sichern (alle Projekte)") { Task { await store.parkProjects() } }
-                .disabled(store.config == nil || store.busyMessage != nil)
+                .disabled(!store.canSync)
             Divider()
             if let upd = store.availableUpdate {
                 Link("Update verfügbar: \(upd.version)", destination: upd.pageURL)

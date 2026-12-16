@@ -320,6 +320,13 @@ final class RelayboxStore {
     private(set) var showsSlowPoolRead = false
     /// The pool set now has been read once: until then the detail area shows „Lade Pool …“.
     private(set) var poolLoadedOnce = false
+
+    /// „Stand holen“ / „Stand sichern“ for all projects can start: a pool is set, its projects are read (before that the
+    /// list is empty, and nothing would be fetched or saved) and nothing else runs.
+    var canSync: Bool { config != nil && poolLoadedOnce && busyMessage == nil }
+
+    /// Said when „Stand holen“ / „Stand sichern“ comes before the first read of the pool is done.
+    static let poolStillLoadingMessage = "Der Pool wird noch gelesen – gleich nochmal."
     /// Counts the reads: only the newest one is applied, an older one finishing later is dropped.
     private var poolGeneration = 0
     /// The pool folder the data on screen comes from (another one: nothing of it is shown while the new one loads).
@@ -1173,6 +1180,11 @@ final class RelayboxStore {
     /// Like `rb sync`: fetches every project (or one), fast-forwards it and refreshes its `.relaybox/backlog.md`.
     func syncProjects(projectName: String? = nil) async {
         guard let cfg = config, let pool, busyMessage == nil else { return }
+        // before the first read the project list is empty: „0/0 Projekte aktuell“ would be a false success
+        guard poolLoadedOnce else {
+            showToast(Self.poolStillLoadingMessage)
+            return
+        }
         let targets = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
         busyMessage = "Hole Stand …"
         beginCancellable()
@@ -1226,6 +1238,10 @@ final class RelayboxStore {
     /// Like `rb park`: saves open work of every project that is cloned on this Mac (others are skipped).
     func parkProjects(projectName: String? = nil) async {
         guard let cfg = config, busyMessage == nil else { return }
+        guard poolLoadedOnce else {
+            showToast(Self.poolStillLoadingMessage)
+            return
+        }
         let all = projectName.flatMap { n in projects.filter { $0.name == n } } ?? projects
         let targets = all.filter { FileManager.default.fileExists(atPath: $0.localPath(projectsDir: cfg.projectsDir)) }
         let skipped = all.count - targets.count
