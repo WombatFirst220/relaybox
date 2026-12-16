@@ -199,45 +199,58 @@ final class RelayboxStore {
 
     func addCategory(name: String) {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let pool else { return }
-        guard !organization.categories.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { return }
-        organization.categories.append(ProjectCategory(name: clean))
-        persistOrganization(pool)
+        guard !clean.isEmpty else { return }
+        changeOrganization { org in
+            // checked against the fresh file, not against what was loaded last
+            guard !org.categories.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { return }
+            org.categories.append(ProjectCategory(name: clean))
+        }
     }
 
     func assignProject(_ project: String, toCategory categoryName: String?) {
-        guard let pool else { return }
-        for i in organization.categories.indices {
-            organization.categories[i].projects.removeAll { $0 == project }
+        changeOrganization { org in
+            for i in org.categories.indices {
+                org.categories[i].projects.removeAll { $0 == project }
+            }
+            if let cat = categoryName, let idx = org.categories.firstIndex(where: { $0.name == cat }) {
+                org.categories[idx].projects.append(project)
+            }
         }
-        if let cat = categoryName, let idx = organization.categories.firstIndex(where: { $0.name == cat }) {
-            organization.categories[idx].projects.append(project)
-        }
-        persistOrganization(pool)
     }
 
-    func saveOrganization() {
-        guard let pool else { return }
-        persistOrganization(pool)
+    /// Sets one AI role (plan, review, design); only that role is written.
+    func setDrive(_ keyPath: WritableKeyPath<CLIDriveConfig, DriveKind>, _ value: DriveKind) {
+        changeOrganization { $0.cli[keyPath: keyPath] = value }
+    }
+
+    func setAutoMerge(_ on: Bool) {
+        changeOrganization { $0.cli.autoMergeAfterGreenReview = on }
     }
 
     /// Like `rb antriebe setzen bauen`: a reviewer the new builder rules out is switched in the same step and named.
     func setDevelopDrive(_ kind: DriveKind) {
-        guard let pool else { return }
-        let before = organization.cli.review
-        let result = organization.cli.settingDevelop(kind, installed: AIRunner.installedDrives())
-        organization.cli = result.config
-        if persistOrganization(pool), let reviewer = result.changedReviewer {
-            showToast(CLIDriveConfig.reviewerSwitchedMessage(from: before, to: reviewer, developer: kind))
+        let installed = AIRunner.installedDrives()
+        var switched: (from: DriveKind, to: DriveKind)?
+        let saved = changeOrganization { org in
+            let before = org.cli.review
+            let result = org.cli.settingDevelop(kind, installed: installed)
+            org.cli = result.config
+            switched = result.changedReviewer.map { (before, $0) }
+        }
+        if saved, let switched {
+            showToast(CLIDriveConfig.reviewerSwitchedMessage(from: switched.from, to: switched.to, developer: kind))
         }
     }
 
-    /// Saves `organization`; on failure says so (reloading then shows what is really stored).
+    /// Changes `organize.json` like `rb` does: reads it fresh right before, applies `change` and writes only what
+    /// changed – so a setting another machine or `rb antriebe setzen` stored meanwhile isn't overwritten with the
+    /// state loaded last. On failure says so; reloading then shows what is really stored.
     @discardableResult
-    private func persistOrganization(_ pool: TaskPool) -> Bool {
+    private func changeOrganization(_ change: (inout Organization) -> Void) -> Bool {
+        guard let pool else { return false }
         var saved = true
         do {
-            try pool.saveOrganization(organization)
+            try pool.updateOrganization(change)
         } catch {
             saved = false
             showToast("Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")

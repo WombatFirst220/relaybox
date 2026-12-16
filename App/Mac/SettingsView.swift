@@ -29,7 +29,7 @@ struct SettingsView: View {
 
                     Picker("Planen & Feature-Split", selection: Binding(
                         get: { store.organization.cli.plan },
-                        set: { store.organization.cli.plan = $0; store.saveOrganization() }
+                        set: { store.setDrive(\.plan, $0) }
                     )) {
                         ForEach(DriveKind.allCases) { Text($0.label).tag($0) }
                     }
@@ -37,7 +37,7 @@ struct SettingsView: View {
                     let allowedReviewers = DriveRules.allowedReviewDrives(developedWith: store.organization.cli.develop)
                     Picker("Zweit-KI-Prüfung (anderer Hersteller)", selection: Binding(
                         get: { store.organization.cli.effectiveReview(developedWith: store.organization.cli.develop) },
-                        set: { store.organization.cli.review = $0; store.saveOrganization() }
+                        set: { store.setDrive(\.review, $0) }
                     )) {
                         ForEach(allowedReviewers) { Text($0.label).tag($0) }
                     }
@@ -49,14 +49,14 @@ struct SettingsView: View {
 
                     Picker("Design & Assets (nur GPT / Gemini)", selection: Binding(
                         get: { store.organization.cli.effectiveDesign },
-                        set: { store.organization.cli.design = $0; store.saveOrganization() }
+                        set: { store.setDrive(\.design, $0) }
                     )) {
                         ForEach(DriveRules.allowedDesignDrives) { Text($0.label).tag($0) }
                     }
 
                     Toggle("Bei grüner Zweitprüfung automatisch abschließen", isOn: Binding(
                         get: { store.organization.cli.autoMergeAfterGreenReview },
-                        set: { store.organization.cli.autoMergeAfterGreenReview = $0; store.saveOrganization() }
+                        set: { store.setAutoMerge($0) }
                     ))
                 }
             }

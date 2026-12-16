@@ -353,6 +353,19 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), cut)
     }
 
+    func testChangeOnStaleStateKeepsWhatAnotherMachineStored() throws {
+        let a = TaskPool(poolPath: tmp.path, machineName: "a")
+        let b = TaskPool(poolPath: tmp.path, machineName: "b")
+        try a.updateOrganization { $0.categories = [ProjectCategory(name: "A-Kat")] }
+        let loadedByA = a.loadOrganization()
+        try b.updateOrganization { $0.categories.append(ProjectCategory(name: "B-Kat", projects: ["P"])) }
+        try a.updateOrganization { $0.cli.plan = .codex }
+        let org = a.loadOrganization()
+        XCTAssertEqual(org.categories.map(\.name), ["A-Kat", "B-Kat"], "the category B added after A loaded is still there")
+        XCTAssertEqual(org.cli.plan, .codex)
+        XCTAssertEqual(loadedByA.categories.map(\.name), ["A-Kat"])
+    }
+
     func testMissingOrganizeJSONIsCreated() throws {
         let pool = TaskPool(poolPath: tmp.appendingPathComponent("neu").path, machineName: "m")
         try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: [])] }
