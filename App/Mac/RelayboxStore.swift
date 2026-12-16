@@ -903,14 +903,23 @@ final class RelayboxStore {
 
     private var toastGeneration = 0
 
-    /// Shows `msg` at the bottom of the main window; `action` adds a button (e.g. „Widerrufen“) for as long.
-    func showToast(_ msg: String, seconds: Double = 3.5, action: ToastAction? = nil) {
+    /// How long a toast stays: at least 3.5 s, 0.06 s more for every character over 40, at most 10 s – long texts
+    /// (error messages up to about 120 characters) can be read to the end.
+    static func toastDuration(for text: String) -> Double {
+        min(10, 3.5 + Double(max(0, text.count - 40)) * 0.06)
+    }
+
+    /// Shows `msg` at the bottom of the main window and has VoiceOver say it; `action` adds a button (e.g.
+    /// „Widerrufen“) for as long. `seconds` given: that long, otherwise by length (`toastDuration`).
+    func showToast(_ msg: String, seconds: Double? = nil, action: ToastAction? = nil) {
         toastGeneration += 1
         let generation = toastGeneration
         toastMessage = msg
         toastAction = action
+        AccessibilityNotification.Announcement(msg).post()
+        let duration = seconds ?? Self.toastDuration(for: msg)
         Task {
-            try? await Task.sleep(for: .seconds(seconds))
+            try? await Task.sleep(for: .seconds(duration))
             // a newer toast (even with the same text) keeps its own time
             guard generation == toastGeneration else { return }
             toastMessage = nil

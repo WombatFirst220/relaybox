@@ -38,12 +38,15 @@ import RelayboxCore
 ///   (points from its top left, as in its window picture); `menue:<Titel>` chooses that menu item as if clicked
 ///   (greyed out: nothing happens). Each step is logged on stderr. Shortcuts with Shift don't arrive as made here
 ///   (the menu matches against the real Shift key) – use `menue:` for them.
+/// - `RELAYBOX_DEBUG_MELDUNG` = text – shown as a toast 1.5 s after the start (as any message of the app would be:
+///   its time on screen by length, said by VoiceOver)
 /// - `RELAYBOX_DEBUG_MENUE` = `1` – writes the app's menu bar (titles, shortcuts, greyed out or not) to stderr,
 ///   2 s after the start and once more after the last key press of `RELAYBOX_DEBUG_TASTEN`
 /// - `RELAYBOX_DEBUG_BEDIENHILFEN` = `1` – writes what VoiceOver gets from the main window (role, name, value,
 ///   tooltip; one line per element) to stderr, 3 s after the start and once more after the last key press of
 ///   `RELAYBOX_DEBUG_TASTEN` – read in the app itself, no Accessibility permission needed. Controls without a name
-///   are marked `OHNE NAMEN`.
+///   are marked `OHNE NAMEN`. From the start on, every announcement the app asks VoiceOver to say is written as
+///   `Ansage: <Text>`.
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -242,6 +245,14 @@ enum DebugStart {
             }
         }
 
+        if let message = value("RELAYBOX_DEBUG_MELDUNG") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.5))
+                report("Meldung für \(RelayboxStore.toastDuration(for: message)) s: \(message)")
+                store.showToast(message)
+            }
+        }
+
         if value("RELAYBOX_DEBUG_MENUE") != nil {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
@@ -250,6 +261,7 @@ enum DebugStart {
         }
 
         if value("RELAYBOX_DEBUG_BEDIENHILFEN") != nil {
+            listenForAnnouncements()
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(3))
                 dumpAccessibility()
@@ -420,6 +432,28 @@ enum DebugStart {
             report("Bedienhilfen: — Hauptfenster —")
             for line in lines { report("Bedienhilfen: " + line) }
             report("Bedienhilfen: — Ende —")
+        }
+    }
+
+    /// Writes every announcement for VoiceOver (`AccessibilityNotification.Announcement`) as `Ansage: <Text>` –
+    /// observed like VoiceOver would, on a thread of its own (the main thread sends them).
+    private static func listenForAnnouncements() {
+        let pid = getpid()
+        Thread.detachNewThread {
+            var observer: AXObserver?
+            let made = AXObserverCreateWithInfoCallback(pid, { _, _, _, info, _ in
+                let raw = (info as NSDictionary)[kAXAnnouncementKey as String]
+                let text = (raw as? String) ?? (raw as? NSAttributedString)?.string ?? "\(info)"
+                FileHandle.standardError.write(Data("Relaybox (Debug): Ansage: \(text)\n".utf8))
+            }, &observer)
+            guard made == .success, let observer,
+                  AXObserverAddNotification(observer, AXUIElementCreateApplication(pid),
+                                            kAXAnnouncementRequestedNotification as CFString, nil) == .success else {
+                FileHandle.standardError.write(Data("Relaybox (Debug): Ansagen lassen sich nicht mitlesen\n".utf8))
+                return
+            }
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
+            CFRunLoopRun()
         }
     }
 

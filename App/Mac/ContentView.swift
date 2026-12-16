@@ -122,8 +122,12 @@ struct ContentView: View {
             .overlay(alignment: .bottom) {
                 if let toast = store.toastMessage {
                     HStack(spacing: 10) {
+                        // long messages wrap (up to three lines) instead of running off the window
                         Text(toast)
                             .font(.callout.weight(.medium))
+                            .lineLimit(3)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                         if store.toastAction == .undoDiscard {
                             Button("Widerrufen") { store.undoDiscard() }
                                 .buttonStyle(.link)
@@ -132,8 +136,10 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                     .shadow(radius: 6, y: 2)
+                    // at most 520 pt of text (plus the padding): the box itself stays as small as its message
+                    .frame(maxWidth: 548)
                     .padding(.bottom, 14)
                 }
             }
