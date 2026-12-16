@@ -267,20 +267,50 @@ struct RBMain {
     private static func poolCommand(args: [String]) -> Int32 {
         let current = RelayboxConfig.load()?.poolPath
         let sub = args.first?.lowercased() ?? ""
+        // `--projekte` belongs to `setzen` only – elsewhere it would be ignored without a word
+        if sub != "setzen", sub != "set", CLIArguments.has("--projekte", in: args) {
+            UI.err("--projekte gibt es nur bei rb pool setzen. Nur den Projekte-Ordner ändern: rb pool projekte <Ordner>")
+            return 2
+        }
 
         if sub == "setzen" || sub == "set" {
-            guard args.count >= 2 else { UI.err("Nutzung: rb pool setzen <Pfad>"); return 2 }
+            let rest = Array(args.dropFirst())
+            guard let projectsOption = checked(CLIArguments.optionValue("--projekte", in: rest, what: "der Ordner der Projekte"))
+            else { return 2 }
+            guard let path = CLIArguments.positionals(rest, valueOptions: ["--projekte"]).first else {
+                UI.err("Nutzung: rb pool setzen <Pfad> [--projekte <Ordner>]")
+                return 2
+            }
             do {
-                if let marker = PoolMigration.movedMarker(in: args[1]) {
+                // the projects folder is checked first: when it is missing, nothing changes
+                let projects = try projectsOption.map(PoolMigration.projectsFolder)
+                if let marker = PoolMigration.movedMarker(in: path) {
                     guard UI.confirm(marker.reuseQuestion, defaultYes: false, onEOF: false) else {
                         UI.info("Nichts geändert.")
                         return 1
                     }
-                    try PoolMigration.clearMovedMarker(in: args[1])
+                    try PoolMigration.clearMovedMarker(in: path)
                 }
-                try PoolMigration.setPool(path: args[1])
-                UI.ok("Pool gesetzt auf: \(RelayboxConfig.expandTilde(args[1]))")
+                try PoolMigration.setPool(path: path, projectsDir: projects)
+                UI.ok("Pool gesetzt auf: \(UI.t(RelayboxConfig.expandTilde(path)))")
+                if let projects { projectsFolderSet(projects) }
                 return 0
+            } catch {
+                UI.err(UI.t(error.localizedDescription))
+                return 1
+            }
+        }
+
+        if sub == "projekte" || sub == "projects" {
+            let rest = CLIArguments.positionals(Array(args.dropFirst()))
+            guard let folder = rest.first else { UI.err("Nutzung: rb pool projekte <Ordner>"); return 2 }
+            do {
+                projectsFolderSet(try PoolMigration.setProjectsDir(folder))
+                return 0
+            } catch PoolMigration.ProjectsFolderError.noPool {
+                UI.err("Noch kein Pool eingerichtet.")
+                UI.errHint("Einrichten: rb pool setzen <Pfad> [--projekte <Ordner>]")
+                return 1
             } catch {
                 UI.err(UI.t(error.localizedDescription))
                 return 1
@@ -332,6 +362,11 @@ struct RBMain {
         UI.header("Relaybox Pool", subtitle: "Sync-Ordner für alle Macs & Linux-Rechner")
         let missing = RelayboxConfig.load().map { !$0.poolFolderExists } ?? false
         print("  \(UI.pad("Aktueller Pool", to: 20)) \(current.map(UI.bold) ?? UI.dim("nicht eingerichtet"))\(missing ? " " + UI.yellow("(Ordner fehlt)") : "")")
+        if let projects = RelayboxConfig.load()?.projectsDir {
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: projects, isDirectory: &isDir) && isDir.boolValue
+            print("  \(UI.pad("Projekte-Ordner", to: 20)) \(UI.bold(UI.t(projects)))\(exists ? "" : " " + UI.yellow("(Ordner fehlt)"))")
+        }
         let detected = PoolMigration.detectSyncFolders()
         if !detected.isEmpty {
             UI.section("Erkannte Sync-Ordner", count: detected.count)
@@ -340,8 +375,17 @@ struct RBMain {
         print()
         print("  \(UI.dim("Umziehen:  rb pool umziehen ~/kDrive/Relaybox-Pool"))")
         print("  \(UI.dim("Verbinden: rb pool setzen ~/kDrive/Relaybox-Pool"))")
+        print("  \(UI.dim("Projekte:  rb pool projekte ~/code"))")
         print()
         return 0
+    }
+
+    /// After the projects folder changed: where rb now looks – and that a `RELAYBOX_PROJECTS` still wins.
+    private static func projectsFolderSet(_ path: String) {
+        UI.ok("Projekte-Ordner gesetzt auf: \(UI.t(path)) (hier sucht und klont rb deine Projekte)")
+        if let env = ProcessInfo.processInfo.environment["RELAYBOX_PROJECTS"] {
+            UI.warn("RELAYBOX_PROJECTS ist gesetzt (\(UI.t(env))) – solange gilt für rb dieser Ordner.")
+        }
     }
 
     private static func installSymlink() -> Int32 {

@@ -2,6 +2,18 @@ import XCTest
 @testable import RelayboxCore
 
 final class CLIArgumentsTests: XCTestCase {
+    func testOptionValue() {
+        XCTAssertEqual(try CLIArguments.optionValue("--projekte", in: ["/p", "--projekte", "~/code"], what: "der Ordner").get(), "~/code")
+        XCTAssertNil(try CLIArguments.optionValue("--projekte", in: ["/p"], what: "der Ordner").get())
+        XCTAssertNil(try CLIArguments.optionValue("--projekte", in: ["/p", "--", "--projekte", "x"], what: "der Ordner").get())
+        for bad in [["/p", "--projekte"], ["--projekte", "--help"]] {
+            XCTAssertThrowsError(try CLIArguments.optionValue("--projekte", in: bad, what: "der Ordner").get()) { error in
+                XCTAssertEqual((error as? UsageError)?.message, "Nach --projekte fehlt der Ordner.")
+            }
+        }
+        XCTAssertEqual(CLICommands.find("pool")?.valueOptions, ["--projekte"])
+    }
+
     func testProjectFirstHintNamesTheMeantCall() {
         XCTAssertEqual(CLIArguments.projectFirstHint(typed: ["WETTER", "ideen"], project: "wetterstation"),
                        "„rb WETTER ideen“ gibt es so nicht. Meintest du: rb -p wetterstation ideen")
@@ -103,12 +115,13 @@ final class CLIArgumentsTests: XCTestCase {
                        "Unbekannte Option „-x“ für rb idee. Hilfe: rb idee --help")
         XCTAssertEqual(error(try check(["--alle"], "status")),
                        "Unbekannte Option „--alle“ für rb status. Hilfe: rb status --help")
-        XCTAssertEqual(error(try check(["setzen", "/x", "--projekte", "/y"], "pool")),
-                       "Unbekannte Option „--projekte“ für rb pool. Hilfe: rb pool --help")
+        XCTAssertEqual(error(try check(["setzen", "/x", "--ordner", "/y"], "pool")),
+                       "Unbekannte Option „--ordner“ für rb pool. Hilfe: rb pool --help")
     }
 
     func testKnownOptionsPass() throws {
         XCTAssertEqual(try check(["Titel", "-d", "Text", "--bug"], "neu").get(), .proceed)
+        XCTAssertEqual(try check(["setzen", "/x", "--projekte", "/y"], "pool").get(), .proceed)
         XCTAssertEqual(try check(["--details", "Text", "Titel"], "bug").get(), .proceed)
         XCTAssertEqual(try check(["V-3", "--auto", "--mit", "codex", "--entwickelt-mit", "claude"], "pruefen").get(), .proceed)
         XCTAssertEqual(try check(["--alle"], "ideen").get(), .proceed)

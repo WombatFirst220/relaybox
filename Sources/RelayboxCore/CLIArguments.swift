@@ -29,6 +29,17 @@ public enum CLIArguments {
         return .success(kind)
     }
 
+    /// The value after `flag` (e.g. `--projekte ~/code`), before a `--`. Flag not given: `nil`. Flag last, or
+    /// followed by another option: „Nach --projekte fehlt <what>.“
+    public static func optionValue(_ flag: String, in args: [String], what: String) -> Result<String?, UsageError> {
+        let options = args.prefix { $0 != endOfOptions }
+        guard let idx = options.firstIndex(of: flag) else { return .success(nil) }
+        guard idx + 1 < options.endIndex, !looksLikeOption(options[idx + 1]) else {
+            return .failure(UsageError("Nach \(flag) fehlt \(what)."))
+        }
+        return .success(options[idx + 1])
+    }
+
     /// Title and description of `rb neu "Titel" [-d "Text"] [--bug]`: the words that aren't `-d`/`--details` and its
     /// value (or `--bug`) form the title. `-d`/`--details` as the last word (no text after it) is an error.
     /// After `--` every word belongs to the title (`rb neu -- "-x als Kurzform"`).
@@ -275,9 +286,10 @@ public enum CLICommands {
         CLICommand(["reaktivieren"],
                    usage: ["rb reaktivieren <Name|owner/repo>"],
                    summary: "Archiviertes Projekt wieder aktivieren (rb archiv zeigt alle archivierten Repos)."),
-        CLICommand(["pool"],
-                   usage: ["rb pool", "rb pool setzen <Pfad>", "rb pool umziehen <Zielpfad>", "rb pool importieren <Pfad>"],
-                   summary: "Pool-Ordner anzeigen, diesen Rechner verbinden, den Pool umziehen oder einen älteren übernehmen."),
+        CLICommand(["pool"], valueOptions: ["--projekte"],
+                   usage: ["rb pool", "rb pool setzen <Pfad> [--projekte <Ordner>]", "rb pool projekte <Ordner>",
+                           "rb pool umziehen <Zielpfad>", "rb pool importieren <Pfad>"],
+                   summary: "Pool-Ordner und Projekte-Ordner anzeigen oder ändern, diesen Rechner verbinden, den Pool umziehen oder einen älteren übernehmen."),
         CLICommand(["install"],
                    usage: ["rb install"],
                    summary: "Befehl rb nach ~/.local/bin bringen."),

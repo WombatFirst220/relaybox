@@ -705,6 +705,47 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(realConfigModificationDate(), realBefore)
     }
 
+    func testProjectsFolderIsSetOnItsOwnAndOnlyWhenItExists() throws {
+        let realBefore = realConfigModificationDate()
+        let file = tmp.appendingPathComponent("config")
+        env.isolateConfig(at: file)
+        env.set("RELAYBOX_PROJECTS", nil)
+        let code = tmp.appendingPathComponent("code")
+        try FileManager.default.createDirectory(at: code, withIntermediateDirectories: true)
+
+        // no pool yet: nothing to change, no file written
+        XCTAssertThrowsError(try PoolMigration.setProjectsDir(code.path)) { error in
+            XCTAssertEqual(error as? PoolMigration.ProjectsFolderError, .noPool)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        try "# von Hand\nPOOL=\"~/pool\"\nPROJECTS=\"/a\"\nMACHINE=\"rechner-a\"\n".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try PoolMigration.setProjectsDir(code.path + "/"), code.standardized.path)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                       "# von Hand\nPOOL=\"~/pool\"\nPROJECTS=\"\(code.standardized.path)\"\nMACHINE=\"rechner-a\"\n")
+        XCTAssertEqual(RelayboxConfig.load()?.projectsDir, code.standardized.path)
+        XCTAssertEqual(RelayboxConfig.load()?.poolPath, RelayboxConfig.expandTilde("~/pool"), "POOL stays")
+        XCTAssertEqual(RelayboxConfig.load()?.machineName, "rechner-a")
+
+        // a folder that isn't there (or a file): refused, the file stays as it is
+        let before = try Data(contentsOf: file)
+        let missing = tmp.appendingPathComponent("gibtsnicht").path
+        XCTAssertThrowsError(try PoolMigration.setProjectsDir(missing)) { error in
+            XCTAssertEqual(error as? PoolMigration.ProjectsFolderError, .missing(missing))
+            XCTAssertEqual(error.localizedDescription, "Den Ordner \(missing) gibt es nicht.")
+        }
+        XCTAssertThrowsError(try PoolMigration.setProjectsDir(file.path))
+        XCTAssertThrowsError(try PoolMigration.setProjectsDir(""))
+        XCTAssertEqual(try Data(contentsOf: file), before)
+
+        // `rb pool setzen <Pfad> --projekte <Ordner>`: both values, the folder checked the same way
+        let pool = tmp.appendingPathComponent("pool2")
+        try PoolMigration.setPool(path: pool.path, projectsDir: try PoolMigration.projectsFolder(code.path))
+        XCTAssertEqual(RelayboxConfig.loadFile()["POOL"], pool.path)
+        XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], code.standardized.path)
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
     func testPathsWithQuoteOrLineBreakAreRefused() throws {
         let file = tmp.appendingPathComponent("config")
         env.isolateConfig(at: file)

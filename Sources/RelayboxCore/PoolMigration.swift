@@ -176,6 +176,48 @@ public enum PoolMigration {
         try RelayboxConfig.saveFile(pool: expanded, projects: projects, machine: machine)
     }
 
+    /// Why a projects folder can't be used.
+    public enum ProjectsFolderError: LocalizedError, Equatable, Sendable {
+        /// No such folder (or a file of that name).
+        case missing(String)
+        /// No configuration file with a pool yet – there is nothing to change.
+        case noPool
+
+        public var errorDescription: String? {
+            switch self {
+            case .missing(let path): "Den Ordner \(path) gibt es nicht."
+            case .noPool: "Noch kein Pool eingerichtet."
+            }
+        }
+    }
+
+    /// The projects folder `raw` names, as it goes into the configuration: `~` resolved, a relative path taken from
+    /// the current folder. Throws `ProjectsFolderError.missing` unless it is an existing folder.
+    public static func projectsFolder(_ raw: String) throws -> String {
+        // `standardized`, not `standardizedFileURL`: only `.`/`..` go, `/private/tmp` stays as typed
+        let path = URL(fileURLWithPath: RelayboxConfig.expandTilde(raw.trimmingCharacters(in: .whitespaces)))
+            .standardized.path
+        var isDir: ObjCBool = false
+        guard !raw.trimmingCharacters(in: .whitespaces).isEmpty,
+              FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+            throw ProjectsFolderError.missing(path)
+        }
+        return path
+    }
+
+    /// Sets the folder in which the projects lie on this machine (`PROJECTS`; there rb looks for projects and
+    /// clones them). Only that line of the configuration file changes – nothing is written when the folder is
+    /// missing or there is no pool yet. Returns the path written.
+    @discardableResult
+    public static func setProjectsDir(_ raw: String, configURL: URL = RelayboxConfig.configURL) throws -> String {
+        guard let pool = RelayboxConfig.loadFile(from: configURL)["POOL"], !pool.isEmpty else {
+            throw ProjectsFolderError.noPool
+        }
+        let path = try projectsFolder(raw)
+        try RelayboxConfig.saveFile(pool: pool, projects: path, machine: nil, to: configURL)
+        return path
+    }
+
     /// Name prefix of the folder a move copies into first (inside the target). Only when every file arrived complete
     /// do its entries move up into the target – a failed move leaves the target as empty as it was.
     static let stagingPrefix = ".relaybox-umzug-"

@@ -68,8 +68,10 @@ rb release [Version]            Neue Fassung veröffentlichen (die KI übernimmt
 
 rb projekt add [Pfad]           Git-Projekt in Relaybox aufnehmen
 rb projekt entfernen <Projekt>  Projekt aus Relaybox nehmen (Ordner und Backlog bleiben)
-rb pool                         Pool-Ordner anzeigen
-rb pool setzen <Pfad>           Diesen Rechner mit einem Pool verbinden
+rb pool                         Pool-Ordner und Projekte-Ordner anzeigen
+rb pool setzen <Pfad> [--projekte <Ordner>]
+                                Diesen Rechner mit einem Pool verbinden
+rb pool projekte <Ordner>       Ordner, in dem die Projekte auf diesem Rechner liegen
 rb pool umziehen <Zielpfad>     Pool in einen neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
 rb antriebe                     KI-Rollen & Regeln anzeigen
