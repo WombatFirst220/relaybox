@@ -77,6 +77,7 @@ struct ItemInspectorView: View {
                         let drives = AIRunner.installedDrives()
                         let active = drives.isEmpty ? DriveKind.allCases : drives
                         let def = store.organization.cli.develop
+                        let local = store.isLocal(proj)
 
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
@@ -92,29 +93,34 @@ struct ItemInspectorView: View {
                                 }
                                 .buttonStyle(.borderedProminent).controlSize(.small)
                                 .accessibilityLabel("Mit KI bearbeiten")
+                                .help(local ? "" : RelayboxStore.notLocalHelp)
 
                                 Button {
                                     store.runRB(project: proj, args: ["pruefen", item.tag])
                                 } label: { Label("Zweit-KI prüfen", systemImage: "checkmark.shield") }
                                 .controlSize(.small)
+                                .help(local ? "" : RelayboxStore.notLocalHelp)
                             }
                             HStack(spacing: 8) {
                                 Button {
                                     store.runRB(project: proj, args: ["ausarbeiten", item.tag])
-                                } label: { Label("Ausarbeiten & Splitten", systemImage: "list.bullet.indent") }
+                                } label: { Label("Ausarbeiten", systemImage: "list.bullet.indent") }
                                 .controlSize(.small)
+                                .help(local ? "Von der KI ausarbeiten und in einzelne Vorhaben aufteilen lassen"
+                                            : RelayboxStore.notLocalHelp)
                                 Button {
                                     store.runRB(project: proj, args: ["design", item.tag])
-                                } label: { Label("Design (GPT/Gemini)", systemImage: "paintbrush") }
+                                } label: { Label("Design", systemImage: "paintbrush") }
                                 .controlSize(.small)
+                                .help(local ? "Entwurf mit \(store.organization.cli.effectiveDesign.label) – nur GPT oder Gemini"
+                                            : RelayboxStore.notLocalHelp)
                             }
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
                         // the AI works in the project's folder: not before it is on this Mac
-                        .disabled(!store.isLocal(proj))
-                        .help(store.isLocal(proj) ? "" : RelayboxStore.notLocalHelp)
+                        .disabled(!local)
                     }
 
                     // Description

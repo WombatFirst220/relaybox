@@ -201,12 +201,12 @@ struct BoardView: View {
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
-                    .help(state.text)
+                    .help("Stand dieses Projekts holen oder sichern")
                     .accessibilityLabel("Stand: \(state.text)")
                     .popover(isPresented: $showSyncPopover, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Git-Sync · \(project.name)").font(.headline)
-                            Text("Branch: \(git?.branch ?? "-") · \(state.text)")
+                            Text("Stand von \(project.name)").font(.headline)
+                            Text(syncPopoverLine(git))
                                 .font(.caption).foregroundStyle(.secondary)
                             HStack(spacing: 8) {
                                 Button("Stand holen") {
@@ -220,6 +220,7 @@ struct BoardView: View {
                                 }
                             }
                             .disabled(store.busyMessage != nil)
+                            Text("Gilt nur für dieses Projekt.").font(.caption2).foregroundStyle(.tertiary)
                         }
                         .padding(14)
                     }
@@ -262,7 +263,7 @@ struct BoardView: View {
                     Label("Mit Zweit-KI prüfen", systemImage: "checkmark.shield")
                 }
                 Button { store.runRB(project: project, args: ["pruefen", "--auto"]) } label: {
-                    Label("Zweit-KI prüfen & autark übernehmen", systemImage: "checkmark.seal")
+                    Label("Mit Zweit-KI prüfen und bei Erfolg als Fertig übernehmen", systemImage: "checkmark.seal")
                 }
                 Divider()
                 Button { store.runRB(project: project, args: ["release"]) } label: {

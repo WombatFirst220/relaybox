@@ -25,3 +25,18 @@ func openItemsText(_ count: Int) -> String? {
     default: return "\(count) offene Vorhaben"
     }
 }
+
+/// The line under the heading of the board's „Stand von …“ popover: the branch and how many files are changed –
+/// „Zweig main · 2 geänderte Dateien“ / „… · 1 geänderte Datei“ / „… · keine offenen Änderungen“.
+/// Deliberately not „alles gesichert“ at 0: only files not yet recorded are counted, recorded but not yet saved
+/// work would wrongly count as saved.
+func syncPopoverLine(_ status: GitSync.ProjectGitStatus?) -> String {
+    guard let status else { return "Zustand wird geprüft …" }
+    guard status.existsLocally else { return "Liegt auf diesem Mac noch nicht vor" }
+    let branch = "Zweig \(status.branch)"
+    switch status.dirtyCount {
+    case 0: return "\(branch) · keine offenen Änderungen"
+    case 1: return "\(branch) · 1 geänderte Datei"
+    case let n: return "\(branch) · \(n) geänderte Dateien"
+    }
+}

@@ -161,14 +161,14 @@ struct ContentView: View {
                     Label("Stand holen", systemImage: "arrow.down.circle")
                 }
                 .disabled(store.config == nil || store.busyMessage != nil)
-                .help("Holt den aktuellen Git-Stand deiner anderen Rechner (⌘R)")
+                .help("Holt den aktuellen Stand deiner anderen Rechner für alle Projekte (⌘R)")
             }
             ToolbarItem {
                 Button { Task { await store.parkProjects() } } label: {
                     Label("Stand sichern", systemImage: "arrow.up.circle")
                 }
                 .disabled(store.config == nil || store.busyMessage != nil)
-                .help("Sichert offene Arbeit auf refs/relaybox/* (⇧⌘S)")
+                .help("Sichert angefangene Arbeit aller Projekte, damit ein anderer Rechner weitermachen kann (⇧⌘S)")
             }
             ToolbarItem {
                 Button { store.reload() } label: {
