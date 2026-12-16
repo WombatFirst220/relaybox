@@ -47,7 +47,8 @@ jobs:
           fi
 
   test-macos:
-    runs-on: macos-latest
+    # fixed image matching App/project.yml (macOS 15, Xcode 16) – raise together with the minimum system
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -57,3 +58,11 @@ jobs:
         run: swift test
       - name: Build rb release binary
         run: swift build -c release
+      - name: Build Mac app
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd App
+          xcodegen generate
+          xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
+          test -x "$RUNNER_TEMP/dd/Build/Products/Debug/Relaybox.app/Contents/MacOS/rb"
