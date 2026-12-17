@@ -1,0 +1,5 @@
+# Was das Bild nicht braucht (Docker nimmt diese Datei, weil sie neben packaging/dienst/Dockerfile liegt)
+**
+!Package.swift
+!Sources/**
+!Tests/**

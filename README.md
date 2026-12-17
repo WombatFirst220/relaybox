@@ -383,6 +383,15 @@ und schreibt neue Vorhaben weiter in den Pool. Relaybox findet solche Vorhaben s
 
 „Stand sichern“ mit TFS/Azure DevOps Server ist nicht belegt.
 
+## Relaybox-Dienst (optional)
+
+`rb` und die App bauen nie von selbst. Wer freigegebene Vorhaben ohne eigenes Zutun bauen lassen möchte, kann
+zusätzlich den **Relaybox-Dienst** (`rb-dienst`) betreiben – ein getrenntes, freiwilliges Programm für einen Server
+deiner Wahl (Linux, z. B. im Docker- oder LXC-Container). Er baut nur in Projekten, die es ausdrücklich erlauben, lässt
+jedes Ergebnis von einer KI eines anderen Herstellers prüfen, lädt einen eigenen Zweig hoch und übernimmt nie selbst.
+Aufträge gibt man mit `rb freigeben`, im Cockpit mit `b`, in der Mac-App oder vom Handy über seine kleine Web-Seite
+(nur im eigenen VPN). Einrichten, Sicherheit und Betrieb: [docs/dienst.md](docs/dienst.md).
+
 ## Tasten im Cockpit
 
 `rb` ohne Befehl öffnet das Cockpit: links die Projekte, rechts das Backlog des gewählten Projekts. `?` zeigt dort
@@ -431,12 +440,21 @@ KI-Sitzungen starten in `rb` und der App nur auf Tastendruck – beide bauen nie
   Backlog; enthält die Anmelde-Einstellungen des Projekts für git, deshalb nur für dich lesbar).
 - `<Projekt>/.relaybox/backlog.md` – Spiegel des Backlogs für die KI, wird nicht eingecheckt.
 
+**Auf dem Server des Relaybox-Dienstes** (nur, wenn du ihn betreibst – [docs/dienst.md](docs/dienst.md)):
+
+- `~/.config/relaybox/dienst.conf` – Einstellungen des Dienstes (Name, Pool, Projekte, Tagesgrenze, Befehle fürs
+  Ausliefern), Rechte 600; nie im Pool.
+- `~/.config/relaybox/zugangscode` – Zugangscode der Web-Seite, Rechte 600.
+- `DATEN/` (der in `dienst.conf` eingetragene Daten-Ordner) – Arbeitskopien, Protokolle und Lauf-Tagebuch.
+
 Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **Einstellungen › Pool & Rechner**
 (Abschnitt **Dieser Rechner**). Den Projekte-Ordner ändert `rb pool projekte <Ordner>`.
 
 **Im Pool (für alle Rechner):** `projects.conf` (Projektliste), `organize.json` (Kategorien, KI-Rollen),
 `projects/<Name>/tasks`, `projects/<Name>/features` und `projects/<Name>/attachments`, `inbox/` (mit
-`inbox/attachments/`), `archive/`. Diese Dateien schreibt nur Relaybox. Nach einem Pool-Umzug liegt im alten Ordner
+`inbox/attachments/`), `archive/`; mit dem Relaybox-Dienst zusätzlich `projects/<Name>/dienst.json` (ob und womit ein
+Dienst im Projekt bauen darf), `projects/<Name>/dienst-laeufe/` (laufende Bauten) und `dienst/<Dienst>/status.json`
+(Lebenszeichen des Dienstes). Diese Dateien schreibt nur Relaybox. Nach einem Pool-Umzug liegt im alten Ordner
 `UMGEZOGEN.json`; die anderen Rechner bekommen dort einen Hinweis.
 
 Den Ordner eines Projekts merkt sich `projects.conf` relativ zum Projekte-Ordner (immer mit `/`), als `~/…` oder als
@@ -499,6 +517,9 @@ entfernen. Der Pool-Ordner bleibt.
 # CLI & Core-Tests (macOS, Linux & Windows)
 swift test
 swift build -c release --product rb
+
+# Relaybox-Dienst (nur macOS & Linux)
+swift build -c release --product rb-dienst
 
 # Mac-App (macOS mit Xcode & XcodeGen)
 cd App && xcodegen generate

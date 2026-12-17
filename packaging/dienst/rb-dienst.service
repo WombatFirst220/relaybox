@@ -1,0 +1,37 @@
+# Relaybox-Dienst als systemd-Einheit – docs/dienst.md › „Einrichten im LXC-Container oder auf einem Server“.
+#
+# Voraussetzung: Benutzer relaybox, rb-dienst unter /home/relaybox/.local/bin (als relaybox:
+# scripts/install-linux.sh --dienst), eingerichtet mit „rb-dienst einrichten“ als relaybox.
+# Installieren:
+#   sudo cp packaging/dienst/rb-dienst.service /etc/systemd/system/
+#   sudo install -d -m 0700 /etc/relaybox && sudo install -m 0600 /dev/null /etc/relaybox/dienst.env
+#   sudo systemctl daemon-reload && sudo systemctl enable --now rb-dienst
+# Protokoll: journalctl -u rb-dienst -f
+
+[Unit]
+Description=Relaybox-Dienst (rb-dienst)
+Documentation=https://github.com/WombatFirst220/relaybox/blob/main/docs/dienst.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=relaybox
+Group=relaybox
+WorkingDirectory=~
+# API-Schlüssel (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, GH_TOKEN …) und die Zugänge fürs Ausliefern;
+# Rechte 600. Das Minus: ohne die Datei startet der Dienst trotzdem.
+EnvironmentFile=-/etc/relaybox/dienst.env
+# ~/.local/bin: dort legen die Installationsskripte von Relaybox und mehrerer KI-CLIs ihre Programme ab
+Environment=PATH=/home/relaybox/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/relaybox/.local/bin/rb-dienst start
+Restart=on-failure
+RestartSec=30
+# Beim Beenden: SIGTERM an den Dienst und alles, was er gestartet hat; der Dienst sichert den Zwischenstand und
+# endet mit 0. Nach 30 Sekunden beendet systemd den Rest.
+KillMode=control-group
+TimeoutStopSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

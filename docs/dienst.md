@@ -1,6 +1,8 @@
 # Relaybox-Dienst (`rb-dienst`) – optional
 
-> **Stand:** Gerüst. Der Dienst entsteht gerade; die Abschnitte unten werden mit ihm gefüllt. Bis dahin gilt, was unter „Was ist der Dienst?“ steht.
+> **Stand:** Die Bau-Aufrufe der KI-CLIs sind bisher nur aus deren Hilfe und Doku abgeleitet, noch nicht im echten Lauf belegt (Tabelle unter [Anmelden](#anmelden)). Solange eine KI dort nicht als belegt steht, baut der Dienst mit ihr nur, wenn in `dienst.conf` `UNBELEGTE_KI="ja"` steht.
+
+**Inhalt:** [Was ist der Dienst?](#was-ist-der-dienst) · [Sicherheit](#sicherheit) · [Einrichten](#einrichten) · [Anmelden](#anmelden) · [Web-Seite](#web-seite) · [Erlauben und freigeben](#erlauben-und-freigeben-rb-cockpit) · [Betrieb](#betrieb) · [Bekannte Grenzen](#bekannte-grenzen) · [Störungen](#störungen)
 
 ## Was ist der Dienst?
 
@@ -16,7 +18,19 @@
 
 ## Sicherheit
 
-Wird mit dem Dienst ausführlich beschrieben. Schon jetzt gilt: Wer Vorhaben in einem erlaubten Projekt schreiben darf, lässt Code auf dem Server laufen. Die KI läuft als Benutzer des Dienstes und kann alles lesen, was dieser Benutzer lesen kann.
+Der Dienst baut selbstständig – das heißt: Er führt Code aus, den eine KI nach einem Text schreibt, den jemand anderes verfasst hat. Lies diesen Abschnitt, bevor du ihn einrichtest.
+
+- **Wer Vorhaben schreiben darf, lässt Code auf dem Server laufen.** In einem erlaubten Projekt kann jeder, der ein Vorhaben anlegen und freigeben kann – beim gemeinsamen Backlog alle mit Schreibrecht aufs Repo –, die KI auf dem Server Befehle ausführen lassen. Erlaube den Dienst nur in Projekten, deren Vorhaben du vertraust.
+- **Die KI läuft als Benutzer des Dienstes.** Sie kann alles lesen, was dieser Benutzer lesen kann: den Zugangscode der Web-Seite, `dienst.conf`, die Anmeldungen der KI-CLIs und das `gh`-Token. Dass sie nicht hochladen soll, ist nur eine Bitte im Auftrag – „pushe nicht“ verhindert nichts; das Token kann auch auf den Standardzweig hochladen. Eine bereinigte Umgebung (der Dienst gibt der KI keine `RELAYBOX_DIENST_*`-Variablen mit) hilft nicht gegen Dateizugriff.
+- **Deshalb gehört zur Einrichtung:**
+  - ein **eigener Container** (oder eigener Rechner) **ohne weitere Geheimnisse** – keine anderen Schlüssel, kein Docker-Socket, keine Freigaben auf andere Rechner;
+  - ein **Token nur für die erlaubten Repos** und nur mit den nötigen Rechten (bei GitHub ein feingranulares Token: Inhalte lesen und schreiben, Vorschläge zum Übernehmen anlegen);
+  - den **Standardzweig auf dem Git-Server schützen**: kein direktes Hochladen, Übernehmen nur über einen Vorschlag. Der Dienst lädt selbst nur `relaybox/dienst/…` hoch – erzwingen kann das aber nur der Server. `rb-dienst pruefen` erinnert daran, sehen kann der Dienst es nicht;
+  - `dienst.conf` und `zugangscode` mit Rechten **600**, ihr Ordner **700**, der Daten-Ordner 700 – `rb-dienst einrichten` legt sie so an, `rb-dienst pruefen` meldet Abweichungen;
+  - nach einem Verdacht den **Zugangscode neu erzeugen** (`rb-dienst zugangscode neu` – beendet alle Sitzungen der Web-Seite) und Anmeldungen und Tokens beim Hersteller widerrufen.
+- **Ausliefern** steht nur in der lokalen Konfiguration des Servers (`PROJEKT.<Name>.AUSLIEFERN`), nie im Pool oder Repo; das Projekt kann es nur ein- und ausschalten. Der Befehl bekommt die Umgebung des Dienstes samt Umgebungsdatei (also auch dort stehende API-Schlüssel) – Einzelheiten unter [Betrieb](#betrieb).
+- **Grenzen für Menge und Kosten:** Der Dienst beginnt höchstens `LAEUFE_PRO_TAG` Läufe je Kalendertag. Die Zahl ist frei wählbar – jede ganze Zahl ab 0, `0` heißt keine Grenze; fehlt die Zeile, gilt der Standard **10**. Einstellen lässt sie sich in `dienst.conf`, mit `rb-dienst laeufe <Zahl|keine|standard>` und auf der Web-Seite (Seite „Dienst“) – jeweils ohne Neustart, ab dem nächsten Vorhaben. Wer den Zugangscode hat, kann sie also ändern; über den Pool oder das Repo geht das nie. Ist die Grenze erreicht, bleibt ein freigegebenes Vorhaben freigegeben und bekommt die Notiz „Heute sind schon <n> Läufe gelaufen – weiter geht es morgen.“ Dazu begrenzt `KOSTEN_MAX_USD` optional die Kosten eines Laufs (nur bei `claude`, über dessen `--max-budget-usd`); diesen Wert gibt es nur in der Datei, weder als Befehl noch auf der Web-Seite.
+- **Netz:** Die Web-Seite ist nur für das eigene VPN gedacht (siehe [Zugang nur per VPN](#zugang-nur-per-vpn) und [Web-Seite](#web-seite)). Nie per Tailscale Funnel oder einer anderen Freigabe ins offene Internet stellen.
 
 **KI und Modell im Dienst.** Der Dienst baut, prüft und dokumentiert mit der KI und dem Modell, die für die Rolle gelten – in dieser Reihenfolge: was beim Projekt für den Dienst eingestellt ist (`dienst.json`), dann die KI-Rollen und Modelle des Projekts im Pool des Dienstes, dann die Einstellung für alle Projekte, sonst der Standard der KI. Copilot baut im Dienst nie, und geprüft wird immer von einer KI eines anderen Herstellers. Weil `dienst.json` bei einem gemeinsamen Backlog jeder mit Schreibrecht ändern kann, legt der Betreiber in der lokalen Konfiguration des Servers fest, welche Modelle der Dienst überhaupt einer KI mitgeben darf:
 
@@ -25,6 +39,107 @@ MODELLE_ERLAUBT="sonnet,opus"    # Komma-Liste genauer Namen; leer = jedes
 ```
 
 Steht dort etwas und ist für einen Lauf ein anderes Modell eingestellt, beginnt der Lauf nicht – das Vorhaben bekommt die Notiz „Das Modell „…“ ist auf diesem Dienst nicht erlaubt.“ Ohne eingestelltes Modell läuft die KI mit ihrem eigenen Standard; das ist immer erlaubt.
+
+## Einrichten
+
+Der Dienst läuft unter Linux (oder macOS), nicht unter Windows. Er braucht `git`, für Vorschläge zum Übernehmen auf GitHub `gh`, und mindestens zwei KI-CLIs verschiedener Hersteller (eine baut, eine prüft).
+
+**Erste Schritte** – gleich, wo der Dienst läuft:
+
+1. `rb-dienst einrichten` – fragt Name, Pool-Ordner, Daten-Ordner, Projekte, Name und E-Mail für die Commits und die Tagesgrenze; schreibt `dienst.conf` (Rechte 600) und erzeugt den Zugangscode der Web-Seite (wird einmal angezeigt).
+2. `rb-dienst anmelden claude` (und `codex`, `agy`, `gh` – je nachdem, was installiert ist; siehe [Anmelden](#anmelden)).
+3. `rb-dienst pruefen` – Selbsttest ohne KI-Auftrag: Rechte, Pool, git, KI-CLIs, Erlaubnis je Projekt, Zugriff aufs Repo.
+4. `rb-dienst start` – läuft im Vordergrund; für den Dauerbetrieb über Docker oder systemd (unten).
+5. In Relaybox das Projekt für den Dienst freischalten: `rb -p <Projekt> dienst erlauben <Dienst>` (oder in der Mac-App im Kontextmenü des Projekts). Danach Vorhaben mit `rb freigeben <V-Nr>` freigeben.
+
+**git-Identität:** Ein frischer Server oder Container hat keine. Der Dienst committet deshalb mit `GIT_NAME` und `GIT_EMAIL` aus `dienst.conf` (Pflicht, `rb-dienst einrichten` fragt danach). Nimm als E-Mail die **noreply-Adresse** des Kontos beim Git-Server, keine private Adresse – sie steht in jedem Commit und damit im Repo.
+
+### Einrichten mit Docker
+
+Im Repo liegen ein Dockerfile und eine Compose-Datei (`packaging/dienst/`). Das Bild enthält `rb-dienst`, `rb`, `git` und `gh`, läuft als Benutzer `relaybox` (nicht root) und hat drei Datenbereiche: `/pool` (der Pool-Ordner), `/daten` (Arbeitskopien und Protokolle) und `/home/relaybox` (`dienst.conf`, Zugangscode, Anmeldungen der KI-CLIs). KI-CLIs kommen nur auf Wunsch ins Bild, nach den Installationswegen der Hersteller (Claude Code aus dessen Paketquelle, Codex als fertiges Programm aus den Releases von OpenAI, Antigravity mit dessen Installationsskript):
+
+```bash
+git clone https://github.com/WombatFirst220/relaybox.git && cd relaybox/packaging/dienst
+# in compose.yml unter build › args die gewünschten KI-CLIs auf "1" setzen (MIT_CLAUDE, MIT_CODEX, MIT_AGY)
+printf 'VPN_ADRESSE=<VPN-Adresse>\nPOOL_ORDNER=/pfad/zum/pool\n' > .env
+install -m 600 /dev/null dienst.env          # API-Schlüssel, GH_TOKEN, Zugänge fürs Ausliefern
+docker compose build
+docker compose run --rm dienst einrichten    # Pool-Ordner: /pool, Daten-Ordner: /daten
+docker compose run --rm dienst anmelden claude
+docker compose run --rm dienst pruefen
+docker compose up -d
+```
+
+In `dienst.conf` (im Datenbereich `/home/relaybox/.config/relaybox/`) dazu `LAUSCHT="0.0.0.0:8787"` und `LAUSCHT_UEBERALL="ja"` eintragen – im Container muss die Web-Seite auf allen Adressen lauschen; erreichbar ist sie trotzdem nur über die Adresse, die `compose.yml` veröffentlicht (`<VPN-Adresse>:8787`). Den Port nie ohne Adresse veröffentlichen (`8787:8787` hieße: auf allen Adressen des Servers). Die Compose-Datei gibt dem Container keinen Docker-Socket und keine zusätzlichen Rechte; ein kleiner Init-Prozess räumt beendete Kindprozesse ab, `docker stop` beendet den Dienst sauber (30 Sekunden Zeit).
+
+Der Pool-Ordner auf dem Gastrechner muss für die Benutzer-Nummer des Containers (Standard 1000, beim Bauen änderbar: `RELAYBOX_UID`, `RELAYBOX_GID`) beschreibbar sein. Die KI-CLIs im Bild aktualisieren sich nicht selbst – neue Fassungen kommen mit `docker compose build --pull`.
+
+### Einrichten im LXC-Container oder auf einem Server
+
+In einem **unprivilegierten** LXC-Container (oder einer VM, einem kleinen Rechner) mit Ubuntu oder Debian:
+
+```bash
+sudo useradd --create-home relaybox
+sudo -iu relaybox
+# Swift 6 installieren: https://www.swift.org/install/linux/
+git clone https://github.com/WombatFirst220/relaybox.git && cd relaybox
+./scripts/install-linux.sh --dienst          # rb und rb-dienst nach ~/.local/bin
+# KI-CLIs nach der Anleitung der Hersteller installieren (als relaybox), dann:
+rb-dienst einrichten && rb-dienst anmelden claude && rb-dienst pruefen
+```
+
+Für den Dauerbetrieb liegt eine systemd-Einheit bei (`packaging/dienst/rb-dienst.service`: `User=relaybox`, Neustart nach einem Fehler, beim Beenden 30 Sekunden für den Dienst und alles, was er gestartet hat; API-Schlüssel in `/etc/relaybox/dienst.env`, Rechte 600). Die Anleitung steht oben in der Datei. Protokoll: `journalctl -u rb-dienst -f`.
+
+### Zugang nur per VPN
+
+Die Web-Seite gehört ins eigene VPN, nie ins offene Internet. Mit Tailscale:
+
+- **`tailscale serve`** vor den lokalen Port: Der Dienst lauscht wie voreingestellt nur auf `127.0.0.1:8787`, und `tailscale serve --bg 8787` macht ihn im eigenen Tailnet unter `https://<Rechner>.<Tailnet>.ts.net` erreichbar (mit Zertifikat). Diese Adresse in `ADRESSE` eintragen. **Nicht** `tailscale funnel` – das stellt die Seite ins offene Internet.
+- **Docker:** den Port nur auf der Tailscale-Adresse des Gastrechners veröffentlichen (`VPN_ADRESSE` in der Compose-Datei) – oder Tailscale im Gastrechner mit `tailscale serve` vor `127.0.0.1:8787` und den Port nur auf `127.0.0.1` veröffentlichen.
+
+**Wer gilt als Absender?** Die Web-Seite nimmt Anfragen nur aus `ERLAUBTE_NETZE` an. Was sie als Absender sieht, hängt am Weg:
+
+- Hinter **`tailscale serve`** kommt jede Anfrage von `127.0.0.1` – die Netz-Liste prüft dann nichts mehr; der Schutz sind Tailscale und der Zugangscode.
+- Hinter **Docker** sieht der Dienst je nach Einrichtung die echte Adresse (Tailscale-Bereich, vorgegeben erlaubt) oder die Adresse der **Docker-Brücke** (`172.x`, bei Docker mit Benutzer-Proxy, rootless Docker, Docker Desktop). Dann bekommt jeder 403 – das Brücken-Netz in `ERLAUBTE_NETZE` eintragen (z. B. `172.16.0.0/12`) und den Port weiter nur auf der VPN-Adresse veröffentlichen.
+
+Welche Adresse abgewiesen wurde, steht einmal im Protokoll des Dienstes („Abgewiesen: 172.18.0.1 ist nicht in ERLAUBTE_NETZE“; bei Docker `docker compose logs dienst`, bei systemd `journalctl -u rb-dienst`), die zuletzt abgewiesene zeigen `rb-dienst pruefen` und die Seite „Dienst“.
+
+### Wie der Pool auf den Server kommt
+
+Der Dienst ist ein weiterer Rechner am Pool: Er braucht den Pool-Ordner als gewöhnlichen, vollständig lokalen Ordner.
+
+- **Syncthing** läuft ohne Bildschirm und hält alle Dateien immer vollständig vor – der einfachste Weg (auf dem Server oder im Gastrechner des Containers; den Ordner dann nach `/pool` einhängen).
+- **Nextcloud/ownCloud:** mit dem Befehlszeilen-Programm (`nextcloudcmd` bzw. `owncloudcmd`) regelmäßig abgleichen, ohne virtuelle Dateien.
+- **kDrive, iCloud Drive, OneDrive, Dropbox, Google Drive:** Ob und wie ein Abgleich ohne Bildschirm auf einem Linux-Server geht, ist für Relaybox nicht belegt – das wird nicht zugesagt. Platzhalter, die erst bei Bedarf geladen werden, erkennt der Dienst wie `rb` und öffnet sie nicht; damit kann er aber nicht bauen.
+
+## Anmelden
+
+Die KI-CLIs und `gh` werden **einmal auf dem Server** angemeldet – von einem Mac wird nichts durchgereicht. `rb-dienst anmelden <claude|codex|agy|gh>` startet die eigene Anmeldung des Programms im Terminal (für einen Server ohne Browser jeweils der Weg mit Code zum Abtippen) und zeigt danach den Stand; ohne Angabe zeigt es den Stand aller Programme. Die Anmeldungen gehören den CLIs selbst – `rb-dienst` liest, kopiert und speichert sie nie.
+
+| Programm | Anmeldung im Terminal | statt dessen mit Schlüssel | Stand |
+|---|---|---|---|
+| Claude Code | `claude auth login` | `ANTHROPIC_API_KEY` (oder ein Token aus `claude setup-token` als `CLAUDE_CODE_OAUTH_TOKEN`) | `claude auth status` |
+| Codex | `codex login --device-auth` | Schlüssel einmal hinterlegen: `printenv OPENAI_API_KEY \| codex login --with-api-key` | `codex login status` |
+| Antigravity | `agy login --no-browser` | `GEMINI_API_KEY` mit `"modelProvider": "gemini"` in den Einstellungen von `agy` | `agy login --status` |
+| GitHub CLI | `gh auth login` | `GH_TOKEN` (feingranular, nur für die erlaubten Repos) | `gh auth status` |
+
+**Abo oder API-Schlüssel?** Für einen Server empfehlen die Hersteller API-Schlüssel. Eine Abo-Anmeldung ist für die eigene, einzelne Nutzung gedacht. Bauen mehrere Personen über denselben Dienst, nimm API-Schlüssel. Nachzulesen bei den Herstellern:
+
+- Anthropic: [Authentication](https://code.claude.com/docs/en/authentication) · [Legal and compliance › Authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance)
+- OpenAI: [Anmeldung](https://learn.chatgpt.com/docs/auth) · [Anmeldung in CI/CD](https://learn.chatgpt.com/docs/auth/ci-cd-auth) · [Ohne Rückfragen](https://learn.chatgpt.com/docs/non-interactive-mode.md)
+- Google: [Installation und Anmeldung](https://antigravity.google/docs/cli/install) · [Ohne Bildschirm](https://antigravity.google/docs/cli/headless.md)
+- GitHub: [gh auth login](https://cli.github.com/manual/gh_auth_login)
+
+**Eine claude.ai-Anmeldung läuft ab.** Benutzen verlängert sie nicht; wann sie endet, zeigt `claude auth status --text` (Zeile „Sign-in ends“). Ein Token aus `claude setup-token` gilt ein Jahr. Vor jedem Lauf fragt der Dienst, ob die Bau-KI noch angemeldet ist; ist sie es nicht, baut er nicht und schreibt das ans Vorhaben.
+
+**Belegt im echten Lauf:** Die Bau-Aufrufe ohne Rückfragen stammen aus `--help` und der Doku der Hersteller. Welche KI im echten Lauf geprüft ist, steht hier – bis dahin baut der Dienst nur mit `UNBELEGTE_KI="ja"`.
+
+| KI | belegt mit Fassung | Ergebnis |
+|---|---|---|
+| Claude Code (`claude`) | – | noch nicht belegt |
+| Codex (`codex`) | – | noch nicht belegt |
+| Antigravity (`agy`) | – | noch nicht belegt |
+| GitHub Copilot | – | baut im Dienst nie (Hersteller des Modells nicht erkennbar) |
 
 ## Web-Seite
 
@@ -48,14 +163,6 @@ Steht dort etwas und ist für einen Lauf ein anderes Modell eingestellt, beginnt
 - **Dienst** (`/dienst`): Anmeldungen der KI-CLIs, ob der Pool-Ordner erreichbar ist, Fassung, die Projekte mit ihrer Bau- und Prüf-KI samt Modell (nur Anzeige), die Läufe von heute und die zuletzt abgewiesene Adresse.
 
 **Einstellen lässt sich auf der Seite genau eines: die Tagesgrenze** (Seite „Dienst“, Formular „Tagesgrenze“). Der Server prüft die Eingabe (eine ganze Zahl von 0 bis 999 999, `0` = keine Grenze), schreibt nur die Zeile `LAEUFE_PRO_TAG` in `dienst.conf` und nimmt sie ab dem nächsten Vorhaben, ohne Neustart – genau wie `rb-dienst laeufe`. Wer den Zugangscode hat, kann sie also ändern. Alles andere aus `dienst.conf` (Projekte, Netze, Zeitgrenzen, `KOSTEN_MAX_USD`, Auslieferungs-Befehle) ist auf der Seite weder sichtbar noch änderbar.
-
-## Einrichten
-
-Folgt mit dem Dienst.
-
-## Anmelden
-
-Folgt mit dem Dienst.
 
 ## Erlauben und freigeben (`rb`, Cockpit)
 
@@ -112,6 +219,26 @@ Kann der Dienst ein Ergebnis nicht in den Pool schreiben (der Pool ist umgezogen
 
 **Protokolle** bleiben auf dem Server, nie im Pool: `DATEN/protokolle/<Projekt>/<Lauf>/` mit `lauf.json` (Tagebuch des Laufs), `bauen.log` und `pruefen.log` (bei Nachbesserungen `bauen-2.log` …). Was davon in Notizen, im Vorschlag zum Übernehmen oder im Tagebuch landet, wird vorher **geschwärzt**: bekannte Schlüsselmuster (`sk-…`, `sk-ant-…`, `ghp_…` und die anderen GitHub-Token, `github_pat_…`, `AIza…`), die Werte von Umgebungsvariablen des Dienstes, deren Name ein Geheimnis nennt (`…KEY`, `…TOKEN`, `…SECRET`, `…PASSWORD` – also auch die aus der Umgebungsdatei des Dienstes), und der Zugangscode; Steuerzeichen fallen weg. Die ganzen Protokolle selbst werden nicht geschwärzt – sie liegen nur im Daten-Ordner (Rechte 0700). Protokolle älter als 30 Tage räumt der Dienst weg, ebenso die ältesten, sobald alle zusammen mehr als 500 MB belegen.
 
+## Bekannte Grenzen
+
+- **Doppelt bauen im seltenen Fall:** Belegt der Dienst ein Vorhaben, wartet er die Setzzeit ab (`SETZZEIT_SEK`, Standard 30 Sekunden) und sieht nach, ob jemand anderes schneller war. Braucht der Abgleich des Pools länger als diese Zeit, kann es passieren, dass ein Mensch und der Dienst (oder zwei Dienste) dasselbe Vorhaben bauen. Das kostet Geld, zerstört aber nichts – jeder arbeitet auf seinem eigenen Zweig.
+- **Unbelegte KI-Aufrufe:** siehe [Anmelden](#anmelden) – bis zum Beleg im echten Lauf baut der Dienst nur mit `UNBELEGTE_KI="ja"`.
+- **Claude Design** gibt es im Dienst nicht (braucht eine Sitzung im Terminal); **GitHub Copilot** baut im Dienst nie.
+- **Kein Windows:** `rb-dienst` wird unter Windows nicht gebaut.
+
 ## Störungen
 
-Folgt mit dem Dienst.
+Zuerst `rb-dienst pruefen` – es sagt zu jedem Punkt in einem Satz, was fehlt, und wie man es behebt.
+
+| Was du siehst | Was los ist | Was hilft |
+|---|---|---|
+| „Noch keine Einrichtung gefunden“ | `dienst.conf` fehlt (oder `RELAYBOX_DIENST_CONFIG` zeigt woanders hin). | `rb-dienst einrichten` |
+| „… ist für andere lesbar (Rechte 644, erwartet 600)“ | Rechte von `dienst.conf`, `zugangscode` oder ihrem Ordner zu offen. | den angezeigten `chmod`-Befehl ausführen |
+| „Pool-Ordner nicht gefunden“ / „nicht lesbar“ | Der Sync-Ordner ist auf dem Server nicht (mehr) da oder nicht eingehängt. | Sync-Programm prüfen; bei Docker den Datenbereich `/pool` |
+| „<KI> ist nicht angemeldet“ / Notiz „… ist auf „<Dienst>“ nicht mehr angemeldet“ | Anmeldung fehlt oder ist abgelaufen. | `rb-dienst anmelden <KI>`, danach das Vorhaben neu freigeben |
+| „Der Server nimmt Zweige des Dienstes nicht an“ | Das Token darf nicht hochladen, oder der Server sperrt `relaybox/dienst/…`. | Rechte des Tokens bzw. die Regeln am Git-Server |
+| Web-Seite antwortet mit 403 | Absender nicht in `ERLAUBTE_NETZE` (oft die Docker-Brücke). | abgewiesene Adresse im Protokoll bzw. in `rb-dienst pruefen` nachsehen, Netz eintragen ([Zugang nur per VPN](#zugang-nur-per-vpn)) |
+| Web-Seite antwortet mit 421 | Aufgerufen unter einer Adresse, die nicht `ADRESSE` ist. | `ADRESSE` auf die Adresse setzen, unter der die Seite aufgerufen wird |
+| „Die Web-Seite startet nicht“ | Port belegt oder Lausch-Adresse nicht erlaubt (`0.0.0.0` ohne `LAUSCHT_UEBERALL="ja"`). | `LAUSCHT` ändern bzw. `LAUSCHT_UEBERALL="ja"` (nur im Container) |
+| Vorhaben bleibt freigegeben, Notiz „Heute sind schon <n> Läufe gelaufen …“ | Die Tagesgrenze ist erreicht. | morgen geht es weiter – oder `rb-dienst laeufe <Zahl>` |
+| Vorhaben wird nicht gebaut, keine Notiz | Projekt nicht in `PROJEKTE`, im Projekt nicht erlaubt, oder der Dienst läuft nicht. | `rb-dienst pruefen`, `rb dienst` (zeigt das Lebenszeichen) |

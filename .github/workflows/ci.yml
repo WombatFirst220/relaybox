@@ -53,6 +53,37 @@ jobs:
             fi
           done
 
+  dienst-image:
+    # The container image of the Relaybox-Dienst (packaging/dienst, docs/dienst.md): builds without any AI CLI, runs as
+    # its own user, and rb-dienst checks itself inside – no AI, no sign-in, nothing leaves the runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the image (without AI CLIs)
+        run: docker build -f packaging/dienst/Dockerfile -t relaybox-dienst:ci .
+      - name: rb-dienst checks itself in the container
+        run: |
+          docker run --rm relaybox-dienst:ci --version
+          test "$(docker run --rm --entrypoint id relaybox-dienst:ci -un)" = relaybox
+          set +e
+          out="$(docker run --rm --entrypoint sh relaybox-dienst:ci -c '
+            printf "NAME=\"bauserver\"\nPOOL=\"/pool\"\nDATEN=\"/daten\"\nGIT_NAME=\"Relaybox-Dienst bauserver\"\nGIT_EMAIL=\"bauserver@users.noreply.example\"\n" \
+              > "$HOME/.config/relaybox/dienst.conf"
+            chmod 600 "$HOME/.config/relaybox/dienst.conf"
+            rb-dienst zugangscode neu > /dev/null && rb-dienst pruefen' 2>&1)"
+          code=$?
+          set -e
+          echo "$out"
+          # exit 1 is expected: no AI CLI and gh not signed in – everything about the image itself must be fine
+          [ "$code" -le 1 ] || exit 1
+          for line in "dienst.conf ist nur für den Dienst lesbar" "Daten-Ordner ist beschreibbar (/daten)" \
+                      "Pool-Ordner ist lesbar und beschreibbar (/pool)" "ist installiert."; do
+            echo "$out" | grep -qF "$line" || { echo "missing: $line"; exit 1; }
+          done
+
   test-macos:
     # macos-latest: a fixed older image (macos-15) got no runner any more; the app still targets the minimum
     # system from App/project.yml, which the current Xcode builds for
