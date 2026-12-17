@@ -29,6 +29,11 @@ import RelayboxCore
 ///   selected project (else the first) shows as a shared backlog, with its first n items waiting (`wartet`), as a
 ///   server that didn't answer (`offline`: one item waits and the toast says so), or as a private project whose
 ///   repository offers a shared backlog (`angeboten`: the hint above the board). Only the marks: nothing is written
+/// - `RELAYBOX_DEBUG_DIENST` = `bereit` | `baut` | `fehler` | `still`, optionally `…@<Projekt>` – a made-up Relaybox-Dienst
+///   „bauserver“ in the pool, allowed in the selected project (else the first; unless its `dienst.json` says something
+///   about „bauserver“): `bereit` – alive, the first open item released; `baut` – it builds the first item in „Bauen“
+///   (else the first open one); `fehler` – the first open item failed; `still` – its last sign of life is two hours
+///   old (the hint at the project). Only the marks: nothing is written; clicking acts on the test pool for real
 /// - `RELAYBOX_DEBUG_KLICK` = comma list of clicks:
 ///   - `rb-installieren` – opens the settings (tab „ki“) and clicks „rb … installieren“ there
 ///     (writes `$HOME/.local/bin/rb`: only with a scratch `HOME` – with the account's real home nothing is clicked)
@@ -50,7 +55,9 @@ import RelayboxCore
 ///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `space`, `hoch`/`runter`/`links`/`rechts`
 ///   (arrow keys), `cmd-return`, `cmd-n`, `shift-cmd-n`,
 ///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second; `klick:<x>x<y>` clicks into the main window at that point
-///   (points from its top left, as in its window picture); `menue:<Titel>` chooses that menu item as if clicked
+///   (points from its top left, as in its window picture); `rechtsklick:<x>x<y>` right-clicks there (opens a context
+///   menu, which then takes `runter`/`rechts`/`return`; the window picture shows it);
+///   `menue:<Titel>` chooses that menu item as if clicked
 ///   (greyed out: nothing happens); `leiste:<Titel>` chooses that item in the menu of the app's menu bar icon;
 ///   `nach-hinten` puts the main window behind the windows of other apps (the app is no longer in front);
 ///   `fenster` writes which main windows are on screen and whether the app is in front. Each step is logged on
@@ -281,6 +288,17 @@ enum DebugStart {
                         NSApp.windows.first { $0.identifier?.rawValue == "main" }?.orderBack(nil)
                         NSApp.deactivate()
                     }
+                } else if token.lowercased().hasPrefix("rechtsklick:") {
+                    // a right click (opens the context menu there); the menu then takes the arrow keys and return
+                    let xy = token.dropFirst("rechtsklick:".count).lowercased().split(separator: "x").compactMap { Double($0) }
+                    guard xy.count == 2 else {
+                        report("RELAYBOX_DEBUG_TASTEN: „\(token)“ – erwartet rechtsklick:<x>x<y>, z. B. rechtsklick:90x120")
+                        continue
+                    }
+                    steps.append {
+                        report("Rechtsklick: \(Int(xy[0]))×\(Int(xy[1]))")
+                        click(atX: xy[0], y: xy[1], right: true)
+                    }
                 } else if token.lowercased().hasPrefix("klick:") {
                     // a mouse click at x×y points from the top left of the main window (as in its window picture)
                     let xy = token.dropFirst("klick:".count).lowercased().split(separator: "x").compactMap { Double($0) }
@@ -378,6 +396,21 @@ enum DebugStart {
                 }
             } else {
                 report("RELAYBOX_DEBUG_BACKLOG: kein Projekt „\(named ?? "")“")
+            }
+        }
+
+        if let raw = value("RELAYBOX_DEBUG_DIENST") {
+            let parts = raw.split(separator: "@", maxSplits: 1).map(String.init)
+            let named = parts.count > 1 ? parts[1] : nil
+            let mode = parts[0].lowercased()
+            let project = named.flatMap { n in store.projects.first { $0.name.lowercased() == n.lowercased() } }
+                ?? store.selectedProject ?? store.projects.first
+            if !["bereit", "baut", "fehler", "still"].contains(mode) {
+                report("RELAYBOX_DEBUG_DIENST: „\(mode)“ – erwartet bereit, baut, fehler oder still")
+            } else if let project, named == nil || project.name.lowercased() == named?.lowercased() {
+                debugDienst = (project.name, mode)
+            } else {
+                report("RELAYBOX_DEBUG_DIENST: kein Projekt „\(named ?? "")“")
             }
         }
 
@@ -509,6 +542,59 @@ enum DebugStart {
         }
     }
 
+    /// `RELAYBOX_DEBUG_DIENST`: the project and the state of the made-up dienst „bauserver“ (nil: as it really is).
+    static var debugDienst: (project: String, mode: String)?
+    static let debugDienstName = "bauserver"
+
+    /// Puts the made-up dienst of `RELAYBOX_DEBUG_DIENST` over what the store read (`refreshDienst`): its sign of life
+    /// (`still`: two hours old) and – unless the project says something about it itself – its permission there.
+    static func overrideDienst(_ statuses: inout [DienstStatus], _ permissions: inout [String: DienstPermission],
+                               store: RelayboxStore) {
+        guard let (project, mode) = debugDienst else { return }
+        let name = debugDienstName
+        let now = Date()
+        if !statuses.contains(where: { $0.name == name }) {
+            let building = mode == "baut" ? debugDienstItem(project: project, mode: mode, store: store) : nil
+            statuses.append(DienstStatus(
+                name: name, version: RelayboxVersion.current,
+                heartbeat: mode == "still" ? now.addingTimeInterval(-2 * 3600) : now.addingTimeInterval(-20),
+                running: building.map { DienstStatus.Running(project: project, item: $0.id, phase: "bauen") },
+                runsToday: 3, runsPerDay: 10))
+        }
+        var permission = permissions[project] ?? DienstPermission()
+        if permission.services[name] == nil {
+            _ = permission.allow(name, by: "werkstatt-mac", at: now)
+            permissions[project] = permission
+        }
+    }
+
+    /// The item the made-up dienst works on: the first open one in „Bauen“ (`baut`), else the first open one.
+    private static func debugDienstItem(project: String, mode: String, store: RelayboxStore) -> WorkItem? {
+        let open = store.items(of: project).filter { $0.stage != .done }
+        if mode == "baut", let building = open.first(where: { $0.stage == .build }) { return building }
+        return open.first
+    }
+
+    /// The notes the made-up dienst adds to `item` (nil: none) – only while the item has no dienst note of its own.
+    static func dienstNotes(for item: WorkItem, store: RelayboxStore) -> [ItemNote]? {
+        guard let (project, mode) = debugDienst, item.project == project, mode != "still",
+              debugDienstItem(project: project, mode: mode, store: store)?.id == item.id,
+              !item.notes.contains(where: { if case .dienst = $0.kind { true } else { false } }) else { return nil }
+        let name = debugDienstName
+        let at = Date().addingTimeInterval(-12 * 60)
+        switch mode {
+        case "bereit":
+            return [ItemNote(date: at, machine: "werkstatt-mac", text: DienstMarker.release(dienst: name))]
+        case "baut":
+            return [ItemNote(date: at, machine: "werkstatt-mac", text: DienstMarker.release(dienst: name)),
+                    ItemNote(date: at.addingTimeInterval(30), machine: name, text: DienstMarker.start(dienst: name, drive: .claude))]
+        default:
+            return [ItemNote(date: at, machine: "werkstatt-mac", text: DienstMarker.release(dienst: name)),
+                    ItemNote(date: at.addingTimeInterval(60), machine: name,
+                             text: DienstMarker.failed(dienst: name, sentence: "Claude Code ist auf „\(name)“ nicht mehr angemeldet."))]
+        }
+    }
+
     static func keyPress(_ token: String) -> (String, UInt16, NSEvent.ModifierFlags)? {
         var rest = token.lowercased()
         var mods: NSEvent.ModifierFlags = []
@@ -561,17 +647,19 @@ enum DebugStart {
     }
 
     /// Sends one left click to the main window through the app's event queue; `x`/`y` in points from its top left.
-    static func click(atX x: Double, y: Double) {
+    static func click(atX x: Double, y: Double, right: Bool = false) {
         NSApp.activate()
         guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" }) else {
             report("RELAYBOX_DEBUG_TASTEN: kein Hauptfenster für den Klick")
             return
         }
         let point = NSPoint(x: x, y: window.frame.height - y)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let types: [NSEvent.EventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+        for type in types {
             guard let event = NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: type == .leftMouseDown || type == .rightMouseDown ? 1 : 0
             ) else { continue }
             NSApp.postEvent(event, atStart: false)
         }

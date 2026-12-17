@@ -72,6 +72,7 @@ struct ItemInspectorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     reviewBanner
+                    dienstSection
 
                     if let proj = projectEntry {
                         let local = store.isLocal(proj)
@@ -260,6 +261,59 @@ struct ItemInspectorView: View {
                    weight: .medium)
         case .none:
             EmptyView()
+        }
+    }
+
+    /// What the Relaybox-Dienst does with the item, and – while the project allows a dienst – „Zum Bauen freigeben“,
+    /// „Freigabe zurücknehmen“ or „Bauen abbrechen“ (asks first). Nothing without a dienst in the pool.
+    @ViewBuilder private var dienstSection: some View {
+        let marked = store.dienstItem(item)
+        let state = DienstState.of(marked)
+        let allowed = item.project.map { store.allowedDienste(in: $0) } ?? []
+        if store.hasDienst, let summary = state.summary {
+            switch state.phase {
+            case .freigegeben: banner(summary, systemImage: "paperplane", color: .teal, weight: .medium)
+            case .baut: banner(summary, systemImage: "hammer.fill", color: .yellow, weight: .medium)
+            case .fertig: banner(summary, systemImage: "checkmark.circle.fill", color: .green, weight: .medium)
+            case .fehler: banner(summary, systemImage: "exclamationmark.triangle.fill", color: .red, weight: .medium)
+            case .abgebrochen, .keine: banner(summary, systemImage: "stop.circle", color: .secondary, weight: .medium)
+            }
+        }
+        if !allowed.isEmpty, item.stage != .done {
+            let releasable = allowed.filter { DienstActions.problem(.release(dienst: $0), item: marked) == nil }
+            let canWithdraw = DienstActions.problem(.withdraw, item: marked) == nil
+            let canStop = DienstActions.problem(.stop, item: marked) == nil
+            if !releasable.isEmpty || canWithdraw || canStop {
+                HStack(spacing: 8) {
+                    if releasable.count == 1, let dienst = releasable.first {
+                        Button { store.applyDienstAction(.release(dienst: dienst), to: item) } label: {
+                            Label("Zum Bauen freigeben", systemImage: "paperplane")
+                        }
+                        .help("„\(dienst)“ baut \(item.tag) selbstständig auf seinem Server")
+                    } else if !releasable.isEmpty {
+                        Menu {
+                            ForEach(releasable, id: \.self) { dienst in
+                                Button("Für „\(dienst)“") { store.applyDienstAction(.release(dienst: dienst), to: item) }
+                            }
+                        } label: { Label("Zum Bauen freigeben", systemImage: "paperplane") }
+                        .fixedSize()
+                        .help("Einer der erlaubten Relaybox-Dienste baut \(item.tag) selbstständig auf seinem Server")
+                    }
+                    if canWithdraw {
+                        Button { store.applyDienstAction(.withdraw, to: item) } label: {
+                            Label("Freigabe zurücknehmen", systemImage: "arrow.uturn.backward")
+                        }
+                        .help("\(item.tag) wird nicht vom Relaybox-Dienst gebaut")
+                    }
+                    if canStop, case .baut(let dienst) = state.phase {
+                        Button { store.dienstQuestion = .stop(item: item, dienst: dienst) } label: {
+                            Label("Bauen abbrechen", systemImage: "stop.circle")
+                        }
+                        .help("„\(dienst)“ beendet die KI-Sitzung und sichert den Zwischenstand – fragt vorher nach")
+                    }
+                }
+                .controlSize(.small)
+            }
         }
     }
 

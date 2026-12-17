@@ -94,6 +94,18 @@ final class RelayboxStore {
             }
         }
     }
+    // MARK: Relaybox-Dienst (RF-64) – state
+
+    /// The dienste with a sign of life in the pool (`dienst/<Name>/status.json`), read with the pool. Empty: no dienst
+    /// in the pool – nothing about the dienst shows.
+    var dienstStatuses: [DienstStatus] = []
+    /// `dienst.json` of every project (missing: nothing allowed), read with the statuses.
+    var dienstPermissions: [String: DienstPermission] = [:]
+    /// The question about the dienst that waits for an answer (allow, deliver, stop); nil: none.
+    var dienstQuestion: DienstQuestion?
+    /// Counts the reads of the dienst files: only the newest one is applied.
+    @ObservationIgnored var dienstGeneration = 0
+
     var availableUpdate: GitHubUpdater.ReleaseInfo?
     /// What the last update search gave (nil: none yet) – the settings show it under „Nach neuer Fassung suchen“.
     var updateCheck: GitHubUpdater.CheckResult?
@@ -596,6 +608,8 @@ final class RelayboxStore {
             pendingPoolPath = nil
             poolLoadedOnce = false
             loadedPoolPath = nil
+            dienstStatuses = []
+            dienstPermissions = [:]
             refreshGitStatus()
             return nil
         }
@@ -612,6 +626,8 @@ final class RelayboxStore {
             isLegacyPool = false
             movedMarker = nil
             poolLocation = PoolLocation()
+            dienstStatuses = []
+            dienstPermissions = [:]
         }
         isLoadingPool = true
         pendingPoolPath = cfg.poolPath
@@ -640,6 +656,7 @@ final class RelayboxStore {
             announcePoolNotice()
             refreshGitStatus()
             refreshBacklogStatuses()
+            refreshDienst()
             // the shared backlogs are fetched once at the start (later: „Stand holen“, „Neu einlesen“)
             if !fetchedBacklogsOnce {
                 fetchedBacklogsOnce = true

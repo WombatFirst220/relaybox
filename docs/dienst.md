@@ -75,6 +75,8 @@ rb dienst abbrechen V-12                    laufenden Bau abbrechen
 
 Im Cockpit gibt `b` das gewählte Vorhaben frei oder nimmt die Freigabe zurück; die Liste zeigt `[freigegeben]`, `[Dienst baut]` und `[Dienst: Fehler]`. Baut der Dienst gerade an einem Vorhaben, fragen `rb start`, `rb <KI>` und `Enter` im Cockpit, ob man trotzdem selbst starten will. Prüfen muss im Dienst immer eine KI eines anderen Herstellers als die Bau-KI – `rb dienst ki pruefen` lehnt eine vom selben Hersteller ab. Auf dem Server muss das Projekt zusätzlich in `PROJEKTE` stehen. Die Tagesgrenze stellt nur der Server ein (`rb-dienst laeufe`, Web-Seite) – `rb` zeigt sie nur.
 
+In der Mac-App steht dasselbe im Kontextmenü des Projekts unter „Relaybox-Dienst“ (je Dienst „Bauen auf „<Dienst>“ erlauben“ und „Nach bestandener Prüfung ausliefern“, dazu „Bauen mit“, „Prüfen mit“ und „Ergebnis“); die Karten zeigen „Zum Bauen freigegeben“, „Wird von „<Dienst>“ gebaut“ und „Fehler beim Bauen“, die Details eines Vorhabens „Zum Bauen freigeben“, „Freigabe zurücknehmen“ und „Bauen abbrechen“ (mit Rückfrage). Meldet sich ein erlaubter Dienst nicht mehr, steht das über dem Backlog des Projekts. Ohne Dienst im Pool zeigt die App nichts davon.
+
 ## Betrieb
 
 `rb-dienst start` läuft im Vordergrund, bis er beendet wird. Alle 30 Sekunden sieht er nach, ob ein Vorhaben für ihn freigegeben ist, und baut immer nur eins zur selben Zeit:

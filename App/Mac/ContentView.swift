@@ -275,6 +275,7 @@ struct ContentView: View {
         } message: { start in
             Text(start.message)
         }
+        .modifier(DienstQuestionAlert())
         .sheet(isPresented: Binding(
             get: { store.archivePlan != nil },
             set: { if !$0 { store.archivePlan = nil } }
@@ -543,6 +544,9 @@ struct ContentView: View {
                 .help("Das Backlog liegt im Projekt-Repo – alle, die das Repo lesen können, sehen es")
             }
             .disabled(store.busyMessage != nil)
+            if store.hasDienst {
+                dienstMenu(project.name)
+            }
             Divider()
             Button("Archivieren …") {
                 Task { await store.prepareArchive(project) }
@@ -554,6 +558,59 @@ struct ContentView: View {
                 projectToRemove = project
             }
             .help("Nimmt das Projekt auf allen Rechnern aus der Projektliste – Ordner, Repository und Backlog bleiben")
+        }
+    }
+
+    /// „Relaybox-Dienst“ in the project's context menu (only with a dienst in the pool): per dienst whether it may build
+    /// here and deliver, then for the project the AIs and the result – the same file and rules as `rb dienst`.
+    private func dienstMenu(_ project: String) -> some View {
+        let permission = store.dienstPermission(project)
+        let build = permission.buildDrive ?? RelayboxStore.dienstDefaultTag
+        let review = permission.reviewDrive ?? RelayboxStore.dienstDefaultTag
+        return Menu("Relaybox-Dienst") {
+            ForEach(store.dienstStatuses, id: \.name) { status in
+                let dienst = status.name
+                let allowed = permission.isAllowed(dienst)
+                Section(dienst) {
+                    Toggle("Bauen auf „\(dienst)“ erlauben", isOn: Binding(
+                        get: { allowed },
+                        set: { store.setDienstAllowed($0, project: project, dienst: dienst) }
+                    ))
+                    .help(RelayboxStore.dienstAllowExplanation)
+                    Toggle("Nach bestandener Prüfung ausliefern", isOn: Binding(
+                        get: { permission.deployEnabled(for: dienst) },
+                        set: { store.setDienstDeploy($0, project: project, dienst: dienst) }
+                    ))
+                    .disabled(!allowed)
+                    .help(RelayboxStore.dienstDeployHelp)
+                }
+            }
+            Divider()
+            Picker("Bauen mit", selection: Binding(
+                get: { build },
+                set: { store.setDienstDrive(.bauen, to: $0, project: project) }
+            )) {
+                Text("Standard aus den KI-Rollen dieses Projekts").tag(RelayboxStore.dienstDefaultTag)
+                ForEach(DienstChoice.buildDrives, id: \.self) { drive in
+                    Text(drive.label).tag(drive.cliSlug)
+                }
+            }
+            Picker("Prüfen mit", selection: Binding(
+                get: { review },
+                set: { store.setDienstDrive(.pruefen, to: $0, project: project) }
+            )) {
+                Text("Standard aus den KI-Rollen dieses Projekts").tag(RelayboxStore.dienstDefaultTag)
+                ForEach(store.dienstReviewChoices(project), id: \.self) { drive in
+                    Text(drive.label).tag(drive.cliSlug)
+                }
+            }
+            Picker("Ergebnis", selection: Binding(
+                get: { permission.target },
+                set: { store.setDienstTarget($0, project: project) }
+            )) {
+                Text("Vorschlag zum Übernehmen").tag(DienstPermission.Target.vorschlag)
+                Text("Nur hochladen").tag(DienstPermission.Target.zweig)
+            }
         }
     }
 

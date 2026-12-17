@@ -73,6 +73,12 @@ struct BoardView: View {
                 Divider()
             }
 
+            let silentDienste = store.silentDienstNotices(in: project.name)
+            if !silentDienste.isEmpty {
+                silentDienstBand(silentDienste)
+                Divider()
+            }
+
             // Filter & Bulk Bar – with marked cards and too little room, the mark actions move to a second row
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
@@ -384,6 +390,24 @@ struct BoardView: View {
         .background(Color.accentColor.opacity(0.10))
     }
 
+    /// Under the header while a Relaybox-Dienst allowed here stopped reporting („„bauserver“ meldet sich nicht mehr
+    /// (zuletzt 20:15).“) – what is released waits until it runs again.
+    private func silentDienstBand(_ notices: [String]) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(notices, id: \.self) { Text($0) }
+            }
+        } icon: {
+            Image(systemName: "server.rack").foregroundStyle(.orange).accessibilityHidden(true)
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12))
+        .help("Freigegebene Vorhaben warten, bis der Relaybox-Dienst wieder läuft.")
+    }
+
     /// Under the AI list of „KI starten“ when the app found none of them (the buttons stay usable: see
     /// `RelayboxStore.preferredDrive(for:)`).
     @ViewBuilder private var noDriveFoundNote: some View {
@@ -591,6 +615,8 @@ struct BoardView: View {
 
             reviewBadgePill(item.reviewBadge)
                 .cardText()
+            dienstPill(item)
+                .cardText()
             workingPill(item)
                 .cardText()
             waitingPill(item)
@@ -651,6 +677,7 @@ struct BoardView: View {
         var parts = [item.tag, item.title, item.stage.label]
         if let working = store.workingAccessibilityLabel(item) { parts.append(working) }
         if store.isWaiting(item) { parts.append("wartet – \(SharedBacklog.waitingCardHelp)") }
+        if let badge = store.dienstState(item).badge { parts.append(badge.accessibilityLabel) }
         switch item.reviewBadge {
         case .passed(let reviewer, _, _): parts.append("Geprüft von \(DriveKind.displayName(reviewer))")
         case .rejected(let reviewer, _, _): parts.append("Zurückgegeben von \(DriveKind.displayName(reviewer))")
@@ -701,6 +728,7 @@ struct BoardView: View {
             Spacer()
             waitingPill(item)
             workingPill(item)
+            dienstPill(item)
             reviewBadgePill(item.reviewBadge)
             itemActions(item)
         }
@@ -752,6 +780,24 @@ struct BoardView: View {
                 .help(store.workingHelp(item) ?? "")
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(store.workingAccessibilityLabel(item) ?? badge)
+        }
+    }
+
+    /// „Zum Bauen freigegeben“, „Wird von „bauserver“ gebaut“, „Fehler beim Bauen“: what the Relaybox-Dienst does with
+    /// the item (nothing without a dienst note).
+    @ViewBuilder private func dienstPill(_ item: WorkItem) -> some View {
+        let state = store.dienstState(item)
+        if let badge = state.badge {
+            let look: (color: Color, symbol: String) = switch badge {
+            case .released: (.teal, "paperplane")
+            case .building: (.yellow, "hammer.fill")
+            case .failed: (.red, "exclamationmark.triangle.fill")
+            }
+            TintedPill(text: badge.label, color: look.color, systemImage: look.symbol)
+                .fixedSize()
+                .help(state.summary ?? badge.label)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(badge.accessibilityLabel)
         }
     }
 
