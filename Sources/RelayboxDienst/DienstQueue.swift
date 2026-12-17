@@ -34,81 +34,6 @@ public final class DienstRunLimit: @unchecked Sendable {
     }
 }
 
-/// How many runs the dienst began today (local time of the server) and which pause notes it already wrote –
-/// `DATEN/laeufe.json`, only on this server. A new day starts at zero.
-public final class DienstJournal: @unchecked Sendable {
-    public static let fileName = "laeufe.json"
-    public let url: URL
-    private let calendar: Calendar
-    private let lock = NSLock()
-
-    public init(data: URL, calendar: Calendar = .current) {
-        self.url = data.appendingPathComponent(Self.fileName)
-        self.calendar = calendar
-    }
-
-    private struct Day: Codable {
-        var tag: String
-        var begonnen: Int
-        var pausen: [String]
-    }
-
-    func day(of date: Date) -> String {
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-    }
-
-    private func read(now: Date) -> Day {
-        let today = day(of: now)
-        guard let data = try? Data(contentsOf: url), let stored = try? JSONDecoder().decode(Day.self, from: data),
-              stored.tag == today else { return Day(tag: today, begonnen: 0, pausen: []) }
-        return stored
-    }
-
-    private func write(_ day: Day) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(day)
-        if FileManager.default.fileExists(atPath: url.path) {
-            try PrivateFiles.replace(url, with: data)
-        } else {
-            try PrivateFiles.makeFolder(url.deletingLastPathComponent())
-            try PrivateFiles.create(url, with: data)
-        }
-    }
-
-    /// Runs begun today.
-    public func runsToday(now: Date) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return read(now: now).begonnen
-    }
-
-    /// Counts one more run for today.
-    public func recordStart(now: Date) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        var day = read(now: now)
-        day.begonnen += 1
-        try write(day)
-    }
-
-    /// True when the pause note `key` (item and limit) was written today.
-    public func hasPause(_ key: String, now: Date) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return read(now: now).pausen.contains(key)
-    }
-
-    public func recordPause(_ key: String, now: Date) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        var day = read(now: now)
-        if !day.pausen.contains(key) { day.pausen.append(key) }
-        try write(day)
-    }
-}
-
 /// Which released item the dienst builds next, and the claim on it (RF-57).
 ///
 /// Only projects in `PROJEKTE` that allow the dienst in `dienst.json` (both sides of the permission – a project with
@@ -163,8 +88,18 @@ public final class DienstQueue: @unchecked Sendable {
         self.settleSeconds = settleSeconds
         self.clock = clock
         self.sleep = sleep
-        self.isShared = isShared ?? { SharedBacklog.status(project: $0, pool: pool).isShared }
-        self.carry = carry ?? { project in
+        self.isShared = isShared ?? Self.sharedCheck(pool: pool)
+        self.carry = carry ?? Self.carrier(pool: pool)
+    }
+
+    /// Whether `project` keeps its backlog in the project's repository (shared backlog).
+    static func sharedCheck(pool: TaskPool) -> (String) -> Bool {
+        { SharedBacklog.status(project: $0, pool: pool).isShared }
+    }
+
+    /// Carries what waits in the copy of a shared backlog (fetch, merge, upload); nothing for a private project.
+    static func carrier(pool: TaskPool) -> (String) -> Void {
+        { project in
             let status = SharedBacklog.status(project: project, pool: pool)
             guard status.isShared, status.issue == nil else { return }
             _ = SharedBacklog.sync(project: project, in: SharedBacklog.copyDir(project: project, stateDir: pool.stateDir),
@@ -340,5 +275,7 @@ public final class DienstQueue: @unchecked Sendable {
 /// A sentence for `[dienst:fehler:<Dienst>] …`.
 public struct DienstRunProblem: Error, Equatable, Sendable {
     public var sentence: String
+    /// The run was stopped from outside – `[dienst:abgebrochen:<Dienst>]` instead of `[dienst:fehler:…]`.
+    public var cancelled = false
     public init(_ sentence: String) { self.sentence = sentence }
 }

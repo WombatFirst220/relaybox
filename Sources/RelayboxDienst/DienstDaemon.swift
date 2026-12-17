@@ -120,10 +120,16 @@ public final class DienstDaemon: @unchecked Sendable {
                      lastError: nil)
     }
 
-    /// The queue of this dienst (claims items; the run itself follows in RF-58).
+    /// The queue of this dienst (claims items; the run is `runner`).
     public func queue(clock: @escaping () -> Date, sleep: @escaping (TimeInterval) -> Void) -> DienstQueue {
         DienstQueue(name: name, projects: config.projects, pool: pool, journal: journal, limit: limit,
                     settleSeconds: config.settleSeconds, clock: clock, sleep: sleep)
+    }
+
+    /// The build of a claimed item (RF-58a: up to the local commit). Not yet called from `run` – a claimed item would
+    /// stay „being built“ until uploading and the closing note exist (RF-58c).
+    public func runner(clock: @escaping () -> Date) -> DienstRun {
+        DienstRun(name: name, config: config, pool: pool, data: data, programs: programs, clock: clock)
     }
 
     /// Asks the CLIs whether they are signed in, at most once an hour.
