@@ -136,6 +136,32 @@ final class SlowNoticeTests: XCTestCase {
         }
     }
 
+    /// README › „Pool-Ordner immer lokal halten“ shows the menu words of every service as a table (Dienst · macOS ·
+    /// Windows) – word for word what `howToKeepLocal` says, so a changed sentence can't leave the README behind.
+    func testReadmeTableMatchesTheMenuWords() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let readme = try String(contentsOf: repo.appendingPathComponent("README.md"), encoding: .utf8)
+        let rows: [(String, OnDemandService)] = [
+            ("kDrive", .kDrive), ("iCloud Drive", .iCloud), ("OneDrive", .oneDrive), ("Dropbox", .dropbox),
+            ("Google Drive", .googleDrive), ("Box", .box), ("Nextcloud", .nextcloud), ("ownCloud", .ownCloud),
+            ("anderer Dienst mit Platzhaltern", .other(name: nil)),
+        ]
+        let lines = readme.components(separatedBy: "\n")
+        for (label, service) in rows {
+            guard let row = lines.first(where: { $0.hasPrefix("| \(label) |") }) else {
+                XCTFail("README: keine Tabellenzeile für \(label)"); continue
+            }
+            let cells = row.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            XCTAssertEqual(cells.count, 3, row)
+            guard cells.count == 3 else { continue }
+            XCTAssertEqual(cells[1], PoolPresenceNotice.howToKeepLocal(service: service, system: .macOS), "\(label) macOS")
+            XCTAssertEqual(cells[2], PoolPresenceNotice.howToKeepLocal(service: service, system: .windows), "\(label) Windows")
+        }
+        XCTAssertTrue(readme.contains(PoolPresenceNotice.howToKeepLocal(service: .nextcloud, system: .linux)), "Nextcloud unter Linux")
+        XCTAssertTrue(readme.contains(PoolPresenceNotice.generalHowTo), "anderer Dienst")
+    }
+
     func testWarningForManyFilesOfOneService() {
         let pool = RelayboxPaths.home + "/Library/CloudStorage/OneDrive-Privat/Relaybox-Pool"
         let lines = PoolPresenceNotice.warning(availability: availability(notLocal: 12, service: .oneDrive), poolPath: pool, system: .macOS)

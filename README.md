@@ -226,9 +226,38 @@ Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **E
 schreibt dann nur diese Datei. Ist die Variable gesetzt, aber kein absoluter Pfad (leer, relativ), bricht `rb` ab,
 statt auf die echte Datei auszuweichen.
 
-**iCloud Drive:** Lass den Pool-Ordner im Finder dauerhaft auf den Mac laden. Sonst wartet `rb` auf einem frisch
-verbundenen Rechner beim ersten Lesen, bis iCloud alle Dateien geladen hat. Wartet `rb` länger als zwei Sekunden auf
-den Pool, sagt es das.
+**Pool-Ordner immer lokal halten.** Viele Sync-Dienste laden Dateien erst bei Bedarf: kDrive („Lite Sync“), iCloud
+Drive („Speicher optimieren“), OneDrive („Dateien bei Bedarf“), Dropbox („nur online“), Google Drive („Dateien
+streamen“), Box, Nextcloud und ownCloud („virtuelle Dateien“) – und jedes verbundene Netzlaufwerk kann hängen.
+Relaybox öffnet solche Platzhalter nicht – sonst bliebe `rb` stehen, bis der Dienst geladen hat –, wartet auf keine
+Datei und keinen Ordner länger als fünf Sekunden (beim Speichern 15, bei Anhängen 60) und sagt stattdessen, wie viele
+Dateien fehlen und bei welchem Dienst. Stell den Pool-Ordner einmal je Rechner so ein, dass er dort bleibt:
+
+| Dienst | macOS | Windows |
+|---|---|---|
+| kDrive | Im Finder: Rechtsklick auf den Pool-Ordner › kDrive › „Immer lokal verfügbar machen“. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“. |
+| iCloud Drive | Im Finder: Rechtsklick auf den Pool-Ordner › „Laden und behalten“. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. |
+| OneDrive | Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. |
+| Dropbox | Im Finder: Rechtsklick auf den Pool-Ordner › „Offline verfügbar machen“. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Offline verfügbar machen“. |
+| Google Drive | Im Finder: Rechtsklick auf den Pool-Ordner › „Offlinezugriff“ › „Offline verfügbar“. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Offlinezugriff“ › „Offline verfügbar“ – oder in Google Drive „Dateien spiegeln“ einstellen. |
+| Box | Im Finder: Rechtsklick auf den Pool-Ordner › „Offline verfügbar machen“. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Offline verfügbar machen“. |
+| Nextcloud | Im Finder: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im Nextcloud-Programm die virtuellen Dateien für diesen Ordner abschalten. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im Nextcloud-Programm die virtuellen Dateien für diesen Ordner abschalten. |
+| ownCloud | Im Finder: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im ownCloud-Programm die virtuellen Dateien für diesen Ordner abschalten. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im ownCloud-Programm die virtuellen Dateien für diesen Ordner abschalten. |
+| anderer Dienst mit Platzhaltern | Im Finder: Rechtsklick auf den Pool-Ordner und ihn dauerhaft auf diesen Mac laden (bei den meisten Diensten „Immer auf diesem Gerät behalten“ oder „Offline verfügbar machen“). | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. |
+
+Die Spalte Windows gilt für `rb` unter Windows, sobald es diese Fassung gibt.
+
+- **Nextcloud unter Linux:** Im Nextcloud-Programm die virtuellen Dateien für den Pool-Ordner abschalten – unter Linux lädt Nextcloud sie sonst nur auf Anforderung im eigenen Programm. (ownCloud genauso im ownCloud-Programm.)
+- **Syncthing:** nichts zu tun – alle Dateien liegen immer vollständig auf dem Rechner.
+- **Anderer Dienst oder Netzlaufwerk:** Stelle im Sync-Programm ein, dass der Pool-Ordner immer vollständig auf diesem Rechner liegt.
+
+Erkennt Relaybox den Dienst nicht, hilft die Zeitgrenze: `rb` meldet „Der Pool antwortet nicht“ und ändert nichts.
+Wartet `rb` länger als zwei Sekunden auf den Pool, sagt es das. Was gerade nur online liegt, zeigt `rb pool`
+(Zeile „Verfügbarkeit“); `rb status` nennt es je Projekt.
+
+Die Menü-Wortlaute von kDrive und iCloud Drive unter macOS und von Dropbox stammen aus den deutschen Texten der
+Hersteller; die übrigen sind aus deren englischer Hilfe übertragen und noch nicht am echten Dienst nachgesehen –
+heißt der Eintrag bei dir etwas anders, ist der sinngemäß gleiche gemeint.
 
 **Aktualisieren:** macOS – neue ZIP von den Releases; Linux – `git pull && ./scripts/install-linux.sh`. Ob es eine
 neuere Fassung gibt, zeigt `rb update`. **Entfernen:** App in den Papierkorb, `~/.local/bin/rb` und
