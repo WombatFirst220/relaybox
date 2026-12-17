@@ -192,6 +192,8 @@ final class RelayboxTUI {
     /// The project list couldn't be read (the pool doesn't answer, `projects.conf` lies only online): an empty list
     /// is then no empty pool – the empty state shows `poolHelp` instead of how to add the first project.
     private var projectListUnreadable = false
+    /// The full read runs (`reloadAll`): an empty project list says nothing yet – no empty state until it is done.
+    private var loadingProjects = false
     /// The first full read takes what `CLIContext.load` counted just before (no second walk through the pool).
     private var countedAtLoad = true
     private var origTermios = termios()
@@ -747,9 +749,11 @@ final class RelayboxTUI {
     /// reading (default: `reloadProjects`); the items of the selected project follow.
     private func reloadAll(_ load: () -> Void) {
         say(.progress, "Lade Projekte …")
+        loadingProjects = true
         render()
         status = nil
         load()
+        loadingProjects = false
         reloadItems()
     }
 
@@ -1095,7 +1099,8 @@ final class RelayboxTUI {
                     return r - 1 < lines.count ? lines[r - 1] : String(repeating: " ", count: leftW)
                 }
                 if ctx.projects.isEmpty {
-                    let none = projectListUnreadable ? "  Projektliste fehlt." : "  Noch kein Projekt."
+                    let none = loadingProjects ? "  Lade Projekte …"
+                        : projectListUnreadable ? "  Projektliste fehlt." : "  Noch kein Projekt."
                     return r == 1 ? "\(pal.bg)\(pal.muted)\(padPlain(none, leftW))\(pal.reset)" : String(repeating: " ", count: leftW)
                 }
                 let idx = projectScroll + r - 1
@@ -1150,7 +1155,8 @@ final class RelayboxTUI {
                     return r - 1 < lines.count ? lines[r - 1] : "\(pal.bg)" + String(repeating: " ", count: rightW)
                 }
                 // empty states say what comes next (an empty pool has no preview: its lines may use the whole pane)
-                let empty = emptyLines(ctx.projects.isEmpty ? (projectListUnreadable ? poolHelp.map { "  " + TerminalText.line($0) } : Self.noProjectLines)
+                let empty = emptyLines(ctx.projects.isEmpty
+                    ? (loadingProjects ? [] : projectListUnreadable ? poolHelp.map { "  " + TerminalText.line($0) } : Self.noProjectLines)
                     : (proj != nil && items.isEmpty ? ["  Noch keine Vorhaben. [n] legt das erste an."] : []), width: rightW)
                 if !empty.isEmpty {
                     return r - 1 < empty.count ? "\(pal.bg)\(pal.muted)\(padPlain(empty[r - 1], rightW))\(pal.reset)" : "\(pal.bg)" + String(repeating: " ", count: rightW)

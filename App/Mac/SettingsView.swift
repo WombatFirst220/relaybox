@@ -80,7 +80,7 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if store.organization.cli.effectiveDesign == .claudeDesign {
-                        Text("Claude Design braucht Claude Code ab 2.1.265 und eine Anmeldung mit claude.ai-Konto (Pro, Max, Ultra, Team oder Enterprise). Der Entwurf erscheint als Seite bei claude.ai.")
+                        Text(ClaudeDesignCheck.settingsNote)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

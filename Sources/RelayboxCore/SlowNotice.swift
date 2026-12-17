@@ -213,7 +213,10 @@ public enum PoolPresenceNotice {
         if availability.poolNotLocal { return "Pool-Ordner nur online\(brackets)" }
         let count = availability.notLocalCount, loading = availability.loadingCount
         var parts: [String] = []
-        if count > 0 { parts.append(count == 1 ? "1 Datei nur online" : "\(count) Dateien nur online") }
+        if count > 0 {
+            let folders = min(availability.notLocalFolders.count, count)
+            parts.append(entriesPhrase(files: count - folders, folders: folders) + " nur online")
+        }
         if loading > 0 {
             parts.append(count > 0 ? "\(loading) \(loading == 1 ? "wird" : "werden") gerade geladen"
                 : (loading == 1 ? "1 Datei wird gerade geladen" : "\(loading) Dateien werden gerade geladen"))
@@ -273,7 +276,8 @@ public enum PoolPresenceNotice {
             let loading = availability.loadingCount
             return loading == 1 ? "1 Datei im Pool wird geladen\(brackets)" : "\(loading) Dateien im Pool werden geladen\(brackets)"
         }
-        return count == 1 ? "1 Datei im Pool nur online\(brackets)" : "\(count) Dateien im Pool nur online\(brackets)"
+        let folders = min(availability.notLocalFolders.count, count)
+        return entriesPhrase(files: count - folders, folders: folders) + " im Pool nur online\(brackets)"
     }
 
     /// The project list (`projects.conf`) or the settings (`organize.json`) lie only online – for `rb`.
@@ -428,6 +432,23 @@ public enum PoolPresenceNotice {
     /// An attachment the sync service keeps only online (the app doesn't open it).
     public static let attachmentNotLocal = "Der Anhang liegt nur online."
 
+    /// An attachment that hasn't arrived on this machine yet.
+    public static let attachmentMissing = "Die Datei ist auf diesem Mac noch nicht angekommen."
+
+    /// An attachment that couldn't be looked at (the pool didn't answer, no rights …) – never „not arrived“.
+    public static func attachmentProblem(_ error: Error, file: String) -> String {
+        switch error as? TaskPool.PoolError {
+        case .timedOut?:
+            return notAnswering(file: file)
+        case .notLocal?:
+            return attachmentNotLocal
+        case .unreadable(_, let reason)?:
+            return "Der Anhang lässt sich gerade nicht ansehen (\(reason))."
+        default:
+            return "Der Anhang lässt sich gerade nicht ansehen."
+        }
+    }
+
     /// Moving the pool is refused while files lie only online.
     public static func moveRefused(count: Int, service: OnDemandService?, system: HostSystem = .current) -> String {
         "Umziehen geht erst, wenn der ganze Pool auf diesem Rechner liegt – \(countPhrase(count, service, system))."
@@ -450,6 +471,26 @@ public enum PoolPresenceNotice {
             + "es wurde nichts geändert."
     }
 
+    /// `rb show V-3` & Co. when no item fits: plain „nicht gefunden“ only when every item file could be read – else
+    /// why it may be among those that couldn't (and, for files that lie only online, how to keep the folder local).
+    public static func itemNotFound(ref: String, unread: TaskPool.UnreadItems, system: HostSystem = .current) -> [String] {
+        guard !unread.isEmpty else { return ["Vorhaben „\(ref)“ nicht gefunden."] }
+        let brackets = inBrackets(unread.service, system: system)
+        var reasons: [String] = []
+        if unread.notLocalFolders > 0 { reasons.append("ein Ordner mit Vorhaben liegt nur online\(brackets)") }
+        if unread.unreadableFolders > 0 { reasons.append("ein Ordner mit Vorhaben ist nicht lesbar") }
+        if unread.notLocal > 0 {
+            reasons.append(unread.notLocal == 1 ? "1 Vorhaben liegt nur online\(brackets)"
+                : "\(unread.notLocal) Vorhaben liegen nur online\(brackets)")
+        }
+        if unread.unreadable > 0 {
+            reasons.append(unread.unreadable == 1 ? "1 Vorhaben ist nicht lesbar" : "\(unread.unreadable) Vorhaben sind nicht lesbar")
+        }
+        var lines = ["„\(ref)“ ließ sich nicht finden – \(reasons.joined(separator: ", ")); es kann darunter sein."]
+        if unread.notLocal + unread.notLocalFolders > 0 { lines.append(howToKeepLocal(service: unread.service, system: system)) }
+        return lines
+    }
+
     /// `PoolError.timedOut`.
     public static func timedOutError(file: String) -> String {
         "„\(file)“ ließ sich in \(limitWords) nicht lesen – es wurde nichts geändert."
@@ -469,9 +510,22 @@ public enum PoolPresenceNotice {
     public static let fetchNothing = "Im Pool liegt alles lokal."
 
     /// Before the first child: „12 Dateien liegen nur online (kDrive Lite Sync) – rb lässt sie einmal laden …“
-    public static func fetchStart(count: Int, service: OnDemandService?, system: HostSystem = .current) -> String {
-        (count == 1 ? "1 Datei liegt" : "\(count) Dateien liegen") + " nur online\(inBrackets(service, system: system))"
-            + " – rb lässt sie einmal laden …"
+    /// `count`: every entry to load, `folders` of them folders.
+    public static func fetchStart(count: Int, folders: Int = 0, service: OnDemandService?,
+                                  system: HostSystem = .current) -> String {
+        let folders = min(max(0, folders), count)
+        let one = count == 1
+        return entriesPhrase(files: count - folders, folders: folders) + (one ? " liegt" : " liegen")
+            + " nur online\(inBrackets(service, system: system))"
+            + " – rb lässt \(one && folders == 1 ? "ihn" : "sie") einmal laden …"
+    }
+
+    /// „3 Dateien“, „1 Ordner“, „2 Dateien und 1 Ordner“.
+    static func entriesPhrase(files: Int, folders: Int) -> String {
+        var parts: [String] = []
+        if files > 0 || folders == 0 { parts.append(files == 1 ? "1 Datei" : "\(files) Dateien") }
+        if folders > 0 { parts.append("\(folders) Ordner") }
+        return parts.joined(separator: " und ")
     }
 
     /// While the children run: „3 von 12 geladen …“
@@ -516,7 +570,8 @@ public enum PoolPresenceNotice {
             lines.append(FetchLine(.info, "Das Laden ist angestoßen – in ein paar Sekunden nochmal: rb status"))
         }
         if report.loaded > 0 {
-            let files = report.loaded == 1 ? "1 Datei" : "\(report.loaded) Dateien"
+            let folders = min(report.folders, report.loaded)
+            let files = entriesPhrase(files: report.loaded - folders, folders: folders)
             lines.append(FetchLine(.ok, "\(files) geladen. Damit es so bleibt: \(keep)"))
         } else if report.started > 0 {
             lines.append(FetchLine(.info, "Damit es so bleibt: \(keep)"))

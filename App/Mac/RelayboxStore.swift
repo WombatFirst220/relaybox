@@ -407,7 +407,10 @@ final class RelayboxStore {
             return nil
         }
         if loadedPoolPath != cfg.poolPath {
-            // another pool: nothing of the old one stays on screen while the new one loads
+            // another pool: nothing of the old one stays on screen while the new one loads (and no item reload of the
+            // old one still on its way lands)
+            for key in Array(itemsGeneration.keys) { itemsGeneration[key, default: 0] += 1 }
+            pendingReloads = [:]
             poolLoadedOnce = false
             projects = []
             itemsByProject = [:]
@@ -458,13 +461,22 @@ final class RelayboxStore {
         poolAvailability = snap.availability
         poolKeptLocal = snap.keptLocal
         poolNotAnswering = snap.notAnswering
-        // a full read replaces whatever an item reload still on its way would bring
-        for key in Array(itemsGeneration.keys) { itemsGeneration[key, default: 0] += 1 }
-        projects = snap.projects
-        organization = snap.organization
-        inboxItems = snap.inboxItems
-        itemsByProject = snap.itemsByProject
-        unreadableCounts = snap.unreadable
+        // a full read replaces the lists – except those an item reload after an edit is still reading: their result
+        // is at least as new as the edit, this read may be older (see `pendingReloads`)
+        let pending = Set(pendingReloads.filter { itemsGeneration[$0.key] == $0.value }.keys)
+        for key in Array(itemsGeneration.keys) where !pending.contains(key) { itemsGeneration[key, default: 0] += 1 }
+        if !pending.contains(Self.projectListKey) { projects = snap.projects }
+        if !pending.contains(Self.organizationKey) { organization = snap.organization }
+        if !pending.contains("") { inboxItems = snap.inboxItems }
+        var byProject = snap.itemsByProject
+        var unreadable = snap.unreadable
+        for key in pending where !key.isEmpty && !key.hasPrefix("\u{1}") {
+            byProject[key] = itemsByProject[key]
+            unreadable[key] = unreadableCounts[key]
+        }
+        if pending.contains("") { unreadable[""] = unreadableCounts[""] }
+        itemsByProject = byProject
+        unreadableCounts = unreadable
         updateUnreadableCount()
         if selectedProjectName == nil, let first = projects.first {
             selectedProjectName = first.name
@@ -524,6 +536,7 @@ final class RelayboxStore {
         for key in keys {
             itemsGeneration[key, default: 0] += 1
             started[key] = itemsGeneration[key]
+            pendingReloads[key] = itemsGeneration[key]
         }
         let lists = Array(projects)
         Task {
@@ -536,6 +549,7 @@ final class RelayboxStore {
             }
             let generations = itemsGeneration
             func current(_ key: String) -> Bool { generations[key] == started[key] }
+            for key in keys where pendingReloads[key] == started[key] { pendingReloads[key] = nil }
             if let list = read.projects, current(Self.projectListKey) {
                 self.projects = list
                 let names = Set(list.map(\.name))
@@ -546,6 +560,15 @@ final class RelayboxStore {
                 organization = org
             }
             for (key, scan) in read.scans where current(key) {
+                // a folder that couldn't be listed says nothing about its items: the board keeps what it showed
+                // (never „empty“ instead of „not readable“); a time limit shows the notice at the top at once
+                if let problem = scan.folderProblem {
+                    if case .timedOut = problem, !poolNotAnswering {
+                        poolNotAnswering = true
+                        announcePoolNotice()
+                    }
+                    continue
+                }
                 let items = scan.items.filter { !$0.isDiscarded }
                 if key.isEmpty {
                     inboxItems = items
@@ -569,6 +592,10 @@ final class RelayboxStore {
 
     /// Counts the item reloads per list (key `""`: the „Eingang“, `projectListKey`, `organizationKey`).
     private var itemsGeneration: [String: Int] = [:]
+    /// The newest reload of a list that hasn't come back yet (its generation). It reads after the edit that asked
+    /// for it (`inBackground`), so a full read finished meanwhile – it may have read the state before the edit –
+    /// neither replaces that list nor stops the reload's result.
+    private var pendingReloads: [String: Int] = [:]
     private static let projectListKey = "\u{1}projekte"
     private static let organizationKey = "\u{1}einstellungen"
 

@@ -96,7 +96,7 @@ final class PoolFetchTests: XCTestCase {
         XCTAssertEqual(report.folders, 1)
         XCTAssertNil(report.problem)
         XCTAssertEqual(PoolPresenceNotice.fetchSummary(report, service: .kDrive, system: .macOS), [
-            .init(.ok, "3 Dateien geladen. Damit es so bleibt: Im Finder: Rechtsklick auf den Pool-Ordner › kDrive › „Immer lokal verfügbar machen“."),
+            .init(.ok, "2 Dateien und 1 Ordner geladen. Damit es so bleibt: Im Finder: Rechtsklick auf den Pool-Ordner › kDrive › „Immer lokal verfügbar machen“."),
             .init(.info, "In den geladenen Ordnern kann noch mehr nur online liegen – dann rb pool laden noch einmal."),
         ])
     }
@@ -186,6 +186,10 @@ final class PoolFetchTests: XCTestCase {
                        "12 Dateien liegen nur online (OneDrive) – rb lässt sie einmal laden …")
         XCTAssertEqual(PoolPresenceNotice.fetchStart(count: 1, service: nil, system: .linux),
                        "1 Datei liegt nur online – rb lässt sie einmal laden …")
+        XCTAssertEqual(PoolPresenceNotice.fetchStart(count: 1, folders: 1, service: .oneDrive, system: .macOS),
+                       "1 Ordner liegt nur online (OneDrive) – rb lässt ihn einmal laden …")
+        XCTAssertEqual(PoolPresenceNotice.fetchStart(count: 3, folders: 1, service: nil, system: .linux),
+                       "2 Dateien und 1 Ordner liegen nur online – rb lässt sie einmal laden …")
         XCTAssertEqual(PoolPresenceNotice.fetchNotAnswering(location: nil, system: .linux), [
             "rb pool laden kann hier nichts anstoßen – der Pool antwortet nicht.",
             PoolPresenceNotice.generalHowTo,

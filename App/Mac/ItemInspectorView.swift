@@ -344,6 +344,8 @@ private struct AttachmentButton: View {
     let url: URL
     /// nil: not known yet.
     @State private var presence: FilePresence?
+    /// Why the file couldn't be looked at (the pool didn't answer, no rights) – never „not arrived“.
+    @State private var problem: String?
     @State private var viewable = false
 
     private var present: Bool { presence == .local }
@@ -361,20 +363,26 @@ private struct AttachmentButton: View {
         .help(help)
         .task(id: url) {
             let url = url
-            let answer = await Task.detached { () -> (FilePresence?, Bool) in
-                let presence = try? PoolFile.presence(of: url)
-                return (presence, presence == .local && RelayboxStore.attachmentIsViewable(url))
+            let answer = await Task.detached { () -> (FilePresence?, String?, Bool) in
+                do {
+                    let presence = try PoolFile.presence(of: url)
+                    return (presence, nil, presence == .local && RelayboxStore.attachmentIsViewable(url))
+                } catch {
+                    return (nil, PoolPresenceNotice.attachmentProblem(error, file: url.lastPathComponent), false)
+                }
             }.value
-            presence = answer.0 ?? .missing
-            viewable = answer.1
+            presence = answer.0
+            problem = answer.1
+            viewable = answer.2
         }
     }
 
     private var help: String {
+        if let problem { return problem }
         switch presence {
-        case .onlineOnly?, .loading?: PoolPresenceNotice.attachmentNotLocal
-        case .missing?: "Die Datei ist auf diesem Mac noch nicht angekommen."
-        case .local?, nil: ""
+        case .onlineOnly?, .loading?: return PoolPresenceNotice.attachmentNotLocal
+        case .missing?: return PoolPresenceNotice.attachmentMissing
+        case .local?, nil: return ""
         }
     }
 }

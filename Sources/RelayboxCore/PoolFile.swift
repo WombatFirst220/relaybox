@@ -456,6 +456,7 @@ public enum PoolFile {
     final class FolderMemo: @unchecked Sendable {
         private let lock = NSLock()
         private var folders: [String: StatOutcome] = [:]
+        private var followedFolders: [String: StatOutcome] = [:]
         private var resolvedRoots: [String: String] = [:]
 
         init() {}
@@ -470,6 +471,21 @@ public enum PoolFile {
             let outcome = look()
             lock.lock()
             folders[path] = outcome
+            lock.unlock()
+            return outcome
+        }
+
+        /// Like `folder`, for what a path stands for with links followed (`followedOutcome`).
+        func followed(_ path: String, _ look: () -> StatOutcome) -> StatOutcome {
+            lock.lock()
+            if let known = followedFolders[path] {
+                lock.unlock()
+                return known
+            }
+            lock.unlock()
+            let outcome = look()
+            lock.lock()
+            followedFolders[path] = outcome
             lock.unlock()
             return outcome
         }
@@ -595,10 +611,21 @@ public enum PoolFile {
                 return .onlineOnly(datalessService(URL(fileURLWithPath: dir), root: root, memo: memo))
             case .failed(let code):
                 throw TaskPool.PoolError.unreadable((dir as NSString).lastPathComponent, reason(code))
+            case .found(_, directory: false):
+                // a link to a folder (the pool folder may be one – into a sync folder) stands for that folder; a file
+                // where a folder should be – also one that lies only online, e.g. `<id>.json` – has nothing below it
+                switch memo?.followed(dir, { followedOutcome(dir) }) ?? followedOutcome(dir) {
+                case .found(dataless: true, directory: true):
+                    return .onlineOnly(datalessService(URL(fileURLWithPath: dir), root: root, memo: memo))
+                case .found(_, directory: true):
+                    continue
+                case .failed(let code) where isDatalessError(code):
+                    return .onlineOnly(datalessService(URL(fileURLWithPath: dir), root: root, memo: memo))
+                default:
+                    return .missing
+                }
             case .found(dataless: true, _):
                 return .onlineOnly(datalessService(URL(fileURLWithPath: dir), root: root, memo: memo))
-            case .found(_, directory: false):
-                return .missing  // a file where a folder should be: there is nothing below it
             case .found:
                 continue
             }
@@ -653,6 +680,27 @@ public enum PoolFile {
         return .found(dataless: dataless, directory: UInt32(info.st_mode) & 0o170000 == 0o040000)
         #else
         // other systems (Windows: RF-41) – only whether something is there
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return .missing }
+        return .found(dataless: false, directory: isDir.boolValue)
+        #endif
+    }
+
+    /// `stat` of one path – links followed (what a link stands for). Only asked where `lstat` found no folder.
+    static func followedOutcome(_ path: String) -> StatOutcome {
+        #if canImport(Darwin) || canImport(Glibc)
+        var info = stat()
+        guard stat(path, &info) == 0 else {
+            let code = errno
+            return code == ENOENT || code == ENOTDIR || code == ELOOP ? .missing : .failed(code)
+        }
+        #if canImport(Darwin)
+        let dataless = info.st_flags & datalessFlag != 0
+        #else
+        let dataless = false
+        #endif
+        return .found(dataless: dataless, directory: UInt32(info.st_mode) & 0o170000 == 0o040000)
+        #else
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return .missing }
         return .found(dataless: false, directory: isDir.boolValue)
@@ -825,7 +873,9 @@ extension PoolFile {
     }
 
     /// Deletes a pool file or folder – the one place for that. Something that lies only online is never deleted
-    /// (`PoolError.notLocal`). False when there was nothing to delete. Time limit as with `write`.
+    /// (`PoolError.notLocal`) – also not inside a folder: a folder with anything in it that isn't local stays whole
+    /// (deleting a placeholder deletes the copy in the cloud as well). False when there was nothing to delete. Time
+    /// limit as with `write`.
     @discardableResult
     public static func remove(_ url: URL, root: URL? = nil, limit: TimeInterval = PoolFile.writeLimit) throws -> Bool {
         let name = url.lastPathComponent
@@ -837,6 +887,10 @@ extension PoolFile {
                 return false
             case .local:
                 break
+            }
+            if case .found(_, directory: true) = lstatOutcome(url.standardizedFileURL.path),
+               let inside = try firstNotLocal(below: url) {
+                throw TaskPool.PoolError.notLocal(name + "/" + inside.path, inside.service)
             }
             do {
                 try FileManager.default.removeItem(at: url)
@@ -1172,11 +1226,22 @@ extension PoolFile {
 
     /// Runs `work` on a thread of its own and waits at most `limit` seconds for it – nil when it doesn't end in time
     /// (the thread is left to itself). macOS: the thread never makes a sync service load a dataless entry.
+    /// At most this many of those threads at a time: a thread that hangs on a dead drive stays – every further
+    /// question gets nil at once instead of leaving one more thread behind (the app asks on every activation).
+    static let withinLimitThreadCap = 4
+
+    /// The threads of `withinLimit` that haven't ended yet.
+    static var withinLimitThreads: Int { limitThreads.count }
+
+    private static let limitThreads = ThreadCounter()
+
     static func withinLimit<T>(_ limit: TimeInterval, _ work: @escaping @Sendable () -> T) -> T? {
         reportIfMainThread("Ort des Pools")
+        guard limitThreads.enter(cap: withinLimitThreadCap) else { return nil }
         let box = ResultBox<T>()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
+            defer { limitThreads.leave() }
             #if canImport(Darwin)
             _ = setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
             #endif
@@ -1445,6 +1510,33 @@ extension PoolFile {
                 deadline = DispatchTime.now() + max(0, limit)  // the semaphore says so at once
             }
         }
+    }
+}
+
+/// How many threads of one kind are running – with a cap.
+final class ThreadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = 0
+
+    /// One more, unless `cap` are running already.
+    func enter(cap: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard running < cap else { return false }
+        running += 1
+        return true
+    }
+
+    func leave() {
+        lock.lock()
+        running -= 1
+        lock.unlock()
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return running
     }
 }
 

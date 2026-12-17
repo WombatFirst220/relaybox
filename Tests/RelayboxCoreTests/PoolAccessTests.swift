@@ -18,6 +18,7 @@ final class PoolAccessTests: XCTestCase {
 
     override func tearDownWithError() throws {
         PoolFile.presenceOverride = nil
+        PoolFile.lstatOverride = nil
         PoolFile.beforeWriteHook = nil
         PoolFile.limitOverride = nil
         env.restore()
@@ -294,5 +295,118 @@ final class PoolAccessTests: XCTestCase {
         let moved = try XCTUnwrap(try pool.moveItem(id: item.id, from: nil, to: "demo"))
         XCTAssertEqual(try pool.readAttachment(filename: "bild.png", of: moved), Data("png".utf8))
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("inbox/\(item.id).json").path))
+    }
+
+    // MARK: Nachprüfung Stapel A
+
+    func testOneItemFileThatLiesOnlyOnlineMakesNoOlderPoolAndTheProjectListIsStillWritten() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.addProject(ProjectEntry(name: "demo"))
+        let item = try pool.createItem(project: "demo", title: "Eins")
+        _ = try pool.createItem(project: "demo", title: "Zwei")
+        let file = tmp.appendingPathComponent("projects/demo/tasks/\(item.id).json").standardizedFileURL.path
+        // a File Provider placeholder (iCloud Drive, OneDrive …): the file is there, its content is only online
+        PoolFile.lstatOverride = { $0 == file ? .found(dataless: true, directory: false) : nil }
+        XCTAssertEqual(try PoolFile.presence(of: URL(fileURLWithPath: file + "/task.md"), root: tmp), .missing,
+                       "below a file there is nothing – also when the file lies only online")
+        XCTAssertFalse(LegacyPoolImport.isLegacyPool(tmp.path))
+        try pool.addProject(ProjectEntry(name: "zweites"))
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["demo", "zweites"])
+        XCTAssertEqual(pool.scanItems(project: "demo").notLocal, ["\(item.id).json"])
+        // the same with the debug switch (path part of the name)
+        PoolFile.lstatOverride = nil
+        env.set(PoolFile.debugOnlineOnlyVariable, "\(item.id):icloud")
+        XCTAssertFalse(LegacyPoolImport.isLegacyPool(tmp.path))
+        XCTAssertTrue(try pool.removeProject(named: "zweites"))
+    }
+
+    func testOlderPoolWhoseTaskFolderLiesOnlyOnlineIsStillOne() throws {
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("projects/demo/tasks/20261110-dark"),
+                                                withIntermediateDirectories: true)
+        let folder = tmp.appendingPathComponent("projects/demo/tasks/20261110-dark").standardizedFileURL.path
+        PoolFile.lstatOverride = { $0 == folder ? .found(dataless: true, directory: true) : nil }
+        XCTAssertTrue(LegacyPoolImport.isLegacyPool(tmp.path))
+        XCTAssertTrue(LegacyPoolImport.isNewFormatItemFile("abc.json"))
+        XCTAssertTrue(LegacyPoolImport.isNewFormatItemFile("abc.json.nextcloud"))
+        XCTAssertFalse(LegacyPoolImport.isNewFormatItemFile("20261110-dark"))
+    }
+
+    func testPoolFolderThatIsALinkIsReadThroughTheLink() throws {
+        let real = tmp.appendingPathComponent("echt")
+        let pool = TaskPool(poolPath: real.path, machineName: "m")
+        let item = try pool.createItem(project: "demo", title: "Eins")
+        let link = tmp.appendingPathComponent("verweis")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let viaLink = TaskPool(poolPath: link.path, machineName: "m")
+        XCTAssertEqual(viaLink.loadItems(project: "demo").map(\.id), [item.id])
+        XCTAssertEqual(try PoolFile.presence(of: link.appendingPathComponent("projects/demo/tasks/\(item.id).json"), root: link),
+                       .local)
+        // a link to a file where a folder should be: nothing below it
+        let file = try write("datei.txt")
+        let fileLink = tmp.appendingPathComponent("dateiverweis")
+        try FileManager.default.createSymbolicLink(at: fileLink, withDestinationURL: file)
+        XCTAssertEqual(try PoolFile.presence(of: fileLink.appendingPathComponent("x.json"), root: tmp), .missing)
+    }
+
+    func testRemoveOfAFolderWithSomethingOnlyOnlineInsideDeletesNothing() throws {
+        let kept = try write("projects/demo/attachments/abc/notiz.txt", "n")
+        let online = try write("projects/demo/attachments/abc/bild.png", "png")
+        let folder = tmp.appendingPathComponent("projects/demo/attachments/abc")
+        onlineOnly(["bild.png"])
+        assertError({ try PoolFile.remove(folder, root: tmp) }) { error in
+            guard case .notLocal(let name, .oneDrive) = error else { return false }
+            return name == "abc/bild.png"
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: online.path))
+        PoolFile.presenceOverride = nil
+        XCTAssertTrue(try PoolFile.remove(folder, root: tmp))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testMovingAnItemThatLiesOnlyOnlineIsRefusedNotMissing() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let item = try pool.createItem(project: nil, title: "Im Eingang")
+        onlineOnly(["\(item.id).json"])
+        assertError({ _ = try pool.moveItem(id: item.id, from: nil, to: "demo") }, isNotLocal)
+        XCTAssertNil(try pool.moveItem(id: "gibt-es-nicht", from: nil, to: "demo"), "really missing stays nil")
+        let unread = pool.unreadItems(in: [nil])
+        XCTAssertEqual(unread, TaskPool.UnreadItems(notLocal: 1, service: .oneDrive))
+        XCTAssertEqual(PoolPresenceNotice.itemNotFound(ref: "V-3", unread: unread, system: .macOS), [
+            "„V-3“ ließ sich nicht finden – 1 Vorhaben liegt nur online (OneDrive); es kann darunter sein.",
+            "Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“.",
+        ])
+        XCTAssertEqual(PoolPresenceNotice.itemNotFound(ref: "V-3", unread: TaskPool.UnreadItems()), ["Vorhaben „V-3“ nicht gefunden."])
+        XCTAssertEqual(PoolPresenceNotice.itemNotFound(ref: "V-3", unread: TaskPool.UnreadItems(unreadable: 2), system: .linux),
+                       ["„V-3“ ließ sich nicht finden – 2 Vorhaben sind nicht lesbar; es kann darunter sein."])
+        onlineOnly(["inbox"])
+        XCTAssertEqual(pool.unreadItems(in: [nil]), TaskPool.UnreadItems(notLocalFolders: 1, service: .oneDrive))
+    }
+
+    func testBacklogMirrorNeverLeavesOutWhatCouldNotBeReadSilently() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let projects = tmp.appendingPathComponent("projekte")
+        let dir = projects.appendingPathComponent("demo")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent(".git/info"), withIntermediateDirectories: true)
+        let entry = ProjectEntry(name: "demo")
+        let one = try pool.createItem(project: "demo", title: "Eins")
+        _ = try pool.createItem(project: "demo", title: "Zwei")
+        let mirror = dir.appendingPathComponent(".relaybox/backlog.md")
+        pool.syncBacklogFile(project: entry, projectsDir: projects.path)
+        var text = try String(contentsOf: mirror, encoding: .utf8)
+        XCTAssertTrue(text.contains("Eins") && text.contains("Zwei"))
+        XCTAssertFalse(text.contains("Achtung"))
+        onlineOnly(["\(one.id).json"])
+        pool.syncBacklogFile(project: entry, projectsDir: projects.path)
+        text = try String(contentsOf: mirror, encoding: .utf8)
+        XCTAssertFalse(text.contains("Eins"))
+        XCTAssertTrue(text.contains("*Achtung: 1 Vorhaben liegt nur online oder ist nicht lesbar und fehlt hier – das Backlog ist unvollständig.*"))
+        // the whole folder: the mirror stays as it was
+        onlineOnly(["tasks"])
+        pool.syncBacklogFile(project: entry, projectsDir: projects.path)
+        XCTAssertEqual(try String(contentsOf: mirror, encoding: .utf8), text)
+        XCTAssertEqual(TaskPool.backlogGapLine(items: 2, features: 1),
+                       "*Achtung: 2 Vorhaben und 1 Feature liegen nur online oder sind nicht lesbar und fehlen hier – das Backlog ist unvollständig.*\n")
+        XCTAssertNil(TaskPool.backlogGapLine(items: 0, features: 0))
     }
 }

@@ -322,4 +322,15 @@ final class SlowNoticeTests: XCTestCase {
     func testNewPoolLoadWords() {
         XCTAssertEqual(PoolLoadNotice.first, "Lese den Pool … Das dauert, wenn der Sync-Ordner langsam antwortet oder Dateien erst herunterlädt.")
     }
+
+    func testFoldersThatLieOnlyOnlineAreCalledFolders() {
+        var a = TaskPool.PoolAvailability()
+        a.notLocalCount = 1
+        a.notLocalFolders = ["projects/demo/tasks"]
+        a.service = .oneDrive
+        XCTAssertEqual(PoolPresenceNotice.availabilityWords(a, system: .macOS), "1 Ordner nur online (OneDrive)")
+        XCTAssertEqual(PoolPresenceNotice.short(availability: a, system: .macOS), "1 Ordner im Pool nur online (OneDrive)")
+        a.notLocalCount = 4
+        XCTAssertEqual(PoolPresenceNotice.availabilityWords(a, system: .macOS), "3 Dateien und 1 Ordner nur online (OneDrive)")
+    }
 }

@@ -58,18 +58,27 @@ public enum LegacyPoolImport {
         let memo = PoolFile.FolderMemo()
         for p in ((try? PoolFile.list(projects, root: root, memo: memo)) ?? []).map(\.lastPathComponent) {
             let tasks = projects.appendingPathComponent(p).appendingPathComponent("tasks")
-            for t in ((try? PoolFile.list(tasks, root: root, memo: memo)) ?? []).map(\.lastPathComponent) where !t.hasPrefix(".") {
+            for t in ((try? PoolFile.list(tasks, root: root, memo: memo)) ?? []).map(\.lastPathComponent)
+            where !t.hasPrefix(".") && !isNewFormatItemFile(t) {
                 let task = tasks.appendingPathComponent(t).appendingPathComponent("task.md")
                 do {
+                    // a file there (`<id>.json`, also one that lies only online) has no `task.md` below it: false
                     if try PoolFile.exists(task, root: root, memo: memo) { return true }
                 } catch TaskPool.PoolError.notLocal {
-                    return true  // it is there – only not loaded yet
+                    return true  // a task folder or its `task.md` is there – only not loaded yet
                 } catch {
                     continue
                 }
             }
         }
         return false
+    }
+
+    /// An item file of the current format (`<id>.json`, also its Nextcloud/ownCloud placeholder) – never a task
+    /// folder of the older format; not looked into.
+    static func isNewFormatItemFile(_ name: String) -> Bool {
+        let target = TaskPool.placeholderTarget(name) ?? name
+        return (target as NSString).pathExtension.lowercased() == "json"
     }
 
     public static func run(from sourcePath: String, into pool: TaskPool) throws -> Report {

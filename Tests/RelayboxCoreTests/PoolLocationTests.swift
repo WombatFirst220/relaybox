@@ -214,4 +214,26 @@ final class PoolLocationTests: XCTestCase {
         XCTAssertEqual(PoolMigration.detectSyncFolders(home: home.path, limit: 0.3), [])
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
+
+    func testHangingLocationQuestionsLeaveAtMostAFewThreadsBehind() {
+        let release = DispatchSemaphore(value: 0)
+        let before = PoolFile.withinLimitThreads
+        let start = Date()
+        for _ in 0..<12 {
+            let location = PoolFile.location(of: URL(fileURLWithPath: "/mnt/tot/Pool"), limit: 0.05, system: .macOS,
+                                             queries: queries(resolve: { url in
+                                                 release.wait()
+                                                 return url
+                                             }))
+            XCTAssertEqual(location, PoolLocation())
+            XCTAssertLessThanOrEqual(PoolFile.withinLimitThreads, PoolFile.withinLimitThreadCap)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2, "once the cap is reached, the answer is nil at once")
+        let mine = max(0, PoolFile.withinLimitThreads - before)
+        XCTAssertGreaterThan(mine, 0)
+        for _ in 0..<12 { release.signal() }
+        let deadline = Date().addingTimeInterval(3)
+        while PoolFile.withinLimitThreads > before, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertLessThanOrEqual(PoolFile.withinLimitThreads, before, "the threads end once the question is answered")
+    }
 }

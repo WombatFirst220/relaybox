@@ -31,7 +31,7 @@ struct AssetSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Bilder erzeugt \(designDrive.label). Öffnet das Terminal.")
                 if designDrive == .claudeDesign {
-                    Text("Claude Design legt keine Bilddatei im Projekt ab – der Entwurf erscheint bei claude.ai und lässt sich dort als PNG exportieren.")
+                    Text(ClaudeDesignCheck.imageSheetNote)
                 }
             }
             .font(.caption)

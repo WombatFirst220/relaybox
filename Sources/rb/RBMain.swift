@@ -414,6 +414,7 @@ struct RBMain {
 
         UI.header("Relaybox Pool", subtitle: "Sync-Ordner für alle Macs & Linux-Rechner")
         let missing = RelayboxConfig.load().map { !$0.poolFolderExists } ?? false
+        var serviceKnown = false  // the pool lies in a sync service already: no „Kein Sync-Ordner erkannt“
         print("  \(UI.pad("Aktueller Pool", to: 20)) \(current.map(UI.bold) ?? UI.dim("nicht eingerichtet"))\(missing ? " " + UI.yellow("(Ordner fehlt)") : "")")
         if let current, !missing {
             // where the pool lies (service, kind of drive) – from what can be observed, within 2 seconds
@@ -423,6 +424,7 @@ struct RBMain {
                 return TaskPool(poolPath: current).availability()
             }
             let location = PoolFile.location(of: root, availability: availability)
+            serviceKnown = location.service != nil
             var lines: [String] = []
             if details {
                 if location.service != nil, let line = PoolPresenceNotice.locationLine(PoolLocation(service: location.service,
@@ -461,7 +463,7 @@ struct RBMain {
         }
         print()
         let example = PoolMigration.examplePoolPath(detected: detected)
-        if detected.isEmpty { print("  \(UI.dim(PoolMigration.noSyncFolderHint))") }
+        if detected.isEmpty, !serviceKnown { print("  \(UI.dim(PoolMigration.noSyncFolderHint))") }
         print("  \(UI.dim("Umziehen:  rb pool umziehen \(example)"))")
         print("  \(UI.dim("Verbinden: rb pool setzen \(example)"))")
         print("  \(UI.dim("Projekte:  rb pool projekte ~/code"))")
@@ -498,7 +500,10 @@ struct RBMain {
         let service = scan.availability.service
         // placeholders of Nextcloud/ownCloud aren't loaded from outside – the summary says so
         let loadable = scan.entries.filter { !$0.isPlaceholderFile }.count
-        if loadable > 0 { UI.info(UI.t(PoolPresenceNotice.fetchStart(count: loadable, service: service))) }
+        let loadableFolders = scan.entries.filter { !$0.isPlaceholderFile && $0.isFolder }.count
+        if loadable > 0 {
+            UI.info(UI.t(PoolPresenceNotice.fetchStart(count: loadable, folders: loadableFolders, service: service)))
+        }
         let live = UI.isTerminal
         let report = PoolFile.fetch(scan.entries, progress: { done, total in
             guard live else { return }

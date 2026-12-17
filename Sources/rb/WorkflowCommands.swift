@@ -115,13 +115,19 @@ enum WorkflowCommands {
     /// Resolves an item reference for a command and explains why when that's not possible. `command` is what the
     /// user would type before the V-Nr (`show`, `fertig` …), `trailing` what comes after it: when the V-Nr fits several
     /// items, the hint shows calls that make it unique and can be copied as they are. All of it goes to stderr.
-    static func resolveItem(_ ctx: CLIContext, _ ref: String, in items: [WorkItem], command: String,
+    /// `places`: where `items` came from (project names, `nil` the inbox) – nil: every project and the inbox. When
+    /// nothing fits, an item file there that couldn't be read (only online, unreadable) is named: the item may be it.
+    static func resolveItem(_ ctx: CLIContext, _ ref: String, in items: [WorkItem], places: [String?]?, command: String,
                             trailing: [String] = []) -> WorkItem? {
         switch ctx.pool.lookupItem(ref, in: items) {
         case .found(let item):
             return item
         case .notFound:
-            UI.err("Vorhaben „\(UI.t(ref))“ nicht gefunden.")
+            let unread = places.map { ctx.pool.unreadItems(in: $0) } ?? ctx.pool.unreadItemsEverywhere()
+            let lines = PoolPresenceNotice.itemNotFound(ref: UI.t(ref), unread: unread)
+            UI.err(UI.t(lines[0]))
+            // the warning block before the command (`checkPool`) carries the how-to already
+            if ctx.availability.notLocalCount == 0 { for line in lines.dropFirst() { UI.errHint(UI.t(line)) } }
         case .ambiguous(let hits):
             let ambiguity = ItemAmbiguity(ref: ref, hits: hits, command: command, trailing: trailing)
             UI.err("„\(UI.t(ref))“ gibt es mehrfach:")
@@ -371,7 +377,7 @@ enum WorkflowCommands {
 
     static func showItem(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
         let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
-        guard let item = resolveItem(ctx, ref, in: items, command: "show") else { return 1 }
+        guard let item = resolveItem(ctx, ref, in: items, places: project.map { [$0.name] }, command: "show") else { return 1 }
         UI.header("\(item.tag) · \(UI.t(item.title))", subtitle: "\(UI.t(item.project ?? "Eingang")) · \(item.stage.label)")
         switch item.reviewBadge {
         case .passed(let r, let s): UI.ok(UI.t("Zweitprüfung bestanden (\(r))\(s.isEmpty ? "" : ": \(s)")"))
@@ -412,7 +418,7 @@ enum WorkflowCommands {
             return 2
         }
         let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
-        guard let item = resolveItem(ctx, ref, in: items, command: "kriterium", trailing: args) else { return 1 }
+        guard let item = resolveItem(ctx, ref, in: items, places: project.map { [$0.name] }, command: "kriterium", trailing: args) else { return 1 }
 
         guard let action else {
             UI.section("\(item.tag) · \(UI.t(item.title))", note: "Abnahmekriterien")
@@ -488,7 +494,7 @@ enum WorkflowCommands {
     static func markDone(ctx: CLIContext, project: ProjectEntry?, ref: String) -> Int32 {
         // Item numbers are per project: without a project every project's V-1 is a candidate.
         let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
-        guard var item = resolveItem(ctx, ref, in: items, command: "fertig") else { return 1 }
+        guard var item = resolveItem(ctx, ref, in: items, places: project.map { [$0.name] }, command: "fertig") else { return 1 }
         do {
             item = try ctx.pool.update(id: item.id, project: item.project) { $0.stage = .done } ?? item
             if let owner = ctx.projects.first(where: { $0.name == item.project }) {
@@ -505,7 +511,7 @@ enum WorkflowCommands {
     /// `rb zuordnen <V-Nr> <Projekt>`: gives an idea from the inbox (created outside any project) to a project.
     static func assignInboxItem(ctx: CLIContext, ref: String, to project: ProjectEntry) -> Int32 {
         let inbox = ctx.pool.loadItems(project: nil).filter { !$0.isDiscarded }
-        guard let item = resolveItem(ctx, ref, in: inbox, command: "zuordnen", trailing: [project.name]) else { return 1 }
+        guard let item = resolveItem(ctx, ref, in: inbox, places: [nil], command: "zuordnen", trailing: [project.name]) else { return 1 }
         do {
             guard let moved = try ctx.pool.moveItem(id: item.id, from: nil, to: project.name) else {
                 UI.err("\(item.tag) liegt nicht mehr im Eingang.")
@@ -579,7 +585,7 @@ enum WorkflowCommands {
             switch ctx.pool.lookupItem(input, in: list) {
             case .found(let hit): selectedItem = hit
             case .notFound where !TaskPool.looksLikeItemRef(input): freePrompt = input
-            default: return resolveItem(ctx, input, in: list, command: explicitDrive?.cliSlug ?? "start") != nil
+            default: return resolveItem(ctx, input, in: list, places: [project.name], command: explicitDrive?.cliSlug ?? "start") != nil
             }
             return true
         }
@@ -754,7 +760,7 @@ enum WorkflowCommands {
 
     static func elaborateItem(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind? = nil) -> Int32 {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
-        guard let item = resolveItem(ctx, ref, in: items, command: "ausarbeiten") else { return 1 }
+        guard let item = resolveItem(ctx, ref, in: items, places: [project.name], command: "ausarbeiten") else { return 1 }
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
@@ -783,7 +789,7 @@ enum WorkflowCommands {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var targetItem: WorkItem?
         if let itemRef {
-            guard let hit = resolveItem(ctx, itemRef, in: items, command: "pruefen") else { return 1 }
+            guard let hit = resolveItem(ctx, itemRef, in: items, places: [project.name], command: "pruefen") else { return 1 }
             targetItem = hit
         }
         if reviewerOverride == .copilot {
@@ -971,11 +977,11 @@ enum WorkflowCommands {
         switch ctx.pool.lookupItem(ref, in: items) {
         case .found(let hit): item = hit
         case .notFound where !TaskPool.looksLikeItemRef(ref): item = nil  // free description
-        default: guard resolveItem(ctx, ref, in: items, command: "design") != nil else { return 1 }
+        default: guard resolveItem(ctx, ref, in: items, places: [project.name], command: "design") != nil else { return 1 }
         }
         guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(UI.t(project.name)) · Claude Design, GPT oder Gemini")
-        guard prepareDesignSession(drive, image: false) else { return 1 }
+        guard prepareDesignSession(drive, image: false, cwd: cwd) else { return 1 }
         let subject = item.map { DesignDrive.subject(tag: $0.tag, title: $0.title, details: $0.details) } ?? ref
         let prompt = drive.firstPrompt(brief: drive.brief(for: subject))
         // In a design session the AI may also build what it designed: the item notes it like a build session, so the
@@ -1013,27 +1019,28 @@ enum WorkflowCommands {
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
         guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(UI.t(project.name)) · Claude Design, GPT oder Gemini")
-        guard prepareDesignSession(drive, image: true) else { return 1 }
+        guard prepareDesignSession(drive, image: true, cwd: cwd) else { return 1 }
         let prompt = drive.firstPrompt(brief: drive.imageBrief(description))
         return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt)
     }
 
     /// Before a Claude Design session: Claude Code must be there, new enough and signed in with a claude.ai account –
     /// otherwise nothing starts (false, the reason is said). Then the lines on where the design appears. GPT and
-    /// Gemini need nothing of this.
-    static func prepareDesignSession(_ drive: DesignDrive, image: Bool) -> Bool {
+    /// Gemini need nothing of this. Asked in `cwd`, the project folder the session starts in: a project's own Claude
+    /// settings (`.claude/settings.json`: an API key in `env`, an `apiKeyHelper`) count there.
+    static func prepareDesignSession(_ drive: DesignDrive, image: Bool, cwd: String) -> Bool {
         guard drive == .claudeDesign else { return true }
         guard let bin = AIRunner.findBinary(DriveKind.claude.binaryName) else {
             UI.err(ClaudeDesignCheck.notInstalled)
             return false
         }
-        let version = Shell.run(executable: bin, arguments: ["--version"], timeout: 5)
+        let version = Shell.run(executable: bin, arguments: ["--version"], cwd: cwd, timeout: 5)
         if let problem = ClaudeDesignCheck.versionProblem(version.stdout + "\n" + version.stderr) {
             UI.err(problem)
             return false
         }
         // with the environment of this call: an API key there would win over the account
-        let status = Shell.run(executable: bin, arguments: ["auth", "status", "--json"], timeout: 5)
+        let status = Shell.run(executable: bin, arguments: ["auth", "status", "--json"], cwd: cwd, timeout: 5)
         let environment = ProcessInfo.processInfo.environment
         var login = ClaudeLogin.parse(statusJSON: status.stdout, environment: environment)
         if login == .unknown { login = ClaudeLogin.parse(statusJSON: status.stderr, environment: environment) }

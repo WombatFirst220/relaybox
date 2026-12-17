@@ -156,6 +156,15 @@ public enum ClaudeDesignCheck {
         "Claude Design läuft in Claude Code (Befehl /design). Der Entwurf erscheint als Seite bei claude.ai – der Link steht gleich in der Sitzung.",
         "Dafür muss Claude Code mit einem claude.ai-Konto angemeldet sein (Pro, Max, Ultra, Team oder Enterprise) – mit API-Schlüssel geht es nicht.",
     ]
+    /// The app's settings, below the picker when Claude Design is chosen.
+    public static var settingsNote: String {
+        "Claude Design braucht Claude Code ab \(minimumVersion) und eine Anmeldung mit claude.ai-Konto (Pro, Max, Ultra, "
+            + "Team oder Enterprise). Der Entwurf erscheint als Seite bei claude.ai."
+    }
+
+    /// The app's „Bild erzeugen“ sheet when Claude Design makes the picture (the short form of `imageNote`).
+    public static let imageSheetNote = "Claude Design legt keine Bilddatei im Projekt ab – der Entwurf erscheint bei claude.ai und lässt sich dort als PNG exportieren."
+
     public static let imageNote = "Claude Design legt keine Bilddatei im Projekt ab. Exportiere den Entwurf im Browser als PNG oder bitte Claude in der Sitzung, ihn ins Projekt zu übernehmen."
 
     /// The line for a Claude Code too old for `/design` (`versionOutput` from `claude --version`); nil when it is new enough.

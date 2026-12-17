@@ -544,6 +544,10 @@ public final class TaskPool: Sendable {
         /// Files in `unreadable` without a number that could still be made out.
         var unnumbered: [String] = []
 
+        /// Why the folder itself couldn't be listed (only online, no answer in time, unreadable) – then `items` says
+        /// nothing about what is in it (never „empty“), nil when it could.
+        public var folderProblem: PoolError? { problems[""] }
+
         /// Why no number may be given out in this folder right now: a file in it lies only online or can't be read
         /// and has no number that could be made out – a new number might be one that file already has (rule d).
         var numberingBlocker: PoolError? {
@@ -748,6 +752,49 @@ public final class TaskPool: Sendable {
         }
     }
 
+    /// How many item files in the given places (`nil`: the inbox) couldn't be read – only online or unreadable –,
+    /// and the service of the first that lies only online. A folder that couldn't be read counts once. For „not
+    /// found“: an item that couldn't be read is never „not there“.
+    public func unreadItems(in places: [String?]) -> UnreadItems {
+        var unread = UnreadItems()
+        for place in places {
+            let scan = scanItems(project: place)
+            if let folder = scan.problems[""] {
+                if case .notLocal = folder { unread.notLocalFolders += 1 } else { unread.unreadableFolders += 1 }
+            } else {
+                unread.notLocal += scan.notLocal.count
+                unread.unreadable += scan.unreadable.count
+            }
+            if unread.service == nil { unread.service = scan.service }
+        }
+        return unread
+    }
+
+    /// What `unreadItems(in:)` found.
+    public struct UnreadItems: Equatable, Sendable {
+        public var notLocal = 0
+        public var unreadable = 0
+        public var notLocalFolders = 0
+        public var unreadableFolders = 0
+        public var service: OnDemandService?
+
+        public init(notLocal: Int = 0, unreadable: Int = 0, notLocalFolders: Int = 0, unreadableFolders: Int = 0,
+                    service: OnDemandService? = nil) {
+            self.notLocal = notLocal
+            self.unreadable = unreadable
+            self.notLocalFolders = notLocalFolders
+            self.unreadableFolders = unreadableFolders
+            self.service = service
+        }
+
+        public var isEmpty: Bool { notLocal + unreadable + notLocalFolders + unreadableFolders == 0 }
+    }
+
+    /// `unreadItems(in:)` for every project and the inbox.
+    public func unreadItemsEverywhere() -> UnreadItems {
+        unreadItems(in: [nil] + loadProjects().map { Optional($0.name) })
+    }
+
     public func loadAllItems() -> [WorkItem] {
         var all = loadItems(project: nil)
         for p in loadProjects() {
@@ -874,12 +921,18 @@ public final class TaskPool: Sendable {
 
     /// Moves an item into another project (or back to the inbox, `nil`). Numbers count per project, so it gets the
     /// next free number there; attachments move along, a feature link (per project) is dropped. Returns the moved
-    /// item, or nil when it doesn't exist or already is there.
+    /// item, or nil when it doesn't exist or already is there. An item whose file lies only online or can't be read
+    /// throws (`notLocal`/`unreadable`) – that is never „doesn't exist“.
     @discardableResult
     public func moveItem(id: String, from source: String?, to target: String?) throws -> WorkItem? {
         try refuseIfMoved(writing: "\(id).json")
         if let target { try Self.checkName(target) }
-        guard source != target, var item = loadItem(id: id, project: source) else { return nil }
+        guard source != target else { return nil }
+        let scan = scanItems(project: source)
+        guard var item = scan.items.first(where: { $0.id == id }) else {
+            if let problem = scan.problem(forItem: id) { throw problem }
+            return nil
+        }
         let oldAttachments = attachmentsDir(for: item)
         item.project = target
         item.number = try freeNumber(in: target)
@@ -1101,11 +1154,20 @@ public final class TaskPool: Sendable {
         guard !project.hasUnsafePath,
               fm.fileExists(atPath: URL(fileURLWithPath: projectDir).appendingPathComponent(".git").path) else { return }
 
+        // what couldn't be read is never „not there“ (rule d): a folder that can't be read leaves the mirror as it
+        // is; single files that can't be read are named in it
+        let itemScan = scanItems(project: project.name)
+        let featureScan = scanFeatures(project: project.name)
+        guard itemScan.problems[""] == nil,
+              !(featureScan.notLocal + featureScan.unreadable).contains("features") else { return }
+        let missingItems = itemScan.notLocal.count + itemScan.unreadable.count
+        let missingFeatures = featureScan.notLocal.count + featureScan.unreadable.count
+
         let rbDir = URL(fileURLWithPath: projectDir).appendingPathComponent(".relaybox")
         try? fm.createDirectory(at: rbDir, withIntermediateDirectories: true)
 
-        let items = loadItems(project: project.name).filter { !$0.isDiscarded && $0.stage != .done }
-        let features = loadFeatures(project: project.name).filter { !$0.isDiscarded }
+        let items = itemScan.items.filter { !$0.isDiscarded && $0.stage != .done }
+        let features = featureScan.features.filter { !$0.isDiscarded }
         let building = items.filter { $0.stage == .build }.sorted { $0.updated > $1.updated }
         let ideas = items.filter { $0.stage == .ideas }.sorted { ($0.isBug ? 0 : 1, $0.created) < ($1.isBug ? 0 : 1, $1.created) }
 
@@ -1118,6 +1180,7 @@ public final class TaskPool: Sendable {
         *Hinweis für KI-Sitzungen: Alle offenen Vorhaben stehen hier. Details: `rb show <V-Nr>`.*
 
         """
+        if let gap = Self.backlogGapLine(items: missingItems, features: missingFeatures) { md += gap + "\n" }
 
         if !features.isEmpty {
             md += "\n## Features\n\n"
@@ -1143,6 +1206,17 @@ public final class TaskPool: Sendable {
         try? md.write(to: rbDir.appendingPathComponent("backlog.md"), atomically: true, encoding: .utf8)
 
         Self.excludeBacklogMirror(in: projectDir)
+    }
+
+    /// The mirror's line about pool files that couldn't be read (only online, unreadable) – nil when there are none.
+    static func backlogGapLine(items: Int, features: Int) -> String? {
+        var parts: [String] = []
+        if items > 0 { parts.append(items == 1 ? "1 Vorhaben" : "\(items) Vorhaben") }
+        if features > 0 { parts.append(features == 1 ? "1 Feature" : "\(features) Features") }
+        guard !parts.isEmpty else { return nil }
+        let one = items + features == 1
+        return "*Achtung: \(parts.joined(separator: " und ")) \(one ? "liegt" : "liegen") nur online oder \(one ? "ist" : "sind") "
+            + "nicht lesbar und \(one ? "fehlt" : "fehlen") hier – das Backlog ist unvollständig.*\n"
     }
 
     /// Adds `.relaybox/backlog.md` to the exclude file git reads for this working copy. In a further working copy
