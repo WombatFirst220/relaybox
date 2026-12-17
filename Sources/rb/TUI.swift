@@ -13,6 +13,16 @@ private enum TerminalGuard {
     nonisolated(unsafe) static var wakeReadFD: Int32 = -1
     nonisolated(unsafe) static var wakeWriteFD: Int32 = -1
     nonisolated(unsafe) static var installed = false
+    /// What goes through the wake pipe: the window was resized / a shared backlog was fetched or carried (RF-25).
+    static let resizeByte: UInt8 = 1
+    static let backlogByte: UInt8 = 2
+
+    /// Wakes the key loop from another thread: something finished in the background, draw anew.
+    static func wake() {
+        guard wakeWriteFD >= 0 else { return }
+        var b = backlogByte
+        _ = write(wakeWriteFD, &b, 1)
+    }
     /// Ends bracketed paste, leaves the alternate screen, shows the cursor, resets colors (prepared up front: no
     /// allocation in a handler).
     nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
@@ -49,7 +59,7 @@ private func tuiTerminateHandler(_ sig: Int32) {
 }
 
 private func tuiResizeHandler(_ sig: Int32) {
-    var b: UInt8 = 1
+    var b: UInt8 = TerminalGuard.resizeByte
     _ = write(TerminalGuard.wakeWriteFD, &b, 1)
 }
 
@@ -219,10 +229,23 @@ final class RelayboxTUI {
     /// The project to start in (`rb <Projekt>`, the current folder's project).
     private let initialProject: String?
 
+    // Shared backlogs (RF-25)
+    /// Fetches and carries shared backlogs on its own thread.
+    private let carrier: BacklogCarrier
+    /// The projects whose backlog is shared (from the setting, read at every full reload).
+    private var sharedProjects: Set<String> = []
+    /// Where the backlog of the project shown on the right lies and what waits in it – nil for a private one.
+    private var backlogStatus: BacklogStatus?
+    /// The results shown in the bottom line after `status.text` (their short form); go with the message.
+    private var statusBacklog: [(project: String, result: BacklogSyncResult)] = []
+    /// The full sentences of the last results worth a line – in the help under „Letzte Meldung“.
+    private var lastBacklogMessages: [String] = []
+
     /// Reads nothing yet: the pool and git are read in `run()`, once the screen can say „Lade Projekte …“.
     init(ctx: CLIContext, initialProject: ProjectEntry?) {
         self.ctx = ctx
         self.initialProject = initialProject?.name
+        self.carrier = BacklogCarrier(pool: ctx.pool, projectsDir: ctx.config.projectsDir)
     }
 
     private func loadState(preferredProject: String?) {
@@ -266,19 +289,23 @@ final class RelayboxTUI {
             reloadProjects()  // categories first: the row of a project depends on them
             loadState(preferredProject: initialProject)
         }
+        fetchSharedBacklogs()
 
         while true {
+            absorbBacklogRuns()
             syncSelection()
             render()
             guard let key = readKey(pasteFallback: acceptsText) else { continue }
             if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
             if key == .resize { needsClear = true; continue }
+            if key == .wake { continue }  // a shared backlog was fetched or carried: taken in at the top
             if tooSmall {
                 // nothing to see, so nothing to act on – except quitting
                 if key == .char("q") || key == .ctrlC { return 0 }
                 continue
             }
             status = nil  // a message lasts until the next key press; the key is then handled as usual
+            statusBacklog = []
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal {
                 handleInput(key)
@@ -362,7 +389,7 @@ final class RelayboxTUI {
                     let saved = poolWrite(targets) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                     if !targets.isEmpty {
                         markedItemIDs.removeAll()
-                        ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                        changed(proj)
                         reloadItems()
                         if saved { say(.ok, "\(targets.count) Vorhaben als Fertig markiert.") }
                     }
@@ -414,6 +441,7 @@ final class RelayboxTUI {
                 PoolFile.resetStall()  // the pool may answer again (a time limit ran out earlier)
                 reloadAll()
                 if poolNotice == nil { say(.ok, "Aktualisiert.") }  // otherwise the pool's line shows at once
+                fetchSharedBacklogs()
             case .char("R"):
                 openAIPicker(forRelease: true)
             default: break
@@ -648,12 +676,14 @@ final class RelayboxTUI {
                 criterionInput = ""; overlay = .addCriterion
             case .char("g"), .char("G"):
                 switch ClipboardAttachment.saveScreenshot(to: item, pool: ctx.pool) {
-                case .success(let f): reloadItems(); say(.ok, "Screenshot angehängt: \(f)")
+                case .success(let f):
+                    if let p = selectedProject { changed(p) }
+                    reloadItems(); say(.ok, "Screenshot angehängt: \(f)")
                 case .failure(let e): say(.error, e.localizedDescription)
                 }
             case .char("f"), .char("F"):
                 let saved = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
-                if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                if let p = selectedProject { changed(p) }
                 reloadItems(); overlay = .none
                 if saved { say(.ok, "\(item.tag) als Fertig markiert.") }
             case .char("x"), .char("X"):
@@ -670,7 +700,7 @@ final class RelayboxTUI {
                 let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !t.isEmpty, let item = selectedItem {
                     _ = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.criteria.append(Criterion(text: t)) } }
-                    if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                    if let p = selectedProject { changed(p) }
                     reloadItems()
                 }
                 overlay = .itemDetail
@@ -683,7 +713,7 @@ final class RelayboxTUI {
             case .char("j"), .char("J"), .char("y"), .char("Y"):
                 let done = pendingDelete
                 let saved = poolWrite(done) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
-                if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                if let p = selectedProject { changed(p) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
                 reloadItems()
                 if saved { say(.ok, done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht.") }
@@ -714,7 +744,7 @@ final class RelayboxTUI {
             // not saved: the form stays open with the text, the reason is in the status line
             guard poolWrite([item], { it in try ctx.pool.update(id: it.id, project: it.project) { $0.title = t; $0.details = details } })
             else { return }
-            if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+            if let p = selectedProject { changed(p) }
             reloadItems(); overlay = .itemDetail; say(.ok, "\(item.tag) gespeichert.")
             return
         }
@@ -725,7 +755,7 @@ final class RelayboxTUI {
                 _ = try ctx.pool.createFeature(project: proj.name, title: t, details: formDetails)
                 return try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: false)
             }) {
-                ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                changed(proj)
                 reloadItems(); overlay = .none
                 if formSplitFeature {
                     runExternal { _ in _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: created.tag) }
@@ -737,7 +767,7 @@ final class RelayboxTUI {
             if let created = poolCreate({
                 try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: kind == .bug)
             }) {
-                ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                changed(proj)
                 reloadItems(); overlay = .none
                 say(.ok, "\(created.tag) angelegt.")
             }
@@ -784,6 +814,7 @@ final class RelayboxTUI {
     /// Shows `text` in the bottom line until the next key press.
     private func say(_ kind: StatusKind, _ text: String) {
         status = (kind, text)
+        statusBacklog = []
     }
 
     /// Starts `kind` for the project (or the release). `model`/`driveDefault`: the model typed after `m` – for this one
@@ -872,6 +903,89 @@ final class RelayboxTUI {
         reloadAll()
     }
 
+    // MARK: - Shared backlogs (RF-25)
+
+    /// Something was written into `project`: the mirror follows, and a shared backlog carries it in the background.
+    private func changed(_ project: ProjectEntry) {
+        ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+        if sharedProjects.contains(project.name) { carrier.run([project], afterChange: true) }
+    }
+
+    /// At the start and on `r`: fetches every shared backlog in the background (the keys stay usable).
+    private func fetchSharedBacklogs() {
+        let shared = ctx.projects.filter { sharedProjects.contains($0.name) }
+        if !shared.isEmpty { carrier.run(shared, afterChange: false) }
+    }
+
+    /// Where the backlog of `project` lies and what waits in it (local git only) – nil for a private one.
+    private func sharedStatus(_ project: String) -> BacklogStatus? {
+        sharedProjects.contains(project) ? SharedBacklog.status(project: project, pool: ctx.pool) : nil
+    }
+
+    /// Takes in what the background fetched or carried: counters and the items on the right follow, results worth a
+    /// line go into the bottom line (after a message already there, which stays) and their full sentences into the help.
+    private func absorbBacklogRuns() {
+        let runs = carrier.take()
+        guard !runs.isEmpty else { return }
+        var touched = Set<String>()
+        var said = statusBacklog
+        for run in runs {
+            for entry in run.results {
+                touched.insert(entry.project)
+                guard BacklogCockpitLine.worthSaying(entry.result) else { continue }
+                // a later result of the same project replaces the earlier one
+                said.removeAll { $0.project == entry.project }
+                said.append(entry)
+            }
+        }
+        for name in touched where name != itemsProject {
+            itemCounts[name] = ctx.pool.loadItems(project: name).filter { !$0.isDiscarded && $0.stage != .done }.count
+        }
+        if let shown = itemsProject, touched.contains(shown) { refreshShownItems() }
+        guard !said.isEmpty, said.map(\.project) != statusBacklog.map(\.project)
+                || zip(said, statusBacklog).contains(where: { $0.result.message != $1.result.message }) else { return }
+        lastBacklogMessages = said.flatMap { [$0.result.message] + ($0.result.techHint.map { [$0] } ?? []) }
+        let failing = said.contains { !$0.result.ok }
+        let kind: StatusKind = failing ? .hint : .ok
+        if let current = status, current.kind != .progress, !current.text.isEmpty {
+            // the message of the action stays in front; the worse of both colours
+            status = (current.kind == .error || (current.kind == .hint && kind == .ok) ? current.kind : kind, current.text)
+        } else {
+            status = (kind, "")
+        }
+        statusBacklog = said
+    }
+
+    /// The items on the right read anew without losing the place: the same item stays selected, marks stay (for the
+    /// items still there) – for what came in from the shared backlog while one looks at it.
+    private func refreshShownItems() {
+        guard let proj = selectedProject, proj.name == itemsProject else { return }
+        let keep = selectedItem?.id
+        items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
+        itemCounts[proj.name] = items.filter { $0.stage != .done }.count
+        markedItemIDs.formIntersection(Set(items.map(\.id)))
+        backlogStatus = sharedStatus(proj.name)
+        let rows = itemRows()
+        if let keep, let idx = rows.firstIndex(where: { if case .item(let it) = $0 { return it.id == keep } else { return false } }) {
+            selectedItemRowIdx = idx
+        }
+        selectedItemRowIdx = min(selectedItemRowIdx, max(0, rows.count - 1))
+    }
+
+    /// The bottom line with the results of shared backlogs in `width` columns: `lead` (the action's message) in front
+    /// when everything fits, „[?] Hilfe“ behind when there is room; the short forms themselves are cut last (the number
+    /// of waiting changes stays).
+    private func backlogStatusText(lead: String, width: Int) -> String {
+        let full = BacklogCockpitLine.text(statusBacklog, width: .max)
+        let help = " · [?] Hilfe"
+        let front = lead.isEmpty ? "" : TerminalText.line(lead) + " · "
+        for candidate in [front + full + help, front + full, full + help, full]
+        where TerminalText.width(candidate) <= width {
+            return candidate
+        }
+        return BacklogCockpitLine.text(statusBacklog, width: width)
+    }
+
     // MARK: - Data
 
     /// Reads every project anew – list, categories, counters and git (start, `r`, back from outside the cockpit).
@@ -882,6 +996,7 @@ final class RelayboxTUI {
         loadingProjects = true
         render()
         status = nil
+        statusBacklog = []
         load()
         loadingProjects = false
         reloadItems()
@@ -943,6 +1058,7 @@ final class RelayboxTUI {
             poolHelp = []
         }
         localProjects = []
+        sharedProjects = Set(ctx.projects.map(\.name).filter { SharedBacklog.isShared(project: $0, pool: ctx.pool) })
         for p in ctx.projects {
             let path = p.localPath(projectsDir: ctx.config.projectsDir)
             if FileManager.default.fileExists(atPath: path) { localProjects.insert(p.name) }
@@ -1011,8 +1127,9 @@ final class RelayboxTUI {
             say(.hint, "Markierung aufgehoben (Projekt gewechselt).")
         }
         itemsProject = selectedProject?.name
-        guard let proj = selectedProject else { items = []; return }
+        guard let proj = selectedProject else { items = []; backlogStatus = nil; return }
         items = whilePoolLoads { ctx.pool.loadItems(project: proj.name) }.filter { !$0.isDiscarded }
+        backlogStatus = sharedStatus(proj.name)
         // the counter behind the project name follows at once (no reading of the other projects, no git)
         itemCounts[proj.name] = items.filter { $0.stage != .done }.count
         markedItemIDs.removeAll()
@@ -1256,7 +1373,15 @@ final class RelayboxTUI {
             let rightStr: String = {
                 if r == 0 {
                     let active = activePane == .items
-                    var title = (active ? "› " : "  ") + (proj.map { "BACKLOG · \(TerminalText.line($0.name))" } ?? "BACKLOG")
+                    let lead = active ? "› " : "  "
+                    var title = lead + (proj.map { "BACKLOG · \(TerminalText.line($0.name))" } ?? "BACKLOG")
+                    // a shared backlog says so – shorter where the window is narrow
+                    if let proj, backlogStatus?.isShared == true {
+                        let name = TerminalText.line(proj.name)
+                        let forms = ["\(title) · gemeinsames Backlog", "\(lead)\(name) · gemeinsames Backlog",
+                                     "\(title) · gemeinsam", "\(lead)\(name) · gemeinsam"]
+                        title = forms.first { TerminalText.width($0 + iMarks) <= rightW } ?? forms[3]
+                    }
                     if active, !filterText.isEmpty {
                         let hits = iRows.reduce(0) { if case .item = $1 { return $0 + 1 } else { return $0 } }
                         let room = rightW - iMarks.count
@@ -1309,7 +1434,9 @@ final class RelayboxTUI {
                         }
                     }()
                     let prefix = marked ? " * " : "   "
-                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(badge)", sel)
+                    // not carried into the shared backlog yet (its number may still change)
+                    let waits = backlogStatus?.pendingItemIDs.contains(it.id) == true ? " [wartet]" : ""
+                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(badge)\(waits)", sel)
                     let fg = it.isBug ? pal.err : (it.stage == .build ? pal.warn : (it.stage == .done ? pal.ok : pal.text))
                     return "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")\(padPlain(txt, rightW))\(pal.reset)"
                 }
@@ -1351,7 +1478,9 @@ final class RelayboxTUI {
             case .error: (pal.err, "✗")
             case .progress: (pal.muted, "")
             }
-            let line = mark.isEmpty ? status.text : "\(mark) \(status.text)"
+            let text = statusBacklog.isEmpty ? status.text
+                : backlogStatusText(lead: status.text, width: cols - 1 - (mark.isEmpty ? 0 : 2))
+            let line = mark.isEmpty ? text : "\(mark) \(text)"
             out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain(line, cols - 1))\(pal.reset)"
         } else if !markedItemIDs.isEmpty {
             // as long as items are marked, the line says so (from the state, so it is never out of date)
@@ -1471,8 +1600,13 @@ final class RelayboxTUI {
         "  *              markiert",
         "  [✓ KI]         geprüft",
         "  [✗ KI]         zurückgegeben",
-        "  [? ungeprüft]  wartet auf Prüfung"
+        "  [? ungeprüft]  wartet auf Prüfung",
+        "  [wartet]       noch nicht ins gemeinsame Backlog übertragen"
     ]
+
+    /// The help's sentence about shared backlogs (shown when a project has one).
+    private static let sharedBacklogHelp = "Änderungen werden nach jeder Aktion übertragen; „wartet“ = noch nicht "
+        + "übertragen (Nummer kann sich ändern)."
 
     /// Column where the meaning of a key starts in `helpLines`.
     private static let helpTextColumn = 17
@@ -1481,15 +1615,20 @@ final class RelayboxTUI {
     private func helpView(cols: Int) -> [(heading: Bool, text: String)] {
         let room = Self.wideOverlayWidth(cols: cols) - 4  // frame and one space on each side
         var out: [(heading: Bool, text: String)] = []
-        // files that lie only online / a pool that doesn't answer: what it means and what helps, first
-        if !poolHelp.isEmpty {
-            out.append((true, "Pool"))
-            for text in poolHelp {
+        func section(_ heading: String, _ texts: [String]) {
+            guard !texts.isEmpty else { return }
+            out.append((true, heading))
+            for text in texts {
                 for (i, part) in TerminalText.wrap(TerminalText.line(text), width: max(10, room - 4)).enumerated() {
                     out.append((false, (i == 0 ? "  • " : "    ") + part))
                 }
             }
         }
+        // the full sentences of the last message about shared backlogs (the bottom line has only their short form)
+        section("Letzte Meldung", lastBacklogMessages)
+        if !sharedProjects.isEmpty { section("Gemeinsames Backlog", [Self.sharedBacklogHelp]) }
+        // files that lie only online / a pool that doesn't answer: what it means and what helps, first
+        section("Pool", poolHelp)
         for line in Self.helpLines {
             let heading = !line.hasPrefix(" ")
             guard !heading, TerminalText.width(line) > room, line.count > Self.helpTextColumn else {
@@ -1587,7 +1726,7 @@ final class RelayboxTUI {
                 now = w.criteria[i].checked
             }
         }) else { return }
-        if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+        if let p = selectedProject { changed(p) }
         reloadItems()
         if let now { say(.ok, "Kriterium \(detailCriterionIdx + 1): \(now ? "erfüllt" : "offen").") }
         else { say(.error, "Dieses Kriterium gibt es nicht mehr.") }
@@ -1605,7 +1744,7 @@ final class RelayboxTUI {
                 removed = w.criteria.count < before
             }
         }) else { return }
-        if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+        if let p = selectedProject { changed(p) }
         reloadItems()
         if removed { say(.ok, "Kriterium \(detailCriterionIdx + 1) entfernt.") }
         else { say(.error, "Dieses Kriterium gibt es nicht mehr.") }
@@ -1874,8 +2013,8 @@ final class RelayboxTUI {
         case pageUp, pageDown, home, end
         /// Pasted text (see `TerminalKey.paste`).
         case paste(String)
-        /// Not keys: the window was resized / stdin is closed.
-        case resize, eof
+        /// Not keys: the window was resized / stdin is closed / something finished in the background.
+        case resize, eof, wake
 
         init(_ k: TerminalKey) {
             switch k {
@@ -1942,8 +2081,13 @@ final class RelayboxTUI {
         }
         if fds[1].revents & Int16(POLLIN) != 0 {
             var drain = [UInt8](repeating: 0, count: 64)
-            while read(TerminalGuard.wakeReadFD, &drain, drain.count) > 0 {}
-            return .resize
+            var resized = false
+            while true {
+                let n = read(TerminalGuard.wakeReadFD, &drain, drain.count)
+                guard n > 0 else { break }
+                if drain[0..<n].contains(TerminalGuard.resizeByte) { resized = true }
+            }
+            return resized ? .resize : .wake
         }
         guard fds[0].revents != 0 else { return nil }
         var b: UInt8 = 0
@@ -2033,5 +2177,86 @@ final class RelayboxTUI {
         }
         if !line.isEmpty { lines.append(line) }
         return lines.map { "\(pal.bg)\(pal.muted)\(padPlain("  \($0)", width))\(pal.reset)" }
+    }
+}
+
+/// Fetches and carries shared backlogs on its own thread (RF-25), so the cockpit's keys stay usable meanwhile – one
+/// run after the other, in the order asked. A finished run waits in `finished` until the key loop takes it (`take`);
+/// the cockpit's wake pipe tells the loop to look. Never prints anything.
+private final class BacklogCarrier: @unchecked Sendable {
+    struct Run: Sendable {
+        var results: [(project: String, result: BacklogSyncResult)]
+    }
+
+    private let pool: TaskPool
+    private let projectsDir: String
+    private let queue = DispatchQueue(label: "relaybox.cockpit.backlog")
+    private let lock = NSLock()
+    private var finished: [Run] = []
+    /// Projects with a run asked for that hasn't begun yet, and whether it is to fetch (true) or only to carry what
+    /// waits (false). Asking again adds no run – that run carries all that waits by then, so many changes without
+    /// network don't pile up runs of 20 seconds each; asking to fetch makes it fetch.
+    private var waiting: [String: Bool] = [:]
+
+    init(pool: TaskPool, projectsDir: String) {
+        self.pool = pool
+        self.projectsDir = projectsDir
+    }
+
+    /// Fetches (`afterChange` false: start, `r`) or carries what waits (`afterChange` true: after writing) the shared
+    /// backlogs of `projects` in the background. What keeps one from being fetched here (not fetched yet, a copy of
+    /// another repository …) is said without asking the server.
+    func run(_ projects: [ProjectEntry], afterChange: Bool) {
+        lock.lock()
+        var fresh: [ProjectEntry] = []
+        for project in projects {
+            if let fetches = waiting[project.name] {
+                waiting[project.name] = fetches || !afterChange
+            } else {
+                waiting[project.name] = !afterChange
+                fresh.append(project)
+            }
+        }
+        lock.unlock()
+        guard !fresh.isEmpty else { return }
+        queue.async { [self, fresh] in
+            lock.lock()
+            var fetches: [String: Bool] = [:]
+            for project in fresh { fetches[project.name] = waiting.removeValue(forKey: project.name) ?? !afterChange }
+            lock.unlock()
+            var results: [(project: String, result: BacklogSyncResult)] = []
+            for project in fresh {
+                let status = SharedBacklog.status(project: project.name, pool: pool)
+                guard status.isShared else { continue }
+                if fetches[project.name] != true, status.issue != nil || status.pending == 0 { continue }
+                let result: BacklogSyncResult
+                if status.issue != nil, status.issue != .newerFormat, let said = SharedBacklog.issueResult(status, project: project.name) {
+                    result = said
+                } else {
+                    let folder = project.localPath(projectsDir: projectsDir)
+                    result = SharedBacklog.sync(project: project.name,
+                                                in: SharedBacklog.copyDir(project: project.name, stateDir: pool.stateDir),
+                                                branch: status.branch, pool: pool,
+                                                projectFolder: !project.hasUnsafePath && GitSync.isGitProject(at: folder)
+                                                    ? URL(fileURLWithPath: folder) : nil)
+                    pool.syncBacklogFile(project: project, projectsDir: projectsDir)
+                }
+                results.append((project.name, result))
+            }
+            guard !results.isEmpty else { return }
+            lock.lock()
+            finished.append(Run(results: results))
+            lock.unlock()
+            TerminalGuard.wake()
+        }
+    }
+
+    /// The runs finished since the last call (oldest first).
+    func take() -> [Run] {
+        lock.lock()
+        defer { lock.unlock() }
+        let runs = finished
+        finished = []
+        return runs
     }
 }

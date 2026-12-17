@@ -691,6 +691,55 @@ final class SharedBacklogTests: XCTestCase {
         }
     }
 
+    func testTheCockpitLineSaysTheShortFormsAndKeepsTheNumberOfWaitingChanges() {
+        func r(_ issue: BacklogIssue, _ project: String = "wetterstation", pending: Int = 0, received: Int = 0,
+               sent: Int = 0) -> BacklogSyncResult {
+            SharedBacklog.result(issue, project: project, received: received, sent: sent, pending: pending)
+        }
+        let offline = r(.offline, pending: 1)
+        // one project: its short form, no name in front
+        XCTAssertEqual(BacklogCockpitLine.text([("wetterstation", offline)], width: 80),
+                       "Server nicht erreichbar (VPN an?) – 1 wartet")
+        // too narrow: cut at the back with „…“, the number stays at the end
+        let narrow = BacklogCockpitLine.text([("wetterstation", offline)], width: 30)
+        XCTAssertEqual(narrow, "Server nicht errei… – 1 wartet")
+        XCTAssertEqual(TerminalText.width(narrow), 30)
+        // several projects: names in front; cut, the waiting ones of all of them stand at the end
+        let two = [("wetterstation", r(.offline, pending: 2)), ("bauserver", r(.timedOut, "bauserver", pending: 1))]
+        XCTAssertEqual(BacklogCockpitLine.text(two, width: 200),
+                       "wetterstation: Server nicht erreichbar (VPN an?) – 2 warten · bauserver: Server antwortet nicht – 1 wartet")
+        let cut = BacklogCockpitLine.text(two, width: 50)
+        XCTAssertTrue(cut.hasPrefix("wetterstation: Server"), cut)
+        XCTAssertTrue(cut.hasSuffix("… – 3 warten"), cut)
+        XCTAssertLessThanOrEqual(TerminalText.width(cut), 50)
+        // a short form without its own number still gets it when cut
+        let rejected = BacklogCockpitLine.text([("wetterstation", r(.rejected, pending: 2))], width: 40)
+        XCTAssertTrue(rejected.hasSuffix("… – 2 warten"), rejected)
+        // nothing waiting: just cut
+        XCTAssertEqual(BacklogCockpitLine.text([("wetterstation", r(.none, received: 3, sent: 1))], width: 20),
+                       "Backlog abgeglichen…")
+        // far too narrow: at least the number
+        XCTAssertEqual(BacklogCockpitLine.text([("wetterstation", offline)], width: 9), "1 wartet")
+        // what is worth a line: problems, and successes that brought or sent something
+        XCTAssertTrue(BacklogCockpitLine.worthSaying(offline))
+        XCTAssertTrue(BacklogCockpitLine.worthSaying(r(.none, received: 1)))
+        XCTAssertTrue(BacklogCockpitLine.worthSaying(r(.none, sent: 1)))
+        XCTAssertFalse(BacklogCockpitLine.worthSaying(r(.none)))
+    }
+
+    func testTheResultForAStatusWithAnIssue() {
+        XCTAssertNil(SharedBacklog.issueResult(BacklogStatus(isShared: true), project: "wetterstation"))
+        let missing = SharedBacklog.issueResult(BacklogStatus(isShared: true, issue: .notConnected), project: "wetterstation")
+        XCTAssertEqual(missing?.shortMessage, "Backlog noch nicht geholt – [s] Stand holen")
+        XCTAssertEqual(missing?.message, SharedBacklog.issueMessage(BacklogStatus(isShared: true, issue: .notConnected),
+                                                                   project: "wetterstation"))
+        let foreign = SharedBacklog.issueResult(BacklogStatus(isShared: true, issue: .foreignCopy,
+                                                              foreignAddress: "github.com/ben/wetterstation"),
+                                                project: "wetterstation")
+        XCTAssertTrue(foreign?.message.contains("(github.com/ben/wetterstation)") == true)
+        XCTAssertFalse(foreign?.ok ?? true)
+    }
+
     func testABranchInTheWayOnTheServerAsksForAnotherName() throws {
         let server = try makeServer()
         let other = try makeProjectFolder("anderes", user: "Anna", remote: server.path)
@@ -961,6 +1010,39 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertTrue(later.ok, later.message)
         XCTAssertEqual(later.sent, 2)
         XCTAssertTrue(try filesOnServer(server).contains("tasks/\(y.id).json"))
+        XCTAssertEqual(SharedBacklog.pendingCount(in: anna.copy), 0)
+    }
+
+    func testAServerThatDoesNotAnswerNeverKeepsWritesWaitingForTheLock() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        _ = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        // a server that takes three seconds and then doesn't answer (no network: git starts this instead of ssh)
+        try git(["remote", "set-url", "origin", "ssh://bauserver.example.invalid/wetterstation.git"], in: anna.copy)
+        try git(["config", "core.sshCommand",
+                 "sleep 3; echo 'ssh: connect to host bauserver.example.invalid port 22: Operation timed out' >&2; false"],
+                in: anna.copy)
+        let box = ResultBox()
+        let started = Date()
+        let pool = anna.pool, copy = anna.copy
+        let carrying = Thread { box.value = SharedBacklog.sync(project: "wetterstation", in: copy, pool: pool) }
+        carrying.start()
+        Thread.sleep(forTimeInterval: 0.5)
+        // meanwhile the person goes on writing: the lock is free, nobody waits for the server
+        let lockStart = Date()
+        let written = try anna.pool.createItem(project: "wetterstation", title: "Windfahne")
+        XCTAssertLessThan(Date().timeIntervalSince(lockStart), 1.5, "the write didn't wait for the fetch")
+        while box.value == nil, Date().timeIntervalSince(started) < 30 { Thread.sleep(forTimeInterval: 0.05) }
+        let r = try XCTUnwrap(box.value)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 2.5, "the fetch did take its time")
+        XCTAssertEqual(r.issue, .offline, r.message)
+        XCTAssertEqual(r.pending, 2, "both items wait")
+        XCTAssertTrue(SharedBacklog.pendingItemIDs(in: anna.copy).contains(written.id))
+        // reachable again: everything goes, also what wasn't committed yet
+        try git(["remote", "set-url", "origin", server.path], in: anna.copy)
+        let later = sync(anna)
+        XCTAssertTrue(later.ok, later.message)
+        XCTAssertEqual(later.sent, 2)
         XCTAssertEqual(SharedBacklog.pendingCount(in: anna.copy), 0)
     }
 

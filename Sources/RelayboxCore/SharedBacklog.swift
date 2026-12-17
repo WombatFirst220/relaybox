@@ -1062,10 +1062,27 @@ extension SharedBacklog {
 
     /// `sync` without looking at a pool: under the lock of `copy`. `machine` names our attachment when both sides
     /// put a different file under the same name.
+    ///
+    /// The first fetch happens before the lock is taken (RF-25): fetching only changes `refs/remotes/origin/<Zweig>`,
+    /// never the files – so a server that doesn't answer (VPN off) never keeps a write into the copy waiting for the
+    /// lock, in the cockpit and in the app, which carry in the background while one goes on working. Not reachable,
+    /// no answer, login missing, branch gone: said at once, without the lock (what changed here stays in the copy and
+    /// counts as waiting). Any other failure of that fetch: the run under the lock fetches again.
     static func carry(project: String, copy: URL, branch: String, machine: String,
                       lockTimeout: TimeInterval = SharedBacklog.lockTimeout) -> BacklogSyncResult {
+        var fetched = false
+        if FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path), !isNewerFormatCopy(copy) {
+            let fetch = fetchServer(copy, branch: branch)
+            if fetch.ok {
+                fetched = true
+            } else if let early = fetchFailure(fetch, project: project, copy: copy, branch: branch) {
+                return early
+            }
+        }
         do {
-            return try withLock(copy: copy, timeout: lockTimeout) { carryLocked(project: project, copy: copy, branch: branch, machine: machine) }
+            return try withLock(copy: copy, timeout: lockTimeout) {
+                carryLocked(project: project, copy: copy, branch: branch, machine: machine, fetched: fetched)
+            }
         } catch TaskPool.PoolError.sharedBacklogBusy {
             return result(.busy, project: project, branch: branch)
         } catch {
@@ -1074,16 +1091,19 @@ extension SharedBacklog {
         }
     }
 
-    static func carryLocked(project p: String, copy: URL, branch: String, machine: String) -> BacklogSyncResult {
+    /// `fetched`: the server's branch was fetched a moment ago (before the lock) – the first round doesn't fetch again.
+    static func carryLocked(project p: String, copy: URL, branch: String, machine: String,
+                            fetched: Bool = false) -> BacklogSyncResult {
         var renumbered: [(from: String, to: String)] = []
-        var outcome = carryRounds(project: p, copy: copy, branch: branch, machine: machine, renumbered: &renumbered)
+        var outcome = carryRounds(project: p, copy: copy, branch: branch, machine: machine, fetched: fetched,
+                                  renumbered: &renumbered)
         outcome.renumbered = renumbered
         return outcome
     }
 
     /// The steps of `carryLocked`; `renumbered` collects the items of this machine that got a new number on the way
     /// (also when the upload fails afterwards: the copy holds them with the new number then).
-    static func carryRounds(project p: String, copy: URL, branch: String, machine: String,
+    static func carryRounds(project p: String, copy: URL, branch: String, machine: String, fetched: Bool = false,
                             renumbered: inout [(from: String, to: String)]) -> BacklogSyncResult {
         guard FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path) else {
             return result(.notConnected, project: p, branch: branch)
@@ -1113,15 +1133,16 @@ extension SharedBacklog {
             return result(.none, project: p, branch: branch, received: unitKeys(Array(received), otherFiles: false).count,
                           sent: sent, pending: 0)
         }
-        for _ in 1...maxRounds {
-            // 2. fetch
-            let fetch = git(["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/\(branch):\(serverRef)"], in: copy,
-                            timeout: networkTimeout)
-            guard fetch.ok else {
-                if !fetch.cancelled, isMissingBranch(fetch.stderr) {
-                    return result(.branchGone, project: p, branch: branch, pending: pendingCount(in: copy))
+        for round in 1...maxRounds {
+            // 2. fetch (in the first round already done before the lock, when it worked there)
+            if round > 1 || !fetched {
+                let fetch = fetchServer(copy, branch: branch)
+                guard fetch.ok else {
+                    if !fetch.cancelled, isMissingBranch(fetch.stderr) {
+                        return result(.branchGone, project: p, branch: branch, pending: pendingCount(in: copy))
+                    }
+                    return failed(fetch)
                 }
-                return failed(fetch)
             }
             guard let theirs = revParse(serverRef, in: copy), let ours = revParse("HEAD", in: copy) else {
                 return otherResult("\(p): Der Stand des gemeinsamen Backlogs ließ sich nicht lesen.",
@@ -1172,6 +1193,35 @@ extension SharedBacklog {
         return otherResult("\(p): Das gemeinsame Backlog ändert sich gerade zu schnell – \(waiting), später nochmal.",
                            app: "Das gemeinsame Backlog ändert sich gerade zu schnell – \(waiting), später nochmal.",
                            short: "Backlog ändert sich gerade zu schnell – später nochmal", pending: n)
+    }
+
+    /// Step 2: the server's branch into `refs/remotes/origin/<Zweig>` (time limit `networkTimeout`).
+    static func fetchServer(_ copy: URL, branch: String) -> GitSync.ShellResult {
+        git(["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/\(branch):refs/remotes/origin/\(branch)"], in: copy,
+            timeout: networkTimeout)
+    }
+
+    /// The copy's marker names a newer format (only read here – said under the lock without going on the network).
+    static func isNewerFormatCopy(_ copy: URL) -> Bool {
+        guard let data = try? Data(contentsOf: copy.appendingPathComponent(markerFileName)),
+              let found = markerFormat(data) else { return false }
+        return found > format
+    }
+
+    /// The result of a fetch before the lock that failed in a way another try under the lock wouldn't change
+    /// (cancelled, branch gone, not reachable, no answer, login) – nil for any other failure.
+    static func fetchFailure(_ fetch: GitSync.ShellResult, project p: String, copy: URL,
+                             branch: String) -> BacklogSyncResult? {
+        if fetch.cancelled {
+            return otherResult(GitSync.cancelledMessage(p), short: "Abgebrochen", pending: pendingCount(in: copy))
+        }
+        if isMissingBranch(fetch.stderr) {
+            return result(.branchGone, project: p, branch: branch, pending: pendingCount(in: copy))
+        }
+        let issue = networkIssue(fetch)
+        guard issue != .other else { return nil }
+        return result(issue, project: p, branch: branch, remote: originURL(of: copy),
+                      reason: GitSync.errorReason(fetch.stderr, exitCode: fetch.exitCode), pending: pendingCount(in: copy))
     }
 
     // MARK: Step 1: commit what changed here
@@ -2455,6 +2505,34 @@ public struct BacklogStatus: Sendable, Equatable {
     }
 }
 
+/// The cockpit's message line after fetching or carrying shared backlogs (RF-25): per result its short form
+/// (`shortMessage`), with the project's name in front only when there are several; too wide, it is cut at the back with
+/// „…“ – the number of waiting changes stays at the end.
+public enum BacklogCockpitLine {
+    /// What is worth a line: everything that went wrong, and a success that fetched or carried something.
+    public static func worthSaying(_ result: BacklogSyncResult) -> Bool {
+        !result.ok || result.received > 0 || result.sent > 0
+    }
+
+    /// The line for `results` in at most `width` columns (control characters already taken out).
+    public static func text(_ results: [(project: String, result: BacklogSyncResult)], width: Int) -> String {
+        let named = results.count > 1
+        let line = results.map { (named ? "\($0.project): " : "") + $0.result.shortMessage }
+            .joined(separator: " · ")
+        let clean = TerminalText.line(line)
+        guard TerminalText.width(clean) > width else { return clean }
+        let pending = results.filter { !$0.result.ok }.reduce(0) { $0 + $1.result.pending }
+        guard pending > 0 else { return TerminalText.fit(clean, width: width, fill: nil) }
+        let tail = " – \(pending) \(pending == 1 ? "wartet" : "warten")"
+        // one result says its count at its end already: that goes, the count stands at the end of the cut line
+        var head = clean
+        if !named, head.hasSuffix(tail) { head = String(head.dropLast(tail.count)) }
+        let room = width - TerminalText.width(tail)
+        guard room >= 2 else { return TerminalText.fit(String(tail.dropFirst(3)), width: width, fill: nil) }
+        return TerminalText.fit(head, width: room, fill: nil) + tail
+    }
+}
+
 #if !os(iOS)
 extension SharedBacklog {
     /// Where the backlog of `project` lies and how its copy is: the setting as `pool` read it, the copy's last carrying
@@ -2542,8 +2620,20 @@ extension SharedBacklog {
 
     /// The sentence for a status with an `issue` (the table's terminal sentence) – nil without one.
     public static func issueMessage(_ status: BacklogStatus, project: String) -> String? {
+        issueResult(status, project: project)?.message
+    }
+
+    /// Whether `project` is set to a shared backlog, as `pool` read the setting once – no git, no network (false when
+    /// the setting can't be read).
+    public static func isShared(project: String, pool: TaskPool) -> Bool {
+        pool.knownBacklogSetting(project)?.isShared ?? false
+    }
+
+    /// The whole result (all three sentences) for a status with an `issue` – nil without one. For the cockpit, which
+    /// says what keeps a shared backlog from being fetched without asking the server (RF-25).
+    public static func issueResult(_ status: BacklogStatus, project: String) -> BacklogSyncResult? {
         guard let issue = status.issue else { return nil }
-        return result(issue, project: project, branch: status.branch, address: status.foreignAddress).message
+        return result(issue, project: project, branch: status.branch, address: status.foreignAddress, pending: status.pending)
     }
 }
 #endif
