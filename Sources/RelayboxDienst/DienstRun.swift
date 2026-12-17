@@ -1,9 +1,10 @@
 import Foundation
 import RelayboxCore
 
-/// One build of the dienst for a claimed item (RF-58a): prepare the working copy, let the AI build without questions,
-/// check the result itself and end with a local commit on the branch `relaybox/dienst/<V-Nr>`. Reviewing and
-/// uploading follow (RF-58b/c); until then a run ends with that local branch.
+/// One build of the dienst for a claimed item (RF-58a/b): prepare the working copy, let the AI build without questions,
+/// check the result itself, commit it locally on the branch `relaybox/dienst/<V-Nr>`, then let an AI of another vendor
+/// review it and – when the review gives it back – let the building AI rework it (`NACHBESSERN` rounds). Uploading
+/// follows (RF-58c); until then a run ends with that local branch and the verdict.
 ///
 /// Every program goes through exchangeable runners – git and the status calls of the CLIs through `DienstPrograms`,
 /// the build itself through `aiRun` (`Shell.runLogged`, log `bauen.log`) – so tests use stubs and local bare
@@ -25,6 +26,16 @@ import RelayboxCore
 /// environment (no `RELAYBOX_DIENST_*`). Afterwards the dienst checks for itself and never trusts the exit code alone:
 /// the folder named in `ORDNER:` must be the working copy, and there must be commits after the base or changed files
 /// (those are committed as `<V-Nr>: <Titel>`).
+///
+/// Reviewing (RF-58b): `ReviewRun` in the working copy (log `pruefen.log`), the reviewer through
+/// `ReviewRun.chooseReviewer` among the AIs that are installed and signed in here – wished for is `dienst.json › pruefen`,
+/// else the reviewer that applies to the project in the dienst's pool (`TaskPool.drives(project:)`); one of the same
+/// vendor as a builder is never taken (another allowed one is). Passed → `[pruefung:ok:…]`, the item stays in „Bauen“.
+/// Given back → `[pruefung:zurueck:…]`, then up to `NACHBESSERN` rounds: the building AI gets the reason
+/// (`BuildPrompt.text(…, reviewFeedback:)`), its new commit brings a new `[entwickelt-mit:…]` note, and the review runs
+/// again; after the last round the run goes on with the verdict „zurückgegeben“. No allowed reviewer ready, or the
+/// review gave no verdict → `[ungeprueft] …` and `[dienst:fehler:<Dienst>] …`; the run goes on „ungeprüft“ (no proposal,
+/// no deploy – RF-58c/RF-60).
 public final class DienstRun: @unchecked Sendable {
     /// The cancel group of the building AI (`Shell.cancel(group:)` ends it with every helper).
     public static let cancelGroup = "rb-dienst-bau"
@@ -47,7 +58,17 @@ public final class DienstRun: @unchecked Sendable {
                         replaceEnvironment: true, logURL: log, timeout: timeout, cancelGroup: DienstRun.cancelGroup)
     }
 
-    /// A run that ended with a local commit – the next phase (review) may follow.
+    /// What the review of a run came to.
+    public enum Review: Equatable, Sendable {
+        /// `[pruefung:ok:<KI>]` – the summary as the reviewer wrote it.
+        case passed(reviewer: DriveKind, summary: String)
+        /// `[pruefung:zurueck:<KI>]` after the last rework round – the reason as the reviewer wrote it.
+        case rejected(reviewer: DriveKind, summary: String)
+        /// No verdict counts (`[ungeprueft]`): the sentence of the `[dienst:fehler:<Dienst>]` note.
+        case unreviewed(String)
+    }
+
+    /// A run that ended with a local commit and a verdict – uploading may follow (RF-58c).
     public struct Built: Equatable, Sendable {
         public var project: String
         public var item: WorkItem
@@ -66,6 +87,10 @@ public final class DienstRun: @unchecked Sendable {
         public var record: DienstRunRecord
         /// The run's journal folder (`DATEN/protokolle/<Projekt>/<Lauf>`).
         public var journal: URL
+        /// The verdict of the review.
+        public var review: Review
+        /// Rework rounds made after „zurückgegeben“.
+        public var rounds: Int
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -149,7 +174,7 @@ public final class DienstRun: @unchecked Sendable {
         record.branch = prepared.branch
         record.heartbeat = clock()
         writeRecord(record, project: project)
-        switch build(claim: claim, executable: executable, prepared: prepared, journal: journal) {
+        switch build(claim: claim, item: item, executable: executable, prepared: prepared, journal: journal) {
         case .failure(let problem):
             return fail(problem.sentence, claim: claim, journal: journal, cancelled: problem.cancelled)
         case .success(let result):
@@ -161,10 +186,216 @@ public final class DienstRun: @unchecked Sendable {
                 entry.fertig = result.answer.done
                 entry.offen = result.answer.open
             }
-            let current = pool.loadItem(id: item.id, project: project) ?? item
-            return .built(Built(project: project, item: current, drive: claim.drive, folder: prepared.folder.path,
+            return review(claim: claim, executable: executable, prepared: prepared, first: result, record: record,
+                          journal: journal)
+        }
+    }
+
+    // MARK: Reviewing and reworking
+
+    /// Reviews the build, reworks it after „zurückgegeben“ (`NACHBESSERN` rounds) and ends with the verdict.
+    func review(claim: DienstQueue.Claim, executable: String, prepared: Prepared, first: BuildResult,
+                record startRecord: DienstRunRecord, journal: DienstRunJournal) -> Outcome {
+        var record = startRecord
+        var result = first
+        var round = 0
+        // asked once per run: which AIs could review here
+        let ready = readyReviewers()
+
+        func finish(_ review: Review) -> Outcome {
+            journal.update { entry in
+                entry.ergebnis = "ok"
+                entry.runde = round
+                switch review {
+                case .passed: entry.pruefung = "bestanden"
+                case .rejected: entry.pruefung = "zurückgegeben"
+                case .unreviewed: entry.pruefung = "ungeprüft"
+                }
+            }
+            let current = pool.loadItem(id: claim.item.id, project: claim.project) ?? claim.item
+            return .built(Built(project: claim.project, item: current, drive: claim.drive, folder: prepared.folder.path,
                                 base: prepared.base, baseCommit: prepared.baseCommit, branch: prepared.branch,
-                                head: result.head, answer: result.answer, record: record, journal: journal.folder))
+                                head: result.head, answer: result.answer, record: record, journal: journal.folder,
+                                review: review, rounds: round))
+        }
+
+        /// `[ungeprueft] …` and `[dienst:fehler:<Dienst>] <sentence>` – the run goes on without a verdict.
+        func unreviewed(_ sentence: String) -> Outcome {
+            journal.finishStep(sentence, at: clock())
+            note(Self.unreviewedNote(drive: claim.drive), claim: claim, journal: journal)
+            note(DienstMarker.failed(dienst: name, sentence: sentence), claim: claim, journal: journal)
+            return finish(.unreviewed(sentence))
+        }
+
+        while true {
+            let item = pool.loadItem(id: claim.item.id, project: claim.project) ?? claim.item
+            let sessions = DriveRules.reviewedSessions(recorded: item.developerSessions,
+                                                       session: DeveloperSession(drive: claim.drive),
+                                                       override: nil, configured: claim.drive)
+            journal.begin(DienstRunRecord.Phase.pruefen.rawValue, at: clock())
+            record.phaseValue = DienstRunRecord.Phase.pruefen.rawValue
+            record.round = round
+            record.heartbeat = clock()
+
+            let reviewer: DriveKind
+            switch chooseReviewer(project: claim.project, sessions: sessions, ready: ready) {
+            case .failure(let problem):
+                record.reviewDrive = nil
+                writeRecord(record, project: claim.project)
+                return unreviewed(problem.sentence)
+            case .success(let chosen):
+                reviewer = chosen
+            }
+            record.reviewDrive = reviewer.cliSlug
+            writeRecord(record, project: claim.project)
+            journal.update { $0.pruefKI = reviewer.cliSlug }
+
+            var devDrives: [DriveKind] = []
+            for s in sessions where !devDrives.contains(s.drive) { devDrives.append(s.drive) }
+            let path = ready[reviewer]?.path ?? ""
+            let log = round == 0 ? "pruefen" : "pruefen-\(round + 1)"
+            let timeout = TimeInterval(config.reviewMinutes * 60)
+            var raw: GitSync.ShellResult?
+            let report = ReviewRun.run(item: item, folder: prepared.folder.path, reviewer: reviewer, developedWith: devDrives,
+                                       model: nil, allowCommands: true, isInstalled: { ready[$0] != nil },
+                                       runner: { drive, folder, prompt, _, model in
+                let arguments = Self.reviewArguments(drive: drive, prompt: prompt, model: model)
+                let result = self.aiRun(path, arguments, folder, self.aiEnvironment(), journal.logURL(log), timeout)
+                raw = result
+                return result
+            })
+            if raw?.cancelled == true {
+                secureIntermediate(in: prepared.folder, branch: prepared.branch, journal: journal)
+                return fail("Bauen abgebrochen. Der Zwischenstand ist gesichert.", claim: claim, journal: journal, cancelled: true)
+            }
+
+            switch report.outcome {
+            case .notRun(let reason):
+                return unreviewed(notRunSentence(reviewer, reason, timedOut: raw?.timedOut == true))
+            case .passed(let summary):
+                if let verdict = ReviewRun.note(for: report.outcome, reviewer: reviewer, model: nil, machine: name) {
+                    note(verdict.text, claim: claim, journal: journal)
+                }
+                journal.finishStep("bestanden", at: clock())
+                return finish(.passed(reviewer: reviewer, summary: summary))
+            case .rejected(let summary):
+                if let verdict = ReviewRun.note(for: report.outcome, reviewer: reviewer, model: nil, machine: name) {
+                    note(verdict.text, claim: claim, journal: journal)
+                }
+                journal.finishStep("zurückgegeben", at: clock())
+                guard round < config.reworkRounds else { return finish(.rejected(reviewer: reviewer, summary: summary)) }
+
+                // rework: the building AI gets the reason; its new commit is reviewed again
+                round += 1
+                journal.begin(DienstRunRecord.Phase.bauen.rawValue, at: clock())
+                record.phaseValue = DienstRunRecord.Phase.bauen.rawValue
+                record.round = round
+                record.heartbeat = clock()
+                writeRecord(record, project: claim.project)
+                let fresh = pool.loadItem(id: claim.item.id, project: claim.project) ?? item
+                switch build(claim: claim, item: fresh, executable: executable, prepared: prepared, journal: journal,
+                             feedback: summary, since: result.head, log: "bauen-\(round + 1)") {
+                case .failure(let problem) where problem.unchanged:
+                    // nothing new to review: the verdict stands
+                    journal.finishStep(problem.sentence, at: clock())
+                    return finish(.rejected(reviewer: reviewer, summary: summary))
+                case .failure(let problem):
+                    return fail(problem.sentence, claim: claim, journal: journal, cancelled: problem.cancelled)
+                case .success(let reworked):
+                    result = reworked
+                    journal.finishStep("ok", at: clock())
+                    journal.update { entry in
+                        entry.commit = reworked.head
+                        entry.ordner = reworked.answer.folder
+                        entry.fertig = reworked.answer.done
+                        entry.offen = reworked.answer.open
+                    }
+                    // the new code was built in a session of its own: the cross review counts it
+                    note(WorkItem.sessionNote(drive: claim.drive, machine: name).text, claim: claim, journal: journal)
+                }
+            }
+        }
+    }
+
+    /// The AIs that could review here: installed and signed in (Copilot never reviews).
+    func readyReviewers() -> [DriveKind: AIRunner.FoundTool] {
+        var ready: [DriveKind: AIRunner.FoundTool] = [:]
+        for drive in DriveKind.allCases where drive != .copilot {
+            guard let program = DienstLoginProgram(rawValue: drive.cliSlug), let path = programs.find(drive.cliSlug),
+                  case .loggedIn = program.state(programs: programs) else { continue }
+            ready[drive] = AIRunner.FoundTool(path: path, kind: .executable)
+        }
+        return ready
+    }
+
+    /// The reviewer for work built in `sessions`: wished for is `dienst.json › pruefen`, else the reviewer that applies
+    /// to the project in the dienst's pool; one that may not review these sessions or isn't ready here gives way to
+    /// another allowed one that is (`ReviewRun.chooseReviewer`). An AI the project names that this version doesn't
+    /// know is never replaced silently: the sentence for the item.
+    func chooseReviewer(project: String, sessions: [DeveloperSession],
+                        ready: [DriveKind: AIRunner.FoundTool]) -> Result<DriveKind, DienstRunProblem> {
+        let invalid = DienstRunProblem("Für Prüfen ist in \(project) eine KI eingetragen, die hier nicht geht.")
+        let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
+        let wished: DriveKind
+        if let raw = permission.reviewDrive?.trimmingCharacters(in: .whitespaces), !raw.isEmpty {
+            guard let kind = permission.reviewDriveKind else { return .failure(invalid) }
+            wished = kind
+        } else {
+            let effective = pool.drives(project: project)
+            if effective.problem(.pruefen) != nil { return .failure(invalid) }
+            wished = effective.config.review
+        }
+        let none = DienstRunProblem("Keine Prüf-KI eines anderen Herstellers einsatzbereit.")
+        switch ReviewRun.chooseReviewer(developerSessions: sessions, configured: wished, installed: ready, explicit: nil) {
+        case .success(let reviewer): return .success(reviewer)
+        case .failure(.notInstalled(_, let others)):
+            guard let other = others.first(where: { ready[$0] != nil }) else { return .failure(none) }
+            return .success(other)
+        case .failure:
+            return .failure(none)
+        }
+    }
+
+    /// The review call of the dienst: `AIRunner.arguments(…, mode: .answer(allowCommands: true, writableSandbox: true))`
+    /// – the reviewer may run the tests, `codex` in a sandbox it may write in – and for `claude` no settings, hooks or
+    /// MCP servers from the repository (`--setting-sources user --strict-mcp-config` before `-p`, as in the build).
+    static func reviewArguments(drive: DriveKind, prompt: String, model: ModelName?) -> [String] {
+        var arguments = AIRunner.arguments(for: drive, prompt: prompt, mode: .answer(allowCommands: true, writableSandbox: true),
+                                           model: model)
+        if drive == .claude, let p = arguments.firstIndex(of: "-p") {
+            arguments.insert(contentsOf: ["--setting-sources", "user", "--strict-mcp-config"], at: p)
+        }
+        return arguments
+    }
+
+    /// `[ungeprueft] Fertig gebaut mit <KI-Label> – wartet auf Zweit-KI-Prüfung` (the same words as `rb start`).
+    static func unreviewedNote(drive: DriveKind) -> String {
+        "[ungeprueft] Fertig gebaut mit \(drive.label) – wartet auf Zweit-KI-Prüfung"
+    }
+
+    /// Why a review gave no verdict, in one sentence for `[dienst:fehler:<Dienst>]`.
+    func notRunSentence(_ reviewer: DriveKind, _ reason: ReviewRun.NotRunReason, timedOut: Bool) -> String {
+        let label = reviewer.label
+        switch reason {
+        case .notInstalled:
+            return "Nicht geprüft: \(label) ist auf „\(name)“ nicht installiert."
+        case .interrupted:
+            return "Nicht geprüft: Das Prüfen wurde unterbrochen."
+        case .failed(let exitCode, let firstError):
+            if timedOut {
+                return "Nicht geprüft: Das Prüfen hat länger als \(config.reviewMinutes) Minuten gedauert und wurde beendet."
+            }
+            var why = firstError.map { TerminalText.line($0).trimmingCharacters(in: .whitespaces) } ?? ""
+            while why.hasSuffix(".") { why.removeLast() }
+            if why.count > 160 { why = String(why.prefix(159)) + "…" }
+            return "Nicht geprüft: \(label) hat das Prüfen mit Code \(exitCode) beendet" + (why.isEmpty ? "." : " (\(why)).")
+        case .noFolder:
+            return "Nicht geprüft: \(label) hat seinen Arbeitsordner nicht genannt (Zeile „ORDNER: …“ fehlt)."
+        case .foreignFolder(let folder):
+            let shown = TerminalText.line(folder)
+            return "Nicht geprüft: \(label) hat in einem anderen Ordner geprüft (\(shown.count > 200 ? String(shown.prefix(199)) + "…" : shown))."
+        case .noVerdict:
+            return "Nicht geprüft: \(label) hat kein Ergebnis geliefert (Zeile „ERGEBNIS: OK“ oder „ERGEBNIS: ZURUECK“ fehlt)."
         }
     }
 
@@ -406,20 +637,22 @@ public final class DienstRun: @unchecked Sendable {
         var answer: BuildPrompt.Result
     }
 
-    func build(claim: DienstQueue.Claim, executable: String, prepared: Prepared,
-               journal: DienstRunJournal) -> Result<BuildResult, DienstRunProblem> {
+    /// One build (also a rework round): `feedback` is the review's reason for giving it back, `since` the commit the
+    /// build must go beyond (default: the base), `log` the name of its log in the run's folder.
+    func build(claim: DienstQueue.Claim, item: WorkItem, executable: String, prepared: Prepared, journal: DienstRunJournal,
+               feedback: String? = nil, since: String? = nil, log: String = "bauen") -> Result<BuildResult, DienstRunProblem> {
         let drive = claim.drive
         let folder = prepared.folder
         let timeout = TimeInterval(config.buildMinutes * 60)
-        let resultFile = journal.folder.appendingPathComponent("antwort.txt")
-        let prompt = BuildPrompt.text(item: claim.item, unattended: true)
+        let resultFile = journal.folder.appendingPathComponent(log == "bauen" ? "antwort.txt" : "antwort-\(log).txt")
+        let prompt = BuildPrompt.text(item: item, unattended: true, reviewFeedback: feedback)
         let arguments = AIRunner.arguments(for: drive, prompt: prompt,
                                            mode: .build(folder: folder.path, timeout: timeout, resultFile: resultFile,
                                                         maxBudgetUSD: config.maxCostUSD))
         do { try PrivateFiles.makeFolder(journal.folder) } catch {
             return .failure(DienstRunProblem("Das Protokoll des Laufs lässt sich nicht anlegen: \(error.localizedDescription)"))
         }
-        let result = aiRun(executable, arguments, folder.path, aiEnvironment(), journal.logURL("bauen"), timeout)
+        let result = aiRun(executable, arguments, folder.path, aiEnvironment(), journal.logURL(log), timeout)
         let written = drive == .codex ? (try? String(contentsOf: resultFile, encoding: .utf8)) : nil
         let answer = BuildPrompt.parseResult(Self.answerText(drive: drive, stdout: result.stdout, resultFile: written))
 
@@ -454,7 +687,7 @@ public final class DienstRun: @unchecked Sendable {
         if !status.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let stage = stageAll(in: folder)
             guard stage.ok else { return .failure(gitProblem("Die Änderungen ließen sich nicht committen", stage)) }
-            let commit = git(["commit", "-q", "--no-verify", "-m", Self.commitMessage(claim.item)], in: folder)
+            let commit = git(["commit", "-q", "--no-verify", "-m", Self.commitMessage(item)], in: folder)
             guard commit.ok else { return .failure(gitProblem("Die Änderungen ließen sich nicht committen", commit)) }
         }
         // the build belongs on the run's branch, also when the AI switched to another one
@@ -463,10 +696,12 @@ public final class DienstRun: @unchecked Sendable {
             let move = git(["checkout", "-q", "-B", prepared.branch], in: folder)
             guard move.ok else { return .failure(gitProblem("Der Zweig des Laufs ließ sich nicht setzen", move)) }
         }
-        let count = git(["rev-list", "--count", "\(prepared.baseCommit)..HEAD"], in: folder)
+        let count = git(["rev-list", "--count", "\(since ?? prepared.baseCommit)..HEAD"], in: folder)
         guard count.ok else { return .failure(gitProblem("Die Änderungen ließen sich nicht zählen", count)) }
         guard (Int(count.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0 else {
-            return .failure(DienstRunProblem("Die KI hat nichts geändert."))
+            var problem = DienstRunProblem("Die KI hat nichts geändert.")
+            problem.unchanged = true
+            return .failure(problem)
         }
         let head = git(["rev-parse", "HEAD"], in: folder).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         return .success(BuildResult(head: head, answer: answer))

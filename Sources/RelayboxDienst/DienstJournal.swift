@@ -4,7 +4,8 @@ import RelayboxCore
 // The journal of the dienst under `DATEN` – only on this server, never in the pool or a repository:
 //   DATEN/laeufe.json                               runs begun today and the pause notes written (`DienstJournal`)
 //   DATEN/protokolle/<Projekt>/<Lauf>/lauf.json     one run: phases, branch, outcome, notes still owed (`DienstRunJournal`)
-//   DATEN/protokolle/<Projekt>/<Lauf>/bauen.log     what the building AI wrote (`Shell.runLogged`)
+//   DATEN/protokolle/<Projekt>/<Lauf>/bauen.log     what the building AI wrote (`Shell.runLogged`; a rework: bauen-2.log …)
+//   DATEN/protokolle/<Projekt>/<Lauf>/pruefen.log   what the reviewing AI wrote (pruefen-2.log … after a rework)
 
 /// How many runs the dienst began today (local time of the server) and which pause notes it already wrote –
 /// `DATEN/laeufe.json`, only on this server. A new day starts at zero.
@@ -82,7 +83,7 @@ public final class DienstJournal: @unchecked Sendable {
 }
 
 /// The journal of one run (`DATEN/protokolle/<Projekt>/<Lauf>/lauf.json`, folder 0700, file 0600) with the logs of
-/// its steps beside it (`bauen.log`, later `pruefen.log` …). Written at every change of phase, so after a crash the
+/// its steps beside it (`bauen.log`, `pruefen.log`, after a rework `bauen-2.log`, `pruefen-2.log` …). Written at every change of phase, so after a crash the
 /// dienst sees where a run stood; a note that couldn't be written into the pool stays here as owed (`notizen`).
 public final class DienstRunJournal: @unchecked Sendable {
     public static let folderName = "protokolle"
@@ -126,7 +127,11 @@ public final class DienstRunJournal: @unchecked Sendable {
         public var commit: String?
         /// Where an old intermediate state of the working folder went (park ref on the server or local branch).
         public var rettung: String?
-        /// `ORDNER:`, `FERTIG:` and `OFFEN:` of the AI's answer.
+        /// The reviewer (`pruefKI`), the verdict (`bestanden`, `zurückgegeben`, `ungeprüft`) and the rework rounds made.
+        public var pruefKI: String?
+        public var pruefung: String?
+        public var runde: Int?
+        /// `ORDNER:`, `FERTIG:` and `OFFEN:` of the AI's answer (the newest build).
         public var ordner: String?
         public var fertig: String?
         public var offen: String?

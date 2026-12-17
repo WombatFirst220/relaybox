@@ -277,5 +277,7 @@ public struct DienstRunProblem: Error, Equatable, Sendable {
     public var sentence: String
     /// The run was stopped from outside – `[dienst:abgebrochen:<Dienst>]` instead of `[dienst:fehler:…]`.
     public var cancelled = false
+    /// The AI built nothing new (in a rework round the verdict before it stands).
+    public var unchanged = false
     public init(_ sentence: String) { self.sentence = sentence }
 }

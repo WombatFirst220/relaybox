@@ -49,20 +49,38 @@ final class DienstRunTests: XCTestCase {
     // MARK: Setting
 
     /// A stub of an AI CLI: logs every call (one line per call, arguments separated by NUL); status calls
-    /// (`--version`, `auth status`, `login status`) answer with exit 0. A build call (`-p`, `exec`) does what the
-    /// `KI_TEST_*` variables say: write a file (`KI_TEST_DATEI`), commit it (`KI_TEST_COMMIT=ja`), dump its environment
-    /// (`KI_TEST_UMGEBUNG`), name a folder (`KI_TEST_ORDNER`, default the working folder), answer like claude with
-    /// a `subtype` (`KI_TEST_SUBTYPE`) and end with `KI_TEST_EXIT`.
+    /// (`--version`, `auth status`, `login status`) answer with exit 0 – exit 1 for a program named in
+    /// `KI_TEST_ABGEMELDET` (signed out). A review call (its prompt asks for `ERGEBNIS: OK`; ASCII – arguments may reach the stub decomposed) answers with
+    /// `ORDNER: <Ordner>` (`KI_TEST_PRUEF_ORDNER`, default the working folder) and `ERGEBNIS: <n-tes Urteil>` from
+    /// `KI_TEST_URTEILE` (`|`-separated, one per review, the last one repeats; default `OK alles gut`) and ends with
+    /// `KI_TEST_PRUEF_EXIT`. A build call (`-p`, `exec`) does what the `KI_TEST_*` variables say: write a file
+    /// (`KI_TEST_DATEI` – its content names the build round, so a rework changes it), commit it (`KI_TEST_COMMIT=ja`),
+    /// dump its environment (`KI_TEST_UMGEBUNG`), name a folder (`KI_TEST_ORDNER`, default the working folder), answer
+    /// like claude with a `subtype` (`KI_TEST_SUBTYPE`) and end with `KI_TEST_EXIT`; from the second build on
+    /// `KI_TEST_NACHBESSERN=nichts` changes nothing.
     private func writeStub(_ name: String) throws {
         let script = """
         #!/bin/bash
         NAME=${0##*/}
         { printf -- '--- %s\\n' "$NAME"; for a in "$@"; do printf '%s\\0' "$a"; done; printf '\\n'; } >> "$KI_TEST_LOG"
         build=no
-        for a in "$@"; do case "$a" in -p|exec) build=yes ;; esac; done
-        if [ "$build" = no ]; then echo "0.0.0 ($NAME-Testattrappe)"; exit 0; fi
+        review=no
+        for a in "$@"; do case "$a" in -p|exec) build=yes ;; *"ERGEBNIS: OK"*) review=yes ;; esac; done
+        if [ "$build" = no ]; then
+          case ",$KI_TEST_ABGEMELDET," in *",$NAME,"*) echo "nicht angemeldet" >&2; exit 1 ;; esac
+          echo "0.0.0 ($NAME-Testattrappe)"; exit 0
+        fi
+        if [ "$review" = yes ]; then
+          n=$(cat "$KI_TEST_LOG.pruefungen" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$KI_TEST_LOG.pruefungen"
+          urteil=$(printf '%s\\n' "${KI_TEST_URTEILE:-OK alles gut}" | awk -F'|' -v n="$n" '{ if (n > NF) n = NF; print $n }')
+          printf 'Bericht von %s\\nORDNER: %s\\nERGEBNIS: %s\\n' "$NAME" "${KI_TEST_PRUEF_ORDNER:-$PWD}" "$urteil"
+          exit ${KI_TEST_PRUEF_EXIT:-0}
+        fi
+        b=$(cat "$KI_TEST_LOG.bauten" 2>/dev/null || echo 0); b=$((b + 1)); echo "$b" > "$KI_TEST_LOG.bauten"
         if [ -n "$KI_TEST_UMGEBUNG" ]; then export -p > "$KI_TEST_UMGEBUNG"; fi
-        if [ -n "$KI_TEST_DATEI" ]; then printf 'von %s\\n' "$NAME" > "$KI_TEST_DATEI"; fi
+        if [ -n "$KI_TEST_DATEI" ] && { [ "$b" = 1 ] || [ "$KI_TEST_NACHBESSERN" != nichts ]; }; then
+          printf 'von %s, Bau %s\\n' "$NAME" "$b" > "$KI_TEST_DATEI"
+        fi
         if [ "$KI_TEST_COMMIT" = ja ]; then git add -A && git commit -q -m "KI: Regenmesser" || exit 9; fi
         ordner=${KI_TEST_ORDNER:-$PWD}
         case "$NAME" in
@@ -147,7 +165,15 @@ final class DienstRunTests: XCTestCase {
     }
 
     private func buildCalls() -> [(program: String, arguments: [String])] {
-        aiCalls().filter { $0.arguments.contains("-p") || $0.arguments.first == "exec" }
+        aiCalls().filter { ($0.arguments.contains("-p") || $0.arguments.first == "exec") && !Self.isReview($0.arguments) }
+    }
+
+    private func reviewCalls() -> [(program: String, arguments: [String])] {
+        aiCalls().filter { Self.isReview($0.arguments) }
+    }
+
+    private static func isReview(_ arguments: [String]) -> Bool {
+        arguments.contains { $0.contains("ERGEBNIS: OK") }
     }
 
     private func built(_ outcome: DienstRun.Outcome, file: StaticString = #filePath, line: UInt = #line) throws -> DienstRun.Built {
@@ -199,20 +225,20 @@ final class DienstRunTests: XCTestCase {
         XCTAssertFalse(env.contains("RELAYBOX_DIENST_CONFIG"))
         XCTAssertTrue(env.contains("GIT_TERMINAL_PROMPT"))
 
-        // pool: still „being built“, run file in phase bauen with the branch; no failure note
+        // pool: still „being built“, run file in phase pruefen (the review followed) with the branch; no failure note
         XCTAssertEqual(failureNotes(claim), [])
         XCTAssertEqual(DienstState.of(pool.loadItem(id: claim.item.id, project: "wetterstation")!).phase, .baut("bauserver"))
         let record = try XCTUnwrap(try pool.dienstRuns(project: "wetterstation").first)
-        XCTAssertEqual(record.phase, .bauen)
+        XCTAssertEqual(record.phase, .pruefen)
         XCTAssertEqual(record.branch, result.branch)
-        XCTAssertEqual(result.record.phase, .bauen)
+        XCTAssertEqual(result.record.phase, .pruefen)
 
         // journal
         let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
         XCTAssertEqual(journal.entry.ergebnis, "ok")
         XCTAssertEqual(journal.entry.zweig, result.branch)
         XCTAssertEqual(journal.entry.commit, result.head)
-        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen"])
+        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen"])
         XCTAssertEqual(result.journal.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent, "protokolle")
         XCTAssertTrue(FileManager.default.fileExists(atPath: result.journal.appendingPathComponent("bauen.log").path))
         #if !os(Windows)
@@ -403,6 +429,222 @@ final class DienstRunTests: XCTestCase {
         let branches = git(["for-each-ref", "--format=%(refname:short)", "refs/heads/relaybox/dienst/"], in: work)
         XCTAssertFalse(branches.contains(old), branches)
         XCTAssertTrue(branches.contains(young), branches)
+    }
+
+    // MARK: Reviewing and reworking (RF-58b)
+
+    /// The notes of the item from the dienst's start on, each cut to its marker.
+    private func markers(_ claim: DienstQueue.Claim) -> [String] {
+        notes(claim).compactMap { text -> String? in
+            guard text.hasPrefix("["), let end = text.firstIndex(of: "]") else { return nil }
+            return String(text[...end])
+        }.filter { $0 != "[dienst:freigabe:bauserver]" }
+    }
+
+    private func item(_ claim: DienstQueue.Claim) throws -> WorkItem {
+        try XCTUnwrap(pool.loadItem(id: claim.item.id, project: "wetterstation"))
+    }
+
+    func testPassedReviewLeavesTheItemInBuildWithThePassedBadge() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "OK Tests grün"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+
+        XCTAssertEqual(result.review, .passed(reviewer: .codex, summary: "Tests grün"))
+        XCTAssertEqual(result.rounds, 0)
+        let current = try item(claim)
+        XCTAssertEqual(current.reviewBadge, .passed(reviewer: "codex", summary: "Tests grün", model: nil))
+        XCTAssertEqual(current.stage, .build, "„Fertig“ sets a person")
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:ok:codex]"])
+        XCTAssertEqual(failureNotes(claim), [])
+
+        // the review call: codex, in the working copy, may write there (tests), with the prompt of `ReviewRun`
+        let call = try XCTUnwrap(reviewCalls().first)
+        XCTAssertEqual(call.program, "codex")
+        XCTAssertEqual(Array(call.arguments.prefix(3)), ["exec", "-s", "workspace-write"])
+        XCTAssertEqual(reviewCalls().count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.journal.appendingPathComponent("pruefen.log").path))
+        let record = try XCTUnwrap(try pool.dienstRuns(project: "wetterstation").first)
+        XCTAssertEqual(record.reviewDrive, "codex")
+        XCTAssertEqual(record.round, 0)
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(journal.entry.pruefKI, "codex")
+        XCTAssertEqual(journal.entry.pruefung, "bestanden")
+    }
+
+    func testClaudeReviewsWithoutSettingsFromTheRepository() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "claude" }
+        let claim = try claimed("Regenmesser", drive: "codex")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(result.review, .passed(reviewer: .claude, summary: "alles gut"))
+        let call = try XCTUnwrap(reviewCalls().first)
+        XCTAssertEqual(call.program, "claude")
+        XCTAssertEqual(Array(call.arguments.prefix(4)), ["--setting-sources", "user", "--strict-mcp-config", "-p"])
+        XCTAssertEqual(Array(call.arguments.suffix(2)), ["--allowedTools", "Bash"])
+    }
+
+    func testRejectedThenReworkedAndPassed() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen.|OK jetzt mit Tests"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+
+        XCTAssertEqual(result.review, .passed(reviewer: .codex, summary: "jetzt mit Tests"))
+        XCTAssertEqual(result.rounds, 1)
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:zurueck:codex]",
+                                        "[entwickelt-mit:claude]", "[pruefung:ok:codex]"])
+        XCTAssertEqual(try item(claim).reviewBadge, .passed(reviewer: "codex", summary: "jetzt mit Tests", model: nil))
+        XCTAssertEqual(try item(claim).stage, .build)
+
+        // the rework got the reason, built a second commit on the same branch
+        let builds = buildCalls()
+        XCTAssertEqual(builds.count, 2)
+        let prompt = try XCTUnwrap(builds[1].arguments.firstIndex(of: "-p").map { builds[1].arguments[$0 + 1] })
+        XCTAssertTrue(prompt.contains("Die Prüfung hat das Ergebnis zurückgegeben: Tests fehlen. Behebe das."), prompt)
+        XCTAssertEqual(reviewCalls().count, 2)
+        XCTAssertEqual(git(["rev-list", "--count", "\(result.baseCommit)..HEAD"], in: work), "2")
+        XCTAssertEqual(git(["rev-parse", "HEAD"], in: work), result.head)
+        XCTAssertEqual(git(["symbolic-ref", "--short", "HEAD"], in: work), result.branch)
+        for log in ["bauen.log", "pruefen.log", "bauen-2.log", "pruefen-2.log"] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: result.journal.appendingPathComponent(log).path), log)
+        }
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "bauen", "pruefen"])
+        XCTAssertEqual(journal.entry.schritte.map(\.ergebnis), ["ok", "ok", "zurückgegeben", "ok", "bestanden"])
+        XCTAssertEqual(journal.entry.runde, 1)
+        XCTAssertEqual(journal.entry.commit, result.head)
+    }
+
+    func testRejectedAgainAfterTheLastRoundGoesOnRejected() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen|ZURUECK immer noch rot"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+
+        XCTAssertEqual(result.review, .rejected(reviewer: .codex, summary: "immer noch rot"))
+        XCTAssertEqual(result.rounds, 1, "NACHBESSERN defaults to 1")
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:zurueck:codex]",
+                                        "[entwickelt-mit:claude]", "[pruefung:zurueck:codex]"])
+        XCTAssertEqual(try item(claim).reviewBadge, .rejected(reviewer: "codex", summary: "immer noch rot", model: nil))
+        XCTAssertEqual(failureNotes(claim), [], "given back is no failure of the run")
+        XCTAssertEqual(buildCalls().count, 2)
+        XCTAssertEqual(DienstRunJournal.load(folder: result.journal)?.entry.pruefung, "zurückgegeben")
+    }
+
+    func testWithoutReworkRoundsTheFirstVerdictStands() throws {
+        configExtra += "\nNACHBESSERN=\"0\""
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(result.review, .rejected(reviewer: .codex, summary: "Tests fehlen"))
+        XCTAssertEqual(result.rounds, 0)
+        XCTAssertEqual(buildCalls().count, 1)
+        XCTAssertEqual(reviewCalls().count, 1)
+    }
+
+    func testAReworkThatChangesNothingKeepsTheVerdict() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_NACHBESSERN"] = "nichts"
+        stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen|OK"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(result.review, .rejected(reviewer: .codex, summary: "Tests fehlen"))
+        XCTAssertEqual(reviewCalls().count, 1, "nothing new to review")
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:zurueck:codex]"])
+        XCTAssertEqual(try item(claim).reviewBadge, .rejected(reviewer: "codex", summary: "Tests fehlen", model: nil))
+        XCTAssertEqual(git(["rev-list", "--count", "\(result.baseCommit)..HEAD"], in: work), "1")
+    }
+
+    func testNoReviewerReadyGoesOnUnreviewed() throws {
+        for name in ["codex", "agy"] { try FileManager.default.removeItem(at: bin.appendingPathComponent(name)) }
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+
+        XCTAssertEqual(result.review, .unreviewed("Keine Prüf-KI eines anderen Herstellers einsatzbereit."))
+        XCTAssertEqual(reviewCalls().count, 0)
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[ungeprueft]",
+                                        "[dienst:fehler:bauserver]"])
+        XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] Keine Prüf-KI eines anderen Herstellers einsatzbereit."])
+        XCTAssertEqual(try item(claim).reviewBadge, .unreviewed)
+        XCTAssertEqual(git(["rev-list", "--count", "\(result.baseCommit)..HEAD"], in: work), "1", "the build stays")
+        XCTAssertEqual(DienstRunJournal.load(folder: result.journal)?.entry.pruefung, "ungeprüft")
+    }
+
+    func testASignedOutReviewerIsNotReady() throws {
+        stubEnvironment["KI_TEST_ABGEMELDET"] = "codex"
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(result.review, .passed(reviewer: .agy, summary: "alles gut"), "codex is signed out: agy reviews")
+        XCTAssertEqual(reviewCalls().map(\.program), ["agy"])
+    }
+
+    func testTheWishedReviewerOfTheDienstWins() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "agy" }
+        let claim = try claimed("Regenmesser")
+        XCTAssertEqual(try built(runner().run(claim)).review, .passed(reviewer: .agy, summary: "alles gut"))
+    }
+
+    func testAWishedReviewerThatIsNotReadyGivesWay() throws {
+        try FileManager.default.removeItem(at: bin.appendingPathComponent("agy"))
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "agy" }
+        let claim = try claimed("Regenmesser")
+        XCTAssertEqual(try built(runner().run(claim)).review, .passed(reviewer: .codex, summary: "alles gut"))
+    }
+
+    func testAReviewerOfTheBuildersVendorIsNeverTaken() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "codex" }
+        let claim = try claimed("Regenmesser", drive: "codex")
+        let result = try built(runner().run(claim))
+        guard case .passed(let reviewer, _) = result.review else { return XCTFail("\(result.review)") }
+        XCTAssertNotEqual(reviewer, .codex)
+        XCTAssertFalse(reviewCalls().contains { $0.program == "codex" })
+    }
+
+    func testAnUnknownReviewerInTheProjectIsNeverReplacedSilently() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "neue-ki" }
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(result.review, .unreviewed("Für Prüfen ist in wetterstation eine KI eingetragen, die hier nicht geht."))
+        XCTAssertEqual(reviewCalls().count, 0)
+    }
+
+    func testACrashedReviewerIsUnreviewedNotRejected() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_PRUEF_EXIT"] = "3"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(result.review, .unreviewed("Nicht geprüft: ChatGPT (Codex) hat das Prüfen mit Code 3 beendet."))
+        XCTAssertEqual(try item(claim).reviewBadge, .unreviewed)
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[ungeprueft]",
+                                        "[dienst:fehler:bauserver]"])
+        XCTAssertEqual(buildCalls().count, 1, "no rework without a verdict")
+    }
+
+    func testAReviewInAnotherFolderCountsNot() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_PRUEF_ORDNER"] = "/irgendwo/anders"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(result.review, .unreviewed("Nicht geprüft: ChatGPT (Codex) hat in einem anderen Ordner geprüft (/irgendwo/anders)."))
+        XCTAssertEqual(try item(claim).reviewBadge, .unreviewed)
+    }
+
+    func testReviewArguments() {
+        XCTAssertEqual(DienstRun.reviewArguments(drive: .claude, prompt: "Prüfe", model: ModelName("opus")),
+                       ["--model", "opus", "--setting-sources", "user", "--strict-mcp-config", "-p", "Prüfe",
+                        "--allowedTools", "Bash"])
+        XCTAssertEqual(DienstRun.reviewArguments(drive: .codex, prompt: "Prüfe", model: nil),
+                       ["exec", "-s", "workspace-write", "Prüfe"])
+        XCTAssertEqual(DienstRun.reviewArguments(drive: .agy, prompt: "Prüfe", model: nil), ["-p", "Prüfe"])
     }
 
     // MARK: Pure parts

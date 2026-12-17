@@ -126,8 +126,8 @@ public final class DienstDaemon: @unchecked Sendable {
                     settleSeconds: config.settleSeconds, clock: clock, sleep: sleep)
     }
 
-    /// The build of a claimed item (RF-58a: up to the local commit). Not yet called from `run` – a claimed item would
-    /// stay „being built“ until uploading and the closing note exist (RF-58c).
+    /// The build of a claimed item (RF-58a/b: up to the local commit and its review). Not yet called from `run` – a
+    /// claimed item would stay „being built“ until uploading and the closing note exist (RF-58c).
     public func runner(clock: @escaping () -> Date) -> DienstRun {
         DienstRun(name: name, config: config, pool: pool, data: data, programs: programs, clock: clock)
     }
