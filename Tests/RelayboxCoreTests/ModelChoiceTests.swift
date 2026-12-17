@@ -261,11 +261,12 @@ final class ModelChoiceTests: XCTestCase {
     // MARK: guard against call sites that read `organization.cli` directly
 
     /// Every AI of a role comes from `TaskPool.drives(project:)`. Only showing and setting the value for all projects
-    /// reads `cli` itself. The table is the number of such spots per file; a new one makes this test fail. RF-78, RF-81
+    /// reads `cli` itself. The table is the number of such spots per file; a new one makes this test fail. RF-78 lowered
+    /// `rb` to the spots in `drivesCommand` (setting the AIs for all projects); RF-81
     /// and RF-82 lower it to the spots that show or set the value for all projects.
     func testNoNewCallSiteReadsTheDriveFromCLIDirectly() throws {
         let allowed: [String: Int] = [
-            "Sources/rb/WorkflowCommands.swift": 19,
+            "Sources/rb/WorkflowCommands.swift": 5,
             "Sources/rb/TUI.swift": 2,
             "App/Mac/SettingsView.swift": 8,
             "App/Mac/RelayboxStore.swift": 3,

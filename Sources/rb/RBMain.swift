@@ -94,8 +94,19 @@ struct RBMain {
         if let explicitProject {
             // without a readable project list no name can be found: say why instead of „nicht gefunden“
             if ctx.stalledFile != nil || ctx.listNotLocal != nil, let code = ctx.checkPool() { return code }
-            guard let named = ctx.namedProject(explicitProject) else { return 1 }
-            active = named
+            if ["antriebe", "drives"].contains(rest.first?.lowercased() ?? "") {
+                // `rb antriebe -p` writes into the project's settings: a name that fits none is a wrong call
+                let hits = ctx.matchProjects(explicitProject)
+                guard hits.count == 1 else {
+                    UI.err(hits.isEmpty ? DriveMessages.unknownProject(explicitProject)
+                        : "Projekt „\(UI.t(explicitProject))“ ist nicht eindeutig: \(UI.t(hits.map(\.name).joined(separator: ", "))).")
+                    return 2
+                }
+                active = hits[0]
+            } else {
+                guard let named = ctx.namedProject(explicitProject) else { return 1 }
+                active = named
+            }
         } else {
             active = ctx.projectOfCurrentFolder()
         }
@@ -163,50 +174,61 @@ struct RBMain {
             return WorkflowCommands.markDone(ctx: ctx, project: active, ref: ref)
 
         case "claude", "codex", "agy", "antigravity", "copilot", "start":
+            guard let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             let drive = (cmd == "start") ? nil : DriveKind.fromCLI(cmd)
-            return WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: drive, itemRef: CLIArguments.positionals(sub).first)
+            return WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: drive,
+                                             itemRef: firstPositional(in: sub, valueFlags: ["--modell"]), model: model)
 
         case "vorschlagen", "propose":
-            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
+            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)),
+                  let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            return WorkflowCommands.proposeIdeas(ctx: ctx, project: proj, driveOverride: mit)
+            return WorkflowCommands.proposeIdeas(ctx: ctx, project: proj, driveOverride: mit, model: model)
 
         case "ausarbeiten", "plan", "refine":
-            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
+            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)),
+                  let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { return usageError(cmd) }
-            return WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref, driveOverride: mit)
+            guard let ref = firstPositional(in: sub, valueFlags: ["--mit", "--modell"]) else { return usageError(cmd) }
+            return WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: ref, driveOverride: mit, model: model)
 
         case "pruefen", "prüfen", "review":
             guard let reviewer = checked(CLIArguments.driveFlag("--mit", in: sub)),
-                  let dev = checked(CLIArguments.driveFlag("--entwickelt-mit", in: sub)) else { return 2 }
+                  let dev = checked(CLIArguments.driveFlag("--entwickelt-mit", in: sub)),
+                  let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             let auto = CLIArguments.has("--auto", in: sub)
-            let ref = firstPositional(in: sub, valueFlags: ["--mit", "--entwickelt-mit"])
-            return WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: ref, autoMergeFlag: auto, reviewerOverride: reviewer, developedWithOverride: dev)
+            let ref = firstPositional(in: sub, valueFlags: ["--mit", "--entwickelt-mit", "--modell"])
+            return WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: ref, autoMergeFlag: auto, reviewerOverride: reviewer,
+                                                   developedWithOverride: dev, model: model)
 
         case "design", "entwurf":
-            guard let mit = checked(CLIArguments.designFlag("--mit", in: sub)) else { return 2 }
+            guard let mit = checked(CLIArguments.designFlag("--mit", in: sub)),
+                  let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { return usageError(cmd) }
-            return WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: mit)
+            guard let ref = firstPositional(in: sub, valueFlags: ["--mit", "--modell"]) else { return usageError(cmd) }
+            return WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: mit, model: model)
 
         case "bild", "asset":
-            guard let mit = checked(CLIArguments.designFlag("--mit", in: sub)) else { return 2 }
+            guard let mit = checked(CLIArguments.designFlag("--mit", in: sub)),
+                  let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            let desc = CLIArguments.positionals(sub, valueOptions: ["--mit"]).joined(separator: " ")
+            let desc = CLIArguments.positionals(sub, valueOptions: ["--mit", "--modell"]).joined(separator: " ")
             guard !desc.isEmpty else { return usageError(cmd) }
-            return WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: mit)
+            return WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: mit, model: model)
 
         case "release", "veroeffentlichen", "veröffentlichen":
-            guard let override = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
+            guard let override = checked(CLIArguments.driveFlag("--mit", in: sub)),
+                  let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
-            let ver = firstPositional(in: sub, valueFlags: ["--mit"])
-            return WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, versionHint: ver, explicitDrive: override)
+            let ver = firstPositional(in: sub, valueFlags: ["--mit", "--modell"])
+            return WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, versionHint: ver, explicitDrive: override, model: model)
 
         case "antriebe", "drives":
-            return WorkflowCommands.drivesCommand(ctx: ctx, args: sub)
+            // only an explicit -p aims at a project; the current folder only adds hints
+            return WorkflowCommands.drivesCommand(ctx: ctx, args: sub, project: explicitProject != nil ? active : nil,
+                                                  folderProject: explicitProject == nil ? active : nil)
 
         case "archivieren":
             // destructive: only a project named here or with -p (the cockpit's `:archivieren`), never the current folder

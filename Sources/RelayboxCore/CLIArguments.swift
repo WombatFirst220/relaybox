@@ -31,6 +31,21 @@ public enum CLIArguments {
         return .success(kind)
     }
 
+    /// The model named after `flag` (`rb start V-1 --modell opus`), for this one call.
+    /// - Flag not given: `nil`.
+    /// - Flag last, or followed by another option: „Nach --modell fehlt der Modellname.“
+    /// - A name of the wrong form: the sentence of `ModelName.problem`.
+    public static func modelFlag(_ flag: String, in args: [String]) -> Result<ModelName?, UsageError> {
+        let options = args.prefix { $0 != endOfOptions }
+        guard let idx = options.firstIndex(of: flag) else { return .success(nil) }
+        guard idx + 1 < options.endIndex, !looksLikeOption(options[idx + 1]) else {
+            return .failure(UsageError("Nach \(flag) fehlt der Modellname."))
+        }
+        let raw = options[idx + 1]
+        guard let model = ModelName(raw) else { return .failure(UsageError(ModelName.problem(raw) ?? "")) }
+        return .success(model)
+    }
+
     /// The design AIs a `--mit` of `rb design`/`rb bild` may name, as listed in error messages.
     public static let designDriveNames = DesignDrive.allCases.map(\.cliSlug).joined(separator: ", ")
 
@@ -284,35 +299,40 @@ public enum CLICommands {
         CLICommand(["zuordnen", "assign"],
                    usage: ["rb zuordnen <V-Nr> <Projekt>"],
                    summary: "Idee aus dem Eingang einem Projekt geben."),
-        CLICommand(["start"],
-                   usage: ["rb start [V-Nr|\"Auftrag\"]"],
+        CLICommand(["start"], valueOptions: ["--modell"],
+                   usage: ["rb start [V-Nr|\"Auftrag\"] [--modell <Modell>]"],
                    summary: "KI auswählen und im Projektordner starten (danach zurück in rb)."),
-        CLICommand(["claude", "codex", "agy", "antigravity", "copilot"],
-                   usage: ["rb claude|codex|agy|copilot [V-Nr|\"Auftrag\"]"],
+        CLICommand(["claude", "codex", "agy", "antigravity", "copilot"], valueOptions: ["--modell"],
+                   usage: ["rb claude|codex|agy|copilot [V-Nr|\"Auftrag\"] [--modell <Modell>]"],
                    summary: "Diese KI direkt im Projektordner starten (danach zurück in rb)."),
-        CLICommand(["vorschlagen", "propose"], valueOptions: ["--mit"],
-                   usage: ["rb vorschlagen [--mit <KI>]"],
+        CLICommand(["vorschlagen", "propose"], valueOptions: ["--mit", "--modell"],
+                   usage: ["rb vorschlagen [--mit <KI>] [--modell <Modell>]"],
                    summary: "KI schlägt Ideen fürs Backlog vor."),
-        CLICommand(["ausarbeiten", "plan", "refine"], valueOptions: ["--mit"],
-                   usage: ["rb ausarbeiten <V-Nr> [--mit <KI>]"],
+        CLICommand(["ausarbeiten", "plan", "refine"], valueOptions: ["--mit", "--modell"],
+                   usage: ["rb ausarbeiten <V-Nr> [--mit <KI>] [--modell <Modell>]"],
                    summary: "Idee ausarbeiten, bei Bedarf in Feature und Vorhaben teilen."),
-        CLICommand(["pruefen", "prüfen", "review"], options: ["--auto"], valueOptions: ["--mit", "--entwickelt-mit"],
-                   usage: ["rb pruefen [V-Nr] [--auto] [--mit <KI>] [--entwickelt-mit <KI>]"],
+        CLICommand(["pruefen", "prüfen", "review"], options: ["--auto"], valueOptions: ["--mit", "--entwickelt-mit", "--modell"],
+                   usage: ["rb pruefen [V-Nr] [--auto] [--mit <KI>] [--entwickelt-mit <KI>] [--modell <Modell>]"],
                    summary: "Zweit-KI eines anderen Herstellers prüft die Änderungen (--auto: bei bestandener Prüfung gleich als Fertig markieren)."),
-        CLICommand(["design", "entwurf"], valueOptions: ["--mit"],
-                   usage: ["rb design <V-Nr> [--mit codex|agy|claude-design]"],
+        CLICommand(["design", "entwurf"], valueOptions: ["--mit", "--modell"],
+                   usage: ["rb design <V-Nr> [--mit codex|agy|claude-design] [--modell <Modell>]"],
                    summary: "UI-Entwurf erstellen (codex, agy oder claude-design)."),
-        CLICommand(["bild", "asset"], valueOptions: ["--mit"],
-                   usage: ["rb bild \"Beschreibung\" [--mit codex|agy|claude-design]"],
+        CLICommand(["bild", "asset"], valueOptions: ["--mit", "--modell"],
+                   usage: ["rb bild \"Beschreibung\" [--mit codex|agy|claude-design] [--modell <Modell>]"],
                    summary: "Bild oder Asset erstellen (codex, agy oder claude-design)."),
-        CLICommand(["release", "veroeffentlichen", "veröffentlichen"], valueOptions: ["--mit"],
-                   usage: ["rb release [Version] [--mit <KI>]"],
+        CLICommand(["release", "veroeffentlichen", "veröffentlichen"], valueOptions: ["--mit", "--modell"],
+                   usage: ["rb release [Version] [--mit <KI>] [--modell <Modell>]"],
                    summary: "Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)."),
-        CLICommand(["antriebe", "drives"],
-                   usage: ["rb antriebe", "rb antriebe setzen bauen|planen|pruefen claude|codex|agy|copilot",
-                           "rb antriebe setzen design codex|agy|claude-design",
+        CLICommand(["antriebe", "drives"], valueOptions: ["--ki"],
+                   usage: ["rb antriebe [-p <Projekt>]",
+                           "rb antriebe setzen bauen|planen|pruefen claude|codex|agy|copilot [-p <Projekt>]",
+                           "rb antriebe setzen design codex|agy|claude-design [-p <Projekt>]",
+                           "rb antriebe setzen doku claude|codex|agy|bau-ki [-p <Projekt>]",
+                           "rb antriebe setzen <Rolle> wie-alle -p <Projekt>",
+                           "rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]",
                            "rb antriebe setzen auto-merge|pruef-befehle an|aus"],
-                   summary: "KI-Rollen und Regeln anzeigen oder ändern."),
+                   summary: "KI und Modell je Rolle und die Regeln anzeigen oder ändern – für alle Projekte oder "
+                       + "(nur mit -p) abweichend für eines."),
         CLICommand(["archivieren"], options: ["--ja", "-j", "--yes", "-y"],
                    usage: ["rb archivieren <Projekt> [--ja]"],
                    summary: "Projekt archivieren: auf GitHub privat schalten und archivieren, aus Relaybox nehmen (fragt vorher, außer mit --ja)."),

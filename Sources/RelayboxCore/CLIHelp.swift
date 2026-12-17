@@ -44,6 +44,16 @@ public enum CLIHelp {
         rb design <V-Nr>               UI-Entwurf erstellen (codex, agy oder claude-design)
         rb bild "Beschreibung"         Bild/Asset erstellen (codex, agy oder claude-design)
         rb release [Version]           Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
+        rb antriebe [-p <Projekt>]     KI und Modell je Rolle anzeigen (-p: was in einem Projekt gilt)
+        rb antriebe setzen <Rolle> <KI>
+                                       KI je Rolle (-p: nur für ein Projekt; wie-alle: wieder wie alle)
+                                       Rolle: bauen|planen|pruefen · KI: claude|codex|agy|copilot
+                                       design: codex|agy|claude-design · doku: claude|codex|agy|bau-ki
+        rb antriebe modell <Rolle> <Modell>
+                                       Modell je Rolle (-p: nur für ein Projekt; standard: das der KI)
+        rb antriebe setzen auto-merge|pruef-befehle an|aus
+                                       Nach bestandener Prüfung gleich als Fertig markieren ·
+                                       Prüf-KI darf Befehle (z. B. Tests) ausführen
 
       EINRICHTUNG
         rb projekt add [Pfad]          Git-Projekt in Relaybox aufnehmen
@@ -56,13 +66,6 @@ public enum CLIHelp {
         rb pool importieren <Pfad>     Älteren roam/Signalbox-Pool einmalig übernehmen
         rb pool laden                  Dateien laden lassen, die nur online liegen
         rb rechner [Name]              Namen dieses Rechners zeigen oder ändern
-        rb antriebe                    KI-Rollen & Regeln anzeigen
-        rb antriebe setzen <Rolle> <KI>
-                                       Rolle: bauen|planen|pruefen · KI: claude|codex|agy|copilot
-                                       Rolle design · KI: codex|agy|claude-design
-        rb antriebe setzen auto-merge|pruef-befehle an|aus
-                                       Nach bestandener Prüfung gleich als Fertig markieren ·
-                                       Prüf-KI darf Befehle (z. B. Tests) ausführen
         rb install                     rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)
         rb update                      Nachsehen, ob es eine neuere Fassung gibt
 
@@ -81,6 +84,8 @@ public enum CLIHelp {
         -p, --projekt <Name>           Projekt wählen, statt des Ordners, in dem du stehst
         --mit <KI>                     KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design,
                                        bild, release; design und bild: codex|agy|claude-design)
+        --modell <Modell>              Modell nur für diesen Aufruf (start, claude|codex|agy|copilot,
+                                       vorschlagen, ausarbeiten, pruefen, design, bild, release)
         --entwickelt-mit <KI>          Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
         rb --version                   Fassung anzeigen
 

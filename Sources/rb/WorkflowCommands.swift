@@ -552,9 +552,64 @@ enum WorkflowCommands {
         return .invalid
     }
 
-    static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil, askForItem: Bool = true) -> Int32 {
+    // MARK: - The AI and model of a start
+
+    /// Before a start without a named AI: the AI the project enters for `role` must be usable – it is never replaced
+    /// silently (exit 1, nothing starts, no session note). False when it isn't (said on stderr).
+    static func projectDriveUsable(_ drives: EffectiveDrives, role: DriveRole) -> Bool {
+        guard let line = DriveMessages.invalidProjectDrive(drives, role: role) else { return true }
+        UI.err(UI.t(line))
+        return false
+    }
+
+    /// The model `drive` starts with in `role`: `--modell` → the project's entry for this AI → all projects → the AI's
+    /// own default. Nil when a stored name is of the wrong form (said on stderr) – then nothing starts, not even with
+    /// the AI's default.
+    static func startModel(ctx: CLIContext, role: DriveRole, drive: DriveName, project: String,
+                           explicit: ModelName?) -> (model: ModelName?, source: ModelSource)? {
+        let models = ctx.pool.loadOrganization().models
+        let resolved = ModelChoice.resolve(role: role, drive: drive.slug, project: project, explicit: explicit, settings: models)
+        if case .invalid = resolved.source {
+            let inProject = models.perProject[project]?[role]?[drive.slug] != nil
+            UI.err(UI.t(DriveMessages.invalidStoredModel(role: role, drive: drive, project: inProject ? project : nil)))
+            return nil
+        }
+        return resolved
+    }
+
+    /// The dimmed lines before a start – only when the AI comes from the project or a model is set.
+    static func printStartLines(role: DriveRole, drive: DriveName, driveSource: DriveSource?, project: String,
+                                model: (model: ModelName?, source: ModelSource)) {
+        if let line = DriveMessages.startDriveLine(role: role, drive: drive, source: driveSource, project: project) {
+            print("  \(UI.dim(UI.t(line)))")
+        }
+        if let line = DriveMessages.startModelLine(role: role, model: model.model, source: model.source, project: project) {
+            print("  \(UI.dim(UI.t(line)))")
+        }
+        if model.model != nil, !AIRunner.takesModel(drive.program) {
+            print("  \(UI.dim(AIRunner.modelNotTakenMessage(drive.program)))")
+        }
+    }
+
+    /// After a start with a model that ended with an error (a one-time answer, or a session within 5 seconds): the AI
+    /// may not know the model. Said after the AI's own message; there is no second try.
+    static func hintIfModelRejected(role: DriveRole, drive: DriveName, project: String,
+                                    model: (model: ModelName?, source: ModelSource), interactive: Bool, exitCode: Int32,
+                                    since start: Date) {
+        guard let name = model.model,
+              DriveMessages.mayHaveRejectedModel(modelGiven: true, interactive: interactive, exitCode: exitCode,
+                                                 seconds: Date().timeIntervalSince(start)) else { return }
+        Console.flush()
+        UI.errHint(UI.t(DriveMessages.modelMayBeUnknown(drive: drive, model: name, role: role, source: model.source,
+                                                        project: project)))
+    }
+
+    static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil,
+                         askForItem: Bool = true, model explicitModel: ModelName? = nil) -> Int32 {
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        let org = ctx.pool.loadOrganization()
+        let drives = ctx.pool.drives(project: project.name)
+        // a named AI (`rb codex`) goes first; otherwise the project's entry must be usable before anything is asked
+        if explicitDrive == nil, !projectDriveUsable(drives, role: .bauen) { return 1 }
         let installed = AIRunner.installedDrives()
         guard !installed.isEmpty else {
             UI.err("Keine KI-CLI (claude, codex, agy, copilot) gefunden.")
@@ -565,7 +620,7 @@ enum WorkflowCommands {
         if let explicitDrive {
             chosenKind = explicitDrive
         } else {
-            switch pickDrive(installed: installed, preferred: org.cli.develop,
+            switch pickDrive(installed: installed, preferred: drives.config.develop,
                              title: "Mit welcher KI möchtest du in \(UI.t(project.name)) arbeiten?") {
             case .chosen(let kind): chosenKind = kind
             case .cancelled: return 0
@@ -576,6 +631,11 @@ enum WorkflowCommands {
             UI.err("\(chosenKind.label) (`\(chosenKind.binaryName)`) ist auf diesem Rechner nicht installiert.")
             return 1
         }
+        // the model follows the AI that really runs
+        let driveName = DriveName(chosenKind)
+        guard let model = startModel(ctx: ctx, role: .bauen, drive: driveName, project: project.name, explicit: explicitModel)
+        else { return 1 }
+        let driveSource = explicitDrive == nil && chosenKind == drives.config.develop ? drives.sources[.bauen] : nil
 
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var selectedItem: WorkItem?
@@ -639,10 +699,14 @@ enum WorkflowCommands {
 
         UI.header("Starte \(chosenKind.label)", subtitle: UI.t("\(project.name) · \(cwd)"))
         if let item = selectedItem { UI.info("Vorhaben: \(item.tag) – \(UI.t(item.title))") }
+        printStartLines(role: .bauen, drive: driveName, driveSource: driveSource, project: project.name, model: model)
         print("  \(UI.dim("Nach dem Beenden landest du automatisch wieder in rb."))")
         print()
 
-        let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt)
+        let started = Date()
+        let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt, model: model.model)
+        hintIfModelRejected(role: .bauen, drive: driveName, project: project.name, model: model, interactive: true,
+                            exitCode: code, since: started)
         print()
 
         // 126/127: the AI never ran – nothing was built, so the item goes back to how it was.
@@ -708,9 +772,11 @@ enum WorkflowCommands {
 
     // MARK: - Release (Pure AI-Session Handoff)
 
-    static func releaseWithAI(ctx: CLIContext, project: ProjectEntry, versionHint: String? = nil, explicitDrive: DriveKind? = nil) -> Int32 {
+    static func releaseWithAI(ctx: CLIContext, project: ProjectEntry, versionHint: String? = nil, explicitDrive: DriveKind? = nil,
+                              model explicitModel: ModelName? = nil) -> Int32 {
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        let org = ctx.pool.loadOrganization()
+        let drives = ctx.pool.drives(project: project.name)
+        if explicitDrive == nil, !projectDriveUsable(drives, role: .bauen) { return 1 }
         let installed = AIRunner.installedDrives()
         guard !installed.isEmpty else {
             UI.err("Keine KI-CLI gefunden.")
@@ -720,13 +786,17 @@ enum WorkflowCommands {
         if let explicitDrive {
             chosen = explicitDrive
         } else {
-            switch pickDrive(installed: installed, preferred: org.cli.develop,
+            switch pickDrive(installed: installed, preferred: drives.config.develop,
                              title: "Mit welcher KI möchtest du eine neue Fassung von \(UI.t(project.name)) veröffentlichen?") {
             case .chosen(let kind): chosen = kind
             case .cancelled: return 0
             case .invalid: return 2
             }
         }
+        let driveName = DriveName(chosen)
+        guard let model = startModel(ctx: ctx, role: .bauen, drive: driveName, project: project.name, explicit: explicitModel)
+        else { return 1 }
+        let driveSource = explicitDrive == nil && chosen == drives.config.develop ? drives.sources[.bauen] : nil
 
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         let ver = versionHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -738,33 +808,58 @@ enum WorkflowCommands {
         Das aktuelle Projekt-Backlog findest du in `.relaybox/backlog.md`.
         """
         UI.header("Neue Fassung veröffentlichen · \(chosen.label)", subtitle: UI.t("\(project.name) · \(cwd)"))
+        printStartLines(role: .bauen, drive: driveName, driveSource: driveSource, project: project.name, model: model)
         print("  \(UI.dim("Die KI übernimmt den gesamten Release-Prozess. Danach landest du wieder in rb."))")
         print()
-        return AIRunner.launchInteractive(drive: chosen, cwd: cwd, initialPrompt: prompt)
+        let started = Date()
+        let code = AIRunner.launchInteractive(drive: chosen, cwd: cwd, initialPrompt: prompt, model: model.model)
+        hintIfModelRejected(role: .bauen, drive: driveName, project: project.name, model: model, interactive: true,
+                            exitCode: code, since: started)
+        return code
     }
 
     // MARK: - Propose Ideas / Elaborate / Cross-AI Review / Design & Assets
 
-    static func proposeIdeas(ctx: CLIContext, project: ProjectEntry, driveOverride: DriveKind? = nil) -> Int32 {
+    static func proposeIdeas(ctx: CLIContext, project: ProjectEntry, driveOverride: DriveKind? = nil,
+                             model explicitModel: ModelName? = nil) -> Int32 {
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
+        let drives = ctx.pool.drives(project: project.name)
+        if driveOverride == nil, !projectDriveUsable(drives, role: .planen) { return 1 }
+        let drive = driveOverride ?? drives.config.plan
+        let driveName = DriveName(drive)
+        guard let model = startModel(ctx: ctx, role: .planen, drive: driveName, project: project.name, explicit: explicitModel)
+        else { return 1 }
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         UI.header("Ideen vorschlagen · \(drive.label)", subtitle: UI.t(project.name))
+        printStartLines(role: .planen, drive: driveName, driveSource: driveOverride == nil ? drives.sources[.planen] : nil,
+                        project: project.name, model: model)
         let prompt = """
         Sieh dir dieses Projekt und das offene Backlog in `.relaybox/backlog.md` an.
         Schlage 4 konkrete, sinnvolle Ideen oder Verbesserungen für das Backlog vor (auf Deutsch, Alltagssprache) und besprich mit mir, welche wir anlegen wollen.
         Für jede bestätigte Idee lege sie direkt per `rb neu "<Titel>" -d "<Beschreibung>"` an.
         """
-        return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
+        let started = Date()
+        let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model)
+        hintIfModelRejected(role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
+                            exitCode: code, since: started)
+        return code
     }
 
-    static func elaborateItem(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind? = nil) -> Int32 {
+    static func elaborateItem(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind? = nil,
+                              model explicitModel: ModelName? = nil) -> Int32 {
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         guard let item = resolveItem(ctx, ref, in: items, places: [project.name], command: "ausarbeiten") else { return 1 }
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.plan
+        let drives = ctx.pool.drives(project: project.name)
+        if driveOverride == nil, !projectDriveUsable(drives, role: .planen) { return 1 }
+        let drive = driveOverride ?? drives.config.plan
+        let driveName = DriveName(drive)
+        guard let model = startModel(ctx: ctx, role: .planen, drive: driveName, project: project.name, explicit: explicitModel)
+        else { return 1 }
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         UI.header("Ausarbeiten & Splitten · \(item.tag)", subtitle: "\(UI.t(project.name)) · \(drive.label)")
+        printStartLines(role: .planen, drive: driveName, driveSource: driveOverride == nil ? drives.sources[.planen] : nil,
+                        project: project.name, model: model)
         let prompt = """
         Arbeite Vorhaben \(item.tag) („\(item.title)“) gemeinsam mit mir aus.
         Bisherige Beschreibung: \(item.details.isEmpty ? "(leer)" : item.details)
@@ -773,7 +868,11 @@ enum WorkflowCommands {
         2. Schlage klare Abnahmekriterien vor.
         3. Wenn das Vorhaben größer ist, schlage vor, es in ein Feature mit kleinen Einzelvorhaben aufzusplitten (und lege bestätigte Teilvorhaben per `rb neu` an).
         """
-        return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
+        let started = Date()
+        let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model)
+        hintIfModelRejected(role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
+                            exitCode: code, since: started)
+        return code
     }
 
     static func reviewAndMerge(
@@ -783,9 +882,11 @@ enum WorkflowCommands {
         autoMergeFlag: Bool,
         reviewerOverride: DriveKind?,
         developedWithOverride: DriveKind?,
-        sessionDrive: DriveKind? = nil
+        sessionDrive: DriveKind? = nil,
+        model explicitModel: ModelName? = nil
     ) -> Int32 {
-        let org = ctx.pool.loadOrganization()
+        // the project's AIs: the assumed builder when nothing is recorded, and the reviewer
+        let drives = ctx.pool.drives(project: project.name)
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var targetItem: WorkItem?
         if let itemRef {
@@ -798,7 +899,7 @@ enum WorkflowCommands {
         }
         // every AI that built since the last passed review counts – `--entwickelt-mit` replaces the list by one AI
         let devDrives = DriveRules.reviewedBuilders(recorded: targetItem?.developerDrives ?? [], session: sessionDrive,
-                                                    override: developedWithOverride, configured: org.cli.develop)
+                                                    override: developedWithOverride, configured: drives.config.develop)
         // Copilot may have run any vendor's model: only the user can say whose work a reviewer would check
         if devDrives.contains(.copilot) {
             let subject = targetItem.map { "\($0.tag) wurde" } ?? "Die letzten Änderungen wurden"
@@ -818,7 +919,9 @@ enum WorkflowCommands {
                 return 2
             }
             reviewer = explicit
-        } else if let chosen = org.cli.effectiveReview(developedWith: devDrives) {
+        } else if !projectDriveUsable(drives, role: .pruefen) {
+            return 1
+        } else if let chosen = drives.config.effectiveReview(developedWith: devDrives) {
             reviewer = chosen
         } else {
             let subject = targetItem.map { "Für \($0.tag)" } ?? "Für die letzten Änderungen"
@@ -847,11 +950,18 @@ enum WorkflowCommands {
             UI.err("\(item.tag): \(UI.t(problem))")
             return 1
         }
-        let autoMerge = autoMergeFlag || org.cli.autoMergeAfterGreenReview
+        // the model follows the reviewer that really runs
+        let reviewerName = DriveName(reviewer)
+        guard let model = startModel(ctx: ctx, role: .pruefen, drive: reviewerName, project: project.name, explicit: explicitModel)
+        else { return 1 }
+        let reviewerSource = reviewerOverride == nil && reviewer == drives.config.review ? drives.sources[.pruefen] : nil
+        // the two switches are the same for all projects
+        let autoMerge = autoMergeFlag || drives.config.autoMergeAfterGreenReview
         UI.header("Zweit-KI-Prüfung · \(reviewer.label)", subtitle: "\(UI.t(project.name)) · entwickelt mit \(devSlugs)")
         UI.info("\(reviewer.label) prüft jetzt die letzten Änderungen. Das kann einige Minuten dauern – der Bericht erscheint am Ende. Abbrechen: Ctrl-C")
-        let mayRunCommands = org.cli.reviewMayRunCommands
+        let mayRunCommands = drives.config.reviewMayRunCommands
         print("  \(UI.dim("• " + reviewRightsLine(reviewer: reviewer, mayRunCommands: mayRunCommands)))")
+        printStartLines(role: .pruefen, drive: reviewerName, driveSource: reviewerSource, project: project.name, model: model)
         // the reviewer's report only comes at the end: say so now, even when the output goes into a pipe
         Console.flush()
 
@@ -867,7 +977,8 @@ enum WorkflowCommands {
         (oder statt der zweiten Zeile: ERGEBNIS: ZURUECK <konkreter Grund>)
         """
 
-        let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt, allowCommands: mayRunCommands)
+        let started = Date()
+        let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt, allowCommands: mayRunCommands, model: model.model)
         if res.interrupted {
             print()
             UI.err("Prüfung abgebrochen.\(targetItem.map { " \($0.tag) bleibt unverändert." } ?? "")")
@@ -886,6 +997,8 @@ enum WorkflowCommands {
                 .first { !$0.isEmpty }
                 .map { " " + UI.t(String($0.prefix(300))) } ?? ""
             UI.err("Prüfung nicht durchgeführt: \(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)).\(firstError)")
+            hintIfModelRejected(role: .pruefen, drive: reviewerName, project: project.name, model: model, interactive: false,
+                                exitCode: res.exitCode, since: started)
             return 1
         }
         let unchanged = targetItem.map { " \($0.tag) bleibt unverändert." } ?? ""
@@ -970,8 +1083,12 @@ enum WorkflowCommands {
 
     static let copilotCannotReview = DriveRules.copilotCannotReview
 
-    static func runDesign(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DesignDrive?) -> Int32 {
-        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
+    static func runDesign(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DesignDrive?,
+                          model explicitModel: ModelName? = nil) -> Int32 {
+        let drives = ctx.pool.drives(project: project.name)
+        if driveOverride == nil, !projectDriveUsable(drives, role: .design) { return 1 }
+        let drive = driveOverride ?? drives.config.effectiveDesign
+        let driveName = DriveName(drive)
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var item: WorkItem?
         switch ctx.pool.lookupItem(ref, in: items) {
@@ -980,7 +1097,11 @@ enum WorkflowCommands {
         default: guard resolveItem(ctx, ref, in: items, places: [project.name], command: "design") != nil else { return 1 }
         }
         guard let cwd = localFolder(ctx, project) else { return 1 }
+        guard let model = startModel(ctx: ctx, role: .design, drive: driveName, project: project.name, explicit: explicitModel)
+        else { return 1 }
         UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(UI.t(project.name)) · Claude Design, GPT oder Gemini")
+        printStartLines(role: .design, drive: driveName, driveSource: driveOverride == nil ? drives.sources[.design] : nil,
+                        project: project.name, model: model)
         guard prepareDesignSession(drive, image: false, cwd: cwd) else { return 1 }
         let subject = item.map { DesignDrive.subject(tag: $0.tag, title: $0.title, details: $0.details) } ?? ref
         let prompt = drive.firstPrompt(brief: drive.brief(for: subject))
@@ -998,7 +1119,10 @@ enum WorkflowCommands {
             sessionNoteID = note.id
             ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         }
-        let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt)
+        let started = Date()
+        let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt, model: model.model)
+        hintIfModelRejected(role: .design, drive: driveName, project: project.name, model: model, interactive: true,
+                            exitCode: code, since: started)
         // 126/127: the AI never ran – nothing was designed or built, so the note goes again.
         if (code == 126 || code == 127), let picked = item, let sessionNoteID {
             do {
@@ -1015,13 +1139,25 @@ enum WorkflowCommands {
         return code
     }
 
-    static func runAsset(ctx: CLIContext, project: ProjectEntry, description: String, driveOverride: DesignDrive?) -> Int32 {
-        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
+    static func runAsset(ctx: CLIContext, project: ProjectEntry, description: String, driveOverride: DesignDrive?,
+                         model explicitModel: ModelName? = nil) -> Int32 {
+        let drives = ctx.pool.drives(project: project.name)
+        if driveOverride == nil, !projectDriveUsable(drives, role: .design) { return 1 }
+        let drive = driveOverride ?? drives.config.effectiveDesign
+        let driveName = DriveName(drive)
         guard let cwd = localFolder(ctx, project) else { return 1 }
+        guard let model = startModel(ctx: ctx, role: .design, drive: driveName, project: project.name, explicit: explicitModel)
+        else { return 1 }
         UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(UI.t(project.name)) · Claude Design, GPT oder Gemini")
+        printStartLines(role: .design, drive: driveName, driveSource: driveOverride == nil ? drives.sources[.design] : nil,
+                        project: project.name, model: model)
         guard prepareDesignSession(drive, image: true, cwd: cwd) else { return 1 }
         let prompt = drive.firstPrompt(brief: drive.imageBrief(description))
-        return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt)
+        let started = Date()
+        let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt, model: model.model)
+        hintIfModelRejected(role: .design, drive: driveName, project: project.name, model: model, interactive: true,
+                            exitCode: code, since: started)
+        return code
     }
 
     /// Before a Claude Design session: Claude Code must be there, new enough and signed in with a claude.ai account –
@@ -1059,142 +1195,351 @@ enum WorkflowCommands {
         return true
     }
 
-    /// The overview of `rb antriebe`: one row per role word of `rb antriebe setzen`, the AI's name with its
-    /// short name and a dimmed explanation (same words as the app's settings). The review row shows the
-    /// reviewer that really runs.
-    static func printDrives(_ org: Organization) {
-        func drive(_ kind: DriveKind) -> String {
-            UI.pad("\(UI.bold(kind.label)) [\(kind.cliSlug)]", to: 31)
-        }
-        func design(_ kind: DesignDrive) -> String {
-            UI.pad("\(UI.bold(kind.label)) [\(kind.cliSlug)]", to: 31)
+    /// The table of `rb antriebe [-p <Projekt>]`: per role the AI (label and short name), its model and a dimmed
+    /// explanation – with a project the values that apply there, what deviates and what would apply otherwise
+    /// (`DriveOverview`), then the two switches, which are the same for all projects.
+    static func printDrives(_ org: Organization, project: String?) {
+        let overview = DriveOverview.make(org: org, project: project)
+        if let header = overview.header { print("  \(UI.bold(UI.t(header)))") }
+        for row in overview.rows {
+            let role = UI.pad(row.role.rawValue, to: 14)
+            guard row.problem == nil, let drive = row.drive else {
+                print("  \(role) \(UI.red(UI.t(row.problem ?? "")))")
+                continue
+            }
+            let name = UI.pad("\(UI.bold(drive.label)) [\(drive.slug)]", to: 31)
+            let modelText = TerminalText.fit(UI.t(row.model), width: 21)
+            let model = row.modelInvalid ? UI.red(modelText)
+                : row.model == DriveOverview.standardModel ? UI.dim(modelText) : modelText
+            print("  \(role) \(name) \(model) \(UI.dim(UI.t(row.note)))")
         }
         func toggle(_ on: Bool) -> String { UI.pad(on ? UI.green("an") : UI.dim("aus"), to: 31) }
-        let rows: [(String, String, String)] = [
-            ("bauen", drive(org.cli.develop), "Standard-KI zum Entwickeln"),
-            ("planen", drive(org.cli.plan), "Planen & Aufteilen"),
-            ("pruefen", drive(org.cli.effectiveReview(developedWith: org.cli.develop)),
-             "Zweit-KI, immer anderer Hersteller als „bauen“"),
-            ("design", design(org.cli.effectiveDesign), "Design & Bilder: codex, agy oder claude-design"),
-            ("auto-merge", toggle(org.cli.autoMergeAfterGreenReview),
-             "Nach bestandener Prüfung automatisch als Fertig markieren"),
-            ("pruef-befehle", toggle(org.cli.reviewMayRunCommands),
-             "Prüf-KI darf im Projektordner Befehle ausführen (für Tests)"),
+        let switches: [(String, Bool, String)] = [
+            ("auto-merge", org.cli.autoMergeAfterGreenReview, "Nach bestandener Prüfung automatisch als Fertig markieren"),
+            ("pruef-befehle", org.cli.reviewMayRunCommands, "Prüf-KI darf im Projektordner Befehle ausführen (für Tests)"),
         ]
-        for (role, value, explanation) in rows {
-            print("  \(UI.pad(role, to: 14)) \(value) \(UI.dim(explanation))")
+        for (word, on, explanation) in switches {
+            let note = project == nil ? explanation : explanation + " · gilt für alle Projekte"
+            print("  \(UI.pad(word, to: 14)) \(toggle(on)) \(String(repeating: " ", count: 21)) \(UI.dim(note))")
         }
     }
 
-    static func drivesCommand(ctx: CLIContext, args: [String]) -> Int32 {
-        let org = ctx.pool.loadOrganization()
-        if let first = args.first {
-            guard ["setzen", "set"].contains(first.lowercased()) else {
-                UI.err("Unbekannt: „rb antriebe \(UI.t(args.joined(separator: " ")))“. Möglich: rb antriebe · rb antriebe setzen <Rolle> <KI>")
-                return 2
-            }
-            guard args.count >= 3 else {
-                UI.err("Nutzung: rb antriebe setzen <bauen|planen|pruefen> <claude|codex|agy|copilot>")
-                UI.errHint("rb antriebe setzen design <codex|agy|claude-design>  oder  rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>")
-                return 2
-            }
-            let role = args[1].lowercased()
-            let val = args[2]
-            // only the one role is written (read fresh right before), so other roles and unknown values stay
-            let change: (inout Organization) -> Void
-            // a reviewer the new builder rules out is switched in the same step: (old, new, builder)
-            var switched: (DriveKind, DriveKind, DriveKind)?
-            // after setting Claude Design: say so when this machine has no fitting Claude Code
-            var checkClaudeForDesign = false
-            if role == "auto-merge" || role == "pruef-befehle" || role == "prüf-befehle" {
-                let on: Bool
-                switch val.lowercased() {
-                case "an", "on", "1", "true", "ja": on = true
-                case "aus", "off", "0", "false", "nein": on = false
-                default:
-                    UI.err("Für \(role) bitte „an“ oder „aus“ angeben.")
-                    return 2
-                }
-                if role == "auto-merge" {
-                    change = { $0.cli.autoMergeAfterGreenReview = on }
-                } else {
-                    change = { $0.cli.reviewMayRunCommands = on }
-                }
-            } else if role == "design" || role == "asset" {
-                guard let design = DesignDrive.fromCLI(val) else {
-                    if let kind = DriveKind.fromCLI(val) {
-                        UI.err("Für Design & Bilder sind GPT (codex), Gemini (agy) oder Claude Design (claude-design) erlaubt – nicht \(kind.label).")
-                    } else {
-                        UI.err(CLIArguments.unknownDesignDrive(UI.t(val)))
-                    }
-                    return 2
-                }
-                change = { $0.cli.design = design }
-                if design == .claudeDesign { checkClaudeForDesign = true }
-            } else if DriveKind.fromCLI(val) == nil {
-                UI.err("Unbekannte KI „\(UI.t(val))“. Erlaubt: claude, codex, agy, copilot.")
-                return 2
-            } else if let kind = DriveKind.fromCLI(val) {
-                switch role {
-                case "bauen", "develop":
-                    let installed = AIRunner.installedDrives()
-                    change = { org in
-                        let before = org.cli.review
-                        let result = org.cli.settingDevelop(kind, installed: installed)
-                        org.cli = result.config
-                        switched = result.changedReviewer.map { (before, $0, kind) }
-                    }
-                case "planen", "plan": change = { $0.cli.plan = kind }
-                case "pruefen", "prüfen", "review":
-                    guard kind != .copilot else {
-                        UI.err(copilotCannotReview)
-                        return 2
-                    }
-                    guard DriveRules.canReview(reviewer: kind, developedWith: org.cli.develop) else {
-                        UI.err("Prüfer darf nicht vom selben Hersteller wie der Bau-Antrieb (\(org.cli.develop.label)) sein.")
-                        return 2
-                    }
-                    change = { $0.cli.review = kind }
-                default:
-                    UI.err("Unbekannte Rolle „\(UI.t(role))“ (bauen, planen, pruefen, design, auto-merge, pruef-befehle).")
-                    return 2
-                }
-            } else {
-                return 2
-            }
-            do {
-                try ctx.pool.updateOrganization(change)
-            } catch {
-                UI.err(UI.t("Konnte Antriebe nicht speichern: \(error.localizedDescription)"))
-                return 1
-            }
-            UI.ok("Gespeichert.")
-            if let (old, new, builder) = switched {
-                UI.warn(CLIDriveConfig.reviewerSwitchedMessage(from: old, to: new, developer: builder))
-                if AIRunner.findBinary(new.binaryName) == nil {
-                    UI.warn("\(new.label) ist auf diesem Rechner nicht installiert.")
-                }
-            }
-            if checkClaudeForDesign {
-                let version = AIRunner.findBinary(DriveKind.claude.binaryName).map {
-                    let r = Shell.run(executable: $0, arguments: ["--version"], timeout: 5)
-                    return r.stdout + "\n" + r.stderr
-                }
-                if ClaudeDesignCheck.versionProblem(version ?? "") != nil { UI.warn(ClaudeDesignCheck.needsClaudeCode) }
-            }
-            print()
-            printDrives(ctx.pool.loadOrganization())
-            print()
+    /// `rb antriebe …`: show, set the AI of a role, set its model. Only an explicit `-p` (`project`) aims at a project –
+    /// the current folder (`folderProject`) never does; it only adds hints.
+    static func drivesCommand(ctx: CLIContext, args: [String], project: ProjectEntry?, folderProject: ProjectEntry?) -> Int32 {
+        let kiFlag: String?
+        switch CLIArguments.optionValue("--ki", in: args, what: "die KI") {
+        case .success(let value): kiFlag = value
+        case .failure(let error):
+            UI.err(error.message)
+            return 2
+        }
+        let words = CLIArguments.positionals(args, valueOptions: ["--ki"])
+        let first = words.first?.lowercased()
+        if kiFlag != nil, first != "modell", first != "model" {
+            UI.err("--ki gibt es nur bei rb antriebe modell.")
+            return 2
+        }
+        switch first {
+        case nil:
+            showDrives(ctx: ctx, project: project, folderProject: folderProject)
             return 0
+        case "setzen"?, "set"?:
+            return setDriveCommand(ctx: ctx, words: words, project: project, folderProject: folderProject)
+        case "modell"?, "model"?:
+            return setModelCommand(ctx: ctx, words: words, kiFlag: kiFlag, project: project)
+        default:
+            UI.err("Unbekannt: „rb antriebe \(UI.t(args.joined(separator: " ")))“. \(DriveMessages.possibleForms)")
+            return 2
+        }
+    }
+
+    static func showDrives(ctx: CLIContext, project: ProjectEntry?, folderProject: ProjectEntry?) {
+        let org = ctx.pool.loadOrganization()
+        UI.header("KI-Antriebe & Regeln", subtitle: "Kreuz-Prüfung aktiv · Design: GPT, Gemini oder Claude Design")
+        printDrives(org, project: project?.name)
+        print()
+        if project == nil, let folder = folderProject,
+           !DriveOverview.make(org: org, project: folder.name).deviatingRoles.isEmpty {
+            print("  \(UI.dim(UI.t(DriveMessages.projectDeviates(folder.name))))")
+        }
+        print("  \(UI.dim(DriveMessages.changeDriveHint))")
+        print("  \(UI.dim(DriveMessages.changeModelHint))")
+        print("  \(UI.dim("Regeln: rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>"))")
+        print()
+    }
+
+    /// `rb antriebe setzen <Rolle> <KI|wie-alle> [-p <Projekt>]` and the two switches.
+    static func setDriveCommand(ctx: CLIContext, words: [String], project: ProjectEntry?, folderProject: ProjectEntry?) -> Int32 {
+        guard words.count >= 3 else {
+            UI.err("Nutzung: rb antriebe setzen <bauen|planen|pruefen> <claude|codex|agy|copilot> [-p <Projekt>]")
+            UI.errHint("rb antriebe setzen design <codex|agy|claude-design>  ·  rb antriebe setzen doku <claude|codex|agy|bau-ki>")
+            UI.errHint("rb antriebe setzen <Rolle> wie-alle -p <Projekt>  ·  rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>")
+            return 2
+        }
+        let roleWord = words[1].lowercased()
+        let value = words[2]
+        if ["auto-merge", "pruef-befehle", "prüf-befehle"].contains(roleWord) {
+            guard project == nil else {
+                UI.err(DriveMessages.switchesForAllProjects)
+                return 2
+            }
+            let on: Bool
+            switch value.lowercased() {
+            case "an", "on", "1", "true", "ja": on = true
+            case "aus", "off", "0", "false", "nein": on = false
+            default:
+                UI.err("Für \(UI.t(roleWord)) bitte „an“ oder „aus“ angeben.")
+                return 2
+            }
+            let isAutoMerge = roleWord == "auto-merge"
+            return saveForAllProjects(ctx: ctx, change: { org in
+                if isAutoMerge { org.cli.autoMergeAfterGreenReview = on } else { org.cli.reviewMayRunCommands = on }
+            })
+        }
+        guard let role = DriveRole.fromCLI(roleWord) else {
+            UI.err("Unbekannte Rolle „\(UI.t(roleWord))“ (bauen, planen, pruefen, design, doku, auto-merge, pruef-befehle).")
+            return 2
+        }
+        let wieAlle = value.lowercased() == "wie-alle"
+        if let project {
+            return setProjectDrive(ctx: ctx, role: role, value: wieAlle ? nil : value, project: project)
+        }
+        guard !wieAlle else {
+            UI.err(DriveMessages.wieAlleNeedsProject)
+            return 2
         }
 
-        UI.header("KI-Antriebe & Regeln", subtitle: "Kreuz-Prüfung aktiv · Design: GPT, Gemini oder Claude Design")
-        printDrives(org)
+        // for all projects: only the one role is written (read fresh right before), so other roles and unknown values stay
+        if let problem = DriveChoice.problem(setting: role, to: value, base: ctx.pool.drives(project: nil)) {
+            UI.err(UI.t(problem))
+            return 2
+        }
+        let buildDrive = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == DriveSettings.buildDriveWord
+        let kind = DriveKind.fromCLI(value)
+        let design = DesignDrive.fromCLI(value)
+        // a reviewer the new builder rules out is switched in the same step: (old, new, builder)
+        var switched: (DriveKind, DriveKind, DriveKind)?
+        let change: (inout Organization) -> Void
+        let slug: String
+        switch role {
+        case .bauen:
+            guard let kind else { return 2 }
+            let installed = AIRunner.installedDrives()
+            change = { org in
+                let before = org.cli.review
+                let result = org.cli.settingDevelop(kind, installed: installed)
+                org.cli = result.config
+                switched = result.changedReviewer.map { (before, $0, kind) }
+            }
+            slug = kind.cliSlug
+        case .planen:
+            guard let kind else { return 2 }
+            change = { $0.cli.plan = kind }
+            slug = kind.cliSlug
+        case .pruefen:
+            guard let kind else { return 2 }
+            change = { $0.cli.review = kind }
+            slug = kind.cliSlug
+        case .design:
+            guard let design else { return 2 }
+            change = { $0.cli.design = design }
+            slug = design.cliSlug
+        case .doku:
+            let chosen = buildDrive ? nil : kind
+            change = { $0.cli.document = chosen }
+            slug = chosen?.cliSlug ?? DriveSettings.buildDriveWord
+        }
+        return saveForAllProjects(ctx: ctx, switched: { switched }, change: change, after: {
+            if role == .design, design == .claudeDesign { warnIfClaudeCantDesign() }
+            let org = ctx.pool.loadOrganization()
+            let own = ctx.projects.map(\.name).filter { org.drives.perProject[$0]?[role] != nil }.sorted()
+            if let line = DriveMessages.projectsKeepTheirOwn(own) { print("  \(UI.dim(UI.t(line)))") }
+            if let folder = folderProject {
+                print("  \(UI.dim(UI.t(DriveMessages.onlyForProjectHint(role: role, value: slug, project: folder.name))))")
+            }
+        })
+    }
+
+    /// Writes a change of the settings for all projects (`cli`), says so and shows the table. `switched` tells about a
+    /// reviewer switched in the same step; `after` adds lines before the table.
+    static func saveForAllProjects(ctx: CLIContext, switched: () -> (DriveKind, DriveKind, DriveKind)? = { nil },
+                                   change: (inout Organization) -> Void, after: () -> Void = {}) -> Int32 {
+        do {
+            try ctx.pool.updateOrganization(change)
+        } catch {
+            UI.err(UI.t("Konnte Antriebe nicht speichern: \(error.localizedDescription)"))
+            return 1
+        }
+        UI.ok("Gespeichert.")
+        if let (old, new, builder) = switched() {
+            UI.warn(CLIDriveConfig.reviewerSwitchedMessage(from: old, to: new, developer: builder))
+            if AIRunner.findBinary(new.binaryName) == nil {
+                UI.warn("\(new.label) ist auf diesem Rechner nicht installiert.")
+            }
+        }
+        after()
         print()
-        print("  \(UI.dim("Ändern: rb antriebe setzen <bauen|planen|pruefen> <claude|codex|agy|copilot>"))")
-        print("  \(UI.dim("        rb antriebe setzen design <codex|agy|claude-design>"))")
-        print("  \(UI.dim("        rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>"))")
+        printDrives(ctx.pool.loadOrganization(), project: nil)
         print()
+        return 0
+    }
+
+    /// After setting Claude Design: say so when this machine has no fitting Claude Code.
+    static func warnIfClaudeCantDesign() {
+        let version = AIRunner.findBinary(DriveKind.claude.binaryName).map {
+            let r = Shell.run(executable: $0, arguments: ["--version"], timeout: 5)
+            return r.stdout + "\n" + r.stderr
+        }
+        if ClaudeDesignCheck.versionProblem(version ?? "") != nil { UI.warn(ClaudeDesignCheck.needsClaudeCode) }
+    }
+
+    /// `rb antriebe setzen <Rolle> <KI|wie-alle> -p <Projekt>` (`value` nil = wie-alle): only `kiJeProjekt` of this
+    /// project is written (`TaskPool.setProjectDrive`), `cli` stays.
+    static func setProjectDrive(ctx: CLIContext, role: DriveRole, value: String?, project: ProjectEntry) -> Int32 {
+        let name = project.name
+        let before = ctx.pool.drives(project: name)
+        let oldDrive = DriveName.of(role, in: before.config)
+        let switched: DriveKind?
+        do {
+            switched = try ctx.pool.setProjectDrive(value, role: role, project: name, installed: AIRunner.installedDrives())
+        } catch TaskPool.PoolError.invalidDrive(let sentence) {
+            UI.err(UI.t(sentence))
+            return 2
+        } catch {
+            UI.err(UI.t("Konnte Antriebe nicht speichern: \(error.localizedDescription)"))
+            return 1
+        }
+        let org = ctx.pool.loadOrganization()
+        let after = DriveChoice.effective(cli: org.cli, project: name, settings: org.drives)
+        let newDrive = DriveName.of(role, in: after.config)
+        let globalDrive = DriveName.of(role, in: org.cli)
+        if value == nil {
+            UI.ok(UI.t(DriveMessages.removedProjectDrive(role: role, project: name, global: globalDrive)))
+        } else if role == .doku, after.entries[.doku] == DriveSettings.buildDriveWord {
+            UI.ok(UI.t(DriveMessages.savedProjectDocumentByBuilder(project: name, builder: newDrive)))
+        } else {
+            UI.ok(UI.t(DriveMessages.savedProjectDrive(role: role, project: name, drive: newDrive, global: globalDrive)))
+        }
+        if let switched {
+            UI.warn(UI.t(DriveMessages.reviewerSwitchedInProject(from: before.config.review, to: switched,
+                                                                 developer: after.config.develop, project: name)))
+            if AIRunner.findBinary(switched.binaryName) == nil {
+                UI.warn("\(switched.label) ist auf diesem Rechner nicht installiert.")
+            }
+        }
+        if role == .design, after.config.effectiveDesign == .claudeDesign, oldDrive.slug != newDrive.slug {
+            warnIfClaudeCantDesign()
+        }
+        // a model entered for the AI the project used before doesn't go along
+        if oldDrive.slug != newDrive.slug, let model = org.models.perProject[name]?[role]?[oldDrive.slug],
+           !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let newModel = ModelChoice.resolve(role: role, drive: newDrive.slug, project: name, explicit: nil,
+                                               settings: org.models).model
+            let line = DriveMessages.modelStaysWithItsDrive(model: model, old: oldDrive, new: newDrive, newModel: newModel,
+                                                            role: role, project: name)
+            print("  \(UI.dim(UI.t(line)))")
+        }
+        print()
+        printDrives(org, project: name)
+        print()
+        return 0
+    }
+
+    /// `rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]`.
+    static func setModelCommand(ctx: CLIContext, words: [String], kiFlag: String?, project: ProjectEntry?) -> Int32 {
+        guard words.count >= 3 else {
+            UI.err(DriveMessages.modelUsage)
+            return 2
+        }
+        guard let role = DriveRole.fromCLI(words[1]) else {
+            UI.err(DriveMessages.unknownRole(words[1]))
+            return 2
+        }
+        let value = words[2]
+        let word = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if word == "wie-alle", project == nil {
+            UI.err(DriveMessages.wieAlleNeedsProject)
+            return 2
+        }
+        let name = project?.name
+        let drives = ctx.pool.drives(project: name)
+        let current = DriveName.of(role, in: drives.config)
+        let target: DriveName
+        if let raw = kiFlag {
+            if role == .design {
+                guard let design = DesignDrive.fromCLI(raw) else {
+                    UI.err(UI.t(DriveKind.fromCLI(raw).map(CLIArguments.designRule) ?? CLIArguments.unknownDesignDrive(raw)))
+                    return 2
+                }
+                target = DriveName(design)
+            } else {
+                guard let kind = DriveKind.fromCLI(raw) else {
+                    UI.err(UI.t(DriveChoice.unknownDrive(raw)))
+                    return 2
+                }
+                if role == .pruefen, kind == .copilot {
+                    UI.err(DriveRules.copilotCannotReview)
+                    return 2
+                }
+                if role == .doku, let problem = DriveRules.documentProblem(kind) {
+                    UI.err(problem)
+                    return 2
+                }
+                target = DriveName(kind)
+            }
+        } else {
+            // the AI the project names must be usable – else the model would land with another AI
+            if let line = DriveMessages.invalidProjectDrive(drives, role: role) {
+                UI.err(UI.t(line))
+                return 2
+            }
+            target = current
+        }
+        guard AIRunner.takesModel(target.program) else {
+            UI.err(AIRunner.modelNotTakenMessage(target.program))
+            return 2
+        }
+        let stored: String?
+        let model: ModelName?
+        switch word {
+        case "standard":
+            stored = name == nil ? nil : ""
+            model = nil
+        case "wie-alle":
+            stored = nil
+            model = nil
+        default:
+            guard let parsed = ModelName(value) else {
+                UI.err(UI.t(ModelName.problem(value) ?? ""))
+                return 2
+            }
+            stored = parsed.value
+            model = parsed
+        }
+        do {
+            try ctx.pool.setModel(stored, role: role, drive: target.slug, project: name)
+        } catch TaskPool.PoolError.invalidModel(let sentence) {
+            UI.err(UI.t(sentence))
+            return 2
+        } catch TaskPool.PoolError.invalidDrive(let sentence) {
+            UI.err(UI.t(sentence))
+            return 2
+        } catch {
+            UI.err(UI.t("Konnte das Modell nicht speichern: \(error.localizedDescription)"))
+            return 1
+        }
+        if word == "wie-alle", let name {
+            let models = ctx.pool.loadOrganization().models
+            let global = ModelChoice.resolve(role: role, drive: target.slug, project: nil, explicit: nil, settings: models).model
+            UI.ok(UI.t(DriveMessages.removedProjectModel(role: role, drive: target, global: global, project: name)))
+        } else {
+            UI.ok(UI.t(DriveMessages.savedModel(role: role, drive: target, model: model, project: name)))
+        }
+        print("  \(UI.dim(DriveMessages.modelNotChecked(target)))")
+        if target.slug != current.slug {
+            print("  \(UI.dim(UI.t(DriveMessages.modelForOtherDrive(role: role, current: current, chosen: target, project: name))))")
+        }
         return 0
     }
 }

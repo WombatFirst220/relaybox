@@ -348,7 +348,7 @@ public enum DriveChoice {
         }
     }
 
-    static func unknownDrive(_ raw: String) -> String {
+    public static func unknownDrive(_ raw: String) -> String {
         "Unbekannte KI „\(shown(raw))“. Erlaubt: \(CLIArguments.driveNames)."
     }
 }

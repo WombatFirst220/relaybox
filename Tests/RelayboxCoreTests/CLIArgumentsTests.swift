@@ -58,6 +58,49 @@ final class CLIArgumentsTests: XCTestCase {
                        "Unbekannte KI „V-3“ bei --entwickelt-mit. Erlaubt: claude, codex, agy, copilot.")
     }
 
+    // MARK: - --modell (RF-78)
+
+    func testModelFlag() throws {
+        XCTAssertNil(try CLIArguments.modelFlag("--modell", in: ["V-1"]).get())
+        XCTAssertEqual(try CLIArguments.modelFlag("--modell", in: ["V-1", "--modell", "opus"]).get()?.value, "opus")
+        XCTAssertEqual(try CLIArguments.modelFlag("--modell", in: ["--modell", "anbieter/modell-1", "V-1"]).get()?.value,
+                       "anbieter/modell-1")
+        XCTAssertEqual(error(CLIArguments.modelFlag("--modell", in: ["V-1", "--modell"])), "Nach --modell fehlt der Modellname.")
+        XCTAssertEqual(error(CLIArguments.modelFlag("--modell", in: ["--modell", "--auto"])), "Nach --modell fehlt der Modellname.")
+        XCTAssertEqual(error(CLIArguments.modelFlag("--modell", in: ["--modell", "a;b"])), ModelName.problem("a;b"))
+        // after `--` it is text
+        XCTAssertNil(try CLIArguments.modelFlag("--modell", in: ["--", "--modell", "x"]).get())
+    }
+
+    func testModelIsAValueOptionOfEveryStartCommand() throws {
+        for word in ["start", "claude", "codex", "agy", "copilot", "vorschlagen", "ausarbeiten", "pruefen", "design", "bild", "release"] {
+            let command = try XCTUnwrap(CLICommands.find(word), word)
+            XCTAssertTrue(command.valueOptions.contains("--modell"), word)
+            XCTAssertEqual(try CLIArguments.checkOptions(["V-1", "--modell", "opus"], for: command, typed: word).get(), .proceed, word)
+            XCTAssertTrue(command.usage.joined().contains("--modell <Modell>"), word)
+        }
+        // the value isn't taken as the item
+        XCTAssertEqual(CLIArguments.positionals(["--modell", "x", "V-1"], valueOptions: ["--modell"]), ["V-1"])
+        XCTAssertNotNil(CLIHelp.body.range(of: "--modell <Modell>              Modell nur für diesen Aufruf"))
+    }
+
+    func testDrivesCommandForms() throws {
+        let drives = try XCTUnwrap(CLICommands.find("antriebe"))
+        XCTAssertEqual(try CLIArguments.checkOptions(["modell", "bauen", "opus", "--ki", "codex"], for: drives, typed: "antriebe").get(),
+                       .proceed)
+        XCTAssertEqual(CLIArguments.positionals(["modell", "bauen", "--ki", "codex", "opus"], valueOptions: ["--ki"]),
+                       ["modell", "bauen", "opus"])
+        // -p is taken out before the command sees its words
+        let split = try CLIArguments.splitProjectOption(["antriebe", "setzen", "bauen", "codex", "-p", "wetterstation"]).get()
+        XCTAssertEqual(split.project, "wetterstation")
+        XCTAssertEqual(split.rest, ["antriebe", "setzen", "bauen", "codex"])
+        XCTAssertEqual(try CLIArguments.splitProjectOption(["antriebe", "-p", "wetterstation"]).get().rest, ["antriebe"])
+        XCTAssertTrue(drives.usage.contains("rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]"))
+        for needed in ["rb antriebe setzen <Rolle> <KI>", "rb antriebe modell <Rolle> <Modell>", "doku: claude|codex|agy|bau-ki"] {
+            XCTAssertTrue(CLIHelp.body.contains(needed), needed)
+        }
+    }
+
     // MARK: - rb design / rb bild: the design AI
 
     func testDesignFlagNamesAndAliases() throws {
@@ -92,9 +135,9 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertTrue(CLIHelp.body.contains("rb bild \"Beschreibung\"         Bild/Asset erstellen (codex, agy oder claude-design)"))
         XCTAssertTrue(CLIHelp.body.contains("design und bild: codex|agy|claude-design"))
         XCTAssertFalse(CLIHelp.body.contains("nur codex"))
-        XCTAssertEqual(CLICommands.find("design")?.usage, ["rb design <V-Nr> [--mit codex|agy|claude-design]"])
-        XCTAssertEqual(CLICommands.find("bild")?.usage, ["rb bild \"Beschreibung\" [--mit codex|agy|claude-design]"])
-        XCTAssertTrue(CLICommands.find("antriebe")?.usage.contains("rb antriebe setzen design codex|agy|claude-design") == true)
+        XCTAssertEqual(CLICommands.find("design")?.usage, ["rb design <V-Nr> [--mit codex|agy|claude-design] [--modell <Modell>]"])
+        XCTAssertEqual(CLICommands.find("bild")?.usage, ["rb bild \"Beschreibung\" [--mit codex|agy|claude-design] [--modell <Modell>]"])
+        XCTAssertTrue(CLICommands.find("antriebe")?.usage.contains("rb antriebe setzen design codex|agy|claude-design [-p <Projekt>]") == true)
     }
 
     func testDesignBriefs() {
