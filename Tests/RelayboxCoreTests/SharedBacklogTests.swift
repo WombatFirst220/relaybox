@@ -1880,6 +1880,45 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("Papierkorb").path), "the old copy is in the trash")
     }
 
+    func testTheCopyBelongsWhenTheProjectFolderNamesTheRepositoryInAnotherForm() throws {
+        let server = try makeServer()
+        // the pool names the repository by another path than the project folder's `origin` (an alias, a moved repo)
+        let alias = tmp.appendingPathComponent("alias.git")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: server)
+        let pool = try privatePool("anna-mac", server: alias)
+        try fill(pool)
+        let folder = try makeProjectFolder("wetterstation-anna", user: "Anna", remote: server.path)
+        XCTAssertNotEqual(SharedBacklog.normalizedRemote(alias.path), SharedBacklog.normalizedRemote(server.path))
+        let plan: AdoptPlan
+        switch SharedBacklog.adoptPlan(project: "wetterstation", pool: pool, projectFolder: folder) {
+        case .success(let found): plan = found
+        case .failure(let failure): return XCTFail(failure.result.message)
+        }
+        XCTAssertEqual(plan.remote, server.path, "cloned from the folder's address")
+        XCTAssertTrue(SharedBacklog.adopt(plan: plan, pool: pool, projectFolder: folder, date: day).ok)
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: pool.stateDir)
+        XCTAssertEqual(try String(contentsOf: SharedBacklog.originFile(copy: copy), encoding: .utf8),
+                       SharedBacklog.normalizedRemote(alias.path) + "\n", "the note names what the pool compares with")
+        let now = again(pool)
+        XCTAssertFalse(now.scanItems(project: "wetterstation").notConnected)
+        XCTAssertNoThrow(try now.createItem(project: "wetterstation", title: "Neu"))
+        XCTAssertTrue(SharedBacklog.sync(project: "wetterstation", in: copy, pool: now, projectFolder: folder).ok)
+
+        // a copy noted by an older version with the folder's form: „neu verbinden“ only writes the note anew and
+        // keeps what waits in it
+        try (SharedBacklog.normalizedRemote(server.path) + "\n").write(to: SharedBacklog.originFile(copy: copy),
+                                                                        atomically: true, encoding: .utf8)
+        XCTAssertTrue(again(pool).scanItems(project: "wetterstation").notConnected)
+        let stray = copy.appendingPathComponent("tasks/wartet.json")
+        try TaskPool.encoder.encode(WorkItem(id: "wartet", number: 9, project: "wetterstation", title: "wartet")).write(to: stray)
+        let r = SharedBacklog.reconnect(project: "wetterstation", pool: again(pool), projectFolder: folder, trash: fakeTrash)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.message, "wetterstation: Backlog-Kopie gehört zum Repo des Projekts – wieder verbunden.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stray.path), "what waits stays")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("Papierkorb").path))
+        XCTAssertFalse(again(pool).scanItems(project: "wetterstation").notConnected)
+    }
+
     func testABranchThereWithOwnItemsAddsThemWithNewNumbersOrKeepsThemAside() throws {
         let server = try makeServer()
         let anna = try privatePool("anna-mac", server: server)

@@ -674,10 +674,12 @@ extension SharedBacklog {
     /// Fetches the backlog branch into a new copy at `copy` (`git clone --single-branch --branch <Zweig>`), taking over
     /// the git settings of the project folder (`settingsForCopy`) – already for the clone itself, so an
     /// `url.<…>.insteadOf` or a login setting that stands only in the project folder works. Writes the origin
-    /// (`<Projekt>.herkunft`). The folder holding the copy gets the rights 0700. `project` names the project in the
-    /// messages (default: the copy's folder name). Takes neither a `ProjectEntry` nor a pool, so the service can use it.
+    /// (`<Projekt>.herkunft`: `origin`, else `remote` – see `herkunft(entry:address:)`). The folder holding the copy
+    /// gets the rights 0700. `project` names the project in the messages (default: the copy's folder name). Takes
+    /// neither a `ProjectEntry` nor a pool, so the service can use it.
     public static func connect(remote: String, branch: String = BacklogSetting.defaultBranch, into copy: URL,
-                               configFrom projectFolder: URL? = nil, project: String? = nil) -> BacklogSyncResult {
+                               configFrom projectFolder: URL? = nil, project: String? = nil,
+                               origin: String? = nil) -> BacklogSyncResult {
         let name = project ?? copy.lastPathComponent
         let folder = copy.deletingLastPathComponent()
         if let refused = refuseToMake(copy, branch: branch, project: name) { return refused }
@@ -709,7 +711,7 @@ extension SharedBacklog {
         }
         for (key, value) in later { _ = git(["config", "--local", "--add", key, value], in: copy) }
         do {
-            try writeOrigin(remote, copy: copy)
+            try writeOrigin(origin ?? remote, copy: copy)
         } catch {
             removeHalfCopy(copy)
             return otherResult("\(name): Die Backlog-Kopie ließ sich nicht vermerken (\(error.localizedDescription)).",
@@ -748,16 +750,17 @@ extension SharedBacklog {
     /// `relaybox/backlog`) gets the sentence asking for another name.
     public static func create(remote: String, branch: String = BacklogSetting.defaultBranch, into copy: URL,
                               items: [WorkItem], features: [Feature], attachments: [BacklogAttachment],
-                              configFrom projectFolder: URL? = nil, project: String? = nil) -> BacklogSyncResult {
+                              configFrom projectFolder: URL? = nil, project: String? = nil,
+                              origin: String? = nil) -> BacklogSyncResult {
         create(remote: remote, branch: branch, into: copy, items: items, features: features, attachments: attachments,
-               itemData: [:], featureData: [:], configFrom: projectFolder, project: project)
+               itemData: [:], featureData: [:], configFrom: projectFolder, project: project, origin: origin)
     }
 
     /// `create` with the raw content of item and feature files by id (`PrivateBacklog`): used instead of encoding them
     /// again, so keys this version doesn't know move along.
     static func create(remote: String, branch: String, into copy: URL, items: [WorkItem], features: [Feature],
                        attachments: [BacklogAttachment], itemData: [String: Data], featureData: [String: Data],
-                       configFrom projectFolder: URL?, project: String?) -> BacklogSyncResult {
+                       configFrom projectFolder: URL?, project: String?, origin: String? = nil) -> BacklogSyncResult {
         let name = project ?? copy.lastPathComponent
         let folder = copy.deletingLastPathComponent()
         if let refused = refuseToMake(copy, branch: branch, project: name) { return refused }
@@ -814,7 +817,7 @@ extension SharedBacklog {
                 // someone made the branch meanwhile: fetch it and merge ours into it, like carrying (without shared
                 // history every file counts as added on both sides) – never overwrite it
                 do {
-                    try writeOrigin(remote, copy: copy)
+                    try writeOrigin(origin ?? remote, copy: copy)
                 } catch {
                     return fail(error.localizedDescription)
                 }
@@ -829,7 +832,7 @@ extension SharedBacklog {
         }
         _ = git(["update-ref", "refs/remotes/origin/\(branch)", "HEAD"], in: copy)
         do {
-            try writeOrigin(remote, copy: copy)
+            try writeOrigin(origin ?? remote, copy: copy)
         } catch {
             // the branch is on the server; only the note is missing – connecting again finds it
             removeHalfCopy(copy)
@@ -1857,6 +1860,14 @@ extension SharedBacklog {
         return entry?.remote ?? ""
     }
 
+    /// What `<Projekt>.herkunft` names for a copy fetched from `address`: the address in the pool when the project has
+    /// one – that is what `TaskPool.place` compares it with, and the project folder's `origin` may name the same
+    /// repository in another form (`ssh://host:22/…`, an SSH alias, a moved repository) – else `address`.
+    public static func herkunft(entry: ProjectEntry?, address: String) -> String {
+        if let remote = entry?.remote, !remote.isEmpty { return remote }
+        return address
+    }
+
     /// „1 Vorhaben“ / „12 Vorhaben“ – the word is the same; for symmetry with `changes`.
     static func itemsText(_ n: Int) -> String { "\(n) Vorhaben" }
 
@@ -1933,9 +1944,11 @@ extension SharedBacklog {
             }
             let fresh = carry(project: project, copy: copy, branch: branch, machine: pool.machineName)
             guard fresh.ok else { return .failure(BacklogFailure(fresh)) }
+            try? writeOrigin(herkunft(entry: entry, address: remote), copy: copy)
         } else {
             if isNonEmptyFolder(copy) { removeHalfCopy(copy) }  // a folder without git is no copy (a crash while fetching)
-            let fetched = connect(remote: remote, branch: branch, into: copy, configFrom: projectFolder, project: project)
+            let fetched = connect(remote: remote, branch: branch, into: copy, configFrom: projectFolder, project: project,
+                                  origin: herkunft(entry: entry, address: remote))
             guard fetched.ok else { return .failure(BacklogFailure(fetched)) }
             plan.madeCopy = true
         }
@@ -1970,10 +1983,11 @@ extension SharedBacklog {
             return unreadablePool(p, error)
         }
         let shared = BacklogSetting(isShared: true, branch: plan.branch)
+        let origin = herkunft(entry: pool.loadProjects().first { $0.name == p }, address: plan.remote)
         if !plan.branchExists {
             var made = create(remote: plan.remote, branch: plan.branch, into: plan.copy, items: own.items,
                               features: own.features, attachments: own.attachments, itemData: own.itemData,
-                              featureData: own.featureData, configFrom: projectFolder, project: p)
+                              featureData: own.featureData, configFrom: projectFolder, project: p, origin: origin)
             guard made.ok else { return made }
             if let failed = switchSetting(shared, project: p, pool: pool) { return failed }
             made.message = "\(p): Backlog liegt jetzt im Projekt-Repo (\(itemsText(own.items.count)) übertragen)."
@@ -1982,7 +1996,8 @@ extension SharedBacklog {
             return movedToBackup(made, project: p, pool: pool, date: date)
         }
         if !FileManager.default.fileExists(atPath: plan.copy.appendingPathComponent(".git").path) {
-            let fetched = connect(remote: plan.remote, branch: plan.branch, into: plan.copy, configFrom: projectFolder, project: p)
+            let fetched = connect(remote: plan.remote, branch: plan.branch, into: plan.copy, configFrom: projectFolder,
+                                  project: p, origin: origin)
             guard fetched.ok else { return fetched }
         }
         let server = counts(in: plan.copy)
@@ -2228,7 +2243,9 @@ extension SharedBacklog {
     // MARK: Repairs
 
     /// For a copy of another repository (`foreignCopy`): only when nothing waits in it (else „In der Backlog-Kopie
-    /// warten noch …“), takes it to the trash and fetches the project's backlog anew (`connect`).
+    /// warten noch …“), takes it to the trash and fetches the project's backlog anew (`connect`). A copy whose `origin`
+    /// is the project's repository after all (only its `<Projekt>.herkunft` named it in another form) stays as it is,
+    /// with what waits in it; only the note is written anew.
     public static func reconnect(project p: String, pool: TaskPool, projectFolder: URL? = nil,
                                  trash: Trasher = { Trash.moveToTrash($0) }) -> BacklogSyncResult {
         let current: BacklogSetting
@@ -2240,13 +2257,26 @@ extension SharedBacklog {
             return otherResult("„\(p)“ führt sein Backlog privat im Pool – es gibt nichts neu zu verbinden.",
                                short: "Backlog ist privat")
         }
-        let remote = address(projectFolder: projectFolder, entry: pool.loadProjects().first { $0.name == p })
+        let entry = pool.loadProjects().first { $0.name == p }
+        let remote = address(projectFolder: projectFolder, entry: entry)
         guard !remote.isEmpty else {
             return otherResult("„\(p)“ hat keine Adresse eines Git-Servers.", short: "Projekt ohne Git-Server")
         }
+        let origin = herkunft(entry: entry, address: remote)
         let copy = copyDir(project: p, stateDir: pool.stateDir)
         do {
             return try withLock(copy: copy) {
+                let isCopy = FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path)
+                let copyOrigin = isCopy ? normalizedRemote(originURL(of: copy)) : ""
+                if !copyOrigin.isEmpty, copyOrigin == normalizedRemote(remote) || copyOrigin == normalizedRemote(origin) {
+                    try writeOrigin(origin, copy: copy)
+                    pool.forgetBacklogPlaces()
+                    var done = result(.none, project: p, branch: current.branch)
+                    done.message = "\(p): Backlog-Kopie gehört zum Repo des Projekts – wieder verbunden."
+                    done.appMessage = "Die Backlog-Kopie von „\(p)“ ist wieder verbunden."
+                    done.shortMessage = "Backlog wieder verbunden"
+                    return done
+                }
                 if FileManager.default.fileExists(atPath: copy.path) {
                     let foreign = foreignAddress(of: copy)
                     let n = pendingCount(in: copy)
@@ -2261,7 +2291,8 @@ extension SharedBacklog {
                     }
                 }
                 try? FileManager.default.removeItem(at: originFile(copy: copy))
-                let fetched = connect(remote: remote, branch: current.branch, into: copy, configFrom: projectFolder, project: p)
+                let fetched = connect(remote: remote, branch: current.branch, into: copy, configFrom: projectFolder,
+                                      project: p, origin: origin)
                 pool.forgetBacklogPlaces()
                 return fetched
             }
@@ -2729,7 +2760,8 @@ extension SharedBacklog {
                           ?? BacklogSetting.defaultBranch, address: address)
         case .sharedBacklogMissing?:
             let branch = pool.knownBacklogSetting(project)?.branch ?? BacklogSetting.defaultBranch
-            let remote = address(projectFolder: projectFolder, entry: pool.loadProjects().first { $0.name == project })
+            let entry = pool.loadProjects().first { $0.name == project }
+            let remote = address(projectFolder: projectFolder, entry: entry)
             guard !remote.isEmpty else {
                 return otherResult("„\(project)“ hat keine Adresse eines Git-Servers – das gemeinsame Backlog lässt sich nicht holen.",
                                    short: "Projekt ohne Git-Server")
@@ -2743,7 +2775,8 @@ extension SharedBacklog {
                         return carryLocked(project: project, copy: copy, branch: branch, machine: pool.machineName)
                     }
                     if isNonEmptyFolder(copy) { removeHalfCopy(copy) }  // a folder without git is no copy (a crash while fetching)
-                    return connect(remote: remote, branch: branch, into: copy, configFrom: projectFolder, project: project)
+                    return connect(remote: remote, branch: branch, into: copy, configFrom: projectFolder, project: project,
+                                   origin: herkunft(entry: entry, address: remote))
                 }
             } catch TaskPool.PoolError.sharedBacklogBusy {
                 return result(.busy, project: project, branch: branch)
