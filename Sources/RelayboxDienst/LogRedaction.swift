@@ -32,19 +32,39 @@ public enum LogRedaction {
         if let escapes = escapeSequences {
             out = escapes.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "")
         }
-        out = String(String.UnicodeScalarView(out.unicodeScalars.filter { scalar in
-            scalar == "\n" || scalar == "\t" || !(scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value))
-        }))
+        out = withoutControlCharacters(out)
         // the longest first, so a secret that contains another one goes as a whole
-        let values = Set(secrets.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            .filter { $0.count >= minimumSecretLength }
-            .sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
-        for value in values { out = out.replacingOccurrences(of: value, with: mask) }
+        for value in longestFirst(secrets) { out = out.replacingOccurrences(of: value, with: mask) }
         for pattern in patterns {
             out = pattern.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out),
                                                    withTemplate: NSRegularExpression.escapedTemplate(for: mask))
         }
         return out
+    }
+
+    /// The secrets worth blackening (at least `minimumSecretLength` characters, no blanks around), longest first.
+    static func longestFirst(_ secrets: [String]) -> [String] {
+        var unique: Set<String> = []
+        for secret in secrets {
+            let trimmed: String = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= minimumSecretLength { unique.insert(trimmed) }
+        }
+        return unique.sorted { (a: String, b: String) -> Bool in
+            if a.count != b.count { return a.count > b.count }
+            return a < b
+        }
+    }
+
+    /// `text` without control characters (C0, DEL, C1) – line breaks and tabs stay.
+    static func withoutControlCharacters(_ text: String) -> String {
+        var kept = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            let value: UInt32 = scalar.value
+            let isBreak = value == 0x0A || value == 0x09
+            let isControl = value < 0x20 || (value >= 0x7F && value <= 0x9F)
+            if isBreak || !isControl { kept.append(scalar) }
+        }
+        return String(kept)
     }
 
     /// Parts of a variable's name that say it holds a secret.
