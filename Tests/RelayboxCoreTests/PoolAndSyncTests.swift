@@ -680,6 +680,44 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try organizeBytes(), bytes, "nothing was written")
     }
 
+    func testSettingTheDocumentRoleWritesOnlyDocument() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex","zukunft":"x"}}"#)
+        try pool.updateOrganization { $0.cli.document = .agy }
+        var cli = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(cli["document"] as? String, "agy")
+        XCTAssertEqual(cli["zukunft"] as? String, "x", "an unknown key stays")
+        XCTAssertEqual(pool.loadOrganization().cli.effectiveDocument, .agy)
+        // a change of another role doesn't touch document; nil removes the key (the builder documents)
+        try pool.updateOrganization { $0.cli.plan = .codex }
+        XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["document"] as? String, "agy")
+        try pool.updateOrganization { $0.cli.document = nil }
+        cli = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertNil(cli["document"])
+        XCTAssertEqual(pool.loadOrganization().cli.effectiveDocument, .claude)
+    }
+
+    func testDocumentRoleInAProjectIsSetAndChecked() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex","document":"claude"},"kiJeProjekt":{"wetterstation":{"bauen":"codex"}}}"#)
+        let bytes = try organizeBytes()
+        XCTAssertThrowsError(try pool.setProjectDrive("copilot", role: .doku, project: "wetterstation", installed: [])) { error in
+            guard case TaskPool.PoolError.invalidDrive(let sentence) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(sentence, DriveRules.documentProblem(.copilot))
+        }
+        XCTAssertEqual(try organizeBytes(), bytes, "nothing was written")
+        _ = try pool.setProjectDrive("BAU-KI", role: .doku, project: "wetterstation", installed: [])
+        var entries = try XCTUnwrap((try organizeJSON()["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entries["doku"] as? String, "bau-ki")
+        XCTAssertEqual(pool.drives(project: "wetterstation").config.effectiveDocument, .codex)
+        XCTAssertEqual(pool.drives(project: "wetterstation").sources[.doku], .buildDrive)
+        _ = try pool.setProjectDrive("gemini", role: .doku, project: "wetterstation", installed: [])
+        entries = try XCTUnwrap((try organizeJSON()["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entries["doku"] as? String, "agy")
+        XCTAssertEqual(pool.drives(project: "wetterstation").config.effectiveDocument, .agy)
+        XCTAssertEqual(pool.drives(project: "andere").config.effectiveDocument, .claude)
+        // bau-ki is a word of the documenting role only
+        XCTAssertThrowsError(try pool.setProjectDrive("bau-ki", role: .pruefen, project: "wetterstation", installed: []))
+    }
+
     func testRemovingAProjectDriveDropsTheEmptyLevel() throws {
         let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"kiJeProjekt":{"wetterstation":{"planen":"agy"}}}"#)
         XCTAssertNil(try pool.setProjectDrive(nil, role: .planen, project: "wetterstation", installed: []))

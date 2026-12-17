@@ -126,7 +126,7 @@ final class ModelChoiceTests: XCTestCase {
     func testWithoutProjectOrEntryItIsCLI() {
         for e in [effective([.bauen: "codex"], project: nil), effective([:]), effective([.bauen: "codex"], project: "rezeptbuch")] {
             XCTAssertEqual(e.config, cli)
-            XCTAssertEqual(e.sources, [.bauen: .global, .planen: .global, .pruefen: .global, .design: .global])
+            XCTAssertEqual(e.sources, [.bauen: .global, .planen: .global, .pruefen: .global, .design: .global, .doku: .buildDrive])
             XCTAssertTrue(e.deviatingRoles.isEmpty)
             for role in DriveRole.allCases { XCTAssertNil(e.problem(role)) }
         }
@@ -181,9 +181,8 @@ final class ModelChoiceTests: XCTestCase {
         XCTAssertEqual(e.problem(.bauen), "Für Bauen ist in wetterstation eine KI eingetragen, die hier nicht geht („neue-ki“).")
         XCTAssertEqual(e.config.plan, .agy)
         XCTAssertEqual(e.deviatingRoles, [.bauen, .planen])
-        // a doku entry is passed over until the role exists
-        XCTAssertNil(effective([.doku: "codex"]).sources[.doku])
-        XCTAssertEqual(effective([.doku: "codex"]).config, cli)
+        XCTAssertEqual(effective([.doku: "neue-ki"]).sources[.doku], .invalid(stored: "neue-ki"))
+        XCTAssertEqual(effective([.doku: "neue-ki"]).config, cli)
     }
 
     func testSwitchesAlwaysComeFromCLI() {
@@ -205,7 +204,53 @@ final class ModelChoiceTests: XCTestCase {
         XCTAssertEqual(DriveChoice.problem(setting: .design, to: "copilot", base: base), CLIArguments.designRule(.copilot))
         XCTAssertNil(DriveChoice.problem(setting: .design, to: "claude-design", base: base))
         XCTAssertEqual(DriveChoice.problem(setting: .design, to: "figma", base: base), CLIArguments.unknownDesignDrive("figma"))
-        XCTAssertNotNil(DriveChoice.problem(setting: .doku, to: "codex", base: base))
+        XCTAssertNil(DriveChoice.problem(setting: .doku, to: "codex", base: base))
+        XCTAssertNil(DriveChoice.problem(setting: .doku, to: "bau-ki", base: base))
+        XCTAssertEqual(DriveChoice.problem(setting: .doku, to: "copilot", base: base), DriveRules.documentProblem(.copilot))
+        XCTAssertEqual(DriveChoice.problem(setting: .doku, to: "claude-design", base: base),
+                       "Unbekannte KI „claude-design“. Erlaubt: claude, codex, agy, copilot.")
+    }
+
+    // MARK: the role „Dokumentieren“ (RF-77)
+
+    func testDocumentRoleInAProject() {
+        let withDoku = CLIDriveConfig(develop: .claude, review: .codex, document: .claude)
+        func eff(_ entries: [DriveRole: String], cli: CLIDriveConfig) -> EffectiveDrives {
+            DriveChoice.effective(cli: cli, project: "wetterstation", settings: DriveSettings(perProject: ["wetterstation": entries]))
+        }
+        // an AI of its own in the project
+        let agy = eff([.doku: "agy"], cli: withDoku)
+        XCTAssertEqual(agy.config.effectiveDocument, .agy)
+        XCTAssertEqual(agy.sources[.doku], .project)
+        XCTAssertEqual(agy.deviatingRoles, [.doku])
+        // bau-ki: the project's builder, even though all projects have an AI of their own for documenting
+        let buildDrive = eff([.bauen: "codex", .doku: "bau-ki"], cli: withDoku)
+        XCTAssertEqual(buildDrive.config.effectiveDocument, .codex)
+        XCTAssertEqual(buildDrive.sources[.doku], .buildDrive)
+        XCTAssertEqual(buildDrive.entries[.doku], "bau-ki")
+        XCTAssertTrue(buildDrive.deviatingRoles.contains(.doku))
+        // no entry and no choice for all projects: the project's builder
+        let inherited = eff([.bauen: "codex"], cli: cli)
+        XCTAssertEqual(inherited.config.effectiveDocument, .codex)
+        XCTAssertEqual(inherited.sources[.doku], .buildDrive)
+        XCTAssertFalse(inherited.deviatingRoles.contains(.doku), "it only follows the builder")
+        // no entry, a choice for all projects
+        let global = eff([.bauen: "codex"], cli: withDoku)
+        XCTAssertEqual(global.config.effectiveDocument, .claude)
+        XCTAssertEqual(global.sources[.doku], .global)
+        // Copilot never documents – entered for the project it is invalid, never replaced silently
+        let copilot = eff([.doku: "copilot"], cli: withDoku)
+        XCTAssertEqual(copilot.sources[.doku], .invalid(stored: "copilot"))
+        XCTAssertEqual(copilot.problem(.doku), "Für Dokumentieren ist in wetterstation eine KI eingetragen, die hier nicht geht („copilot“).")
+        XCTAssertEqual(copilot.config.effectiveDocument, .claude, "config keeps the AI for all projects")
+        // the project's builder is Copilot and there is no choice for documenting: said, inherited case
+        let copilotBuilds = eff([.bauen: "copilot"], cli: cli)
+        XCTAssertEqual(copilotBuilds.config.effectiveDocument, .copilot)
+        XCTAssertEqual(copilotBuilds.documentProblem, DriveRules.documentProblem(.copilot))
+        XCTAssertNil(eff([.bauen: "copilot", .doku: "codex"], cli: cli).documentProblem)
+        // without a project: the choice for all projects, else the builder
+        XCTAssertEqual(DriveChoice.effective(cli: withDoku, project: nil, settings: DriveSettings()).sources[.doku], .global)
+        XCTAssertEqual(DriveChoice.effective(cli: cli, project: nil, settings: DriveSettings()).sources[.doku], .buildDrive)
     }
 
     func testDriveSettingsReadTolerantly() {

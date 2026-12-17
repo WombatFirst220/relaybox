@@ -373,6 +373,8 @@ public final class TaskPool: Sendable {
             if after.cli.plan != before.cli.plan { cli["plan"] = after.cli.plan.rawValue }
             if after.cli.review != before.cli.review { cli["review"] = after.cli.review.rawValue }
             if after.cli.design != before.cli.design { cli["design"] = after.cli.design.rawValue }
+            // no choice of its own removes the key (the builder documents)
+            if after.cli.document != before.cli.document { cli["document"] = after.cli.document?.rawValue }
             if after.cli.autoMergeAfterGreenReview != before.cli.autoMergeAfterGreenReview {
                 cli["autoMergeAfterGreenReview"] = after.cli.autoMergeAfterGreenReview
             }
@@ -424,7 +426,8 @@ public final class TaskPool: Sendable {
     }
 
     /// Enters `raw` as the AI of `role` in `project` (`kiJeProjekt`); nil removes the entry (the project uses the AI for
-    /// all projects again). An AI the role's rule forbids → `PoolError.invalidDrive`, nothing written. Setting `bauen` to
+    /// all projects again; for `doku` also `bau-ki`: the project's builder documents). An AI the role's rule forbids →
+    /// `PoolError.invalidDrive`, nothing written. Setting `bauen` to
     /// an AI the project's reviewer may not check also enters a new reviewer for the project in the same step (the
     /// first allowed one that is `installed`, as `CLIDriveConfig.settingDevelop`) and returns it; `cli` stays untouched.
     @discardableResult
@@ -442,6 +445,8 @@ public final class TaskPool: Sendable {
             let slug: String
             switch role {
             case .design: slug = DesignDrive.fromCLI(raw)?.cliSlug ?? raw
+            case .doku where raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == DriveSettings.buildDriveWord:
+                slug = DriveSettings.buildDriveWord
             default: slug = DriveKind.fromCLI(raw)?.cliSlug ?? raw
             }
             Self.setNested(&raw0, [Self.drivesPerProjectKey, project, role.rawValue], slug)

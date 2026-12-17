@@ -349,6 +349,26 @@ public enum DriveRules {
         DriveKind.allCases.filter { canReview(reviewer: $0, developedWith: developedWith) }
     }
 
+    // MARK: Documenting
+
+    /// Whether a drive may document: only an AI Relaybox can set to „read only“ – the documenting AI must never change
+    /// the project (the file is written by Relaybox). Copilot can't be, as far as known (until a switch for it is
+    /// confirmed in a real run).
+    public static func canDocument(_ drive: DriveKind) -> Bool {
+        drive != .copilot
+    }
+
+    /// The sentence when `drive` is to document and can't; nil when it can.
+    public static func documentProblem(_ drive: DriveKind) -> String? {
+        canDocument(drive) ? nil
+            : "GitHub Copilot kann Relaybox nicht auf „nur lesen“ stellen – bitte für Dokumentieren eine andere KI wählen."
+    }
+
+    /// The drives that may document, in the order of `DriveKind.allCases`.
+    public static var allowedDocumentDrives: [DriveKind] {
+        DriveKind.allCases.filter(canDocument)
+    }
+
     /// The order in which a reviewer is picked when none is configured (or the configured one isn't allowed).
     static let reviewerPreference: [DriveKind] = [.codex, .agy, .claude]
 
@@ -402,6 +422,10 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     public var plan: DriveKind
     public var review: DriveKind
     public var design: DesignDrive
+    /// The AI that documents (`document`); nil = no choice of its own – the builder documents (`effectiveDocument`).
+    /// No vendor rule applies: the documenting AI only reads (the file is written by Relaybox), so its session doesn't
+    /// count for the cross review. Only AIs `DriveRules.canDocument` allows can be chosen (`documentProblem`).
+    public var document: DriveKind?
     public var autoMergeAfterGreenReview: Bool
     /// The reviewer may run commands in the project folder (needed for tests) – passed to the AI CLIs where their
     /// switches are confirmed (`AIRunner.arguments`). On by default: a verdict without tests is worth little.
@@ -412,6 +436,7 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         plan: DriveKind = .claude,
         review: DriveKind = .codex,
         design: DesignDrive = .codex,
+        document: DriveKind? = nil,
         autoMergeAfterGreenReview: Bool = false,
         reviewMayRunCommands: Bool = true
     ) {
@@ -420,15 +445,19 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         // never Copilot, never the builder's vendor
         self.review = DriveRules.defaultReviewer(forDevelopedWith: develop, configured: review)
         self.design = design
+        self.document = document
         self.autoMergeAfterGreenReview = autoMergeAfterGreenReview
         self.reviewMayRunCommands = reviewMayRunCommands
     }
 
-    private enum CodingKeys: String, CodingKey { case develop, plan, review, design, autoMergeAfterGreenReview, reviewMayRunCommands }
+    private enum CodingKeys: String, CodingKey {
+        case develop, plan, review, design, document, autoMergeAfterGreenReview, reviewMayRunCommands
+    }
 
     /// Field by field: an unknown AI name (a newer version on another machine) or a missing key falls back to the
     /// default for that one field only – the others keep their values. The cross review applies as in `init`; `design`
-    /// is read as a `DesignDrive` – anything else (also „claude“) is Codex.
+    /// is read as a `DesignDrive` – anything else (also „claude“) is Codex. A missing or unknown `document` is nil (the
+    /// builder documents).
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let fallback = CLIDriveConfig()
@@ -438,6 +467,7 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
             plan: drive(.plan) ?? fallback.plan,
             review: drive(.review) ?? fallback.review,
             design: ((try? c.decodeIfPresent(DesignDrive.self, forKey: .design)) ?? nil) ?? fallback.design,
+            document: drive(.document),
             autoMergeAfterGreenReview: ((try? c.decodeIfPresent(Bool.self, forKey: .autoMergeAfterGreenReview)) ?? nil)
                 ?? fallback.autoMergeAfterGreenReview,
             reviewMayRunCommands: ((try? c.decodeIfPresent(Bool.self, forKey: .reviewMayRunCommands)) ?? nil)
@@ -448,6 +478,17 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     /// The design AI that runs – every `DesignDrive` is allowed, so it is `design` itself.
     public var effectiveDesign: DesignDrive {
         design
+    }
+
+    /// The AI that documents: the own choice, else the builder.
+    public var effectiveDocument: DriveKind {
+        document ?? develop
+    }
+
+    /// The sentence when the AI that documents can't be used – also when it is inherited (no choice of its own, the
+    /// builder is Copilot); nil otherwise.
+    public var documentProblem: String? {
+        DriveRules.documentProblem(effectiveDocument)
     }
 
     public func effectiveReview(developedWith: DriveKind?) -> DriveKind {

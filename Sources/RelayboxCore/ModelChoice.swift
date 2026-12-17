@@ -151,10 +151,14 @@ public enum ModelChoice {
 
 /// The AIs a project uses instead of those for all projects, as stored in `organize.json › kiJeProjekt`:
 /// project → role word → AI short name as text (`claude`, `codex`, `agy`, `copilot`; for `design` `codex`, `agy`,
-/// `claude-design`). Text, not a type, so an AI of a newer version on another machine isn't lost. Missing entry = the AI
+/// `claude-design`; for `doku` also `bau-ki` – the project's builder documents). Text, not a type, so an AI of a newer version on another machine isn't lost. Missing entry = the AI
 /// for all projects (`cli`).
 public struct DriveSettings: Equatable, Sendable {
     public var perProject: [String: [DriveRole: String]]
+
+    /// The word under `doku` for „in this project the project's builder documents“ (also when all projects have an AI
+    /// of their own for documenting).
+    public static let buildDriveWord = "bau-ki"
 
     public init(perProject: [String: [DriveRole: String]] = [:]) {
         self.perProject = perProject
@@ -184,7 +188,8 @@ public enum DriveSource: Equatable, Sendable {
     /// Only `pruefen`: the entered or inherited reviewer is of the vendor of the project's builder – switched to an
     /// allowed one (the cross review comes first). `from` is the AI's short name before the switch.
     case adjusted(from: String)
-    /// Only `doku`: no choice of its own – the project's builder documents (RF-77).
+    /// Only `doku`: the project's builder documents – entered as `bau-ki`, or no choice of its own in the project nor
+    /// for all projects (`EffectiveDrives.entries` tells the two apart).
     case buildDrive
     /// The project names an AI this version doesn't know or the role's rule forbids. It is never silently replaced:
     /// `config` holds the AI for all projects for this role (so display and rules can work), but every start checks
@@ -198,11 +203,21 @@ public struct EffectiveDrives: Equatable, Sendable {
     /// `cli` with the project's deviations – all rules applied. Its two switches always come from `cli`.
     public let config: CLIDriveConfig
     public let sources: [DriveRole: DriveSource]
+    /// The project's entries as written (`kiJeProjekt › <Projekt>`, also `bau-ki` and invalid ones) – for display.
+    public let entries: [DriveRole: String]
 
-    public init(project: String?, config: CLIDriveConfig, sources: [DriveRole: DriveSource]) {
+    public init(project: String?, config: CLIDriveConfig, sources: [DriveRole: DriveSource],
+                entries: [DriveRole: String] = [:]) {
         self.project = project
         self.config = config
         self.sources = sources
+        self.entries = entries
+    }
+
+    /// The sentence when the AI that documents in this project can't be used (Copilot – also inherited from the
+    /// project's builder without a choice of its own); nil otherwise. An invalid entry is `problem(.doku)`.
+    public var documentProblem: String? {
+        config.documentProblem
     }
 
     /// The sentence for the user when the project names an AI for `role` that can't be used; nil otherwise.
@@ -212,12 +227,13 @@ public struct EffectiveDrives: Equatable, Sendable {
             + "die hier nicht geht („\(DriveChoice.shown(stored))“)."
     }
 
-    /// The roles whose AI isn't simply the one for all projects (entered, adjusted or invalid), in the order of
-    /// `DriveRole.allCases`.
+    /// The roles whose AI isn't simply the one for all projects (entered, adjusted or invalid – for `doku` also the
+    /// entered `bau-ki`), in the order of `DriveRole.allCases`.
     public var deviatingRoles: [DriveRole] {
         DriveRole.allCases.filter { role in
             switch sources[role] {
             case .project?, .adjusted?, .invalid?: true
+            case .buildDrive?: entries[role] != nil
             default: false
             }
         }
@@ -239,10 +255,13 @@ public enum DriveChoice {
     ///   `DriveRules.defaultReviewer(forDevelopedWith: <project's builder>, configured: <candidate>)`. When it differs
     ///   from the candidate → `.adjusted(from:)`. An entered `copilot` → `.invalid` (Copilot never reviews).
     /// - `design`: only `codex`, `agy`, `claude-design` → `.project`; `claude`, `copilot` and anything else → `.invalid`.
-    /// - `doku`: not yet a role of `CLIDriveConfig` – an entry is passed over (and stays in the file).
+    /// - `doku`: the project's entry (an AI `DriveRules.canDocument` allows → `.project`; `bau-ki` → the project's
+    ///   builder, `.buildDrive`) → `cli.document` (`.global`) → the project's builder (`.buildDrive`). `config.document`
+    ///   is set so that `config.effectiveDocument` is the AI that documents. An entered `copilot` → `.invalid`.
     /// - an unknown name in any role → `.invalid(stored:)`; `config` keeps the AI for all projects for that role.
     public static func effective(cli: CLIDriveConfig, project: String?, settings: DriveSettings) -> EffectiveDrives {
-        var sources: [DriveRole: DriveSource] = [.bauen: .global, .planen: .global, .pruefen: .global, .design: .global]
+        var sources: [DriveRole: DriveSource] = [.bauen: .global, .planen: .global, .pruefen: .global, .design: .global,
+                                                 .doku: cli.document == nil ? .buildDrive : .global]
         guard let project, let entries = settings.perProject[project], !entries.isEmpty else {
             return EffectiveDrives(project: project, config: cli, sources: sources)
         }
@@ -283,10 +302,23 @@ public enum DriveChoice {
                 sources[.design] = .invalid(stored: raw)
             }
         }
+        // after `bauen`: without a choice of its own the project's builder documents
+        if let raw = entries[.doku] {
+            let word = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if word == DriveSettings.buildDriveWord {
+                config.document = nil
+                sources[.doku] = .buildDrive
+            } else if let kind = DriveKind.fromCLI(raw), DriveRules.canDocument(kind) {
+                config.document = kind
+                sources[.doku] = .project
+            } else {
+                sources[.doku] = .invalid(stored: raw)
+            }
+        }
         // the two switches are the same for all projects
         config.autoMergeAfterGreenReview = cli.autoMergeAfterGreenReview
         config.reviewMayRunCommands = cli.reviewMayRunCommands
-        return EffectiveDrives(project: project, config: config, sources: sources)
+        return EffectiveDrives(project: project, config: config, sources: sources, entries: entries)
     }
 
     /// Why `raw` can't be entered for `role` in the project of `base` (checked before saving); nil when it can.
@@ -310,7 +342,9 @@ public enum DriveChoice {
             if let kind = DriveKind.fromCLI(raw) { return CLIArguments.designRule(kind) }
             return CLIArguments.unknownDesignDrive(shown(raw))
         case .doku:
-            return "Für Dokumentieren lässt sich in dieser Fassung noch keine KI einstellen."
+            if raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == DriveSettings.buildDriveWord { return nil }
+            guard let kind = DriveKind.fromCLI(raw) else { return unknownDrive(raw) }
+            return DriveRules.documentProblem(kind)
         }
     }
 

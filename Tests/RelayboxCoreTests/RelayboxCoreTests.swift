@@ -189,6 +189,50 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(CLIDriveConfig(design: .claudeDesign).effectiveDesign, .claudeDesign)
     }
 
+    // MARK: the role „Dokumentieren“ (RF-77)
+
+    private func decodeCLI(_ json: String) throws -> CLIDriveConfig {
+        try JSONDecoder().decode(CLIDriveConfig.self, from: Data(json.utf8))
+    }
+
+    func testDocumentRoleDecodesTolerantly() throws {
+        // missing key: the builder documents
+        let missing = try decodeCLI(#"{"develop":"codex","review":"claude"}"#)
+        XCTAssertNil(missing.document)
+        XCTAssertEqual(missing.effectiveDocument, .codex)
+        // an unknown AI: nil, the other fields keep their values
+        let unknown = try decodeCLI(#"{"develop":"agy","plan":"codex","review":"claude","design":"agy","document":"neue-ki"}"#)
+        XCTAssertNil(unknown.document)
+        XCTAssertEqual(unknown.develop, .agy)
+        XCTAssertEqual(unknown.plan, .codex)
+        XCTAssertEqual(unknown.review, .claude)
+        XCTAssertEqual(unknown.design, .agy)
+        XCTAssertEqual(unknown.effectiveDocument, .agy)
+        let chosen = try decodeCLI(#"{"develop":"claude","document":"agy"}"#)
+        XCTAssertEqual(chosen.document, .agy)
+        XCTAssertEqual(chosen.effectiveDocument, .agy)
+        // encoding without a choice doesn't write the key; with one it does
+        let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CLIDriveConfig())) as? [String: Any]
+        XCTAssertNotNil(plain?["develop"])
+        XCTAssertNil(plain?["document"])
+        let withDoku = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CLIDriveConfig(document: .codex))) as? [String: Any]
+        XCTAssertEqual(withDoku?["document"] as? String, "codex")
+    }
+
+    func testWhoMayDocument() {
+        XCTAssertFalse(DriveRules.canDocument(.copilot))
+        for drive in [DriveKind.claude, .codex, .agy] { XCTAssertTrue(DriveRules.canDocument(drive)) }
+        XCTAssertEqual(DriveRules.allowedDocumentDrives, [.claude, .codex, .agy])
+        let sentence = "GitHub Copilot kann Relaybox nicht auf „nur lesen“ stellen – bitte für Dokumentieren eine andere KI wählen."
+        XCTAssertEqual(DriveRules.documentProblem(.copilot), sentence)
+        XCTAssertNil(DriveRules.documentProblem(.claude))
+        // own choice Copilot, and inherited Copilot (builder Copilot, no choice of its own)
+        XCTAssertEqual(CLIDriveConfig(document: .copilot).documentProblem, sentence)
+        XCTAssertEqual(CLIDriveConfig(develop: .copilot).documentProblem, sentence)
+        XCTAssertNil(CLIDriveConfig(develop: .copilot, document: .claude).documentProblem)
+        XCTAssertNil(CLIDriveConfig().documentProblem)
+    }
+
     func testClaudeVersionForDesign() {
         XCTAssertEqual(ClaudeVersion.parse("2.1.349 (Claude Code)"), [2, 1, 349])
         XCTAssertEqual(ClaudeVersion.parse("2.1.264"), [2, 1, 264])
