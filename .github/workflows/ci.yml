@@ -57,6 +57,9 @@ jobs:
           persist-credentials: false
       - name: Run Swift tests
         run: swift test
+      # rb at its real start points with the AI stubs (never a real AI CLI): AI and model per role and project
+      - name: AI and model per project with the AI stubs
+        run: ./scripts/pruefe-modelle.sh
       - name: Build rb release binary
         run: swift build -c release
       - name: Build Mac app
