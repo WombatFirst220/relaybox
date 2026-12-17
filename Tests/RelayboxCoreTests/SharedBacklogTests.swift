@@ -1239,6 +1239,158 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(notes.first?["farbe"] as? String, "rot")
         XCTAssertEqual(notes.last?["stern"] as? Bool, true, "a note keeps its unknown keys from whichever file had it")
     }
+    // MARK: - numbers (RF-20)
+
+    private func item(_ number: Int, bug: Bool = false, id: String = UUID().uuidString, created: TimeInterval = 0) -> WorkItem {
+        WorkItem(id: id, number: number, project: "wetterstation", title: "Nr. \(number)", isBug: bug,
+                 created: Date(timeIntervalSince1970: created), updated: Date(timeIntervalSince1970: created))
+    }
+
+    func testRenumberGivesOnlyNewItemsWhoseNumberIsTakenTheNextFreeOne() {
+        let server = (1...5).map { item($0) }
+        let mine = [item(5, id: "b"), item(6, id: "a")]
+        let (items, changes) = SharedBacklog.renumber(localNew: mine, server: server, machine: "ben-mac",
+                                                      date: Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(items.map(\.number), [7, 6], "V-6 is free and stays; V-5 is taken and gets the next after the highest")
+        XCTAssertEqual(changes.map { "\($0.from)→\($0.to)" }, ["V-5→V-7"])
+        XCTAssertEqual(items[0].notes.map(\.text), ["Nummer V-5 war im gemeinsamen Backlog schon vergeben – jetzt V-7"])
+        XCTAssertEqual(items[0].notes.first?.machine, "ben-mac")
+        XCTAssertTrue(items[1].notes.isEmpty)
+        XCTAssertEqual(SharedBacklog.renumberedMessage(project: "wetterstation", from: "V-5", to: "V-7"),
+                       "wetterstation: V-5 war schon vergeben (jemand war schneller) – dein Vorhaben heißt jetzt V-7.")
+    }
+
+    func testRenumberCountsVAndBTogetherAndOrdersByCreationThenID() {
+        let server = [item(1), item(2, bug: true)]
+        let mine = [item(2, id: "z", created: 5), item(1, bug: true, id: "y", created: 5), item(2, id: "x", created: 9)]
+        let (items, changes) = SharedBacklog.renumber(localNew: mine, server: server)
+        // y and z (same time, y first by id) collide with the server; x collides with z
+        XCTAssertEqual(items.map(\.tag), ["V-4", "B-3", "V-5"])
+        XCTAssertEqual(changes.map { "\($0.from)→\($0.to)" }, ["B-1→B-3", "V-2→V-4", "V-2→V-5"])
+        let none = SharedBacklog.renumber(localNew: [item(3)], server: server)
+        XCTAssertTrue(none.changes.isEmpty)
+        XCTAssertEqual(none.items.map(\.number), [3])
+    }
+
+    func testJoiningRenumberedChainsKeepsTheFirstAndTheLastTag() {
+        let joined = SharedBacklog.joinRenumbered([("V-5", "V-6"), ("B-2", "B-7")], [("V-6", "V-9"), ("V-1", "V-10")])
+        XCTAssertEqual(joined.map { "\($0.from)→\($0.to)" }, ["V-5→V-9", "B-2→B-7", "V-1→V-10"])
+    }
+
+    /// A small generator with a fixed start (the same runs on every machine).
+    private struct SplitMix: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    func testANumberOnceOnTheServerNeverChanges() {
+        var rng = SplitMix(state: 20_261_216)
+        for run in 1...20 {
+            var server: [WorkItem] = []
+            var carried: [String: Int] = [:]
+            var known = [[WorkItem]](repeating: [], count: 3)
+            var waiting = [[WorkItem]](repeating: [], count: 3)
+            for step in 0..<40 {
+                let who = Int.random(in: 0..<3, using: &rng)
+                if Bool.random(using: &rng) {
+                    // a new item here: numbered against what this person has seen and has waiting
+                    let n = ((known[who] + waiting[who]).compactMap(\.number).max() ?? 0) + 1
+                    waiting[who].append(item(n, bug: Bool.random(using: &rng), created: TimeInterval(step)))
+                } else {
+                    let (items, _) = SharedBacklog.renumber(localNew: waiting[who], server: server, machine: "p\(who)")
+                    server += items
+                    waiting[who] = []
+                    known[who] = server
+                }
+                for it in server {
+                    if let before = carried[it.id] {
+                        XCTAssertEqual(it.number, before, "run \(run), step \(step): \(it.tag) changed its number")
+                    } else {
+                        carried[it.id] = it.number
+                    }
+                }
+                let numbers = server.compactMap(\.number)
+                XCTAssertEqual(Set(numbers).count, numbers.count, "run \(run), step \(step): a number twice on the server")
+            }
+        }
+    }
+
+    func testBothCreateV5AndTheSecondToCarryGetsV6WithANote() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        for title in ["eins", "zwei", "drei", "vier"] { try anna.pool.createItem(project: "wetterstation", title: title) }
+        XCTAssertTrue(sync(anna).ok)
+        let ben = try person("ben-mac", server: server)
+        let annas = try anna.pool.createItem(project: "wetterstation", title: "von Anna")
+        let bens = try ben.pool.createItem(project: "wetterstation", title: "von Ben")
+        XCTAssertEqual(annas.tag, "V-5")
+        XCTAssertEqual(bens.tag, "V-5")
+        XCTAssertTrue(sync(anna).ok)
+        let r = sync(ben)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.renumbered.map { "\($0.from)→\($0.to)" }, ["V-5→V-6"])
+        XCTAssertEqual(item(ben, bens.id)?.tag, "V-6")
+        XCTAssertEqual(item(ben, bens.id)?.notes.last?.text, "Nummer V-5 war im gemeinsamen Backlog schon vergeben – jetzt V-6")
+        XCTAssertEqual(item(ben, annas.id)?.tag, "V-5", "what lay on the server keeps its number")
+        XCTAssertTrue(sync(anna).ok)
+        XCTAssertEqual(item(anna, annas.id)?.tag, "V-5")
+        XCTAssertEqual(item(anna, bens.id)?.tag, "V-6")
+        XCTAssertEqual(SharedBacklog.pendingCount(in: ben.copy), 0)
+        XCTAssertTrue(try git(["log", "-1", "--format=%s", BacklogSetting.defaultBranch], in: server).contains("V-6"))
+        try assertNoMergeCommits(server)
+    }
+
+    func testThreePeopleCreatingTheSameNumber() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let ben = try person("ben-mac", server: server)
+        let cleo = try person("cleo-mac", server: server)
+        let a = try anna.pool.createItem(project: "wetterstation", title: "A")
+        let b = try ben.pool.createItem(project: "wetterstation", title: "B", isBug: true)
+        let c = try cleo.pool.createItem(project: "wetterstation", title: "C")
+        XCTAssertEqual([a.tag, b.tag, c.tag], ["V-1", "B-1", "V-1"])
+        XCTAssertTrue(sync(anna).ok)
+        let rb = sync(ben)
+        XCTAssertEqual(rb.renumbered.map { "\($0.from)→\($0.to)" }, ["B-1→B-2"], "V and B count together")
+        let rc = sync(cleo)
+        XCTAssertEqual(rc.renumbered.map { "\($0.from)→\($0.to)" }, ["V-1→V-3"])
+        XCTAssertTrue(sync(anna).ok)
+        XCTAssertTrue(sync(ben).ok)
+        for p in [anna, ben, cleo] {
+            XCTAssertEqual(p.pool.loadItems(project: "wetterstation").map(\.tag).sorted(), ["B-2", "V-1", "V-3"], p.name)
+        }
+    }
+
+    func testDuplicatesInASharedBacklogAreNotRenumberedLikeInThePool() throws {
+        let pool = try sharedPool()
+        let tasks = copyDir.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: tasks, withIntermediateDirectories: true)
+        let older = item(3, id: "aaa", created: 1), younger = item(3, id: "bbb", created: 2)
+        for it in [older, younger] {
+            try TaskPool.encoder.encode(it).write(to: tasks.appendingPathComponent("\(it.id).json"))
+        }
+        XCTAssertTrue(try pool.renumberDuplicates(project: "wetterstation").isEmpty)
+        let made = try pool.createItem(project: "wetterstation", title: "neu")
+        XCTAssertEqual(made.number, 4)
+        XCTAssertEqual(pool.loadItems(project: "wetterstation").filter { $0.number == 3 }.count, 2,
+                       "on the server both keep their number")
+        // a private project still heals them
+        let privateTasks = poolDir.appendingPathComponent("projects/privat/tasks")
+        try FileManager.default.createDirectory(at: privateTasks, withIntermediateDirectories: true)
+        for it in [older, younger] {
+            var own = it
+            own.project = "privat"
+            try TaskPool.encoder.encode(own).write(to: privateTasks.appendingPathComponent("\(own.id).json"))
+        }
+        XCTAssertEqual(try pool.renumberDuplicates(project: "privat").map(\.to), ["V-4"])
+    }
+
 }
 
 /// A counter several threads may add to.

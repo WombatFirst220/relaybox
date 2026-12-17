@@ -866,6 +866,61 @@ extension SharedBacklog {
 }
 #endif
 
+// MARK: - Numbers: what lies on the server stays (RF-20)
+
+extension SharedBacklog {
+    /// Gives every item that is new only here (not yet on the server) and whose number an item on the server already
+    /// carries the next free number – the highest number of the result plus one, in the order `created`, then `id` –
+    /// and the note „Nummer V-7 war im gemeinsamen Backlog schon vergeben – jetzt V-9“ (without author: an automatic
+    /// note). The server's numbers never change: they stand in commit messages already, and the clocks of different
+    /// people can't decide who was first. Numbers count for V and B together (one counter). Two new items here with
+    /// the same number (an older version) are told apart the same way. `items`: `localNew` in its order, renumbered
+    /// where needed; `changes`: old tag → new tag.
+    public static func renumber(localNew: [WorkItem], server: [WorkItem], machine: String = "",
+                                date: Date = Date()) -> (items: [WorkItem], changes: [(from: String, to: String)]) {
+        var taken = Set(server.compactMap(\.number))
+        var next = ((server.compactMap(\.number) + localNew.compactMap(\.number)).max() ?? 0) + 1
+        var out = localNew
+        var changes: [(from: String, to: String)] = []
+        let order = localNew.indices.sorted {
+            let a = localNew[$0], b = localNew[$1]
+            return a.created != b.created ? a.created < b.created : a.id < b.id
+        }
+        for i in order {
+            guard let number = out[i].number else { continue }
+            if taken.insert(number).inserted { continue }
+            let old = out[i].tag
+            out[i].number = next
+            taken.insert(next)
+            next += 1
+            out[i].notes.append(ItemNote(date: date, machine: machine,
+                                         text: "Nummer \(old) war im gemeinsamen Backlog schon vergeben – jetzt \(out[i].tag)"))
+            out[i].updated = date
+            changes.append((old, out[i].tag))
+        }
+        return (out, changes)
+    }
+
+    /// The terminal line for one item of this machine that got a new number while carrying (`renumbered`).
+    public static func renumberedMessage(project: String, from: String, to: String) -> String {
+        "\(project): \(from) war schon vergeben (jemand war schneller) – dein Vorhaben heißt jetzt \(to)."
+    }
+
+    /// Adds `more` to `changes`, joining chains (V-7 → V-9 in one round, V-9 → V-10 in the next gives V-7 → V-10).
+    static func joinRenumbered(_ changes: [(from: String, to: String)],
+                               _ more: [(from: String, to: String)]) -> [(from: String, to: String)] {
+        var out = changes
+        for change in more {
+            if let i = out.firstIndex(where: { $0.to == change.from }) {
+                out[i].to = change.to
+            } else {
+                out.append(change)
+            }
+        }
+        return out
+    }
+}
+
 // MARK: - Carrying: fetch, merge per item, upload (RF-19)
 
 /// What a commit of the backlog did to an item or feature – for its message.
@@ -944,6 +999,16 @@ extension SharedBacklog {
     }
 
     static func carryLocked(project p: String, copy: URL, branch: String, machine: String) -> BacklogSyncResult {
+        var renumbered: [(from: String, to: String)] = []
+        var outcome = carryRounds(project: p, copy: copy, branch: branch, machine: machine, renumbered: &renumbered)
+        outcome.renumbered = renumbered
+        return outcome
+    }
+
+    /// The steps of `carryLocked`; `renumbered` collects the items of this machine that got a new number on the way
+    /// (also when the upload fails afterwards: the copy holds them with the new number then).
+    static func carryRounds(project p: String, copy: URL, branch: String, machine: String,
+                            renumbered: inout [(from: String, to: String)]) -> BacklogSyncResult {
         guard FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path) else {
             return result(.notConnected, project: p, branch: branch)
         }
@@ -1003,6 +1068,7 @@ extension SharedBacklog {
                 do {
                     let merged = try merge(ours: ours, theirs: theirs, in: copy, machine: machine)
                     received.formUnion(merged.theirsChanged)
+                    renumbered = joinRenumbered(renumbered, merged.renumbered)
                 } catch {
                     return otherResult("\(p): Das gemeinsame Backlog ließ sich nicht zusammenführen (\(error.localizedDescription)) "
                                        + "– deine Änderungen bleiben hier gespeichert.",
@@ -1198,8 +1264,10 @@ extension SharedBacklog {
 
     /// Merges `ours` and `theirs` per file into one commit `M` whose only parent is `theirs` and moves the copy's
     /// branch to it. The branch stays on `ours` until `M` is complete; the move is noted in `.git/relaybox-merge`.
-    /// Returns the paths the server's side changed.
-    static func merge(ours: String, theirs: String, in copy: URL, machine: String) throws -> (commit: String, theirsChanged: [String]) {
+    /// Items new only here whose number the server gave to another item get the next free one (`renumber`, RF-20).
+    /// Returns the paths the server's side changed and the items renumbered here.
+    static func merge(ours: String, theirs: String, in copy: URL,
+                      machine: String) throws -> (commit: String, theirsChanged: [String], renumbered: [(from: String, to: String)]) {
         let gitDir = copy.appendingPathComponent(".git")
         let baseCommit = git(["merge-base", ours, theirs], in: copy)
         let baseOID = baseCommit.ok ? baseCommit.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -1219,6 +1287,7 @@ extension SharedBacklog {
             guard let r else { plan.result[path] = l; continue }
             plan.mergeBoth(path: path, base: b, ours: l, theirs: r, in: copy)
         }
+        plan.renumberNewItems(base: base, mine: mine, server: server, in: copy)
         plan.addRenamedAttachments(in: copy)
 
         // (b) objects for the new files
@@ -1283,7 +1352,7 @@ extension SharedBacklog {
         let reset = git(["reset", "--quiet", "--hard", merged], in: copy)
         guard reset.ok else { throw MergeError(GitSync.errorReason(reset.stderr)) }
         try? FileManager.default.removeItem(at: note)
-        return (merged, changedPaths(base, server))
+        return (merged, changedPaths(base, server), plan.renumbered)
     }
 
     struct MergeError: LocalizedError {
@@ -1349,6 +1418,8 @@ extension SharedBacklog {
         var newData: [String: Data] = [:]
         /// Attachments of ours renamed next to the server's file of the same name: to add to their item.
         var renamedAttachments: [(itemID: String, name: String)] = []
+        /// Items of ours that got a new number (RF-20).
+        var renumbered: [(from: String, to: String)] = []
 
         init(result: [String: TreeEntry], machine: String) {
             self.result = result
@@ -1430,6 +1501,43 @@ extension SharedBacklog {
             renamedAttachments.append((itemID, candidate))
         }
 
+        /// RF-20: the items added here since the common state (`base`) that the server doesn't have keep their number
+        /// unless an item on the server carries it already – then `SharedBacklog.renumber` gives them the next free
+        /// one. The server's items are read from the copy's files where they are the same as ours (the copy is clean
+        /// and on `ours` here), else from git.
+        mutating func renumberNewItems(base: [String: TreeEntry], mine: [String: TreeEntry], server: [String: TreeEntry],
+                                       in copy: URL) {
+            let newPaths = mine.keys.filter { SharedBacklog.isItemFile($0) && base[$0] == nil && server[$0] == nil }.sorted()
+            guard !newPaths.isEmpty else { return }
+            func data(_ path: String, _ entry: TreeEntry) -> Data? {
+                if let made = newData[path] { return made }
+                if mine[path] == entry, let onDisk = try? Data(contentsOf: copy.appendingPathComponent(path)) { return onDisk }
+                return SharedBacklog.blobData(entry.oid, in: copy)
+            }
+            let theirs = server.keys.filter(SharedBacklog.isItemFile).sorted().compactMap { path in
+                data(path, server[path]!).flatMap { TaskPool.decodeItem($0, fileDate: nil) }
+            }
+            var raw: [String: Data] = [:]
+            var ours: [(path: String, item: WorkItem)] = []
+            for path in newPaths {
+                guard let entry = result[path], let bytes = data(path, entry),
+                      let item = TaskPool.decodeItem(bytes, fileDate: nil) else { continue }
+                raw[path] = bytes
+                ours.append((path, item))
+            }
+            let (items, changes) = SharedBacklog.renumber(localNew: ours.map(\.item), server: theirs, machine: machine)
+            guard !changes.isEmpty else { return }
+            for (index, item) in items.enumerated() where item.number != ours[index].item.number {
+                let path = ours[index].path
+                guard let fresh = try? TaskPool.encoder.encode(item) else { continue }
+                newData[path] = SharedBacklog.overlaid(fresh, newer: raw[path].flatMap(SharedBacklog.jsonObject), older: nil,
+                                                       known: WorkItem.codingKeyNames,
+                                                       nested: ["notes": ItemNote.codingKeyNames,
+                                                                "criteria": Criterion.codingKeyNames])
+            }
+            renumbered = changes
+        }
+
         /// Adds the renamed attachments to their items (in the merged or the server's file).
         mutating func addRenamedAttachments(in copy: URL) {
             for itemID in Set(renamedAttachments.map(\.itemID)).sorted() {
@@ -1482,6 +1590,12 @@ extension SharedBacklog {
                 newData[path] = data
             }
         }
+    }
+
+    /// `tasks/<id>.json` – the file of an item (not a conflict file next to it).
+    static func isItemFile(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts[0] == "tasks" && parts[1].hasSuffix(".json") && !parts[1].contains(".konflikt-")
     }
 
     static func jsonObject(_ data: Data) -> [String: Any]? {

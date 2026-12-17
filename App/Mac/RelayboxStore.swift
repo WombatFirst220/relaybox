@@ -1566,7 +1566,9 @@ final class RelayboxStore {
                 let res = GitSync.sync(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
                 results.append(res)
                 if res.issue == .cancelled { break }
-                _ = try? pool.renumberDuplicates(project: p.name)  // like `rb sync` (blocked while a file lies only online)
+                // like `rb sync` (blocked while a file lies only online; private projects only – a shared backlog
+                // renumbers only what isn't carried yet, `SharedBacklog.renumber`)
+                _ = try? pool.renumberDuplicates(project: p.name)
                 pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
             }
             // like `rb sync` over all projects: folders of projects archived elsewhere go to the trash once all is saved

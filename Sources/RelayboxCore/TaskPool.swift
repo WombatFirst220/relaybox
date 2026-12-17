@@ -1248,9 +1248,12 @@ public final class TaskPool: Sendable {
     /// date, then id), so machines doing this independently agree. Returns the renamed tags (old → new).
     /// Throws (and renumbers nothing) while a file of that folder lies only online or can't be read without a number
     /// that could be made out – which item is the older one is unknown then.
+    /// Only for private projects and the inbox: in a shared backlog what lies on the server keeps its number, and only
+    /// items not yet carried get another one while carrying (`SharedBacklog.renumber`) – here nothing happens then.
     @discardableResult
     public func renumberDuplicates(project: String?) throws -> [(from: String, to: String)] {
-        try writing([project]) { try renumberDuplicatesNow(project: project) }
+        if place(project).isShared { return [] }
+        return try writing([project]) { try renumberDuplicatesNow(project: project) }
     }
 
     private func renumberDuplicatesNow(project: String?) throws -> [(from: String, to: String)] {
@@ -1292,7 +1295,8 @@ public final class TaskPool: Sendable {
 
     private func createItemNow(project: String?, title: String, details: String, stage: Stage, isBug: Bool,
                                featureID: String?, criteria: [Criterion]) throws -> WorkItem {
-        try renumberDuplicates(project: project)  // collisions synced in from other machines: fix before counting on
+        // collisions synced in from other machines: fix before counting on (private projects only, see there)
+        try renumberDuplicates(project: project)
         let item = WorkItem(
             number: try freeNumber(in: project),
             project: project,
