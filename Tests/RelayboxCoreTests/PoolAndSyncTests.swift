@@ -2164,12 +2164,26 @@ final class PoolAndSyncTests: XCTestCase {
         let lines = PoolPresenceNotice.warning(availability: seen, poolPath: tmp.path, system: .macOS)
         XCTAssertEqual(lines.first, "2 Dateien im Pool liegen nur online (OneDrive) und sind auf diesem Rechner noch nicht geladen.")
         XCTAssertTrue(lines.contains("Der Ordner „features“ von demo liegt nur online (OneDrive)."))
+        // the same looks, each entry for `rb pool laden`
+        let found = pool.notLocalEntries()
+        XCTAssertEqual(found.availability, seen)
+        let byLabel = Dictionary(uniqueKeysWithValues: found.entries.map { ($0.label, $0) })
+        XCTAssertEqual(Set(byLabel.keys), ["archive.json", "projects/demo/tasks/\(a.id).json", "Ordner projects/demo/features"])
+        XCTAssertEqual(byLabel["archive.json"]?.isPlaceholderFile, true)
+        XCTAssertEqual(byLabel["archive.json"]?.url.lastPathComponent, "archive.json.nextcloud", "the placeholder as it lies")
+        XCTAssertEqual(byLabel["archive.json"]?.service, .nextcloud)
+        XCTAssertEqual(byLabel["Ordner projects/demo/features"]?.isFolder, true)
+        XCTAssertEqual(byLabel["projects/demo/tasks/\(a.id).json"]?.isFolder, false)
+        XCTAssertEqual(byLabel["projects/demo/tasks/\(a.id).json"]?.isPlaceholderFile, false)
 
         let rootPath = tmp.standardizedFileURL.path
         PoolFile.presenceOverride = { url in url.standardizedFileURL.path == rootPath ? .onlineOnly(.iCloud) : nil }
         let whole = pool.availability()
         XCTAssertTrue(whole.poolNotLocal)
         XCTAssertEqual(whole.service, .iCloud)
+        let wholeEntries = pool.notLocalEntries().entries
+        XCTAssertEqual(wholeEntries.map(\.label), ["Pool-Ordner"])
+        XCTAssertEqual(wholeEntries.first?.isFolder, true)
     }
 
     func testMovingAPoolWithAnOnlineOnlyFileIsRefusedAndTheTargetStaysEmpty() throws {

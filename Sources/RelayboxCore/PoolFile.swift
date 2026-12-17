@@ -1190,6 +1190,163 @@ extension PoolFile {
     }
 }
 
+// MARK: - Having files loaded (`rb pool laden`)
+
+extension PoolFile {
+    /// How long one child that reads a file for `rb pool laden` may take (seconds).
+    public static let fetchLimit: TimeInterval = 60
+
+    /// A program that reads one pool entry in a child process, so the sync service loads it (output thrown away).
+    public struct FetchCommand: Equatable, Sendable {
+        public var executable: String
+        public var arguments: [String]
+
+        public init(executable: String, arguments: [String]) {
+            self.executable = executable
+            self.arguments = arguments
+        }
+    }
+
+    /// Characters `cmd.exe` gives a meaning of its own – a path with one of them is never handed to it.
+    static let cmdSpecialCharacters: Set<Character> = ["\"", "%", "!", "^", "&", "|", "<", ">", "(", ")"]
+
+    /// How a child reads `path` (a file) or lists it (a folder): macOS and Linux `cat <Datei>` / `ls <Ordner>` (found
+    /// with `findBinary`), Windows `cmd.exe /d /c type <Datei>` / `cmd.exe /d /c dir /b <Ordner>` (`findBinary("cmd.exe")`).
+    /// Never a shell line: the path is one argument of its own. Under Windows only for an absolute path without a
+    /// character `cmd.exe` would read as a command (`& | < > ^ % ! ( ) "`) or a control character – the path comes from
+    /// listing the pool, but its names come from the shared pool. Nil: no program found, or not safe.
+    public static func fetchCommand(forPath path: String, isFolder: Bool, system: HostSystem = .current,
+                                    findBinary: (String) -> String?) -> FetchCommand? {
+        guard !path.isEmpty, !path.contains(where: { $0.isNewline || $0.asciiValue.map { $0 < 0x20 } == true }) else {
+            return nil
+        }
+        switch system {
+        case .macOS, .linux:
+            guard path.hasPrefix("/"), let program = findBinary(isFolder ? "ls" : "cat") else { return nil }
+            return FetchCommand(executable: program, arguments: ["--", path])
+        case .windows:
+            let chars = Array(path)
+            let absolute = (chars.count >= 3 && chars[0].isLetter && chars[1] == ":" && (chars[2] == "\\" || chars[2] == "/"))
+                || path.hasPrefix("\\\\")
+            guard absolute, !path.contains(where: { cmdSpecialCharacters.contains($0) }),
+                  let cmd = findBinary("cmd.exe") else { return nil }
+            return FetchCommand(executable: cmd, arguments: isFolder ? ["/d", "/c", "dir", "/b", path] : ["/d", "/c", "type", path])
+        }
+    }
+
+    /// Where `fetchCommand` looks for `cat`, `ls` and `cmd.exe` on this system.
+    public static func defaultFetchBinary(_ name: String) -> String? {
+        #if os(Windows)
+        if name.lowercased() == "cmd.exe" {
+            let comspec = ProcessInfo.processInfo.environment["ComSpec"] ?? ""
+            if !comspec.isEmpty { return comspec }
+            let root = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+            return root + "\\System32\\cmd.exe"
+        }
+        return nil
+        #else
+        return AIRunner.findBinary(name, searchPaths: AIRunner.searchPaths + ["/bin"])
+        #endif
+    }
+
+    /// Why one entry wasn't loaded.
+    public enum FetchProblem: Equatable, Sendable {
+        /// The child didn't finish within the time limit and was ended (the service may have stopped it).
+        case timedOut
+        /// The child ended with an error: its first line.
+        case failed(String)
+        /// No program to read with (`cat`, `cmd.exe`), or a path that isn't safe to hand to it.
+        case noProgram
+    }
+
+    /// What `fetch` did.
+    public struct FetchReport: Equatable, Sendable {
+        /// Entries to load (without placeholder files of Nextcloud/ownCloud).
+        public var total = 0
+        /// Read by a child – loaded.
+        public var loaded = 0
+        /// iCloud Drive: loading asked for (`startDownloadingUbiquitousItem`); it goes on by itself.
+        public var started = 0
+        /// Folders among the loaded ones – what lies in them may still be only online.
+        public var folders = 0
+        /// Placeholder files of Nextcloud's or ownCloud's virtual files: only their own program loads them.
+        public var placeholders = 0
+        public var placeholderService: OnDemandService?
+        /// The entry that wasn't loaded (then nothing after it was tried).
+        public var failedLabel: String?
+        public var failedService: OnDemandService?
+        public var problem: FetchProblem?
+
+        public init() {}
+    }
+
+    /// Has the sync service load every entry: iCloud Drive by asking the system (`startDownload`, doesn't block; when
+    /// that is refused, like the others), every other service by a child that reads the entry (`runner` with
+    /// `fetchCommand`, at most `limit` seconds) – reading in a child is the one way that makes every service load,
+    /// and a child the service stops (kDrive sends `SIGSTOP`) never stops `rb`: after the time limit `Shell.run`
+    /// ends it for good (`SIGKILL`). The first entry that isn't loaded ends the run – nothing after it is tried.
+    /// Placeholder files of Nextcloud/ownCloud are only counted (no child: nothing outside their program loads them).
+    /// `progress(done, total)` after every entry.
+    public static func fetch(_ entries: [TaskPool.NotLocalEntry], system: HostSystem = .current,
+                             limit: TimeInterval = PoolFile.fetchLimit,
+                             findBinary: (String) -> String? = PoolFile.defaultFetchBinary,
+                             startDownload: (@Sendable (URL) -> Bool)? = PoolFile.defaultStartDownload,
+                             runner: (FetchCommand, TimeInterval) -> GitSync.ShellResult = PoolFile.runFetchCommand,
+                             progress: (Int, Int) -> Void = { _, _ in }) -> FetchReport {
+        var report = FetchReport()
+        let placeholders = entries.filter(\.isPlaceholderFile)
+        report.placeholders = placeholders.count
+        report.placeholderService = placeholders.first?.service
+        let work = entries.filter { !$0.isPlaceholderFile }
+        report.total = work.count
+        var done = 0
+        for entry in work {
+            if entry.service == .iCloud, let startDownload, startDownload(entry.url) {
+                report.started += 1
+            } else {
+                guard let command = fetchCommand(forPath: entry.url.path, isFolder: entry.isFolder, system: system,
+                                                 findBinary: findBinary) else {
+                    report.failedLabel = entry.label
+                    report.failedService = entry.service
+                    report.problem = .noProgram
+                    return report
+                }
+                let result = runner(command, limit)
+                guard !result.timedOut, result.ok else {
+                    report.failedLabel = entry.label
+                    report.failedService = entry.service
+                    let reason = result.stderr.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+                    report.problem = result.timedOut ? .timedOut : .failed(reason)
+                    return report
+                }
+                report.loaded += 1
+                if entry.isFolder { report.folders += 1 }
+            }
+            done += 1
+            progress(done, work.count)
+        }
+        return report
+    }
+
+    /// Asks iCloud Drive to load `url` (macOS; returns at once). False when the system refuses (not an iCloud file).
+    public static let defaultStartDownload: (@Sendable (URL) -> Bool)? = {
+        #if os(macOS)
+        return { url in (try? FileManager.default.startDownloadingUbiquitousItem(at: url)) != nil }
+        #else
+        return nil
+        #endif
+    }()
+
+    /// Runs a `FetchCommand` with a time limit (the output is captured and thrown away).
+    public static func runFetchCommand(_ command: FetchCommand, _ limit: TimeInterval) -> GitSync.ShellResult {
+        #if os(iOS)
+        return GitSync.ShellResult(exitCode: -1, stdout: "", stderr: "")
+        #else
+        return Shell.run(executable: command.executable, arguments: command.arguments, timeout: limit)
+        #endif
+    }
+}
+
 // MARK: - Time limit: one reader thread
 
 extension PoolFile {

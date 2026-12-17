@@ -407,6 +407,11 @@ struct RBMain {
             }
         }
 
+        if sub == "laden" || sub == "load" {
+            guard args.count == 1 else { UI.err("Nutzung: rb pool laden"); return 2 }
+            return fetchPoolCommand()
+        }
+
         UI.header("Relaybox Pool", subtitle: "Sync-Ordner für alle Macs & Linux-Rechner")
         let missing = RelayboxConfig.load().map { !$0.poolFolderExists } ?? false
         print("  \(UI.pad("Aktueller Pool", to: 20)) \(current.map(UI.bold) ?? UI.dim("nicht eingerichtet"))\(missing ? " " + UI.yellow("(Ordner fehlt)") : "")")
@@ -462,6 +467,59 @@ struct RBMain {
         print("  \(UI.dim("Projekte:  rb pool projekte ~/code"))")
         print()
         return 0
+    }
+
+    /// `rb pool laden`: has the sync service load every pool file it keeps only online – each in a child process
+    /// (`PoolFile.fetch`), so a service that stops the reader (kDrive) never stops `rb`. Only on this command.
+    private static func fetchPoolCommand() -> Int32 {
+        guard let cfg = RelayboxConfig.load() else {
+            UI.err("Noch kein Pool eingerichtet.")
+            UI.errHint("Einrichten: rb pool setzen <Pfad>")
+            return 1
+        }
+        guard cfg.poolFolderExists else {
+            UI.err("Pool-Ordner nicht gefunden: \(UI.t(cfg.poolPath))")
+            return 1
+        }
+        let root = URL(fileURLWithPath: RelayboxConfig.expandTilde(cfg.poolPath))
+        let scan = UI.whilePoolLoads { () -> (availability: TaskPool.PoolAvailability, entries: [TaskPool.NotLocalEntry]) in
+            try? PoolFile.probe(root)  // knock first (see `CLIContext.load`)
+            return TaskPool(poolPath: cfg.poolPath).notLocalEntries()
+        }
+        let notAnswering = PoolFile.stalled
+        if scan.entries.isEmpty {
+            if notAnswering {
+                UI.errBlock(PoolPresenceNotice.fetchNotAnswering(location: PoolFile.location(of: root)), mark: "✗")
+                return 1
+            }
+            UI.ok(PoolPresenceNotice.fetchNothing)
+            return 0
+        }
+        let service = scan.availability.service
+        // placeholders of Nextcloud/ownCloud aren't loaded from outside – the summary says so
+        let loadable = scan.entries.filter { !$0.isPlaceholderFile }.count
+        if loadable > 0 { UI.info(UI.t(PoolPresenceNotice.fetchStart(count: loadable, service: service))) }
+        let live = UI.isTerminal
+        let report = PoolFile.fetch(scan.entries, progress: { done, total in
+            guard live else { return }
+            print("\r  \(UI.cyan("•")) \(PoolPresenceNotice.fetchProgress(done: done, total: total))", terminator: "")
+            Console.flush()
+        })
+        // the counting line makes room for the summary (which says how far it got)
+        if live, report.loaded + report.started > 0 { print("\r\u{1B}[2K", terminator: ""); Console.flush() }
+        var failed = false
+        for line in PoolPresenceNotice.fetchSummary(report, service: service) {
+            switch line.kind {
+            case .ok: UI.ok(UI.t(line.text))
+            case .info: if failed { UI.errHint(UI.t(line.text)) } else { UI.info(UI.t(line.text)) }
+            case .error: failed = true; UI.err(UI.t(line.text))
+            }
+        }
+        if notAnswering {
+            UI.errBlock(PoolPresenceNotice.stalled(file: root.lastPathComponent, location: PoolFile.location(of: root)), mark: "!")
+            return 1
+        }
+        return failed ? 1 : 0
     }
 
     /// `rb update`: asks GitHub (only on this command, never by itself) whether there is a newer version and says how to

@@ -455,6 +455,84 @@ public enum PoolPresenceNotice {
         "„\(file)“ ließ sich in \(limitWords) nicht lesen – es wurde nichts geändert."
     }
 
+    // MARK: `rb pool laden`
+
+    /// One line of what `rb pool laden` says: `ok` (✓), `info` (•) or `error` (✗, exit 1).
+    public struct FetchLine: Equatable, Sendable {
+        public enum Kind: Sendable { case ok, info, error }
+        public var kind: Kind
+        public var text: String
+        public init(_ kind: Kind, _ text: String) { self.kind = kind; self.text = text }
+    }
+
+    /// Nothing lies only online.
+    public static let fetchNothing = "Im Pool liegt alles lokal."
+
+    /// Before the first child: „12 Dateien liegen nur online (kDrive Lite Sync) – rb lässt sie einmal laden …“
+    public static func fetchStart(count: Int, service: OnDemandService?, system: HostSystem = .current) -> String {
+        (count == 1 ? "1 Datei liegt" : "\(count) Dateien liegen") + " nur online\(inBrackets(service, system: system))"
+            + " – rb lässt sie einmal laden …"
+    }
+
+    /// While the children run: „3 von 12 geladen …“
+    public static func fetchProgress(done: Int, total: Int) -> String {
+        "\(done) von \(total) geladen …"
+    }
+
+    /// Nothing lies recognizably only online, but the pool doesn't answer: what `rb pool laden` can't do, and the
+    /// second line of the time-limit message (`stalled`).
+    public static func fetchNotAnswering(location: PoolLocation?, system: HostSystem = .current) -> [String] {
+        let help = stalled(file: "", location: location, system: system).dropFirst()
+        return ["rb pool laden kann hier nichts anstoßen – der Pool antwortet nicht."] + help
+    }
+
+    /// The service at the start of a sentence: „OneDrive“, „Der Sync-Dienst“.
+    private static func serviceAtStart(_ service: OnDemandService?, system: HostSystem) -> String {
+        isNamed(service) ? serviceName(service, system: system) : "Der Sync-Dienst"
+    }
+
+    /// The lines at the end of `rb pool laden` (`service`: the one most entries belong to). Exit 1 when one is `error`.
+    public static func fetchSummary(_ report: PoolFile.FetchReport, service: OnDemandService?,
+                                    system: HostSystem = .current) -> [FetchLine] {
+        var lines: [FetchLine] = []
+        let keep = howToKeepLocal(service: service, system: system)
+        if let problem = report.problem, let file = report.failedLabel {
+            if report.loaded + report.started > 0 {
+                lines.append(FetchLine(.info, fetchProgress(done: report.loaded + report.started, total: report.total)))
+            }
+            switch problem {
+            case .timedOut:
+                lines.append(FetchLine(.error, "\(serviceAtStart(report.failedService, system: system)) hat „\(file)“ nicht "
+                    + "geladen – läuft das Sync-Programm?"))
+            case .failed(let reason):
+                lines.append(FetchLine(.error, "„\(file)“ ließ sich nicht laden" + (reason.isEmpty ? "." : ": \(reason)")))
+            case .noProgram:
+                lines.append(FetchLine(.error, "„\(file)“ lässt sich hier nicht von außen laden – es fehlt ein Programm zum Lesen."))
+            }
+            lines.append(FetchLine(.info, keep))
+            return lines
+        }
+        if report.started > 0 {
+            lines.append(FetchLine(.info, "Das Laden ist angestoßen – in ein paar Sekunden nochmal: rb status"))
+        }
+        if report.loaded > 0 {
+            let files = report.loaded == 1 ? "1 Datei" : "\(report.loaded) Dateien"
+            lines.append(FetchLine(.ok, "\(files) geladen. Damit es so bleibt: \(keep)"))
+        } else if report.started > 0 {
+            lines.append(FetchLine(.info, "Damit es so bleibt: \(keep)"))
+        }
+        if report.folders > 0 {
+            lines.append(FetchLine(.info, "In den geladenen Ordnern kann noch mehr nur online liegen – dann rb pool laden noch einmal."))
+        }
+        if report.placeholders > 0 {
+            let placeholderService = report.placeholderService ?? .nextcloud
+            let program = placeholderService == .ownCloud ? "ownCloud" : "Nextcloud"
+            lines.append(FetchLine(.error, "\(program) lädt virtuelle Dateien nur über das \(program)-Programm. "
+                + howToKeepLocal(service: placeholderService, system: system)))
+        }
+        return lines
+    }
+
     /// `PoolError.writeUnclear`: saving started, but the pool didn't answer in time.
     public static func writeUnclearError(file: String) -> String {
         let seconds = Int(PoolFile.writeLimit.rounded())

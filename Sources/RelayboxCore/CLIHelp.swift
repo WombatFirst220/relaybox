@@ -54,6 +54,7 @@ public enum CLIHelp {
         rb pool projekte <Ordner>      Ordner, in dem die Projekte auf diesem Rechner liegen
         rb pool umziehen <Zielpfad>    Pool in einen neuen Sync-Ordner umziehen
         rb pool importieren <Pfad>     Älteren roam/Signalbox-Pool einmalig übernehmen
+        rb pool laden                  Dateien laden lassen, die nur online liegen
         rb rechner [Name]              Namen dieses Rechners zeigen oder ändern
         rb antriebe                    KI-Rollen & Regeln anzeigen
         rb antriebe setzen <Rolle> <KI>

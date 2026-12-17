@@ -123,6 +123,7 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(try check(["Titel", "-d", "Text", "--bug"], "neu").get(), .proceed)
         XCTAssertEqual(try check(["setzen", "/x", "--projekte", "/y"], "pool").get(), .proceed)
         XCTAssertEqual(try check(["--details", "Text", "Titel"], "bug").get(), .proceed)
+        XCTAssertEqual(try check(["laden"], "pool").get(), .proceed)
         XCTAssertEqual(try check(["V-3", "--auto", "--mit", "codex", "--entwickelt-mit", "claude"], "pruefen").get(), .proceed)
         XCTAssertEqual(try check(["--alle"], "ideen").get(), .proceed)
         XCTAssertEqual(try check(["-a"], "park").get(), .proceed)
@@ -221,6 +222,11 @@ final class CLIArgumentsTests: XCTestCase {
             XCTAssertFalse(text.contains(gone), gone)
             XCTAssertFalse(CLIHelp.subtitle.contains(gone), gone)
         }
+    }
+
+    func testHelpAndUsageNameRbPoolLaden() {
+        XCTAssertTrue(CLIHelp.body.contains("rb pool laden                  Dateien laden lassen, die nur online liegen"))
+        XCTAssertTrue(CLICommands.find("pool")?.usage.contains("rb pool laden") == true)
     }
 
     func testHelpFitsHundredColumns() {

@@ -294,8 +294,9 @@ public enum CLICommands {
                    summary: "Archiviertes Projekt wieder aktivieren (rb archiv zeigt alle archivierten Repos)."),
         CLICommand(["pool"], options: ["--details"], valueOptions: ["--projekte"],
                    usage: ["rb pool [--details]", "rb pool setzen <Pfad> [--projekte <Ordner>]", "rb pool projekte <Ordner>",
-                           "rb pool umziehen <Zielpfad>", "rb pool importieren <Pfad>"],
-                   summary: "Pool-Ordner und Projekte-Ordner anzeigen oder ändern, diesen Rechner verbinden, den Pool umziehen oder einen älteren übernehmen."),
+                           "rb pool umziehen <Zielpfad>", "rb pool importieren <Pfad>", "rb pool laden"],
+                   summary: "Pool-Ordner und Projekte-Ordner anzeigen oder ändern, diesen Rechner verbinden, den Pool umziehen, "
+                       + "einen älteren übernehmen oder Dateien laden lassen, die nur online liegen."),
         CLICommand(["rechner", "machine"], valueOptions: ["--von"],
                    usage: ["rb rechner [Name]", "rb rechner <Name> --von <alter Name>"],
                    summary: "Namen dieses Rechners zeigen oder ändern; die gesicherten Stände ziehen mit um "

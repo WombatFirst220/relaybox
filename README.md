@@ -81,6 +81,7 @@ rb pool setzen <Pfad> [--projekte <Ordner>]
 rb pool projekte <Ordner>       Ordner, in dem die Projekte auf diesem Rechner liegen
 rb pool umziehen <Zielpfad>     Pool in einen neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
+rb pool laden                   Dateien laden lassen, die nur online liegen (je Datei ein eigener Lesevorgang)
 rb rechner [Name]               Namen dieses Rechners zeigen oder ändern (gesicherte Stände ziehen mit um)
 rb antriebe                     KI-Rollen & Regeln anzeigen
 rb antriebe setzen <Rolle> <KI> Rolle: bauen|planen|pruefen|design · KI: claude|codex|agy|copilot
@@ -253,7 +254,8 @@ Die Spalte Windows gilt für `rb` unter Windows, sobald es diese Fassung gibt.
 
 Erkennt Relaybox den Dienst nicht, hilft die Zeitgrenze: `rb` meldet „Der Pool antwortet nicht“ und ändert nichts.
 Wartet `rb` länger als zwei Sekunden auf den Pool, sagt es das. Was gerade nur online liegt, zeigt `rb pool`
-(Zeile „Verfügbarkeit“); `rb status` nennt es je Projekt.
+(Zeile „Verfügbarkeit“); `rb status` nennt es je Projekt. Für den Moment lässt `rb pool laden` die fehlenden Dateien
+einmal laden (Nextcloud unter Linux geht nur über das Nextcloud-Programm) – dauerhaft hilft nur die Einstellung oben.
 
 Die Menü-Wortlaute von kDrive und iCloud Drive unter macOS und von Dropbox stammen aus den deutschen Texten der
 Hersteller; die übrigen sind aus deren englischer Hilfe übertragen und noch nicht am echten Dienst nachgesehen –

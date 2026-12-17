@@ -403,12 +403,45 @@ public final class TaskPool: Sendable {
         public var isComplete: Bool { notLocalCount == 0 && loadingCount == 0 }
     }
 
+    /// One entry of the pool the sync service keeps only online (or is loading) – for `rb pool laden`.
+    public struct NotLocalEntry: Equatable, Sendable {
+        /// The file or folder as it lies in the pool (for a Nextcloud/ownCloud placeholder: the placeholder file).
+        public var url: URL
+        /// The path inside the pool (the placeholder without its ending; the pool folder itself: „Pool-Ordner“).
+        public var label: String
+        public var service: OnDemandService
+        /// The sync service is loading it right now.
+        public var loading: Bool
+        /// A folder (or the pool folder itself) – it isn't listed, so what lies in it isn't counted yet.
+        public var isFolder: Bool
+        /// A placeholder file of Nextcloud's or ownCloud's virtual files (`….nextcloud`): the real file is missing –
+        /// only their own program loads it.
+        public var isPlaceholderFile: Bool
+
+        public init(url: URL, label: String, service: OnDemandService, loading: Bool = false, isFolder: Bool = false,
+                    isPlaceholderFile: Bool = false) {
+            self.url = url
+            self.label = label
+            self.service = service
+            self.loading = loading
+            self.isFolder = isFolder
+            self.isPlaceholderFile = isPlaceholderFile
+        }
+    }
+
     /// Looks at the pool folder, its files, `inbox/`, `archive/` and every project's `tasks/` and `features/`.
     public func availability() -> PoolAvailability {
+        notLocalEntries().availability
+    }
+
+    /// `availability()` together with every entry it counted (same places, same looks – nothing is opened).
+    public func notLocalEntries() -> (availability: PoolAvailability, entries: [NotLocalEntry]) {
         var result = PoolAvailability()
+        var found: [NotLocalEntry] = []
         let memo = PoolFile.FolderMemo()
         var perService: [OnDemandService: Int] = [:]
-        func count(_ presence: FilePresence, _ label: String, folder: String? = nil) {
+        func count(_ presence: FilePresence, _ label: String, url: URL, folder: String? = nil, isFolder: Bool = false,
+                   placeholder: Bool = false) {
             let service: OnDemandService
             switch presence {
             case .onlineOnly(let s):
@@ -421,6 +454,8 @@ public final class TaskPool: Sendable {
             case .local, .missing:
                 return
             }
+            found.append(NotLocalEntry(url: url, label: label, service: service, loading: presence == .loading(service),
+                                         isFolder: isFolder || folder != nil, isPlaceholderFile: placeholder))
             perService[service, default: 0] += 1
             if let current = result.service {
                 if perService[service, default: 0] > perService[current, default: 0] { result.service = service }
@@ -433,7 +468,7 @@ public final class TaskPool: Sendable {
             do {
                 return try PoolFile.list(dir, root: rootURL, memo: memo)
             } catch PoolError.notLocal(_, let service) {
-                count(.onlineOnly(service), "Ordner \(rel)", folder: rel)
+                count(.onlineOnly(service), "Ordner \(rel)", url: dir, folder: rel)
                 return []
             } catch {
                 return []
@@ -448,17 +483,21 @@ public final class TaskPool: Sendable {
             for (url, presence) in zip(urls, looks) {
                 guard let presence else { continue }
                 let name = url.lastPathComponent
-                let shown = Self.placeholderTarget(name) ?? name
-                count(presence, rel.isEmpty ? shown : rel + "/" + shown)
+                let target = Self.placeholderTarget(name)
+                let shown = target ?? name
+                count(presence, rel.isEmpty ? shown : rel + "/" + shown, url: url, placeholder: target != nil)
             }
         }
-        switch (try? PoolFile.presence(of: rootURL)) ?? .local {
+        let rootPresence = (try? PoolFile.presence(of: rootURL)) ?? .local
+        switch rootPresence {
         case .onlineOnly(let service), .loading(let service):
             result.poolNotLocal = true
             result.notLocalCount = 1
             result.service = service
             result.examples = ["Pool-Ordner"]
-            return result
+            found = [NotLocalEntry(url: rootURL, label: "Pool-Ordner", service: service,
+                                     loading: rootPresence == .loading(service), isFolder: true)]
+            return (result, found)
         case .local, .missing:
             break
         }
@@ -472,9 +511,9 @@ public final class TaskPool: Sendable {
             let rel = "projects/\(name)"
             switch (try? PoolFile.presence(of: project, root: rootURL, memo: memo)) ?? .missing {
             case .onlineOnly(let service):
-                count(.onlineOnly(service), "Ordner \(rel)", folder: rel)
+                count(.onlineOnly(service), "Ordner \(rel)", url: project, folder: rel)
             case .loading(let service):
-                count(.loading(service), "Ordner \(rel)")
+                count(.loading(service), "Ordner \(rel)", url: project, isFolder: true)
             case .missing:
                 continue
             case .local:
@@ -483,7 +522,7 @@ public final class TaskPool: Sendable {
                 lookAtFiles(in: project.appendingPathComponent("features"), rel + "/features")
             }
         }
-        return result
+        return (result, found)
     }
 
     // MARK: - WorkItems
