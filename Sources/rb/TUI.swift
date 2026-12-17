@@ -1172,8 +1172,8 @@ final class RelayboxTUI {
                     let marked = markedItemIDs.contains(it.id)
                     let badge: String = {
                         switch it.reviewBadge {
-                        case .passed(let rev, _): " [✓ \(rev)]"
-                        case .rejected(let rev, _): " [✗ \(rev)]"
+                        case .passed(let rev, _, _): " [✓ \(rev)]"
+                        case .rejected(let rev, _, _): " [✗ \(rev)]"
                         case .unreviewed: " [? ungeprüft]"
                         case .none: ""
                         }
@@ -1275,8 +1275,10 @@ final class RelayboxTUI {
     private func previewLines(_ it: WorkItem, width: Int) -> [String] {
         var out: [String] = ["\(pal.bg)\(pal.text)\(pal.bold)\(padPlain(" \(it.title)", width))\(pal.reset)"]
         switch it.reviewBadge {
-        case .passed(let r, let s): out.append("\(pal.bg)\(pal.ok)\(padPlain(" ✓ Geprüft (\(r)): \(s)", width))\(pal.reset)")
-        case .rejected(let r, let s): out.append("\(pal.bg)\(pal.err)\(padPlain(" ✗ Zurückgegeben (\(r)): \(s)", width))\(pal.reset)")
+        case .passed(let r, let s, let m):
+            out.append("\(pal.bg)\(pal.ok)\(padPlain(" ✓ Geprüft (\(ItemNote.withModel(r, m))): \(s)", width))\(pal.reset)")
+        case .rejected(let r, let s, let m):
+            out.append("\(pal.bg)\(pal.err)\(padPlain(" ✗ Zurückgegeben (\(ItemNote.withModel(r, m))): \(s)", width))\(pal.reset)")
         case .unreviewed: out.append("\(pal.bg)\(pal.warn)\(padPlain(" ? Fertig gebaut – wartet auf Zweit-KI-Prüfung ([p])", width))\(pal.reset)")
         case .none: break
         }
@@ -1503,8 +1505,8 @@ final class RelayboxTUI {
 
         add(it.title, "\(pal.text)\(pal.bold)")
         switch it.reviewBadge {
-        case .passed(let r, let s): add("Geprüft (\(r)): \(s)", pal.ok, lead: "✓ ")
-        case .rejected(let r, let s): add("Zurückgegeben (\(r)): \(s)", pal.err, lead: "✗ ")
+        case .passed(let r, let s, let m): add("Geprüft (\(ItemNote.withModel(r, m))): \(s)", pal.ok, lead: "✓ ")
+        case .rejected(let r, let s, let m): add("Zurückgegeben (\(ItemNote.withModel(r, m))): \(s)", pal.err, lead: "✗ ")
         case .unreviewed: add("Fertig gebaut – wartet auf Zweit-KI-Prüfung", pal.warn, lead: "? ")
         case .none: break
         }

@@ -1377,8 +1377,8 @@ public final class TaskPool: Sendable {
         let bugTag = item.isBug ? " [BUG]" : ""
         let rev: String = {
             switch item.reviewBadge {
-            case .passed(let r, _): " [geprüft ✓ \(r)]"
-            case .rejected(let r, _): " [zurückgegeben ✗ \(r)]"
+            case .passed(let r, _, _): " [geprüft ✓ \(r)]"
+            case .rejected(let r, _, _): " [zurückgegeben ✗ \(r)]"
             case .unreviewed: " [ungeprüft]"
             case .none: ""
             }

@@ -348,8 +348,8 @@ enum WorkflowCommands {
         let tag = item.isBug ? UI.red(UI.pad(item.tag, to: 7)) : UI.cyan(UI.pad(item.tag, to: 7))
         let badge: String = {
             switch item.reviewBadge {
-            case .passed(let r, _): " " + UI.green("[✓ \(UI.t(r))]")
-            case .rejected(let r, _): " " + UI.red("[✗ \(UI.t(r))]")
+            case .passed(let r, _, _): " " + UI.green("[✓ \(UI.t(r))]")
+            case .rejected(let r, _, _): " " + UI.red("[✗ \(UI.t(r))]")
             case .unreviewed: " " + UI.yellow("[? ungeprüft]")
             case .none: ""
             }
@@ -380,8 +380,10 @@ enum WorkflowCommands {
         guard let item = resolveItem(ctx, ref, in: items, places: project.map { [$0.name] }, command: "show") else { return 1 }
         UI.header("\(item.tag) · \(UI.t(item.title))", subtitle: "\(UI.t(item.project ?? "Eingang")) · \(item.stage.label)")
         switch item.reviewBadge {
-        case .passed(let r, let s): UI.ok(UI.t("Zweitprüfung bestanden (\(r))\(s.isEmpty ? "" : ": \(s)")"))
-        case .rejected(let r, let s): UI.err(UI.t("Zweitprüfung zurückgegeben (\(r))\(s.isEmpty ? "" : ": \(s)")"))
+        case .passed(let r, let s, let m):
+            UI.ok(UI.t("Zweitprüfung bestanden (\(ItemNote.withModel(r, m)))\(s.isEmpty ? "" : ": \(s)")"))
+        case .rejected(let r, let s, let m):
+            UI.err(UI.t("Zweitprüfung zurückgegeben (\(ItemNote.withModel(r, m)))\(s.isEmpty ? "" : ": \(s)")"))
         case .unreviewed: UI.warn("Fertig gebaut – wartet auf Zweit-KI-Prüfung")
         case .none: break
         }
@@ -577,6 +579,12 @@ enum WorkflowCommands {
         return resolved
     }
 
+    /// The model Relaybox really hands `drive` (for the suffix at the item's note): nil without one, or when the AI takes
+    /// no model as a start option (then nothing was passed).
+    static func passedModel(_ model: ModelName?, to drive: DriveKind) -> ModelName? {
+        AIRunner.takesModel(drive) ? model : nil
+    }
+
     /// The dimmed lines before a start – only when the AI comes from the project or a model is set.
     static func printStartLines(role: DriveRole, drive: DriveName, driveSource: DriveSource?, project: String,
                                 model: (model: ModelName?, source: ModelSource)) {
@@ -669,7 +677,8 @@ enum WorkflowCommands {
         var stageBefore: Stage?
         var sessionNoteID: String?
         if let picked = selectedItem {
-            let note = ItemNote(machine: ctx.config.machineName, text: "[entwickelt-mit:\(chosenKind.cliSlug)] Sitzung gestartet")
+            let note = WorkItem.sessionNote(drive: chosenKind, machine: ctx.config.machineName,
+                                            model: passedModel(model.model, to: chosenKind))
             stageBefore = picked.stage
             sessionNoteID = note.id
             // A pool that can't be written (moved away, file not readable) would lose the session's state: stop first.
@@ -1023,7 +1032,9 @@ enum WorkflowCommands {
         if let item = targetItem {
             // The review may have taken a long time: write only the verdict onto a freshly read item.
             if passed {
-                let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:ok:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung bestanden (ob Tests liefen, hat der Prüfer nicht gesagt)" : cleanSummary)")
+                let note = WorkItem.reviewNote(passed: true, reviewer: reviewer,
+                                               summary: cleanSummary.isEmpty ? "Prüfung bestanden (ob Tests liefen, hat der Prüfer nicht gesagt)" : cleanSummary,
+                                               model: passedModel(model.model, to: reviewer), machine: ctx.config.machineName)
                 // Only --auto or the setting finish without asking; without a terminal (EOF) nothing is closed.
                 let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true, onEOF: false)
                 let updated: WorkItem?
@@ -1047,7 +1058,9 @@ enum WorkflowCommands {
                     }
                 }
             } else {
-                let note = ItemNote(machine: ctx.config.machineName, text: "[pruefung:zurueck:\(reviewer.cliSlug)] \(cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary)")
+                let note = WorkItem.reviewNote(passed: false, reviewer: reviewer,
+                                               summary: cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary,
+                                               model: passedModel(model.model, to: reviewer), machine: ctx.config.machineName)
                 do {
                     _ = try ctx.pool.update(id: item.id, project: item.project) {
                         $0.stage = .build
@@ -1109,7 +1122,8 @@ enum WorkflowCommands {
         // cross review can't hand the work to the same vendor. A pool that can't be written stops here (as in launchAI).
         var sessionNoteID: String?
         if let picked = item {
-            let note = WorkItem.designSessionNote(drive: drive, machine: ctx.config.machineName)
+            let note = WorkItem.designSessionNote(drive: drive, machine: ctx.config.machineName,
+                                                  model: passedModel(model.model, to: drive.cli))
             do {
                 _ = try ctx.pool.update(id: picked.id, project: picked.project) { $0.notes.append(note) }
             } catch {

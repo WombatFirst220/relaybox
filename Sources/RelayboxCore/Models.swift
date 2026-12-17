@@ -31,10 +31,18 @@ public enum Stage: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 public enum ReviewBadge: Equatable, Sendable {
-    case passed(reviewer: String, summary: String)
-    case rejected(reviewer: String, summary: String)
+    /// `model`: the reviewer's model when Relaybox handed it one (the note's suffix, `ItemNote.model`); `summary` is
+    /// then the text after the suffix.
+    case passed(reviewer: String, summary: String, model: String? = nil)
+    case rejected(reviewer: String, summary: String, model: String? = nil)
     case unreviewed
     case none
+
+    /// The reviewer in everyday words, with its model when known: „ChatGPT (Codex), Modell gpt-x“. For the app's
+    /// banners and pills (the history uses `ItemNote.displayText`).
+    public static func reviewerWords(_ reviewer: String, model: String?) -> String {
+        ItemNote.withModel(DriveKind.displayName(reviewer), model)
+    }
 }
 
 public struct Criterion: Codable, Equatable, Identifiable, Sendable {
@@ -125,19 +133,118 @@ public extension ItemNote {
 
     var kind: NoteKind { marker.kind }
 
+    // MARK: Suffix (model and later facts at a note)
+
+    /// The key of the model in a note's suffix: `(Modell: opus)`.
+    static let modelKey = "Modell"
+
+    /// The keys this version reads from a suffix, each with the check its value must pass (nil: skipped). Pairs with
+    /// other keys are kept as written in `suffixValues` but say nothing to this version.
+    static let knownSuffixKeys: [String: @Sendable (String) -> String?] = [
+        modelKey: { ModelName($0)?.value },
+    ]
+
+    /// The suffix Relaybox puts at a note to say what it knows about a run: a round bracket with `Schlüssel: Wert`
+    /// pairs separated by ` · ` – `(Modell: opus)`, later also `(Modell: opus · ab: 1a2b3c4d)`. Empty without pairs
+    /// (the note's text is then the same as before there was a suffix). A session note carries it at the end, a review
+    /// note at the start of the text after the marker (`sessionNoteText`, `reviewNoteText`).
+    static func suffix(_ pairs: [(key: String, value: String)]) -> String {
+        guard !pairs.isEmpty else { return "" }
+        return "(" + pairs.map { "\($0.key): \($0.value)" }.joined(separator: " · ") + ")"
+    }
+
+    /// The pairs of a suffix for a model handed to the AI; none when Relaybox handed it none („Standard der KI“ is never
+    /// written as a name – Relaybox doesn't know which model is behind it).
+    static func modelPairs(_ model: ModelName?) -> [(key: String, value: String)] {
+        model.map { [(key: modelKey, value: $0.value)] } ?? []
+    }
+
+    /// The text of a session note: `[entwickelt-mit:<KI>] <text>` plus the suffix at the end, when there is one.
+    static func sessionNoteText(drive: DriveKind, text: String, model: ModelName?) -> String {
+        let suffix = suffix(modelPairs(model))
+        return "[entwickelt-mit:\(drive.cliSlug)] \(text)" + (suffix.isEmpty ? "" : " \(suffix)")
+    }
+
+    /// The text of a review note: `[pruefung:ok:<KI>]` (or `zurueck`), the suffix when there is one, then the summary.
+    static func reviewNoteText(passed: Bool, reviewer: DriveKind, summary: String, model: ModelName?) -> String {
+        let marker = passed ? "[pruefung:ok:\(reviewer.cliSlug)]" : "[pruefung:zurueck:\(reviewer.cliSlug)]"
+        let suffix = suffix(modelPairs(model))
+        return ([marker] + (suffix.isEmpty ? [] : [suffix]) + [summary]).joined(separator: " ")
+    }
+
+    /// Where the suffix may stand in this note: the text after the marker, the bracket's content, and the text without
+    /// the bracket. Session notes: a bracket at the end; review notes: at the start. Other notes have none.
+    private var suffixParts: (content: String, remainder: String)? {
+        let (kind, rest) = marker
+        switch kind {
+        case .sessionStarted:
+            guard rest.hasSuffix(")"), let open = rest.lastIndex(of: "(") else { return nil }
+            let content = String(rest[rest.index(after: open)..<rest.index(before: rest.endIndex)])
+            return (content, String(rest[..<open]).trimmingCharacters(in: .whitespaces))
+        case .reviewPassed, .reviewRejected:
+            guard rest.hasPrefix("("), let close = rest.firstIndex(of: ")") else { return nil }
+            let content = String(rest[rest.index(after: rest.startIndex)..<close])
+            return (content, String(rest[rest.index(after: close)...]).trimmingCharacters(in: .whitespacesAndNewlines))
+        default:
+            return nil
+        }
+    }
+
+    /// The pairs of the suffix, by key. A pair without `: ` is skipped, so is one whose key this version knows but whose
+    /// value fails that key's check (`Modell` → `ModelName`); the other pairs count, in any order. Pairs with keys
+    /// unknown here (a newer version) are kept as written. Empty without a suffix.
+    var suffixValues: [String: String] {
+        guard let parts = suffixParts else { return [:] }
+        var values: [String: String] = [:]
+        for pair in parts.content.components(separatedBy: " · ") {
+            guard let sep = pair.range(of: ": ") else { continue }
+            let key = pair[..<sep.lowerBound].trimmingCharacters(in: .whitespaces)
+            let raw = pair[sep.upperBound...].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty, !raw.isEmpty else { continue }
+            if let check = Self.knownSuffixKeys[key] {
+                guard let value = check(raw) else { continue }
+                values[key] = value
+            } else {
+                values[key] = raw
+            }
+        }
+        return values
+    }
+
+    /// The model Relaybox handed the AI of this session or review (`(Modell: opus)`); nil without one.
+    var model: String? { suffixValues[Self.modelKey] }
+
+    /// The text after the marker without the suffix – only when the bracket holds something this version reads (a valid
+    /// model); otherwise the bracket is ordinary text (a summary may start with one) and stays.
+    var restWithoutSuffix: String {
+        let rest = marker.rest
+        guard let parts = suffixParts,
+              !Set(suffixValues.keys).isDisjoint(with: Self.knownSuffixKeys.keys) else { return rest }
+        return parts.remainder
+    }
+
+    /// `head` with the model in everyday words: „Claude Code, Modell opus“.
+    static func withModel(_ head: String, _ model: String?) -> String {
+        model.map { "\(head), Modell \($0)" } ?? head
+    }
+
     /// The note in everyday words: markers become „Sitzung mit Claude Code gestartet“, „Fertig gebaut – noch nicht
     /// geprüft“, „Prüfung bestanden (ChatGPT (Codex)): …“ and „Prüfung: zurückgegeben (…): …“; free text stays.
+    /// With a model at the note (`model`): „Sitzung mit Claude Code gestartet (Modell opus)“ and „Prüfung bestanden
+    /// (ChatGPT (Codex), Modell gpt-x): …“.
     var displayText: String {
         let (kind, rest) = marker
-        func name(_ raw: String) -> String { DriveKind.displayName(raw) }
-        func withRest(_ head: String) -> String { rest.isEmpty ? head : "\(head): \(rest)" }
+        let model = self.model
+        let summary = restWithoutSuffix
+        func name(_ raw: String) -> String { Self.withModel(DriveKind.displayName(raw), model) }
+        func withRest(_ head: String) -> String { summary.isEmpty ? head : "\(head): \(summary)" }
         switch kind {
         case .plain: return text
         case .sessionStarted(let drive):
             // an unknown AI keeps the name the marker gives
             let raw = text.dropFirst("[entwickelt-mit:".count).prefix { $0 != "]" }
             let session = rest.hasPrefix(WorkItem.designSessionText) ? "Design-Sitzung" : "Sitzung"
-            return "\(session) mit \(drive?.label ?? String(raw)) gestartet"
+            return "\(session) mit \(drive?.label ?? String(raw)) gestartet" + (model.map { " (Modell \($0))" } ?? "")
         case .unreviewed: return "Fertig gebaut – noch nicht geprüft"
         case .reviewPassed(let reviewer): return withRest("Prüfung bestanden (\(name(reviewer)))")
         case .reviewRejected(let reviewer): return withRest("Prüfung: zurückgegeben (\(name(reviewer)))")
@@ -252,8 +359,27 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     /// The note a design session (`rb design` on an item) leaves: in it the AI may also build what it designed, so it
     /// counts for the cross review like any build session. It names the program that runs (`drive.cli` – `claude`
     /// for Claude Design), which older versions understand as well.
-    public static func designSessionNote(drive: DesignDrive, machine: String) -> ItemNote {
-        ItemNote(machine: machine, text: "[entwickelt-mit:\(drive.cli.cliSlug)] \(designSessionText)")
+    /// `model`: the model handed to the AI (the note then carries the suffix `(Modell: …)`), nil when none was.
+    public static func designSessionNote(drive: DesignDrive, machine: String, model: ModelName? = nil) -> ItemNote {
+        ItemNote(machine: machine, text: ItemNote.sessionNoteText(drive: drive.cli, text: designSessionText, model: model))
+    }
+
+    /// The note a build session leaves (`[entwickelt-mit:<KI>] Sitzung gestartet`, with `(Modell: …)` when Relaybox
+    /// handed the AI a model).
+    public static func sessionNote(drive: DriveKind, machine: String, model: ModelName? = nil) -> ItemNote {
+        ItemNote(machine: machine, text: ItemNote.sessionNoteText(drive: drive, text: sessionText, model: model))
+    }
+
+    /// The text after the marker of a build session note (`sessionNote`).
+    public static let sessionText = "Sitzung gestartet"
+
+    /// The note a review leaves: `[pruefung:ok:<KI>]` or `[pruefung:zurueck:<KI>]`, `(Modell: …)` when Relaybox handed
+    /// the reviewer a model, then the summary. The markers stay as before – older versions read them (and show the
+    /// suffix as part of the summary).
+    public static func reviewNote(passed: Bool, reviewer: DriveKind, summary: String, model: ModelName? = nil,
+                                  machine: String) -> ItemNote {
+        ItemNote(machine: machine, text: ItemNote.reviewNoteText(passed: passed, reviewer: reviewer, summary: summary,
+                                                                 model: model))
     }
 
     /// The text after the marker of a design session note (`designSessionNote`).
@@ -264,8 +390,7 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     public var reviewBadge: ReviewBadge {
         var sawNewerSession = false
         for n in notes.reversed() {
-            let (kind, rest) = n.marker
-            switch kind {
+            switch n.kind {
             case .sessionStarted:
                 sawNewerSession = true
             case .plain:
@@ -274,9 +399,9 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
                 // a verdict older than the newest build session
                 return .unreviewed
             case .reviewPassed(let reviewer):
-                return .passed(reviewer: reviewer, summary: rest)
+                return .passed(reviewer: reviewer, summary: n.restWithoutSuffix, model: n.model)
             case .reviewRejected(let reviewer):
-                return .rejected(reviewer: reviewer, summary: rest)
+                return .rejected(reviewer: reviewer, summary: n.restWithoutSuffix, model: n.model)
             case .unreviewed:
                 return .unreviewed
             }

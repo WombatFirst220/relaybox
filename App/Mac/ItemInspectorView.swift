@@ -243,10 +243,10 @@ struct ItemInspectorView: View {
 
     @ViewBuilder private var reviewBanner: some View {
         switch item.reviewBadge {
-        case .passed(let rev, let sum):
-            banner("Geprüft von \(DriveKind.displayName(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill", color: .green)
-        case .rejected(let rev, let sum):
-            banner("Zurückgegeben von \(DriveKind.displayName(rev))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill", color: .red)
+        case .passed(let rev, let sum, let model):
+            banner("Geprüft von \(ReviewBadge.reviewerWords(rev, model: model))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill", color: .green)
+        case .rejected(let rev, let sum, let model):
+            banner("Zurückgegeben von \(ReviewBadge.reviewerWords(rev, model: model))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "xmark.octagon.fill", color: .red)
         case .unreviewed:
             banner("Fertig gebaut – wartet auf Zweit-KI-Prüfung", systemImage: "questionmark.circle.fill", color: .orange,
                    weight: .medium)
