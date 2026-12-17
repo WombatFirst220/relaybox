@@ -7,8 +7,9 @@ import Darwin
 import Glibc
 #endif
 
-/// `TaskPool` reading and writing the copy of a shared backlog in the state folder (RF-17). The copies are laid out by
-/// hand here (`SharedBacklog.connect`/`create` come with RF-18) – no git, no network.
+/// `TaskPool` reading and writing the copy of a shared backlog in the state folder (RF-17) – copies laid out by hand,
+/// no git – and connecting, creating and carrying it with real git against bare repositories in temp folders
+/// (RF-18, RF-19; never over the network, `GIT_CONFIG_GLOBAL` points at a test file).
 final class SharedBacklogTests: XCTestCase {
     private var tmp: URL!
     private var poolDir: URL!
@@ -21,6 +22,13 @@ final class SharedBacklogTests: XCTestCase {
         state = tmp.appendingPathComponent("state")
         try FileManager.default.createDirectory(at: poolDir, withIntermediateDirectories: true)
         env.isolateState(at: tmp.appendingPathComponent("state-from-env"))
+        // git sees only a test configuration: no settings, helpers or signing of the machine running the tests
+        let gitConfig = tmp.appendingPathComponent("gitconfig")
+        try "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n"
+            .write(to: gitConfig, atomically: true, encoding: .utf8)
+        env.set("GIT_CONFIG_GLOBAL", gitConfig.path)
+        env.set("GIT_CONFIG_NOSYSTEM", "1")
+        env.set("GIT_TERMINAL_PROMPT", "0")
     }
 
     override func tearDownWithError() throws {
@@ -461,6 +469,278 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(list.map { $0["id"] as? String }, ["3", "1"], "order and entries of the fresh version")
         XCTAssertEqual(list[1]["t"] as? String, "geändert")
         XCTAssertEqual(list[1]["y"] as? Bool, true)
+    }
+    // MARK: - git helpers (RF-18, RF-19)
+
+    @discardableResult
+    private func git(_ args: [String], in dir: URL) throws -> String {
+        let r = GitSync.runGit(args, cwd: dir.path)
+        guard r.ok else { throw NSError(domain: "git", code: Int(r.exitCode), userInfo: [NSLocalizedDescriptionKey: "git \(args): \(r.stderr)"]) }
+        return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// An empty bare repository standing in for the project's server.
+    private func makeServer(_ name: String = "server.git") throws -> URL {
+        let dir = tmp.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try git(["init", "--quiet", "--bare"], in: dir)
+        return dir
+    }
+
+    /// A project folder (a git repository with `origin` = `remote`) of a person called `user`.
+    private func makeProjectFolder(_ name: String, user: String, remote: String) throws -> URL {
+        let dir = tmp.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try git(["init", "--quiet"], in: dir)
+        try git(["config", "user.name", user], in: dir)
+        try git(["remote", "add", "origin", remote], in: dir)
+        return dir
+    }
+
+    /// The files on `branch` of the bare repository, sorted.
+    private func filesOnServer(_ server: URL, branch: String = BacklogSetting.defaultBranch) throws -> [String] {
+        try git(["ls-tree", "-r", "--name-only", branch], in: server).split(separator: "\n").map(String.init).sorted()
+    }
+
+    // MARK: - connecting and creating (RF-18)
+
+    func testCreateMakesTheBranchWithMarkerReadmeAndAttributesAndNothingElseOfTheCode() throws {
+        let server = try makeServer()
+        let item = WorkItem(number: 1, project: "wetterstation", title: "Regenmesser")
+        let feature = Feature(number: 1, project: "wetterstation", title: "Messwerte")
+        let picture = BacklogAttachment(itemID: item.id, filename: "skizze.png", data: Data([0, 1, 2, 255]))
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: state)
+        let r = SharedBacklog.create(remote: server.path, into: copy, items: [item], features: [feature],
+                                     attachments: [picture], project: "wetterstation")
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.issue, .none)
+        XCTAssertEqual(r.sent, 2)
+        XCTAssertEqual(try filesOnServer(server), [".gitattributes", "LIESMICH.md", SharedBacklog.markerFileName,
+                                                   "attachments/\(item.id)/skizze.png", "features/\(feature.id).json",
+                                                   "tasks/\(item.id).json"].sorted())
+        XCTAssertEqual(try git(["rev-list", "--count", BacklogSetting.defaultBranch], in: server), "1", "one first commit, no history of the code")
+        XCTAssertEqual(try git(["show", "\(BacklogSetting.defaultBranch):.gitattributes"], in: server), "* -text")
+        XCTAssertTrue(try git(["show", "\(BacklogSetting.defaultBranch):LIESMICH.md"], in: server).contains("gemeinsame Backlog"))
+        let marker = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try git(["show", "\(BacklogSetting.defaultBranch):\(SharedBacklog.markerFileName)"], in: server).utf8)) as? [String: Any])
+        XCTAssertEqual(marker["format"] as? Int, 1)
+        XCTAssertNotNil(marker["angelegt"] as? String)
+        let message = try git(["log", "-1", "--format=%B", BacklogSetting.defaultBranch], in: server)
+        XCTAssertTrue(message.contains("[skip ci]") && message.contains("***NO_CI***"), message)
+        // the copy: the same files, its origin, synced just now, settings of its own
+        XCTAssertEqual(try Data(contentsOf: copy.appendingPathComponent("attachments/\(item.id)/skizze.png")), Data([0, 1, 2, 255]))
+        XCTAssertEqual(try String(contentsOf: SharedBacklog.originFile(project: "wetterstation", stateDir: state), encoding: .utf8),
+                       SharedBacklog.normalizedRemote(server.path) + "\n")
+        XCTAssertNotNil(SharedBacklog.lastSync(in: copy))
+        XCTAssertEqual(try git(["config", "--local", "core.autocrlf"], in: copy), "false")
+        XCTAssertEqual(try git(["rev-parse", "--abbrev-ref", "HEAD"], in: copy), BacklogSetting.defaultBranch)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: copy), try git(["rev-parse", "origin/\(BacklogSetting.defaultBranch)"], in: copy))
+        // read through the pool like every other caller
+        let pool = TaskPool(poolPath: poolDir.path, machineName: "buero-mac", stateDir: state)
+        try pool.saveProjects([ProjectEntry(name: "wetterstation", remote: server.path)])
+        try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+        let fresh = TaskPool(poolPath: poolDir.path, machineName: "buero-mac", stateDir: state)
+        XCTAssertEqual(fresh.loadItems(project: "wetterstation").map(\.title), ["Regenmesser"])
+        XCTAssertEqual(fresh.loadFeatures(project: "wetterstation").map(\.title), ["Messwerte"])
+    }
+
+    func testASecondPersonConnectsAndSeesTheSameItems() throws {
+        let server = try makeServer()
+        let anna = try makeProjectFolder("anna-wetter", user: "Anna", remote: server.path)
+        let ben = try makeProjectFolder("ben-wetter", user: "Ben", remote: server.path)
+        let item = WorkItem(number: 4, project: "wetterstation", title: "Windfahne")
+        let annaCopy = SharedBacklog.copyDir(project: "wetterstation", stateDir: state)
+        XCTAssertTrue(SharedBacklog.create(remote: server.path, into: annaCopy, items: [item], features: [], attachments: [],
+                                           configFrom: anna).ok)
+        XCTAssertEqual(try git(["config", "--local", "user.name"], in: annaCopy), "Anna")
+
+        let benState = tmp.appendingPathComponent("state-ben")
+        let benCopy = SharedBacklog.copyDir(project: "wetter", stateDir: benState)
+        let r = SharedBacklog.connect(remote: server.path, into: benCopy, configFrom: ben)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.received, 1)
+        XCTAssertEqual(r.message, "wetter: gemeinsames Backlog abgeglichen (1 geholt, 0 übertragen).")
+        XCTAssertEqual(try git(["config", "--local", "user.name"], in: benCopy), "Ben")
+        XCTAssertEqual(try git(["config", "--local", "user.email"], in: benCopy), "test@example.invalid", "global when the project has none")
+        XCTAssertEqual(try git(["config", "--local", "commit.gpgsign"], in: benCopy), "false")
+        XCTAssertEqual(try String(contentsOf: SharedBacklog.originFile(copy: benCopy), encoding: .utf8),
+                       SharedBacklog.normalizedRemote(server.path) + "\n")
+        // Ben names the project differently: the files don't care
+        let benPool = TaskPool(poolPath: tmp.appendingPathComponent("pool-ben").path, machineName: "laptop", stateDir: benState)
+        try FileManager.default.createDirectory(at: benPool.rootURL, withIntermediateDirectories: true)
+        try benPool.saveProjects([ProjectEntry(name: "wetter", remote: server.path)])
+        try benPool.setBacklogSetting(BacklogSetting(isShared: true), for: "wetter")
+        let fresh = TaskPool(poolPath: benPool.rootURL.path, machineName: "laptop", stateDir: benState)
+        XCTAssertEqual(fresh.loadItems(project: "wetter").map(\.tag), ["V-4"])
+        // a copy is never made twice
+        let again = SharedBacklog.connect(remote: server.path, into: benCopy, configFrom: ben)
+        XCTAssertFalse(again.ok)
+        XCTAssertTrue(again.message.contains("schon eine Backlog-Kopie"), again.message)
+    }
+
+    func testConnectTakesOverTheProjectFoldersOwnSettingsForTheCloneItself() throws {
+        let server = try makeServer()
+        let address = "https://tfs.example/sammlung/_git/wetter"
+        XCTAssertTrue(SharedBacklog.create(remote: server.path, into: SharedBacklog.copyDir(project: "erst", stateDir: state),
+                                           items: [], features: [], attachments: []).ok)
+        let project = try makeProjectFolder("projekt", user: "Anna", remote: address)
+        // only in the project folder's .git/config – without taking it over the clone would go to tfs.example
+        try git(["config", "url.\(server.path).insteadOf", address], in: project)
+        try git(["config", "--add", "http.https://tfs.example/.extraHeader", "X-Eins: 1"], in: project)
+        try git(["config", "--add", "http.https://tfs.example/.extraHeader", "X-Zwei: 2"], in: project)
+        try git(["config", "http.emptyAuth", "true"], in: project)
+        try git(["config", "user.signingkey", "ABC"], in: project)
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: tmp.appendingPathComponent("state-zwei"))
+        let r = SharedBacklog.connect(remote: address, into: copy, configFrom: project)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(try git(["config", "--local", "--get-all", "http.https://tfs.example/.extraheader"], in: copy), "X-Eins: 1\nX-Zwei: 2")
+        XCTAssertEqual(try git(["config", "--local", "http.emptyauth"], in: copy), "true")
+        XCTAssertEqual(try git(["config", "--local", "url.\(server.path).insteadof"], in: copy), address)
+        XCTAssertFalse(GitSync.runGit(["config", "--local", "user.signingkey"], cwd: copy.path).ok, "not a setting for login or connection")
+        XCTAssertFalse(r.message.contains("X-Eins"), "values of settings never stand in a message")
+        XCTAssertEqual(try String(contentsOf: SharedBacklog.originFile(copy: copy), encoding: .utf8), "tfs.example/sammlung/_git/wetter\n")
+    }
+
+    func testWhichGitSettingsACopyTakesOver() {
+        let lines = [
+            "http.emptyauth true",
+            "http.https://tfs.example/.extraheader AUTHORIZATION: bearer eins",
+            "http.https://tfs.example/.extraheader AUTHORIZATION: bearer zwei",
+            "http.sslVerify false",
+            "credential.helper store",
+            "core.askPass /usr/local/bin/frag",
+            "core.sshcommand ssh -i ~/.ssh/firma",
+            "url./srv/git/.insteadof https://tfs.example/",
+            "http.version\nHTTP/1.1",
+            "http.schannelcheckrevoke",
+            "user.signingkey ABC",
+            "remote.origin.url https://tfs.example/x",
+            "branch.main.merge refs/heads/main",
+            "core.autocrlf true",
+            "core.bare false",
+            "httpx.foo bar",
+            "",
+        ]
+        let taken = SharedBacklog.configKeysToCopy(lines)
+        XCTAssertEqual(taken.map(\.key), ["http.emptyauth", "http.https://tfs.example/.extraheader",
+                                          "http.https://tfs.example/.extraheader", "http.sslVerify", "credential.helper",
+                                          "core.askPass", "core.sshcommand", "url./srv/git/.insteadof", "http.version",
+                                          "http.schannelcheckrevoke"])
+        XCTAssertEqual(taken.map(\.value), ["true", "AUTHORIZATION: bearer eins", "AUTHORIZATION: bearer zwei", "false", "store",
+                                            "/usr/local/bin/frag", "ssh -i ~/.ssh/firma", "https://tfs.example/", "HTTP/1.1", "true"])
+    }
+
+    #if !os(Windows)
+    func testTheFolderOfACopyIsOnlyForItsOwner() throws {
+        let server = try makeServer()
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: state)
+        XCTAssertTrue(SharedBacklog.create(remote: server.path, into: copy, items: [], features: [], attachments: []).ok)
+        let rights = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: SharedBacklog.backlogsDir(stateDir: state).path)[.posixPermissions] as? Int)
+        XCTAssertEqual(rights & 0o777, 0o700)
+    }
+    #endif
+
+    func testALoginProblemNamesLsRemoteAndNotTheProjectFolder() {
+        let stderr = "fatal: could not read Username for 'https://tfs.example': terminal prompts disabled"
+        XCTAssertEqual(SharedBacklog.networkIssue(GitSync.ShellResult(exitCode: 128, stdout: "", stderr: stderr)), .needsLogin)
+        let r = SharedBacklog.result(.needsLogin, project: "wetterstation", remote: "https://anna:token123@tfs.example/s/_git/wetter")
+        XCTAssertEqual(r.message, "wetterstation: Anmeldung beim Git-Server nötig – das gemeinsame Backlog wurde nicht abgeglichen.")
+        XCTAssertEqual(r.techHint, "Einmal im Terminal `git ls-remote https://tfs.example/s/_git/wetter` ausführen und anmelden; "
+                       + "git merkt sich die Anmeldung danach.")
+        XCTAssertFalse(r.techHint?.contains("Projektordner") ?? true)
+        XCTAssertFalse(r.techHint?.contains("token123") ?? true)
+        XCTAssertEqual(r.appMessage, "Die Anmeldung am Git-Server fehlt auf diesem Mac.")
+        XCTAssertEqual(r.appHint, SharedBacklog.loginAppHint)
+        XCTAssertFalse(r.appMessage.contains("git") || (r.appHint ?? "").contains("git "))
+        XCTAssertEqual(SharedBacklog.displayRemote("git@github.com:anna/wetter.git"), "git@github.com:anna/wetter.git")
+    }
+
+    func testTheSentencesOfTheTable() {
+        func r(_ issue: BacklogIssue, pending: Int = 0, received: Int = 0, sent: Int = 0) -> BacklogSyncResult {
+            SharedBacklog.result(issue, project: "wetterstation", reason: "TF402455: Pushes to this branch are not permitted",
+                                 address: "github.com/ben/wetterstation", received: received, sent: sent, pending: pending)
+        }
+        XCTAssertEqual(r(.none, received: 3, sent: 1).message, "wetterstation: gemeinsames Backlog abgeglichen (3 geholt, 1 übertragen).")
+        XCTAssertEqual(r(.none, received: 3, sent: 1).appMessage, "Backlog abgeglichen: 3 geholt, 1 übertragen.")
+        XCTAssertEqual(r(.none, received: 3, sent: 1).shortMessage, "Backlog abgeglichen (3 geholt, 1 übertragen)")
+        XCTAssertTrue(r(.none).ok)
+        XCTAssertEqual(r(.offline, pending: 2).message, "wetterstation: Der Git-Server ist nicht erreichbar (VPN an?). 2 Änderungen "
+                       + "am gemeinsamen Backlog sind hier gespeichert und werden beim nächsten „Stand holen“ übertragen.")
+        XCTAssertEqual(r(.offline, pending: 2).appMessage, "Server nicht erreichbar (VPN an?) – 2 Änderungen warten.")
+        XCTAssertEqual(r(.offline, pending: 2).shortMessage, "Server nicht erreichbar (VPN an?) – 2 warten")
+        XCTAssertEqual(r(.offline, pending: 1).appMessage, "Server nicht erreichbar (VPN an?) – 1 Änderung wartet.")
+        XCTAssertEqual(r(.timedOut, pending: 2).message, "wetterstation: Der Git-Server hat 20 Sekunden lang nicht geantwortet – 2 Änderungen warten.")
+        XCTAssertEqual(r(.timedOut, pending: 2).appMessage, "Server antwortet nicht – 2 warten.")
+        XCTAssertEqual(r(.rejected).message, "wetterstation: Der Server nimmt Änderungen am Zweig „relaybox/backlog“ nicht an "
+                       + "(TF402455: Pushes to this branch are not permitted). Bitte die Verwaltung des Repos fragen: Für diesen "
+                       + "Zweig muss direktes Hochladen erlaubt sein. Deine Änderungen bleiben hier gespeichert.")
+        XCTAssertFalse(r(.rejected).appMessage.contains("TF402455"), "the reason only behind „Details“")
+        XCTAssertEqual(r(.rejected).shortMessage, "Server nimmt das Backlog nicht an – Näheres: rb sync wetterstation")
+        XCTAssertTrue(r(.branchGone).message.hasSuffix("wiederherstellen: rb projekt backlog wetterstation gemeinsam --wiederherstellen"))
+        XCTAssertEqual(r(.newerFormat).appMessage, r(.newerFormat).message)
+        XCTAssertEqual(r(.notConnected).shortMessage, "Backlog noch nicht geholt – [s] Stand holen")
+        XCTAssertTrue(r(.notConnected).appMessage.contains("auf diesem Mac"))
+        XCTAssertTrue(r(.foreignCopy).message.contains("(github.com/ben/wetterstation)"))
+        XCTAssertEqual(r(.settingUnreadable).appMessage, "Die Einstellungen im Pool sind gerade nicht lesbar – Relaybox weiß "
+                       + "nicht, wo das Backlog liegt, und hat nichts geändert.")
+        XCTAssertEqual(r(.busy).shortMessage, "Backlog wird gerade abgeglichen – gleich nochmal")
+        for issue in [BacklogIssue.offline, .timedOut, .needsLogin, .rejected, .branchGone, .newerFormat, .notConnected,
+                      .foreignCopy, .settingUnreadable, .busy] {
+            XCTAssertFalse(r(issue).ok)
+            XCTAssertFalse(r(issue).appMessage.contains("rb "), "the app's sentence has no commands: \(issue)")
+        }
+    }
+
+    func testABranchInTheWayOnTheServerAsksForAnotherName() throws {
+        let server = try makeServer()
+        let other = try makeProjectFolder("anderes", user: "Anna", remote: server.path)
+        try "x".write(to: other.appendingPathComponent("x"), atomically: true, encoding: .utf8)
+        try git(["add", "x"], in: other)
+        try git(["commit", "--quiet", "-m", "x"], in: other)
+        try git(["push", "--quiet", "origin", "HEAD:refs/heads/relaybox"], in: other)
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: state)
+        let r = SharedBacklog.create(remote: server.path, into: copy, items: [], features: [], attachments: [],
+                                     project: "wetterstation")
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.message, "Auf dem Server gibt es schon einen Zweig „relaybox“ – bitte einen anderen Namen wählen: "
+                       + "rb projekt backlog wetterstation gemeinsam --zweig <Name>")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "no half copy stays")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.originFile(copy: copy).path))
+        // with another name it works
+        XCTAssertTrue(SharedBacklog.create(remote: server.path, branch: "team/backlog", into: copy, items: [], features: [],
+                                           attachments: []).ok)
+        XCTAssertEqual(try git(["rev-parse", "--abbrev-ref", "HEAD"], in: copy), "team/backlog")
+    }
+
+    func testAnAddressWithoutARepositoryIsOfflineAndLeavesNoCopy() throws {
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: state)
+        let missing = tmp.appendingPathComponent("gibt-es-nicht.git").path
+        let r = SharedBacklog.connect(remote: missing, into: copy, project: "wetterstation")
+        XCTAssertEqual(r.issue, .offline, r.message)
+        XCTAssertEqual(r.message, "wetterstation: Der Git-Server ist nicht erreichbar (VPN an?).")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.originFile(copy: copy).path))
+        guard case .unknown(let asked) = SharedBacklog.exists(remote: missing, project: "wetterstation") else {
+            return XCTFail("a missing address can't answer")
+        }
+        XCTAssertEqual(asked.issue, .offline)
+        let created = SharedBacklog.create(remote: missing, into: copy, items: [], features: [], attachments: [])
+        XCTAssertEqual(created.issue, .offline, created.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+    }
+
+    func testExistsAsksTheServerAndConnectSaysWhenThereIsNoBacklog() throws {
+        let server = try makeServer()
+        guard case .absent = SharedBacklog.exists(remote: server.path) else { return XCTFail("no branch yet") }
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: state)
+        let none = SharedBacklog.connect(remote: server.path, into: copy, project: "wetterstation")
+        XCTAssertEqual(none.issue, .other)
+        XCTAssertEqual(none.message, "wetterstation: Auf dem Server gibt es kein gemeinsames Backlog (Zweig „relaybox/backlog“) – es wurde nichts geholt.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertTrue(SharedBacklog.create(remote: server.path, into: copy, items: [], features: [], attachments: []).ok)
+        guard case .present = SharedBacklog.exists(remote: server.path) else { return XCTFail("the branch is there now") }
+        guard case .absent = SharedBacklog.exists(remote: server.path, branch: "anderer/zweig") else { return XCTFail("only that branch") }
+        XCTAssertFalse(SharedBacklog.create(remote: server.path, branch: "-x", into: tmp.appendingPathComponent("b/c"),
+                                            items: [], features: [], attachments: []).ok, "never a branch that can't be one")
     }
 }
 

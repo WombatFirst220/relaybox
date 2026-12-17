@@ -209,14 +209,14 @@ public final class TaskPool: Sendable {
         return try locked(shared.sorted()[...])
     }
 
-    private static var encoder: JSONEncoder {
+    static var encoder: JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }
 
-    private static var decoder: JSONDecoder {
+    static var decoder: JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d
