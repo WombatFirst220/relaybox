@@ -57,6 +57,24 @@ Folgt mit dem Dienst.
 
 Folgt mit dem Dienst.
 
+## Erlauben und freigeben (`rb`, Cockpit)
+
+Ob ein Dienst in einem Projekt bauen darf und womit, steht beim Projekt in `dienst.json` – `rb` schreibt nur diese Datei und die Notizen am Vorhaben, es startet nie einen Bau:
+
+```
+rb dienst                                   Dienste im Pool: was sie bauen, ob sie sich melden, Läufe heute
+rb -p wetterstation dienst erlauben bauserver
+rb -p wetterstation dienst zeigen           erlaubte Dienste, Bau- und Prüf-KI samt Modell und Herkunft, Ergebnis
+rb -p wetterstation dienst ki bauen codex   KI des Dienstes (standard: die KI aus rb antriebe für das Projekt)
+rb dienst modell wetterstation bauen opus   Modell des Dienstes (standard: das Modell aus rb antriebe)
+rb -p wetterstation dienst ziel zweig       nur den Zweig hochladen (vorschlag: Vorschlag zum Übernehmen, Standard)
+rb -p wetterstation dienst ausliefern an bauserver
+rb freigeben V-12 [--dienst bauserver]      zum Bauen freigeben (--zurueck: zurücknehmen); die Stufe bleibt
+rb dienst abbrechen V-12                    laufenden Bau abbrechen
+```
+
+Im Cockpit gibt `b` das gewählte Vorhaben frei oder nimmt die Freigabe zurück; die Liste zeigt `[freigegeben]`, `[Dienst baut]` und `[Dienst: Fehler]`. Baut der Dienst gerade an einem Vorhaben, fragen `rb start`, `rb <KI>` und `Enter` im Cockpit, ob man trotzdem selbst starten will. Prüfen muss im Dienst immer eine KI eines anderen Herstellers als die Bau-KI – `rb dienst ki pruefen` lehnt eine vom selben Hersteller ab. Auf dem Server muss das Projekt zusätzlich in `PROJEKTE` stehen. Die Tagesgrenze stellt nur der Server ein (`rb-dienst laeufe`, Web-Seite) – `rb` zeigt sie nur.
+
 ## Betrieb
 
 `rb-dienst start` läuft im Vordergrund, bis er beendet wird. Alle 30 Sekunden sieht er nach, ob ein Vorhaben für ihn freigegeben ist, und baut immer nur eins zur selben Zeit:

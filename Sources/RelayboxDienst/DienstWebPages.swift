@@ -233,11 +233,7 @@ extension DienstWeb {
     /// True when the item may be released for this dienst now: not discarded, not „Fertig“, and nothing (of any dienst)
     /// released or building.
     static func canRelease(_ item: WorkItem) -> Bool {
-        guard !item.isDiscarded, item.stage != .done else { return false }
-        switch DienstState.of(item).phase {
-        case .keine, .fertig, .fehler, .abgebrochen: return true
-        case .freigegeben, .baut: return false
-        }
+        DienstActions.canRelease(item)
     }
 
     func itemPage(_ item: WorkItem, project: String, session: Session) -> HTTPResponse {

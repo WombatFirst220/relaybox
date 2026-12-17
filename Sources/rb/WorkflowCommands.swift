@@ -294,11 +294,17 @@ enum WorkflowCommands {
             let project = UI.bold(UI.pad(row.project, to: StatusRow.projectWidth))
             let notLocal = row.notLocal.map { " · " + UI.yellow($0) } ?? ""
             let shared = row.shared.map { " · " + UI.dim(UI.t($0)) } ?? ""
-            print("  \(project) \(UI.dim(UI.pad(row.branch, to: StatusRow.branchWidth))) \(cells) \(UI.cyan(row.items))\(shared)\(notLocal)")
+            let dienst = StatusRow.dienstWords(scan.items).map { " · " + UI.yellow(UI.t($0)) } ?? ""
+            print("  \(project) \(UI.dim(UI.pad(row.branch, to: StatusRow.branchWidth))) \(cells) \(UI.cyan(row.items))\(shared)\(dienst)\(notLocal)")
             let broken = scan.unreadable.count
             if broken > 0 {
                 UI.warn("\(broken == 1 ? "1 Vorhaben-Datei" : "\(broken) Vorhaben-Dateien") nicht lesbar (noch nicht fertig synchronisiert?)")
             }
+        }
+        // the Relaybox-Dienste in the pool, when there are any (read only – rb never starts a build)
+        if let lines = try? DienstCommands.statusLines(ctx: ctx), !lines.isEmpty {
+            UI.section("Relaybox-Dienst", count: lines.count)
+            for line in lines { print("  \(UI.cyan("•")) \(UI.t(line))") }
         }
         printLeftovers(leftovers)
         print()
@@ -397,7 +403,17 @@ enum WorkflowCommands {
         }()
         let stage = working.map { UI.dim(" · \(UI.t($0))") } ?? (showStage && item.stage == .build ? UI.dim(" · in Arbeit") : "")
         let wait = waiting ? " " + UI.yellow("wartet") : ""
-        print("  \(tag) \(UI.t(item.title))\(stage)\(badge)\(wait)")
+        print("  \(tag) \(UI.t(item.title))\(stage)\(dienstBadge(item))\(badge)\(wait)")
+    }
+
+    /// „ [freigegeben]“, „ [Dienst baut]“, „ [Dienst: Fehler]“ (Relaybox-Dienst) – empty without one.
+    static func dienstBadge(_ item: WorkItem) -> String {
+        guard let badge = DienstState.of(item).badge else { return "" }
+        switch badge {
+        case .released: return " " + UI.cyan("[\(badge.text)]")
+        case .building: return " " + UI.yellow("[\(badge.text)]")
+        case .failed: return " " + UI.red("[\(badge.text)]")
+        }
     }
 
     static func createIdea(ctx: CLIContext, project: ProjectEntry?, title: String, details: String, isBug: Bool) -> Int32 {
@@ -428,6 +444,15 @@ enum WorkflowCommands {
             UI.err(UI.t("Zweitprüfung zurückgegeben (\(ItemNote.withModel(r, m)))\(s.isEmpty ? "" : ": \(s)")"))
         case .unreviewed: UI.warn("Fertig gebaut – wartet auf Zweit-KI-Prüfung")
         case .none: break
+        }
+        // the Relaybox-Dienst: released, building, built, failed
+        let dienst = DienstState.of(item)
+        if let summary = dienst.summary {
+            switch dienst.phase {
+            case .fehler: UI.err(UI.t(summary))
+            case .baut, .freigegeben: UI.warn(UI.t(summary))
+            default: UI.info(UI.t(summary))
+            }
         }
         if !item.details.isEmpty {
             print()
@@ -747,6 +772,13 @@ enum WorkflowCommands {
         // Remembered so a start that fails can take back the stage and the session note.
         var stageBefore: Stage?
         var sessionNoteID: String?
+        // the Relaybox-Dienst builds it: only after a clear „ja“ – end of input is „no“
+        if askIfOthersWork, let picked = selectedItem, let question = DienstState.of(picked).startAnywayQuestion(tag: picked.tag) {
+            guard UI.confirm(UI.t(question), defaultYes: false, onEOF: false) else {
+                UI.info("Nicht gestartet – \(picked.tag) bleibt, wie es ist.")
+                return 1
+            }
+        }
         // someone else builds on it (shared backlog): only after a clear „ja“ – end of input is „no“
         if askIfOthersWork, let picked = selectedItem, picked.workingAuthor != nil,
            let question = picked.startAnywayQuestion(me: ctx.pool.author(of: project.name)) {

@@ -129,22 +129,7 @@ public final class DienstSite: @unchecked Sendable {
 
     /// „baut seit 12 Minuten“, „wird geprüft“ … – where a run stands.
     static func phaseText(_ record: DienstRunRecord, now: Date) -> String {
-        switch record.phase {
-        case .wartet: return "beginnt gleich"
-        case .vorbereiten: return "wird vorbereitet"
-        case .bauen:
-            guard let since = record.since else { return "baut" }
-            let minutes = max(0, Int(now.timeIntervalSince(since) / 60))
-            switch minutes {
-            case 0: return "baut seit weniger als einer Minute"
-            case 1: return "baut seit 1 Minute"
-            default: return "baut seit \(minutes) Minuten"
-            }
-        case .pruefen: return "wird geprüft"
-        case .hochladen: return "wird hochgeladen"
-        case .ausliefern: return "wird ausgeliefert"
-        case nil: return "läuft"
-        }
+        record.phaseText(now: now)
     }
 
     /// „geprüft ✓“, „zurückgegeben“, „ungeprüft“, „Fehler“, „abgebrochen“ – how a finished run ended.

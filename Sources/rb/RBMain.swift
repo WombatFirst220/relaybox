@@ -262,6 +262,14 @@ struct RBMain {
             return WorkflowCommands.drivesCommand(ctx: ctx, args: sub, project: explicitProject != nil ? active : nil,
                                                   folderProject: explicitProject == nil ? active : nil)
 
+        case "dienst":
+            guard let call = checked(CLIArguments.dienstCall(sub)) else { return 2 }
+            return DienstCommands.run(ctx: ctx, call: call, project: active)
+
+        case "freigeben":
+            guard let call = checked(CLIArguments.releaseCall(sub)) else { return 2 }
+            return DienstCommands.release(ctx: ctx, project: active, call: call)
+
         case "archivieren":
             // destructive: only a project named here or with -p (the cockpit's `:archivieren`), never the current folder
             let yes = CLIArguments.has(anyOf: ["--ja", "-j", "--yes", "-y"], in: sub)

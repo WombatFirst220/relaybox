@@ -379,6 +379,7 @@ final class CLIArgumentsTests: XCTestCase {
         let titles = CLIHelp.body.split(separator: "\n").map(String.init).filter(CLIHelp.isSectionTitle)
         XCTAssertEqual(titles.map { $0.trimmingCharacters(in: .whitespaces) },
                        ["EINSTIEG", "STAND ZWISCHEN RECHNERN (ohne Rechner-Kopplung)", "PROJEKT-BACKLOG", "KI-ARBEIT & QUALITÄT",
+                        "RELAYBOX-DIENST (optional – baut freigegebene Vorhaben auf einem Server)",
                         "EINRICHTUNG", "ARCHIV (braucht gh, die GitHub CLI)", "OPTIONEN"])
     }
 
@@ -543,6 +544,79 @@ final class CLIArgumentsTests: XCTestCase {
         // the cockpit and words that are no command
         for args in [[], ["wetterstation"], ["xyz", "neu"]] {
             XCTAssertFalse(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
+        }
+    }
+
+    // MARK: - rb dienst / rb freigeben (RF-63)
+
+    private func dienst(_ args: [String]) throws -> CLIArguments.DienstCall {
+        try CLIArguments.dienstCall(args).get()
+    }
+
+    private func dienstError(_ args: [String]) -> String? {
+        if case .failure(let e) = CLIArguments.dienstCall(args) { return e.message }
+        return nil
+    }
+
+    func testDienstForms() throws {
+        XCTAssertEqual(try dienst([]), .list)
+        XCTAssertEqual(try dienst(["zeigen"]), .show)
+        XCTAssertEqual(try dienst(["erlauben", "bauserver"]), .allow("bauserver"))
+        XCTAssertEqual(try dienst(["sperren", "bauserver"]), .forbid("bauserver"))
+        XCTAssertEqual(try dienst(["ausliefern", "an", "bauserver"]), .deploy(on: true, dienst: "bauserver"))
+        XCTAssertEqual(try dienst(["ausliefern", "aus", "bauserver"]), .deploy(on: false, dienst: "bauserver"))
+        XCTAssertEqual(try dienst(["ki", "bauen", "codex"]), .drive(role: .bauen, value: "codex"))
+        XCTAssertEqual(try dienst(["ki", "prüfen", "standard"]), .drive(role: .pruefen, value: "standard"))
+        XCTAssertEqual(try dienst(["modell", "wetterstation", "bauen", "opus"]),
+                       .model(project: "wetterstation", role: .bauen, value: "opus", drive: nil))
+        XCTAssertEqual(try dienst(["modell", "wetterstation", "pruefen", "standard", "--ki", "codex"]),
+                       .model(project: "wetterstation", role: .pruefen, value: "standard", drive: "codex"))
+        XCTAssertEqual(try dienst(["ziel", "vorschlag"]), .target(.vorschlag))
+        XCTAssertEqual(try dienst(["ziel", "zweig"]), .target(.zweig))
+        XCTAssertEqual(try dienst(["abbrechen", "V-12"]), .stop(ref: "V-12"))
+    }
+
+    func testDienstErrors() {
+        XCTAssertEqual(dienstError(["ki", "planen", "codex"]), "Für den Dienst gibt es nur die Rollen bauen und pruefen (nicht „planen“).")
+        XCTAssertEqual(dienstError(["ki", "bauen"]), "Nutzung: rb dienst ki bauen|pruefen <KI|standard> [-p <Projekt>]")
+        XCTAssertEqual(dienstError(["ausliefern", "vielleicht", "bauserver"]),
+                       "Bei rb dienst ausliefern bitte „an“ oder „aus“ angeben, z. B.: rb dienst ausliefern an bauserver")
+        XCTAssertEqual(dienstError(["ziel", "irgendwo"]), "Bei rb dienst ziel bitte „vorschlag“ oder „zweig“ angeben.")
+        XCTAssertEqual(dienstError(["zeigen", "--ki", "codex"]), "--ki gibt es nur bei rb dienst modell.")
+        XCTAssertTrue(dienstError(["quatsch"])?.hasPrefix("Unbekannt: „rb dienst quatsch“. Möglich: rb dienst · ") == true)
+        // the daily limit is no setting of rb
+        XCTAssertNotNil(dienstError(["laeufe", "25"]))
+    }
+
+    func testReleaseCall() throws {
+        XCTAssertEqual(try CLIArguments.releaseCall(["V-12"]).get(), .init(ref: "V-12", dienst: nil, withdraw: false))
+        XCTAssertEqual(try CLIArguments.releaseCall(["V-12", "--dienst", "bauserver"]).get(),
+                       .init(ref: "V-12", dienst: "bauserver", withdraw: false))
+        XCTAssertEqual(try CLIArguments.releaseCall(["--zurueck", "V-12"]).get(), .init(ref: "V-12", dienst: nil, withdraw: true))
+        for args in [[], ["V-1", "V-2"], ["V-12", "--dienst"], ["V-12", "--zurueck", "--dienst", "x"]] {
+            guard case .failure = CLIArguments.releaseCall(args) else { return XCTFail("\(args)") }
+        }
+    }
+
+    func testDienstOptionsAndReading() throws {
+        let dienstCommand = try XCTUnwrap(CLICommands.find("dienst"))
+        XCTAssertEqual(try CLIArguments.checkOptions(["modell", "w", "bauen", "opus", "--ki", "codex"], for: dienstCommand, typed: "dienst").get(),
+                       .proceed)
+        let release = try XCTUnwrap(CLICommands.find("freigeben"))
+        XCTAssertEqual(try CLIArguments.checkOptions(["V-1", "--zurueck"], for: release, typed: "freigeben").get(), .proceed)
+        XCTAssertEqual(try CLIArguments.checkOptions(["V-1", "--dienst", "bauserver"], for: release, typed: "freigeben").get(), .proceed)
+        for args in [["dienst"], ["dienst", "zeigen"]] {
+            XCTAssertTrue(CLIArguments.isReadOnly(args), "\(args)")
+            XCTAssertFalse(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
+        }
+        for args in [["dienst", "erlauben", "bauserver"], ["dienst", "abbrechen", "V-1"], ["freigeben", "V-1"]] {
+            XCTAssertFalse(CLIArguments.isReadOnly(args), "\(args)")
+            XCTAssertTrue(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
+        }
+        for needed in ["rb dienst erlauben <Dienst>", "rb freigeben <V-Nr> [--dienst <Name>]", "--zurueck", "rb dienst abbrechen <V-Nr>",
+                       "rb dienst ki bauen|pruefen <KI|standard>", "rb dienst modell <Projekt> bauen|pruefen <Modell|standard>",
+                       "rb-dienst laeufe"] {
+            XCTAssertTrue(CLIHelp.body.contains(needed), needed)
         }
     }
 }

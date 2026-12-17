@@ -131,6 +131,9 @@ final class RelayboxTUI {
     private var pendingStartConfirm: WorkItem?
     /// The item whose start was confirmed that way: `rb` doesn't ask a second time.
     private var startConfirmedID: String?
+    /// `b` on an item of a project that allows several dienste: the bottom line asks „Für welchen Dienst? [1] …“, the
+    /// next key answers it – a digit releases for that dienst, any other key cancels.
+    private var pendingDienstChoice: (item: WorkItem, dienste: [String])?
     /// Changed files of the project `u` asks about (`.confirmPark`).
     private var parkDirtyCount = 0
 
@@ -266,6 +269,15 @@ final class RelayboxTUI {
                 }
                 continue
             }
+            if let asked = pendingDienstChoice {
+                pendingDienstChoice = nil
+                if case .char(let c) = key, let n = Int(String(c)), n >= 1, n <= asked.dienste.count {
+                    applyDienst(.release(dienst: asked.dienste[n - 1]), to: asked.item)
+                } else {
+                    say(.hint, "Nicht freigegeben – \(asked.item.tag) bleibt, wie es ist.")
+                }
+                continue
+            }
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal {
                 handleInput(key)
@@ -323,6 +335,10 @@ final class RelayboxTUI {
                     saveState()
                 } else if activePane == .items, case .header(let k, _, _, _, _) = selectedItemRow {
                     if collapsedStages.contains(k) { collapsedStages.remove(k) } else { collapsedStages.insert(k) }
+                } else if let item = focusedItem, let question = DienstState.of(item).startAnywayQuestion(tag: item.tag) {
+                    // the Relaybox-Dienst builds it: asked in the bottom line first
+                    pendingStartConfirm = item
+                    say(.hint, "\(question) [j/N]", keepingEnd: Self.startAnywayTail(question))
                 } else if let item = focusedItem, let me = workingMe(item), let question = item.startAnywayQuestion(me: me) {
                     // someone else builds on it: asked in the bottom line first
                     pendingStartConfirm = item
@@ -358,6 +374,8 @@ final class RelayboxTUI {
                         if saved { say(.ok, "\(targets.count) Vorhaben als Fertig markiert.") }
                     }
                 }
+            case .char("b"), .char("B"):
+                toggleRelease()
             case .char("/"): filterBeforeEdit = filterText; inputMode = .filter
             case .char(":"): inputMode = .command; commandBuffer = ""
             case .char("?"): helpScroll = 0; overlay = .help
@@ -811,8 +829,64 @@ final class RelayboxTUI {
     /// The end of „V-12 ist bei Anna in Arbeit (seit 15.12.). Trotzdem starten? [j/N]“ that stays whole in a narrow
     /// window (the name is cut instead): the question and its keys.
     private static func startAnywayTail(_ question: String) -> String {
-        let ask = "Trotzdem starten?"
-        return question.hasSuffix(ask) ? " \(ask) [j/N]" : " [j/N]"
+        for ask in ["Trotzdem hier starten?", "Trotzdem starten?"] where question.hasSuffix(ask) { return " \(ask) [j/N]" }
+        return " [j/N]"
+    }
+
+    // MARK: - Relaybox-Dienst (`b`)
+
+    /// `b` on the chosen item: released → take the release back; otherwise release it for the dienst the project allows
+    /// (several: asked in the bottom line). Only the marker is written – the stage stays, nothing starts here.
+    private func toggleRelease() {
+        guard let item = focusedItem else { sayChooseItemFirst(); return }
+        guard let project = item.project else { return }
+        if case .freigegeben = DienstState.of(item).phase {
+            applyDienst(.withdraw, to: item)
+            return
+        }
+        let permission: DienstPermission
+        do {
+            permission = try ctx.pool.dienstPermission(project: project)
+        } catch {
+            say(.error, error.localizedDescription)
+            return
+        }
+        let allowed = permission.allowedServices
+        guard let first = allowed.first else {
+            say(.hint, DienstActions.noneAllowed(project: project))
+            return
+        }
+        if let problem = DienstActions.problem(.release(dienst: first), item: item) {
+            say(.hint, problem)
+            return
+        }
+        guard allowed.count > 1 else {
+            applyDienst(.release(dienst: first), to: item)
+            return
+        }
+        let choices = allowed.prefix(9).enumerated().map { "[\($0.offset + 1)] \($0.element)" }.joined(separator: " ")
+        pendingDienstChoice = (item, Array(allowed.prefix(9)))
+        say(.hint, "Für welchen Dienst? \(choices)", keepingEnd: " \(choices)")
+    }
+
+    /// Writes the marker of `action` at `item` (checked again on the item as it is read) and says what happened.
+    private func applyDienst(_ action: DienstItemAction, to item: WorkItem) {
+        guard let project = item.project else { return }
+        do {
+            guard let done = try ctx.pool.applyDienstAction(action, id: item.id, project: project,
+                                                             machine: ctx.config.machineName) else {
+                say(.error, "\(item.tag) gibt es nicht mehr.")
+                reloadItems()
+                return
+            }
+            if let entry = ctx.projects.first(where: { $0.name == project }) { changed(entry) }
+            reloadItems()
+            say(.ok, DienstActions.doneText(action, tag: done.item.tag, dienst: done.dienst))
+        } catch let problem as DienstSentence {
+            say(.hint, problem.sentence)
+        } catch {
+            say(.error, "\(item.tag): \(error.localizedDescription)")
+        }
     }
 
     /// Starts `kind` for the project (or the release). `model`/`driveDefault`: the model typed after `m` – for this one
@@ -1442,7 +1516,9 @@ final class RelayboxTUI {
                     let waits = backlogStatus?.pendingItemIDs.contains(it.id) == true ? " [wartet]" : ""
                     // someone else builds on it (shared backlog)
                     let working = workingMe(it).flatMap { it.workingBadge(me: $0) }.map { " [\($0)]" } ?? ""
-                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(working)\(badge)\(waits)", sel)
+                    // the Relaybox-Dienst: released, building, failed
+                    let dienst = DienstState.of(it).badge.map { " [\($0.text)]" } ?? ""
+                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(working)\(dienst)\(badge)\(waits)", sel)
                     let fg = it.isBug ? pal.err : (it.stage == .build ? pal.warn : (it.stage == .done ? pal.ok : pal.text))
                     return "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")\(padPlain(txt, rightW))\(pal.reset)"
                 }
@@ -1539,6 +1615,15 @@ final class RelayboxTUI {
         terminal.write(Array(out.utf8))
     }
 
+    /// The colour of the dienst's line: red for a failure, yellow while released or building, otherwise dimmed.
+    private func dienstColor(_ state: DienstState) -> String {
+        switch state.phase {
+        case .fehler: pal.err
+        case .freigegeben, .baut: pal.warn
+        default: pal.muted
+        }
+    }
+
     private func previewLines(_ it: WorkItem, width: Int) -> [String] {
         var out: [String] = ["\(pal.bg)\(pal.text)\(pal.bold)\(padPlain(" \(it.title)", width))\(pal.reset)"]
         switch it.reviewBadge {
@@ -1551,6 +1636,10 @@ final class RelayboxTUI {
         }
         if let me = workingMe(it), let line = it.workingLine(me: me) {
             out.append("\(pal.bg)\(pal.warn)\(padPlain(" " + line, width))\(pal.reset)")
+        }
+        let dienst = DienstState.of(it)
+        if let summary = dienst.summary {
+            out.append("\(pal.bg)\(dienstColor(dienst))\(padPlain(" " + summary, width))\(pal.reset)")
         }
         if !it.details.isEmpty {
             out.append("\(pal.bg)\(pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(pal.reset)")
@@ -1584,6 +1673,7 @@ final class RelayboxTUI {
         "                 Leer Abhaken · - Kriterium entfernen",
         "  f              Als Fertig markieren",
         "  x              Löschen (mit Rückfrage)",
+        "  b              Zum Bauen freigeben / zurücknehmen (Relaybox-Dienst)",
         "KI-Sitzungen (starten nur auf Tastendruck)",
         "  Enter          KI für Projekt oder gewähltes Vorhaben starten",
         "  Enter, dann m  Modell nur für diese Sitzung wählen (↑/↓: Vorschläge)",
@@ -1613,7 +1703,11 @@ final class RelayboxTUI {
         "  [✗ KI]         zurückgegeben",
         "  [? ungeprüft]  wartet auf Prüfung",
         "  [wartet]       noch nicht ins gemeinsame Backlog übertragen",
-        "  [bei Name]     jemand anderes baut gerade daran"
+        "  [bei Name]     jemand anderes baut gerade daran",
+        "  [freigegeben]  für den Relaybox-Dienst zum Bauen freigegeben",
+        "  [Dienst baut]  der Relaybox-Dienst baut gerade daran",
+        "  [Dienst: Fehler]",
+        "                 Bauen beim Relaybox-Dienst fehlgeschlagen"
     ]
 
     /// The help's sentence about shared backlogs (shown when a project has one).
@@ -1796,6 +1890,8 @@ final class RelayboxTUI {
         case .none: break
         }
         if let me = workingMe(it), let line = it.workingLine(me: me) { add(line, pal.warn) }
+        let dienst = DienstState.of(it)
+        if let summary = dienst.summary { add(summary, dienstColor(dienst)) }
         blank()
         let details = it.details.trimmingCharacters(in: .whitespacesAndNewlines)
         if details.isEmpty { add("Keine Beschreibung.", pal.muted) } else { add(details, pal.text) }

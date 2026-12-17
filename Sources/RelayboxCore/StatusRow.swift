@@ -52,6 +52,25 @@ public struct StatusRow: Equatable, Sendable {
         }
     }
 
+    /// What the Relaybox-Dienst does with the open items of a project: „Dienst baut“, „2 freigegeben“, „1 Fehler beim
+    /// Bauen“ (joined with „, “); nil when nothing.
+    public static func dienstWords(_ items: [WorkItem]) -> String? {
+        var building = 0, released = 0, failed = 0
+        for item in items where !item.isDiscarded && item.stage != .done {
+            switch DienstState.of(item).badge {
+            case .building: building += 1
+            case .released: released += 1
+            case .failed: failed += 1
+            case nil: break
+            }
+        }
+        var parts: [String] = []
+        if building > 0 { parts.append(building == 1 ? "Dienst baut" : "Dienst baut \(building)") }
+        if released > 0 { parts.append("\(released) freigegeben") }
+        if failed > 0 { parts.append("\(failed) Fehler beim Bauen") }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
     /// The column titles, padded like the rows.
     public static let headerCells = ["Projekt", "Branch", "Dateien", "Stand", "Vorhaben"]
 }

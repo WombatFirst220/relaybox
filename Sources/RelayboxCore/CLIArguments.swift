@@ -221,7 +221,8 @@ public enum CLIArguments {
 
     /// Whether a call of `rb` (`args`: after `-p <Projekt>` was taken out) only reads: it never goes on the network
     /// for a shared backlog – `ideen`, `show`, `status`, `hilfe`, `version`, `archiv`, showing settings
-    /// (`antriebe` without `setzen`/`modell`, `projekt` without a switch, `pool`/`rechner` without a change),
+    /// (`antriebe` without `setzen`/`modell`, `projekt` without a switch, `pool`/`rechner` without a change, `dienst` and
+    /// `dienst zeigen`),
     /// `kriterium <V-Nr>` without a change, and every `--help`. The cockpit (no words) isn't a reading call.
     public static func isReadOnly(_ args: [String]) -> Bool {
         guard let first = args.first?.lowercased() else { return false }
@@ -246,6 +247,8 @@ public enum CLIArguments {
             return words.isEmpty
         case "rechner":
             return words.isEmpty
+        case "dienst":
+            return words.isEmpty || ["zeigen", "show", "liste", "list"].contains(words[0])
         default:
             return false
         }
@@ -354,6 +357,128 @@ public enum CLIArguments {
         return .success(call)
     }
 
+    // MARK: - rb dienst / rb freigeben (RF-63)
+
+    /// What `rb dienst …` asks for. Every form only writes the permission (`dienst.json`) or a marker, or shows the
+    /// state – none starts a build.
+    public enum DienstCall: Equatable, Sendable {
+        /// `rb dienst`: the dienste in the pool (`status.json`).
+        case list
+        /// `rb dienst zeigen`: what applies to the project.
+        case show
+        /// `rb dienst erlauben <Dienst>`.
+        case allow(String)
+        /// `rb dienst sperren <Dienst>`.
+        case forbid(String)
+        /// `rb dienst ausliefern an|aus <Dienst>`.
+        case deploy(on: Bool, dienst: String)
+        /// `rb dienst ki bauen|pruefen <KI|standard>`.
+        case drive(role: DriveRole, value: String)
+        /// `rb dienst modell <Projekt> bauen|pruefen <Modell|standard> [--ki <KI>]`.
+        case model(project: String, role: DriveRole, value: String, drive: String?)
+        /// `rb dienst ziel vorschlag|zweig`.
+        case target(DienstPermission.Target)
+        /// `rb dienst abbrechen <V-Nr>`.
+        case stop(ref: String)
+    }
+
+    /// The usage of `rb dienst`, one form per line.
+    public static let dienstUsage = [
+        "rb dienst", "rb dienst zeigen [-p <Projekt>]", "rb dienst erlauben <Dienst> [-p <Projekt>]",
+        "rb dienst sperren <Dienst> [-p <Projekt>]", "rb dienst ausliefern an|aus <Dienst> [-p <Projekt>]",
+        "rb dienst ki bauen|pruefen <KI|standard> [-p <Projekt>]",
+        "rb dienst modell <Projekt> bauen|pruefen <Modell|standard> [--ki <KI>]",
+        "rb dienst ziel vorschlag|zweig [-p <Projekt>]", "rb dienst abbrechen <V-Nr>",
+    ]
+
+    /// The role of `rb dienst ki`/`modell`: only `bauen` and `pruefen`.
+    static func dienstRole(_ word: String) -> Result<DriveRole, UsageError> {
+        guard let role = DriveRole.fromCLI(word), DienstChoice.settableRoles.contains(role) else {
+            return .failure(UsageError("Für den Dienst gibt es nur die Rollen bauen und pruefen (nicht „\(TerminalText.line(word))“)."))
+        }
+        return .success(role)
+    }
+
+    /// Reads `rb dienst …` (`args`: the words after `dienst`).
+    public static func dienstCall(_ args: [String]) -> Result<DienstCall, UsageError> {
+        let kiFlag: String?
+        switch optionValue("--ki", in: args, what: "die KI") {
+        case .failure(let error): return .failure(error)
+        case .success(let value): kiFlag = value
+        }
+        let words = positionals(args, valueOptions: ["--ki"])
+        let sub = words.first?.lowercased()
+        if kiFlag != nil, sub != "modell", sub != "model" {
+            return .failure(UsageError("--ki gibt es nur bei rb dienst modell."))
+        }
+        func usage(_ form: String) -> Result<DienstCall, UsageError> { .failure(UsageError("Nutzung: \(form)")) }
+        switch sub {
+        case nil, "liste", "list":
+            guard words.count <= 1 else { return usage("rb dienst") }
+            return .success(.list)
+        case "zeigen", "show":
+            guard words.count == 1 else { return usage("rb dienst zeigen [-p <Projekt>]") }
+            return .success(.show)
+        case "erlauben", "allow":
+            guard words.count == 2 else { return usage("rb dienst erlauben <Dienst> [-p <Projekt>]") }
+            return .success(.allow(words[1]))
+        case "sperren", "verbieten":
+            guard words.count == 2 else { return usage("rb dienst sperren <Dienst> [-p <Projekt>]") }
+            return .success(.forbid(words[1]))
+        case "ausliefern":
+            guard words.count == 3 else { return usage("rb dienst ausliefern an|aus <Dienst> [-p <Projekt>]") }
+            switch words[1].lowercased() {
+            case "an", "ein", "on": return .success(.deploy(on: true, dienst: words[2]))
+            case "aus", "off": return .success(.deploy(on: false, dienst: words[2]))
+            default: return .failure(UsageError("Bei rb dienst ausliefern bitte „an“ oder „aus“ angeben, z. B.: rb dienst ausliefern an \(TerminalText.line(words[2]))"))
+            }
+        case "ki":
+            guard words.count == 3 else { return usage("rb dienst ki bauen|pruefen <KI|standard> [-p <Projekt>]") }
+            return dienstRole(words[1]).map { .drive(role: $0, value: words[2]) }
+        case "modell", "model":
+            guard words.count == 4 else { return usage("rb dienst modell <Projekt> bauen|pruefen <Modell|standard> [--ki <KI>]") }
+            return dienstRole(words[2]).map { .model(project: words[1], role: $0, value: words[3], drive: kiFlag) }
+        case "ziel":
+            guard words.count == 2 else { return usage("rb dienst ziel vorschlag|zweig [-p <Projekt>]") }
+            switch words[1].lowercased() {
+            case "vorschlag": return .success(.target(.vorschlag))
+            case "zweig": return .success(.target(.zweig))
+            default: return .failure(UsageError("Bei rb dienst ziel bitte „vorschlag“ oder „zweig“ angeben."))
+            }
+        case "abbrechen", "stopp":
+            guard words.count == 2 else { return usage("rb dienst abbrechen <V-Nr>") }
+            return .success(.stop(ref: words[1]))
+        default:
+            return .failure(UsageError("Unbekannt: „rb dienst \(TerminalText.line(words.joined(separator: " ")))“. Möglich: "
+                + dienstUsage.joined(separator: " · ")))
+        }
+    }
+
+    /// What `rb freigeben <V-Nr> [--dienst <Name>] [--zurueck]` asks for.
+    public struct ReleaseCall: Equatable, Sendable {
+        public var ref: String
+        public var dienst: String?
+        public var withdraw: Bool
+    }
+
+    /// Reads `rb freigeben …` (`args`: the words after `freigeben`).
+    public static func releaseCall(_ args: [String]) -> Result<ReleaseCall, UsageError> {
+        let dienst: String?
+        switch optionValue("--dienst", in: args, what: "der Name des Dienstes") {
+        case .failure(let error): return .failure(error)
+        case .success(let value): dienst = value
+        }
+        let withdraw = has(anyOf: ["--zurueck", "--zurück"], in: args)
+        let words = positionals(args, valueOptions: ["--dienst"])
+        guard words.count == 1 else {
+            return .failure(UsageError("Nutzung: rb freigeben <V-Nr> [--dienst <Name>] · rb freigeben <V-Nr> --zurueck"))
+        }
+        if withdraw, dienst != nil {
+            return .failure(UsageError("--dienst gibt es nur beim Freigeben, nicht mit --zurueck."))
+        }
+        return .success(ReleaseCall(ref: words[0], dienst: dienst, withdraw: withdraw))
+    }
+
     /// Takes `-p <Projekt>`/`--projekt <Projekt>` out of a call (only before `--`). A flag without a name after it
     /// is an error.
     public static func splitProjectOption(_ args: [String]) -> Result<(project: String?, rest: [String]), UsageError> {
@@ -442,10 +567,10 @@ public enum CLICommands {
                    summary: "Idee aus dem Eingang einem Projekt geben."),
         CLICommand(["start"], options: ["--trotzdem"], valueOptions: ["--modell"],
                    usage: ["rb start [V-Nr|\"Auftrag\"] [--modell <Modell>] [--trotzdem]"],
-                   summary: "KI auswählen und im Projektordner starten (danach zurück in rb). Baut jemand anderes gerade am Vorhaben, fragt rb vorher (außer mit --trotzdem)."),
+                   summary: "KI auswählen und im Projektordner starten (danach zurück in rb). Baut jemand anderes oder der Relaybox-Dienst gerade am Vorhaben, fragt rb vorher (außer mit --trotzdem)."),
         CLICommand(["claude", "codex", "agy", "antigravity", "copilot"], options: ["--trotzdem"], valueOptions: ["--modell"],
                    usage: ["rb claude|codex|agy|copilot [V-Nr|\"Auftrag\"] [--modell <Modell>] [--trotzdem]"],
-                   summary: "Diese KI direkt im Projektordner starten (danach zurück in rb). Baut jemand anderes gerade am Vorhaben, fragt rb vorher (außer mit --trotzdem)."),
+                   summary: "Diese KI direkt im Projektordner starten (danach zurück in rb). Baut jemand anderes oder der Relaybox-Dienst gerade am Vorhaben, fragt rb vorher (außer mit --trotzdem)."),
         CLICommand(["vorschlagen", "propose"], valueOptions: ["--mit", "--modell"],
                    usage: ["rb vorschlagen [--mit <KI>] [--modell <Modell>]"],
                    summary: "KI schlägt Ideen fürs Backlog vor."),
@@ -475,6 +600,14 @@ public enum CLICommands {
                            "rb antriebe setzen auto-merge|pruef-befehle an|aus"],
                    summary: "KI und Modell je Rolle und die Regeln anzeigen oder ändern – für alle Projekte oder "
                        + "(nur mit -p) abweichend für eines."),
+        CLICommand(["dienst"], valueOptions: ["--ki"],
+                   usage: CLIArguments.dienstUsage,
+                   summary: "Relaybox-Dienst (optional): zeigen, was die Dienste im Pool tun; für ein Projekt erlauben, sperren, "
+                       + "ausliefern lassen, KI, Modell und Ergebnis einstellen; einen laufenden Bau abbrechen. Startet nie selbst einen Bau."),
+        CLICommand(["freigeben"], options: ["--zurueck", "--zurück"], valueOptions: ["--dienst"],
+                   usage: ["rb freigeben <V-Nr> [--dienst <Name>]", "rb freigeben <V-Nr> --zurueck"],
+                   summary: "Vorhaben für den Relaybox-Dienst zum Bauen freigeben (--zurueck: Freigabe zurücknehmen). "
+                       + "Die Stufe bleibt; gebaut wird auf dem Server des Dienstes."),
         CLICommand(["archivieren"], options: ["--ja", "-j", "--yes", "-y"],
                    usage: ["rb archivieren <Projekt> [--ja]"],
                    summary: "Projekt archivieren: auf GitHub privat schalten und archivieren, aus Relaybox nehmen (fragt vorher, außer mit --ja)."),

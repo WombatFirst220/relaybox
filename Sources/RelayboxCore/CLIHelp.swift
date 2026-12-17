@@ -56,6 +56,24 @@ public enum CLIHelp {
                                        Nach bestandener Prüfung gleich als Fertig markieren ·
                                        Prüf-KI darf Befehle (z. B. Tests) ausführen
 
+      RELAYBOX-DIENST (optional – baut freigegebene Vorhaben auf einem Server)
+        rb dienst                      Dienste im Pool: was sie bauen, ob sie sich melden, Läufe heute
+        rb dienst zeigen               Was im Projekt gilt: erlaubte Dienste, KI, Modell, Ergebnis
+        rb dienst erlauben <Dienst>    Dem Dienst das Bauen im Projekt erlauben (sperren: verbieten)
+        rb dienst sperren <Dienst>     Dem Dienst das Bauen im Projekt wieder verbieten
+        rb dienst ausliefern an|aus <Dienst>
+                                       Nach bestandener Prüfung den Befehl ausführen lassen, der auf dem
+                                       Server hinterlegt ist
+        rb dienst ki bauen|pruefen <KI|standard>
+                                       KI des Dienstes im Projekt (standard: die KI aus rb antriebe)
+        rb dienst modell <Projekt> bauen|pruefen <Modell|standard>
+                                       Modell des Dienstes im Projekt (standard: das aus rb antriebe)
+        rb dienst ziel vorschlag|zweig Vorschlag zum Übernehmen anlegen oder nur den Zweig hochladen
+        rb dienst abbrechen <V-Nr>     Laufenden Bau abbrechen (der Zwischenstand wird gesichert)
+        rb freigeben <V-Nr> [--dienst <Name>]
+                                       Zum Bauen freigeben (--zurueck: Freigabe zurücknehmen)
+                                       Die Tagesgrenze stellt nur der Server ein (rb-dienst laeufe).
+
       EINRICHTUNG
         rb projekt add [Pfad]          Git-Projekt in Relaybox aufnehmen
         rb projekt entfernen <Projekt> Projekt aus Relaybox nehmen (Ordner und Backlog bleiben)
@@ -97,7 +115,8 @@ public enum CLIHelp {
                                        vorschlagen, ausarbeiten, pruefen, design, bild, release)
         --entwickelt-mit <KI>          Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
         --trotzdem                     Nur rb start und rb claude|codex|agy|copilot: auch starten, wenn
-                                       jemand anderes gerade am Vorhaben baut (sonst fragt rb)
+                                       jemand anderes oder der Relaybox-Dienst gerade am Vorhaben baut
+                                       (sonst fragt rb)
         rb --version                   Fassung anzeigen
 
     """

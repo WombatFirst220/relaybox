@@ -122,6 +122,20 @@ rb antriebe setzen auto-merge|pruef-befehle an|aus
 rb install                      rb in den Suchpfad bringen (macOS: Verknüpfung, Linux: Kopie, Windows: PATH-Eintrag)
 rb update                       Nachsehen, ob es eine neuere Fassung gibt
 
+rb dienst                       Relaybox-Dienste im Pool: was sie bauen, ob sie sich melden, Läufe heute
+rb dienst zeigen                Was im Projekt für den Dienst gilt: erlaubte Dienste, KI, Modell, Ergebnis
+rb dienst erlauben <Dienst>     Dem Dienst das Bauen im Projekt erlauben (rb dienst sperren <Dienst>: wieder verbieten)
+rb dienst ausliefern an|aus <Dienst>
+                                Nach bestandener Prüfung den Befehl ausführen lassen, der auf dem Server hinterlegt ist
+rb dienst ki bauen|pruefen <KI|standard>
+                                KI des Dienstes im Projekt (standard: die KI aus rb antriebe für das Projekt)
+rb dienst modell <Projekt> bauen|pruefen <Modell|standard>
+                                Modell des Dienstes im Projekt (standard: das Modell aus rb antriebe)
+rb dienst ziel vorschlag|zweig  Vorschlag zum Übernehmen anlegen oder nur den Zweig hochladen
+rb dienst abbrechen <V-Nr>      Laufenden Bau abbrechen (der Dienst sichert den Zwischenstand)
+rb freigeben <V-Nr> [--dienst <Name>]
+                                Zum Bauen freigeben (--zurueck: Freigabe zurücknehmen; die Stufe bleibt)
+
 rb archivieren <Projekt> [--ja]
                                 Projekt archivieren (fragt vorher nach, außer mit --ja)
 rb archiv                       Archivierte GitHub-Repos anzeigen (Relaybox-Projekte markiert)
@@ -136,7 +150,7 @@ Optionen:
                                 ausarbeiten, pruefen, design, bild, release)
 --entwickelt-mit <KI>           Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
 --trotzdem                      Nur rb start und rb claude|codex|agy|copilot: auch starten, wenn jemand
-                                anderes gerade am Vorhaben baut (sonst fragt rb)
+                                anderes oder der Relaybox-Dienst gerade am Vorhaben baut (sonst fragt rb)
 rb --version                    Fassung anzeigen
 ```
 
@@ -386,11 +400,16 @@ s              Stand holen (sync)       u            Stand sichern (park)
 R              Neue Fassung             r            Anzeige neu laden
 /              Filtern                  :            rb-Befehl eingeben (z. B. :archiv)
 ?              Alle Tasten              q            Beenden
+b              Zum Bauen freigeben / Freigabe zurücknehmen (Relaybox-Dienst)
 Esc            Zurück: Filter leeren, Markierung aufheben, zur Projektspalte (beendet nie)
 In den Details: e Bearbeiten · c Kriterium · g Bild aus der Zwischenablage · f Fertig · x Löschen
                 Leertaste Abhaken · - Kriterium entfernen
 In der KI-Auswahl: m Modell nur für diese Sitzung (dort ↑/↓: Vorschläge) · f als Bau-KI dieses Projekts merken
 ```
+
+In der Liste: `[freigegeben]` – für den Relaybox-Dienst zum Bauen freigegeben, `[Dienst baut]` – der Dienst baut gerade
+daran, `[Dienst: Fehler]` – sein Lauf ist fehlgeschlagen. `b` gibt nur frei oder nimmt zurück; erlaubt das Projekt
+mehrere Dienste, fragt das Cockpit, für welchen. Baut der Dienst gerade, fragt `Enter`, ob du trotzdem hier starten willst.
 
 KI-Sitzungen starten in `rb` und der App nur auf Tastendruck – beide bauen nie von selbst. (Selbstständiges Bauen gibt es nur mit dem freiwilligen Relaybox-Dienst, siehe [docs/dienst.md](docs/dienst.md).)
 
