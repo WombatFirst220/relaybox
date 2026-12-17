@@ -6,7 +6,7 @@ Webseite: [relaybox.elchkram.de](https://relaybox.elchkram.de) · Releases: [Git
 
 Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer schlanken Mac-App (1:1 Spiegel der CLI).
 
-- **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
+- **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive) – oder, je Projekt einstellbar, über einen eigenen Zweig im Projekt-Repo, damit ein Team dasselbe Backlog führt (siehe [Im Team arbeiten](#im-team-arbeiten-gemeinsames-backlog)).
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
 - **Harte Qualitäts- & Antriebsregeln:**
   - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot kann je nach Einstellung mit Modellen mehrerer Hersteller laufen (u. a. Anthropic, OpenAI, Google). Relaybox kann das gewählte Modell nicht sehen und behandelt Copilot deshalb vorsichtig: Copilot prüft nie fremde Arbeit, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe, mit welchem Hersteller gebaut wurde (`--entwickelt-mit claude|codex|agy`), bevor es einen Prüfer eines anderen Herstellers zulässt. Hat Relaybox Copilot selbst mit einem Modell gestartet, dessen Hersteller der Name eindeutig nennt (`claude…`, `gpt…`, `o3`, `gemini…`), steht dieser Hersteller an der Notiz: `rb pruefen` schlägt ihn vor und fragt nur, ob das Modell in der Sitzung gewechselt wurde (in Copilot geht das, Relaybox sieht es nicht). Bis dahin – und ohne Terminal – zählt dieser Hersteller zusätzlich zu den vorsichtig angenommenen; ein Gemini-Modell hält so auch Antigravity vom Prüfen ab. Die Kreuz-Prüfung rechnet immer mit den KIs, die im Projekt gelten (siehe [Welche KI, welches Modell?](#welche-ki-welches-modell)). Auch eine Design-Sitzung an einem Vorhaben (`rb design V-3`) zählt dabei als Bauen: Nach einer Sitzung mit Claude Design prüft nicht Claude Code.
@@ -60,7 +60,8 @@ rb zuordnen <V-Nr> <Projekt>    Idee aus dem Eingang einem Projekt geben
 
 rb start [V-Nr|"Auftrag"]       KI auswählen und im Projektordner starten
 rb claude|codex|agy|copilot [V-Nr|"Auftrag"]
-                                Diese KI direkt starten (danach zurück in rb)
+                                Diese KI direkt starten (danach zurück in rb); baut gerade jemand
+                                anderes am Vorhaben, fragt rb vorher (--trotzdem: ohne Frage)
 rb vorschlagen                  KI schlägt Ideen fürs Backlog vor
 rb ausarbeiten <V-Nr>           Idee ausarbeiten, ggf. in Feature + Vorhaben teilen
 rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Änderungen
@@ -75,6 +76,11 @@ rb release [Version]            Neue Fassung veröffentlichen (die KI übernimmt
 
 rb projekt add [Pfad]           Git-Projekt in Relaybox aufnehmen
 rb projekt entfernen <Projekt>  Projekt aus Relaybox nehmen (Ordner und Backlog bleiben)
+rb projekt backlog [Projekt]    Zeigen, wo das Backlog liegt (privat im Pool | gemeinsam im Projekt-Repo)
+rb projekt backlog <Projekt> gemeinsam
+                                Backlog im Projekt-Repo führen – für alle, die daran arbeiten
+rb projekt backlog <Projekt> privat
+                                Backlog wieder nur im eigenen Pool führen
 rb pool                         Pool-Ordner und Projekte-Ordner anzeigen
 rb pool setzen <Pfad> [--projekte <Ordner>]
                                 Diesen Rechner mit einem Pool verbinden
@@ -110,6 +116,8 @@ Optionen:
 --modell <Modell>               Modell nur für diesen Aufruf (start, claude|codex|agy|copilot, vorschlagen,
                                 ausarbeiten, pruefen, design, bild, release)
 --entwickelt-mit <KI>           Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
+--trotzdem                      Nur rb start und rb claude|codex|agy|copilot: auch starten, wenn jemand
+                                anderes gerade am Vorhaben baut (sonst fragt rb)
 rb --version                    Fassung anzeigen
 ```
 
@@ -231,25 +239,105 @@ mit `gh auth login`.
    archiviertes öffentliches Repo bleibt öffentlich – archivierte Repos lassen sich nicht mehr umschalten.
 3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog, Features und die KIs und
    Modelle, die du für das Projekt eingestellt hast, bleiben im Pool. Ein Archiv-Eintrag im Pool (`archive/`) merkt sich Kategorie und frühere Sichtbarkeit – für alle Rechner.
+   Bei einem [gemeinsamen Backlog](#im-team-arbeiten-gemeinsames-backlog) bleibt das Backlog im Projekt-Repo (mit
+   dem Repo nur noch lesbar); der Archiv-Eintrag merkt sich, dass es gemeinsam war. Warten noch Änderungen am
+   gemeinsamen Backlog auf die Übertragung, bricht Relaybox vorher ab – erst `rb sync <Projekt>`, dann nochmal.
 4. **Ordner:** Nur auf dem Rechner, der archiviert, kommt der Projektordner in den Papierkorb (macOS) bzw. in den
    freedesktop-Papierkorb (Linux, `~/.local/share/Trash`, auf anderen Laufwerken `.Trash-<uid>` im Wurzelordner
-   des Laufwerks). Gelöscht wird nie. Auf den anderen Rechnern räumt das nächste **Stand holen** über alle
+   des Laufwerks). Gelöscht wird nie. Die Kopie eines gemeinsamen Backlogs auf diesem Rechner (siehe
+   [Wo liegt was?](#wo-liegt-was)) kommt mit in den Papierkorb. Auf den anderen Rechnern räumt das nächste **Stand holen** über alle
    Projekte (`rb sync`, Mac-App: **Stand holen**) den Ordner genauso in den Papierkorb – mit derselben Prüfung wie
    in Schritt 1, vorher mit GitHub abgeglichen. Liegt dort noch etwas Ungesichertes, bleibt der Ordner mit Hinweis
-   liegen (aufräumen dann mit `rb archivieren <Projekt>`, weiterarbeiten mit `rb reaktivieren <Projekt>`).
+   liegen (aufräumen dann mit `rb archivieren <Projekt>`, weiterarbeiten mit `rb reaktivieren <Projekt>`). Ebenso
+   die Kopie eines gemeinsamen Backlogs – außer dort warten noch Änderungen daran; dann bleibt sie liegen, bis das
+   Projekt wieder aktiv ist.
 
 Geht unterwegs etwas schief (z. B. Papierkorb nicht erreichbar), sagt Relaybox genau, was schon erledigt ist; derselbe
 Befehl macht dort weiter (Mac-App: **Fertig archivieren …** im Archiv). `rb archiv` (Mac-App: **Archiv** in der
 Seitenleiste) zeigt alle archivierten Repos des GitHub-Kontos und seiner Organisationen, auch die außerhalb von
 Relaybox archivierten. `rb reaktivieren` (**Wieder aktivieren**) hebt die Archivierung auf – Relaybox ändert dabei die
 Sichtbarkeit nicht, ein privat geschaltetes Repo **bleibt privat** –, nimmt das Projekt wieder auf (mit Kategorie und
-dem alten Backlog) und holt es auf diesen Rechner, falls der Ordner fehlt.
+dem alten Backlog) und holt es auf diesen Rechner, falls der Ordner fehlt. Ein gemeinsames Backlog wird dabei wieder
+verbunden und aus dem Projekt-Repo geholt.
 
 ### Updates
 
 Die Mac-App fragt beim Start einmal bei GitHub (api.github.com) nach der neuesten Fassung – abschaltbar unter
 **Einstellungen › Pool & Rechner › Updates**; dort sucht auch **Nach neuer Fassung suchen** von Hand und sagt das
 Ergebnis. `rb` fragt nur auf `rb update` hin.
+
+## Im Team arbeiten: gemeinsames Backlog
+
+Normalerweise liegt das Backlog eines Projekts in deinem Pool – nur du und deine Rechner sehen es. Arbeiten mehrere
+Personen am selben Projekt, kann das Backlog stattdessen im Projekt-Repo liegen: auf einem eigenen Zweig
+`relaybox/backlog`, getrennt vom Code. Es reist dann mit git zu allen, die das Repo haben – auch über einen
+Firmen-Server hinter einem VPN. Jede Person behält ihren eigenen Pool.
+
+**Einrichten – ein Befehl je Person:**
+
+```bash
+rb projekt backlog wetterstation gemeinsam
+```
+
+Die erste Person legt damit das gemeinsame Backlog an: Ihre Vorhaben, Features und Anhänge ziehen ins Repo, die
+Nummern bleiben. Vorher sagt Relaybox, was passiert, und fragt nach. Ihre bisherigen Pool-Dateien bleiben als
+Sicherung unter `projects/<Projekt>/privat-<JJJJ-MM-TT>/` im Pool liegen.
+
+Alle anderen verbinden sich mit demselben Befehl. `rb projekt add` und `rb sync` weisen darauf hin, sobald ein Projekt
+ein gemeinsames Backlog im Repo hat. Wer schon eigene Vorhaben hat, wird gefragt, ob sie dazukommen (mit neuer
+Nummer, falls die alte schon vergeben ist) oder beiseitegelegt werden. In der Mac-App geht beides über einen
+Rechtsklick auf das Projekt › **Backlog** › **Gemeinsam im Projekt-Repo …** oder über den Hinweis über dem Backlog.
+Zurück in den eigenen Pool geht es mit `rb projekt backlog <Projekt> privat` – nur, solange keine Änderungen auf die
+Übertragung warten.
+
+**Was privat bleibt:** dein Eingang (Ideen ohne Projekt) und deine KI-Rollen (welche KI baut, plant, prüft …). Sie
+liegen weiter in deinem Pool.
+
+**Abgleich:** `rb` überträgt am Ende jedes Befehls, der etwas ändert; das Cockpit nach jeder Aktion, die Mac-App nach
+jeder Änderung. **Stand holen** (`rb sync`, Taste `s`) holt, was die anderen geändert haben. Was andere auf dem Server
+schon nummeriert haben, behält seine Nummer.
+
+**Ohne VPN oder Netz:** Ist der Git-Server nicht erreichbar, bleibt jede Änderung auf diesem Rechner gespeichert und
+trägt die Marke „wartet“ (die Nummer eines neuen Vorhabens kann sich dann noch ändern). Beim nächsten **Stand holen**
+mit Verbindung wird übertragen. Relaybox wartet höchstens 20 Sekunden auf den Server.
+
+**Wer baut gerade woran?** Startet jemand eine KI an einem Vorhaben, steht sein Name daran: „bei Anna“ in
+`rb ideen`, im Cockpit und in der App. Wer selbst an so einem Vorhaben starten will, wird vorher gefragt.
+
+**Sichtbarkeit:** Wer das Repo lesen darf, liest auch das Backlog – bei einem öffentlichen Repo also jeder. Wer
+schreiben darf, kann es ändern. An deinen Notizen und neuen Vorhaben stehen dein Name aus git (`git config user.name`,
+nie die E-Mail-Adresse) und der Name deines Rechners.
+
+**Anhänge** im gemeinsamen Backlog dürfen höchstens 2 MB groß sein – sie liegen im Repo. Größere Dateien gehören ins
+Projekt selbst. Zu große Anhänge bleiben beim Umstellen im Pool, das Vorhaben bekommt eine Notiz dazu.
+
+**Erst alle eigenen Rechner aktualisieren, dann umstellen.** Eine ältere Relaybox kennt das gemeinsame Backlog nicht
+und schreibt neue Vorhaben weiter in den Pool. Relaybox findet solche Vorhaben später und bietet an, sie zu übernehmen.
+
+**Störungen:**
+
+| Meldung (gekürzt) | Was tun |
+|---|---|
+| „Der Git-Server ist nicht erreichbar (VPN an?) … Änderungen warten“ | VPN oder Netz einschalten, dann **Stand holen**. Nichts geht verloren. |
+| „Anmeldung beim Git-Server nötig“ | Einmal im Terminal `git ls-remote <Adresse>` ausführen und anmelden (Mac-App: **Im Terminal anmelden**). |
+| „Der Server nimmt Änderungen am Zweig „relaybox/backlog“ nicht an“ | Die Verwaltung des Repos fragen (Checkliste unten). Deine Änderungen bleiben gespeichert. |
+| „Das gemeinsame Backlog ist auf dem Server nicht mehr da“ | Deine Kopie ist vollständig: `rb projekt backlog <Projekt> gemeinsam --wiederherstellen`. |
+| „Die Backlog-Kopie … gehört zu einem anderen Repo“ | `rb projekt backlog <Projekt> gemeinsam --neu-verbinden` (es wird vorher nichts gelesen oder geändert). |
+| „… mit einer neueren Relaybox angelegt“ | Relaybox aktualisieren. |
+| „… noch nicht geholt – erst „Stand holen““ | **Stand holen** (`rb sync <Projekt>`). |
+
+**Checkliste für die Verwaltung des Repos:**
+
+- Alle, die mitarbeiten, brauchen die Rechte, zu schreiben und Zweige anzulegen (bei Azure DevOps/TFS „Contribute“
+  und „Create branch“).
+- Keine Pull-Request-Pflicht auf `relaybox/*`: Relaybox lädt direkt auf den Zweig hoch. Sonst lehnt der Server ab
+  (Azure DevOps/TFS: Fehler TF402455; GitHub: ein Regelsatz oder Branch-Schutz für diesen Zweig).
+- Ältere TFS-Server mit „Limited Refs“: den Zweig `relaybox/backlog` für alle als Favorit markieren, sonst sehen ihn
+  nicht alle.
+- Klassische Pipelines mit dem Zweig-Filter `*` laufen sonst bei jeder Übertragung an – den Zweig ausnehmen. (Relaybox
+  schreibt `[skip ci]` und `***NO_CI***` in jede Nachricht; GitHub Actions und Azure Pipelines überspringen den Lauf
+  damit.)
+- Automatiken, die alte Zweige aufräumen, müssen `relaybox/backlog` auslassen.
 
 ## Tasten im Cockpit
 
@@ -287,6 +375,8 @@ KI-Sitzungen starten nur auf Tastendruck – Relaybox baut nie von selbst.
 - `~/.config/relaybox/tui-state.json` – zuletzt gewähltes Projekt, zugeklappte Kategorien.
 - `~/.local/state/relaybox/` – Daten nur dieses Rechners, die weder in den Sync-Ordner noch ins Projekt gehören (unter
   Linux `$XDG_STATE_HOME/relaybox`).
+- `~/.local/state/relaybox/backlogs/<Projekt>/` – Kopie des gemeinsamen Backlogs (nur bei Projekten mit gemeinsamem
+  Backlog; enthält die Anmelde-Einstellungen des Projekts für git, deshalb nur für dich lesbar).
 - `<Projekt>/.relaybox/backlog.md` – Spiegel des Backlogs für die KI, wird nicht eingecheckt.
 
 Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **Einstellungen › Pool & Rechner**
