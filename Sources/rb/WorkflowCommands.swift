@@ -583,6 +583,7 @@ enum WorkflowCommands {
                 ctx.pool.syncBacklogFile(project: owner, projectsDir: ctx.config.projectsDir)
             }
             UI.ok(UI.t("\(item.tag) (\(item.project ?? "Eingang")) als Fertig markiert: \(item.title)"))
+            DocCommands.hintAfterDone(ctx: ctx, item: item)
             return 0
         } catch {
             UI.err(UI.t(error.localizedDescription))
@@ -1229,6 +1230,8 @@ enum WorkflowCommands {
                         UI.info("\(item.tag) bleibt in „\(stage.label)“ – abschließen mit: rb fertig \(item.tag)")
                     }
                 }
+                // the documentation as this person set it for the project – it never changes the verdict or the exit code
+                if let updated { DocCommands.offerAfterReview(ctx: ctx, project: project, item: updated) }
             } else {
                 do {
                     _ = try ctx.pool.update(id: item.id, project: item.project) {

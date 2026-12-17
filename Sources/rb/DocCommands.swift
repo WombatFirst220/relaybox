@@ -236,6 +236,59 @@ enum DocCommands {
         return code
     }
 
+    // MARK: - After a passed review and after `rb fertig` (RF-93)
+
+    /// After a passed review of `item` (note and stage are saved): as the person set it for this project
+    /// (`organize.json › dokuWann`) – `fragen`: ask (Enter = yes, end of input = no), `immer`: write without asking,
+    /// `nie`: only the grey line with the command. An AI that can't document here: no question, a grey line with the
+    /// reason. Whatever happens, the review stays passed – a failed documentation is a warning.
+    static func offerAfterReview(ctx: CLIContext, project: ProjectEntry, item: WorkItem) {
+        let settings: DocSettings
+        do {
+            settings = try ctx.pool.loadDocSettings(project: project.name)
+        } catch {
+            dimLine(DocOverview.skippedLine(reason: error.localizedDescription, tag: item.tag))
+            return
+        }
+        if settings.when == .nie {
+            dimLine(DocOverview.laterLine(tag: item.tag))
+            return
+        }
+        guard let dir = folderHere(ctx, project) else {
+            dimLine(DocOverview.skippedLine(reason: DocFailure.noProject.sentence, tag: item.tag))
+            return
+        }
+        let choice: (drive: DriveKind, model: ModelName?, source: ModelSource)
+        switch checkDrive(ctx: ctx, project: project, explicitDrive: nil, explicitModel: nil, short: true) {
+        case .unusable(let reason):
+            dimLine(DocOverview.skippedLine(reason: reason, tag: item.tag))
+            return
+        case .usable(let drive, let model, let source):
+            choice = (drive, model, source)
+        }
+        if let problem = ctx.pool.writeProblem() {
+            dimLine(DocOverview.skippedLine(reason: problem, tag: item.tag))
+            return
+        }
+        if settings.when == .fragen,
+           !UI.confirm(UI.t(DocOverview.afterReviewQuestion(tag: item.tag, drive: choice.drive, model: choice.model)),
+                       defaultYes: true, onEOF: false) {
+            dimLine(DocOverview.laterLine(tag: item.tag))
+            return
+        }
+        perform(ctx: ctx, project: project, item: item, projectDir: dir, settings: settings, drive: choice.drive,
+                model: choice.model, source: choice.source, fresh: false, afterReview: true)
+    }
+
+    /// After `rb fertig`: no AI – only, when the documentation is missing or older than the last state and the person
+    /// didn't set `nie`, the grey line with the command.
+    static func hintAfterDone(ctx: CLIContext, item: WorkItem) {
+        guard let name = item.project, let project = ctx.projects.first(where: { $0.name == name }),
+              let settings = try? ctx.pool.loadDocSettings(project: name), settings.when != .nie else { return }
+        let state = DocOverview.state(of: item, projectDir: folderHere(ctx, project), settings: settings)
+        if let line = DocOverview.doneHint(state: state, tag: item.tag) { dimLine(line) }
+    }
+
     // MARK: - rb doku zeigen | ordner | wann
 
     static func show(ctx: CLIContext, project: ProjectEntry, ref: String) -> Int32 {

@@ -2,7 +2,8 @@
 # Prüft `rb doku` an den echten Stellen von rb – mit den KI-Attrappen aus scripts/pruef-attrappen/ki statt echter
 # KI-CLIs, in einem Test-Pool mit Test-Repos, der danach wieder gelöscht wird: Überblick, Schreiben (Datei, Notiz,
 # Meldung), Rückfragen (erste Doku, von Hand geändert, noch in Arbeit), eine Doku-KI, die etwas verändert, die Doku-KI
-# des Projekts, ansehen, Ordner und „wann“.
+# des Projekts, ansehen, Ordner und „wann“; die Doku nach bestandener Prüfung (fragen, immer, nie, scheitert,
+# zurückgegeben, gesperrt) und der Hinweis bei rb fertig.
 #
 # Nutzung: scripts/pruefe-doku.sh [--rb <Pfad zu rb>] [--behalten]
 #   --rb        dieses rb nehmen (sonst: swift build --product rb, dann .build/debug/rb)
@@ -20,7 +21,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --rb) RB=${2:?--rb braucht einen Pfad}; shift 2 ;;
     --behalten) KEEP=1; shift ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unbekannt: $1" >&2; exit 2 ;;
   esac
 done
@@ -121,11 +122,13 @@ for p in wetterstation rezeptbuch; do
   (cd "$PROJ/$p" && printf '# %s\n' "$p" > README.md && git add README.md && git commit -qm "Erster Stand")
   "$RB" projekt add "$PROJ/$p" > /dev/null || { echo "Projekt $p ließ sich nicht anlegen." >&2; exit 1; }
 done
-(cd "$PROJ/wetterstation" && "$RB" neu "Messwerte als Diagramm" > /dev/null && "$RB" neu "Export als CSV" > /dev/null)
-(cd "$PROJ/rezeptbuch" && "$RB" neu "Einkaufsliste" > /dev/null)
-W1=$(cd "$PROJ/wetterstation" && "$RB" ideen < /dev/null | grep -o 'V-[0-9]*' | sed -n 1p)
-W2=$(cd "$PROJ/wetterstation" && "$RB" ideen < /dev/null | grep -o 'V-[0-9]*' | sed -n 2p)
-R1=$(cd "$PROJ/rezeptbuch" && "$RB" ideen < /dev/null | grep -o 'V-[0-9]*' | sed -n 1p)
+# legt ein Vorhaben an und gibt seine Nummer aus (aus der Antwort von rb neu, nicht aus einer Liste)
+new_in() {  # <Projekt> <Titel>
+  (cd "$PROJ/$1" && "$RB" neu "$2" < /dev/null) | grep -o 'V-[0-9]*' | head -1
+}
+W1=$(new_in wetterstation "Messwerte als Diagramm")
+W2=$(new_in wetterstation "Export als CSV")
+R1=$(new_in rezeptbuch "Einkaufsliste")
 [ -n "$W1" ] && [ -n "$W2" ] && [ -n "$R1" ] || { echo "Vorhaben im Test-Pool fehlen." >&2; exit 1; }
 # für alle Projekte: Claude Code baut (und dokumentiert damit), ChatGPT (Codex) prüft
 "$RB" antriebe setzen bauen claude > /dev/null && "$RB" antriebe setzen pruefen codex > /dev/null \
@@ -329,6 +332,116 @@ expect_exit 2
 rbin wetterstation doku wann fragen
 expect_exit 0
 if grep -qF 'dokuWann' "$ORG"; then bad "dokuWann bleibt nach „fragen“"; else ok; fi
+
+# --- nach bestandener Prüfung (RF-93) --------------------------------------------------------------------------------
+
+new_item() { new_in wetterstation "$1"; }
+doc_of() { ls "$PROJ/wetterstation/docs/vorhaben/$1-"*.md 2>/dev/null | head -1; }
+expect_doc()    { if [ -n "$(doc_of "$1")" ]; then ok; else bad "keine Doku zu $1"; fi; }
+expect_no_doc() { if [ -n "$(doc_of "$1")" ]; then bad "Doku zu $1 geschrieben"; else ok; fi; }
+
+step "bestanden + fragen + Enter: Doku"
+P1=$(new_item "Zeitzone anzeigen")
+INPUT="
+
+"
+rbin wetterstation pruefen "$P1"
+INPUT=""
+expect_exit 0
+expect_ran "codex claude"
+expect_out "Prüfung bestanden – $P1 jetzt als Fertig markieren?"
+expect_out "Doku zu $P1 jetzt von Claude Code schreiben lassen? [J/n]"
+expect_out "✓ Doku geschrieben: docs/vorhaben/$P1-zeitzone-anzeigen.md"
+expect_doc "$P1"
+
+step "bestanden + fragen + n: keine Doku, nur die Zeile"
+P2=$(new_item "Luftdruck")
+INPUT="
+n
+"
+rbin wetterstation pruefen "$P2"
+INPUT=""
+expect_exit 0
+expect_ran codex
+expect_out "Doku: rb doku $P2"
+expect_no_doc "$P2"
+
+step "bestanden + fragen ohne Terminal: nein"
+P3=$(new_item "Taupunkt")
+rbin wetterstation pruefen "$P3" --auto
+expect_exit 0
+expect_ran codex
+expect_out "Doku zu $P3 jetzt von Claude Code schreiben lassen?"
+expect_out "Doku: rb doku $P3"
+expect_no_doc "$P3"
+
+step "immer + --auto: Doku ohne Frage"
+"$RB" -p wetterstation doku wann immer > /dev/null
+P4=$(new_item "Windböen")
+rbin wetterstation pruefen "$P4" --auto
+expect_exit 0
+expect_ran "codex claude"
+expect_not_out "schreiben lassen?"
+expect_doc "$P4"
+
+step "nie: die Doku-KI läuft nicht"
+"$RB" -p wetterstation doku wann nie > /dev/null
+P5=$(new_item "Sonnenstunden")
+rbin wetterstation pruefen "$P5" --auto
+expect_exit 0
+expect_ran codex
+expect_out "Doku: rb doku $P5"
+expect_no_doc "$P5"
+rbin wetterstation fertig "$P5"
+expect_not_out "Doku fehlt"
+
+step "die Doku scheitert: die Prüfung bleibt bestanden"
+"$RB" -p wetterstation doku wann immer > /dev/null
+P6=$(new_item "Schneehöhe")
+FEHLER_VORHER=$(note_count wetterstation "[doku:fehler:claude]")
+KI_ATTRAPPE_EXIT_claude=1 rbin wetterstation pruefen "$P6" --auto
+expect_exit 0
+expect_ran "codex claude"
+expect_out "Zweitprüfung bestanden (codex) – als Fertig markiert."
+expect_out "Claude Code ist mit einem Fehler beendet worden"
+expect_no_doc "$P6"
+if [ "$(note_count wetterstation "[doku:fehler:claude]")" -gt "$FEHLER_VORHER" ]; then ok; else bad "keine Notiz [doku:fehler:claude]"; fi
+expect_note wetterstation "[pruefung:ok:codex]"
+rbin wetterstation show "$P6"
+expect_out "Fertig"
+expect_out "Zweitprüfung bestanden (codex)"
+
+step "zurückgegeben: keine Doku"
+P7=$(new_item "Regenradar")
+KI_ATTRAPPE_AUSGABE_codex=$(printf 'ORDNER: %s\nERGEBNIS: ZURUECK Test fehlt\n' "$PROJ/wetterstation") \
+  rbin wetterstation pruefen "$P7" --auto
+expect_exit 1
+expect_ran codex
+expect_not_out "Doku"
+expect_no_doc "$P7"
+
+step "Doku-KI gesperrt (Copilot baut im Projekt): keine Frage, Zeile mit Grund"
+"$RB" antriebe setzen bauen copilot -p wetterstation > /dev/null
+P8=$(new_item "Hagel")
+rbin wetterstation pruefen "$P8" --auto --entwickelt-mit claude
+expect_exit 0
+expect_ran agy
+expect_out "Doku übersprungen: GitHub Copilot kann Relaybox nicht auf „nur lesen“ stellen – bitte für Dokumentieren eine andere KI wählen. Später: rb doku $P8"
+"$RB" antriebe setzen bauen wie-alle -p wetterstation > /dev/null
+
+step "rb fertig: Hinweis, wenn die Doku fehlt oder älter ist"
+"$RB" -p wetterstation doku wann fragen > /dev/null
+P9=$(new_item "Nebel")
+rbin wetterstation fertig "$P9"
+expect_exit 0
+expect_out "Doku fehlt noch: rb doku $P9"
+expect_nothing_ran
+rbin wetterstation fertig "$P1"
+expect_not_out "Doku"
+rbin wetterstation claude "$P1"
+rbin wetterstation fertig "$P1"
+expect_out "Doku ist älter als der letzte Stand: rb doku $P1"
+expect_nothing_ran
 
 echo
 if [ "$FAIL" = 0 ]; then
