@@ -495,6 +495,87 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+// MARK: - „in Arbeit bei <Name>“ (RF-29)
+
+public extension WorkItem {
+    /// The newest build session on this item (`[entwickelt-mit:…]`) while it is in „Bauen“ – only when that note names
+    /// a person (`author`, set in shared backlogs). Nil otherwise: no session, the newest one without a name (an older
+    /// version, a private item), or the item isn't being built (any more).
+    var workingNote: ItemNote? {
+        guard stage == .build, !isDiscarded else { return nil }
+        let sessions = notes.filter { if case .sessionStarted = $0.kind { return true } else { return false } }
+        guard let newest = sessions.max(by: { $0.date < $1.date }),
+              let name = newest.author?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return newest
+    }
+
+    /// Who last started building on this item and when (see `workingNote`).
+    var workingAuthor: (name: String, since: Date)? {
+        guard let note = workingNote, let name = note.author?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return (name, note.date)
+    }
+
+    /// Someone other than `me` (the name this person writes with, `TaskPool.author(of:)`) last built on it.
+    func workedOnByOther(me: String) -> Bool {
+        guard let who = workingAuthor?.name else { return false }
+        return who != me.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The badge „bei Anna“ – the same in `rb ideen`, the cockpit and the app; nil without a name or for one's own.
+    /// A name longer than 14 characters is cut to 13 and „…“.
+    func workingBadge(me: String) -> String? {
+        guard workedOnByOther(me: me), let who = workingAuthor?.name else { return nil }
+        return "bei \(Self.shortWorkingName(who))"
+    }
+
+    /// „In Arbeit bei Anna (buero-mac) seit 15.12.“ – the line of the cockpit's details and the app's inspector.
+    func workingLine(me: String, timeZone: TimeZone = .current) -> String? {
+        guard workedOnByOther(me: me), let note = workingNote else { return nil }
+        return "In Arbeit bei \(note.byline) seit \(Self.workingDay(note.date, timeZone: timeZone))"
+    }
+
+    /// „In Arbeit bei Anna seit 15.12.“ – the help of the app's badge.
+    func workingHelp(me: String, timeZone: TimeZone = .current) -> String? {
+        guard workedOnByOther(me: me), let who = workingAuthor else { return nil }
+        return "In Arbeit bei \(who.name) seit \(Self.workingDay(who.since, timeZone: timeZone))"
+    }
+
+    /// „in Arbeit bei Anna“ – what VoiceOver says for the app's badge.
+    func workingAccessibilityLabel(me: String) -> String? {
+        guard workedOnByOther(me: me), let who = workingAuthor?.name else { return nil }
+        return "in Arbeit bei \(who)"
+    }
+
+    /// „V-12 ist bei Anna in Arbeit (seit 15.12.). Trotzdem starten?“ – asked by `rb start`/`rb <KI>` and the cockpit
+    /// before an AI starts on an item someone else last built on (`[j/N]` is added by the asker).
+    func startAnywayQuestion(me: String, timeZone: TimeZone = .current) -> String? {
+        guard workedOnByOther(me: me), let who = workingAuthor else { return nil }
+        return "\(tag) ist bei \(who.name) in Arbeit (seit \(Self.workingDay(who.since, timeZone: timeZone))). Trotzdem starten?"
+    }
+
+    /// The app's confirmation before an AI starts: title „V-12 ist bei Anna in Arbeit“, text „Anna hat am 15.12. daran
+    /// gebaut. Trotzdem starten?“.
+    func startAnywayAppText(me: String, timeZone: TimeZone = .current) -> (title: String, message: String)? {
+        guard workedOnByOther(me: me), let who = workingAuthor else { return nil }
+        return ("\(tag) ist bei \(who.name) in Arbeit",
+                "\(who.name) hat am \(Self.workingDay(who.since, timeZone: timeZone)) daran gebaut. Trotzdem starten?")
+    }
+
+    /// A name for the badge: at most 14 characters, else 13 and „…“.
+    static func shortWorkingName(_ name: String) -> String {
+        name.count > 14 ? String(name.prefix(13)) + "…" : name
+    }
+
+    /// „15.12.“ in the time zone of this machine.
+    static func workingDay(_ date: Date, timeZone: TimeZone = .current) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "de_DE")
+        df.timeZone = timeZone
+        df.dateFormat = "dd.MM."
+        return df.string(from: date)
+    }
+}
+
 public struct Feature: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var number: Int?

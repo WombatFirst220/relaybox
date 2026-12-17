@@ -262,6 +262,19 @@ struct ContentView: View {
         } message: {
             Text(store.syncReport?.lines.joined(separator: "\n\n") ?? "")
         }
+        .alert(store.startConfirmation?.title ?? "", isPresented: Binding(
+            get: { store.startConfirmation != nil },
+            set: { if !$0 { store.startConfirmation = nil } }
+        ), presenting: store.startConfirmation) { start in
+            Button("Trotzdem starten") {
+                store.startConfirmation = nil
+                store.runRB(project: start.project, args: start.args)
+            }
+            Button("Abbrechen", role: .cancel) { store.startConfirmation = nil }
+                .keyboardShortcut(.defaultAction)
+        } message: { start in
+            Text(start.message)
+        }
         .sheet(isPresented: Binding(
             get: { store.archivePlan != nil },
             set: { if !$0 { store.archivePlan = nil } }

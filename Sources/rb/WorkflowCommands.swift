@@ -335,7 +335,9 @@ enum WorkflowCommands {
                 UI.section(UI.t(proj), count: list.count, note: backlog.isShared ? "gemeinsam" : nil)
                 if let stale = backlog.staleLine(project: proj) { print("  \(UI.dim(UI.t(stale)))") }
                 let waiting = Set(backlog.pendingItemIDs)
-                for item in buildingFirst(list) { printRow(item, showStage: true, waiting: waiting.contains(item.id)) }
+                for item in buildingFirst(list) {
+                    printRow(item, showStage: true, waiting: waiting.contains(item.id), working: workingBadge(ctx, item))
+                }
             }
             let inbox = items.filter { $0.project == nil }
             if !inbox.isEmpty {
@@ -359,18 +361,26 @@ enum WorkflowCommands {
         let ideas = items.filter { $0.stage == .ideas }
         if !building.isEmpty {
             UI.section("Bauen", count: building.count)
-            for i in building { printRow(i, waiting: waiting.contains(i.id)) }
+            for i in building { printRow(i, waiting: waiting.contains(i.id), working: workingBadge(ctx, i)) }
         }
         UI.section("Ideen", count: ideas.count)
         if ideas.isEmpty { print("  \(UI.dim("Keine offenen Ideen – starte mit `rb neu \"Titel\"` oder `rb vorschlagen`."))") }
-        for i in ideas { printRow(i, waiting: waiting.contains(i.id)) }
+        for i in ideas { printRow(i, waiting: waiting.contains(i.id), working: workingBadge(ctx, i)) }
         print()
         return 0
     }
 
-    /// One item line. `showStage` adds a dimmed „ · in Arbeit“ to items being built (for lists that mix stages);
+    /// „bei Anna“ when someone else last built on the item (shared backlogs only – only there notes carry a name); the
+    /// own name is asked only then (`TaskPool.author(of:)`, once per project).
+    static func workingBadge(_ ctx: CLIContext, _ item: WorkItem) -> String? {
+        guard item.workingAuthor != nil, let project = item.project else { return nil }
+        return item.workingBadge(me: ctx.pool.author(of: project))
+    }
+
+    /// One item line. `showStage` adds a dimmed „ · in Arbeit“ to items being built (for lists that mix stages) – or,
+    /// with `working`, „ · bei Anna“ when someone else builds on it;
     /// `waiting` marks an item of a shared backlog whose change isn't carried yet („wartet“ – its number may change).
-    static func printRow(_ item: WorkItem, showStage: Bool = false, waiting: Bool = false) {
+    static func printRow(_ item: WorkItem, showStage: Bool = false, waiting: Bool = false, working: String? = nil) {
         let tag = item.isBug ? UI.red(UI.pad(item.tag, to: 7)) : UI.cyan(UI.pad(item.tag, to: 7))
         let badge: String = {
             switch item.reviewBadge {
@@ -380,7 +390,7 @@ enum WorkflowCommands {
             case .none: ""
             }
         }()
-        let stage = showStage && item.stage == .build ? UI.dim(" · in Arbeit") : ""
+        let stage = working.map { UI.dim(" · \(UI.t($0))") } ?? (showStage && item.stage == .build ? UI.dim(" · in Arbeit") : "")
         let wait = waiting ? " " + UI.yellow("wartet") : ""
         print("  \(tag) \(UI.t(item.title))\(stage)\(badge)\(wait)")
     }
@@ -665,8 +675,11 @@ enum WorkflowCommands {
     }
 
     /// `driveDefault`: start with the AI's own model even when one is stored (the cockpit's model field left empty).
+    /// `askIfOthersWork`: before starting on an item someone else last built on, ask „… Trotzdem starten? [j/N]“
+    /// (the cockpit asked in its bottom line already and passes false).
     static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil,
-                         askForItem: Bool = true, model explicitModel: ModelName? = nil, driveDefault: Bool = false) -> Int32 {
+                         askForItem: Bool = true, model explicitModel: ModelName? = nil, driveDefault: Bool = false,
+                         askIfOthersWork: Bool = true) -> Int32 {
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drives = ctx.pool.drives(project: project.name)
         // a named AI (`rb codex`) goes first; otherwise the project's entry must be usable before anything is asked
@@ -730,6 +743,14 @@ enum WorkflowCommands {
         // Remembered so a start that fails can take back the stage and the session note.
         var stageBefore: Stage?
         var sessionNoteID: String?
+        // someone else builds on it (shared backlog): only after a clear „ja“ – end of input is „no“
+        if askIfOthersWork, let picked = selectedItem, picked.workingAuthor != nil,
+           let question = picked.startAnywayQuestion(me: ctx.pool.author(of: project.name)) {
+            guard UI.confirm(UI.t(question), defaultYes: false, onEOF: false) else {
+                UI.info("Nicht gestartet – \(picked.tag) bleibt, wie es ist.")
+                return 1
+            }
+        }
         if let picked = selectedItem {
             let note = WorkItem.sessionNote(drive: chosenKind, machine: ctx.config.machineName,
                                             model: passedModel(model.model, to: chosenKind))

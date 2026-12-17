@@ -95,6 +95,8 @@ public enum CLIHelp {
         --modell <Modell>              Modell nur für diesen Aufruf (start, claude|codex|agy|copilot,
                                        vorschlagen, ausarbeiten, pruefen, design, bild, release)
         --entwickelt-mit <KI>          Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
+        --trotzdem                     Nur rb start und rb claude|codex|agy|copilot: auch starten, wenn
+                                       jemand anderes gerade am Vorhaben baut (sonst fragt rb)
         rb --version                   Fassung anzeigen
 
     """

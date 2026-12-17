@@ -591,6 +591,8 @@ struct BoardView: View {
 
             reviewBadgePill(item.reviewBadge)
                 .cardText()
+            workingPill(item)
+                .cardText()
             waitingPill(item)
                 .cardText()
 
@@ -647,6 +649,7 @@ struct BoardView: View {
     /// Kriterien erfüllt“.
     private func cardLabel(_ item: WorkItem) -> String {
         var parts = [item.tag, item.title, item.stage.label]
+        if let working = store.workingAccessibilityLabel(item) { parts.append(working) }
         if store.isWaiting(item) { parts.append("wartet – \(SharedBacklog.waitingCardHelp)") }
         switch item.reviewBadge {
         case .passed(let reviewer, _, _): parts.append("Geprüft von \(DriveKind.displayName(reviewer))")
@@ -673,7 +676,7 @@ struct BoardView: View {
             let local = store.isLocal(project)
             let drive = store.preferredDrive(for: project.name)
             Button {
-                store.runRB(project: project, args: store.startArgs(for: project.name, item: item.tag))
+                store.startAI(project: project, args: store.startArgs(for: project.name, item: item.tag), item: item)
             } label: { RowSymbol(systemName: "terminal", color: .secondary) }
                 .buttonStyle(.borderless).font(.callout)
                 .disabled(!local)
@@ -697,6 +700,7 @@ struct BoardView: View {
             Text(item.title).fontWeight(.medium)
             Spacer()
             waitingPill(item)
+            workingPill(item)
             reviewBadgePill(item.reviewBadge)
             itemActions(item)
         }
@@ -738,6 +742,16 @@ struct BoardView: View {
         if store.isWaiting(item) {
             TintedPill(text: "wartet", color: .orange, systemImage: "clock")
                 .help(SharedBacklog.waitingCardHelp)
+        }
+    }
+
+    /// „bei Anna“: someone else last started building on the item (shared backlog).
+    @ViewBuilder private func workingPill(_ item: WorkItem) -> some View {
+        if let badge = store.workingBadge(item) {
+            TintedPill(text: badge, color: .purple, systemImage: "person.fill")
+                .help(store.workingHelp(item) ?? "")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(store.workingAccessibilityLabel(item) ?? badge)
         }
     }
 

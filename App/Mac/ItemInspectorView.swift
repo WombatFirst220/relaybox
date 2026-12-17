@@ -81,7 +81,7 @@ struct ItemInspectorView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 SplitMenuButton(menuName: "Andere KI wählen", prominent: true) {
-                                    store.runRB(project: proj, args: store.startArgs(for: proj.name, item: item.tag))
+                                    store.startAI(project: proj, args: store.startArgs(for: proj.name, item: item.tag), item: item)
                                 } label: {
                                     Label("Mit KI bearbeiten", systemImage: "terminal")
                                         .help(local ? (drives.problem(.bauen) ?? "Mit \(drive.label) bearbeiten (\(item.tag))")
@@ -89,7 +89,7 @@ struct ItemInspectorView: View {
                                 } menu: {
                                     ForEach(store.offeredDrives) { k in
                                         Button(RelayboxStore.driveMenuTitle(k, builder: drives)) {
-                                            store.runRB(project: proj, args: [k.cliSlug, item.tag])
+                                            store.startAI(project: proj, args: [k.cliSlug, item.tag], item: item)
                                         }
                                     }
                                     if store.drivesChecked && store.installedDrives.isEmpty {
@@ -246,6 +246,10 @@ struct ItemInspectorView: View {
     }
 
     @ViewBuilder private var reviewBanner: some View {
+        if let working = store.workingLine(item) {
+            // someone else last started building on it (shared backlog)
+            banner(working, systemImage: "person.fill", color: .purple, weight: .medium)
+        }
         switch item.reviewBadge {
         case .passed(let rev, let sum, let model):
             banner("Geprüft von \(ReviewBadge.reviewerWords(rev, model: model))\(sum.isEmpty ? "" : ": \(sum)")", systemImage: "checkmark.seal.fill", color: .green)

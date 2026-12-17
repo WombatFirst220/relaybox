@@ -206,7 +206,8 @@ struct RBMain {
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             let drive = (cmd == "start") ? nil : DriveKind.fromCLI(cmd)
             return WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: drive,
-                                             itemRef: firstPositional(in: sub, valueFlags: ["--modell"]), model: model)
+                                             itemRef: firstPositional(in: sub, valueFlags: ["--modell"]), model: model,
+                                             askIfOthersWork: !CLIArguments.has("--trotzdem", in: sub))
 
         case "vorschlagen", "propose":
             guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)),

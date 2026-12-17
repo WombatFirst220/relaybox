@@ -188,6 +188,11 @@ final class RelayboxTUI {
     private var helpScroll = 0
     private var markedItemIDs: Set<String> = []
     private var pendingDelete: [WorkItem] = []
+    /// Enter on an item someone else last built on (shared backlog): the question stands in the bottom line, the next
+    /// key answers it – `j` opens the AI picker, any other key cancels.
+    private var pendingStartConfirm: WorkItem?
+    /// The item whose start was confirmed that way: `rb` doesn't ask a second time.
+    private var startConfirmedID: String?
     /// Changed files of the project `u` asks about (`.confirmPark`).
     private var parkDirtyCount = 0
 
@@ -306,6 +311,17 @@ final class RelayboxTUI {
             }
             status = nil  // a message lasts until the next key press; the key is then handled as usual
             statusBacklog = []
+            if let asked = pendingStartConfirm {
+                // „V-12 ist bei Anna in Arbeit (seit 15.12.). Trotzdem starten? [j/N]“
+                pendingStartConfirm = nil
+                if key == .char("j") || key == .char("J") {
+                    startConfirmedID = asked.id
+                    openAIPicker(forRelease: false)
+                } else {
+                    say(.hint, "Nicht gestartet – \(asked.tag) bleibt, wie es ist.")
+                }
+                continue
+            }
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal {
                 handleInput(key)
@@ -363,6 +379,10 @@ final class RelayboxTUI {
                     saveState()
                 } else if activePane == .items, case .header(let k, _, _, _, _) = selectedItemRow {
                     if collapsedStages.contains(k) { collapsedStages.remove(k) } else { collapsedStages.insert(k) }
+                } else if let item = focusedItem, let me = workingMe(item), let question = item.startAnywayQuestion(me: me) {
+                    // someone else builds on it: asked in the bottom line first
+                    pendingStartConfirm = item
+                    say(.hint, "\(question) [j/N]")
                 } else {
                     openAIPicker(forRelease: false)
                 }
@@ -811,6 +831,13 @@ final class RelayboxTUI {
         say(.hint, ctx.projects.isEmpty ? Self.addProjectFirst : Self.chooseItemFirst)
     }
 
+    /// The own name for „in Arbeit bei <Name>“ – asked (`TaskPool.author(of:)`, once per project) only for an item whose
+    /// newest build session names a person; nil otherwise.
+    private func workingMe(_ item: WorkItem) -> String? {
+        guard item.workingAuthor != nil, let project = item.project else { return nil }
+        return ctx.pool.author(of: project)
+    }
+
     /// Shows `text` in the bottom line until the next key press.
     private func say(_ kind: StatusKind, _ text: String) {
         status = (kind, text)
@@ -823,13 +850,16 @@ final class RelayboxTUI {
         guard let proj = selectedProject else { return }
         let isRel = aiPickerForRelease; aiPickerForRelease = false
         let ref = focusedItem?.tag
+        // asked in the bottom line already (`pendingStartConfirm`): not a second time in the terminal
+        let confirmed = startConfirmedID != nil && startConfirmedID == focusedItem?.id
+        startConfirmedID = nil
         leaveTUI()
         let code: Int32
         if isRel {
             code = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind, model: model, driveDefault: driveDefault)
         } else {
             code = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false,
-                                             model: model, driveDefault: driveDefault)
+                                             model: model, driveDefault: driveDefault, askIfOthersWork: !confirmed)
         }
         // nothing started, or the AI ended with an error: what rb or the AI said (e.g. an invalid or rejected model)
         // must stay readable – wait for Enter like `runExternal`
@@ -1436,7 +1466,9 @@ final class RelayboxTUI {
                     let prefix = marked ? " * " : "   "
                     // not carried into the shared backlog yet (its number may still change)
                     let waits = backlogStatus?.pendingItemIDs.contains(it.id) == true ? " [wartet]" : ""
-                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(badge)\(waits)", sel)
+                    // someone else builds on it (shared backlog)
+                    let working = workingMe(it).flatMap { it.workingBadge(me: $0) }.map { " [\($0)]" } ?? ""
+                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(working)\(badge)\(waits)", sel)
                     let fg = it.isBug ? pal.err : (it.stage == .build ? pal.warn : (it.stage == .done ? pal.ok : pal.text))
                     return "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")\(padPlain(txt, rightW))\(pal.reset)"
                 }
@@ -1541,6 +1573,9 @@ final class RelayboxTUI {
         case .unreviewed: out.append("\(pal.bg)\(pal.warn)\(padPlain(" ? Fertig gebaut – wartet auf Zweit-KI-Prüfung ([p])", width))\(pal.reset)")
         case .none: break
         }
+        if let me = workingMe(it), let line = it.workingLine(me: me) {
+            out.append("\(pal.bg)\(pal.warn)\(padPlain(" " + line, width))\(pal.reset)")
+        }
         if !it.details.isEmpty {
             out.append("\(pal.bg)\(pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(pal.reset)")
         }
@@ -1601,7 +1636,8 @@ final class RelayboxTUI {
         "  [✓ KI]         geprüft",
         "  [✗ KI]         zurückgegeben",
         "  [? ungeprüft]  wartet auf Prüfung",
-        "  [wartet]       noch nicht ins gemeinsame Backlog übertragen"
+        "  [wartet]       noch nicht ins gemeinsame Backlog übertragen",
+        "  [bei Name]     jemand anderes baut gerade daran"
     ]
 
     /// The help's sentence about shared backlogs (shown when a project has one).
@@ -1783,6 +1819,7 @@ final class RelayboxTUI {
         case .unreviewed: add("Fertig gebaut – wartet auf Zweit-KI-Prüfung", pal.warn, lead: "? ")
         case .none: break
         }
+        if let me = workingMe(it), let line = it.workingLine(me: me) { add(line, pal.warn) }
         blank()
         let details = it.details.trimmingCharacters(in: .whitespacesAndNewlines)
         if details.isEmpty { add("Keine Beschreibung.", pal.muted) } else { add(details, pal.text) }

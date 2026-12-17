@@ -96,8 +96,8 @@ public final class TaskPool: Sendable {
     }
 
     /// Who writes into the shared backlog of `project` (`authorLookup`, else the machine's name) – asked once per
-    /// project and instance.
-    func author(of project: String) -> String {
+    /// project and instance. Also „me“ for „in Arbeit bei <Name>“ (`WorkItem.workingBadge(me:)`).
+    public func author(of project: String) -> String {
         placeCache.lock.lock()
         if let known = placeCache.authors[project] {
             placeCache.lock.unlock()

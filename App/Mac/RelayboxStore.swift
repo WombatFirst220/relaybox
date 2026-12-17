@@ -303,8 +303,68 @@ final class RelayboxStore {
             return nil
         }
         refreshInstalledDrives()
+        authorNames = [:]  // the git name may have changed meanwhile
         // the Git status needs the project list: it follows the pool's read
         return reloadPool()
+    }
+
+    // MARK: „in Arbeit bei <Name>“ (RF-29)
+
+    /// The name this person writes with in each project (`TaskPool.author(of:)`, the git name) – looked up in the
+    /// background the first time an item of the project needs it, then kept until „Neu einlesen“.
+    private var authorNames: [String: String] = [:]
+    /// Projects whose name is being looked up right now.
+    @ObservationIgnored private var authorLookups: Set<String> = []
+
+    /// The own name in `item`'s project when the item's newest build session names a person; nil otherwise – also
+    /// while the name is still looked up (the badge then appears a moment later; `rb` in the Terminal still asks).
+    private func me(for item: WorkItem) -> String? {
+        guard item.workingAuthor != nil, let project = item.project else { return nil }
+        if let known = authorNames[project] { return known }
+        lookUpAuthor(of: project)
+        return nil
+    }
+
+    /// Asks git for the own name in `project` – in the background: it reads the project list and starts git.
+    private func lookUpAuthor(of project: String) {
+        guard let cfg = config, !authorLookups.contains(project) else { return }
+        authorLookups.insert(project)
+        Task {
+            let name = await Task.detached { TaskPool(config: cfg).author(of: project) }.value
+            authorLookups.remove(project)
+            authorNames[project] = name
+        }
+    }
+
+    /// „bei Anna“ when someone else last built on `item` (shared backlogs only – only there notes carry a name).
+    func workingBadge(_ item: WorkItem) -> String? { me(for: item).flatMap { item.workingBadge(me: $0) } }
+    /// „In Arbeit bei Anna seit 15.12.“ – the badge's help.
+    func workingHelp(_ item: WorkItem) -> String? { me(for: item).flatMap { item.workingHelp(me: $0) } }
+    /// „in Arbeit bei Anna“ – what VoiceOver says.
+    func workingAccessibilityLabel(_ item: WorkItem) -> String? { me(for: item).flatMap { item.workingAccessibilityLabel(me: $0) } }
+    /// „In Arbeit bei Anna (buero-mac) seit 15.12.“ – the inspector's line.
+    func workingLine(_ item: WorkItem) -> String? { me(for: item).flatMap { item.workingLine(me: $0) } }
+
+    /// An AI start that waits for „Trotzdem starten“: someone else last built on the item.
+    struct StartConfirmation: Identifiable {
+        let id = UUID()
+        let project: ProjectEntry
+        let args: [String]
+        let title: String
+        let message: String
+    }
+
+    var startConfirmation: StartConfirmation?
+
+    /// Starts an AI on `item` (`args` for `rb`) – first asks when someone else last built on it; confirmed, `rb` gets
+    /// `--trotzdem` and doesn't ask again in the Terminal.
+    func startAI(project: ProjectEntry, args: [String], item: WorkItem) {
+        if let me = me(for: item), let text = item.startAnywayAppText(me: me) {
+            startConfirmation = StartConfirmation(project: project, args: args + ["--trotzdem"], title: text.title,
+                                                  message: text.message)
+        } else {
+            runRB(project: project, args: args)
+        }
     }
 
     /// The AI CLIs found on this Mac (`AIRunner.installedDrives()` – a file search; looked up at the start and with
