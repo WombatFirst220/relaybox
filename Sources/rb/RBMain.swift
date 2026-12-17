@@ -11,7 +11,35 @@ struct RBMain {
         exit(code)
     }
 
+    /// Runs the call, then – the one place for it – carries what waits in the shared backlogs (RF-23b).
     static func run(args: [String]) -> Int32 {
+        let code = runCommand(args: args)
+        guard code != 2, case .success(let split) = CLIArguments.splitProjectOption(args),
+              CLIArguments.carriesBacklogAfterwards(split.rest),
+              ProcessInfo.processInfo.environment[SharedBacklog.holdBackVariable] == nil else { return code }
+        carryPendingBacklogs()
+        return code
+    }
+
+    /// For every shared project with something waiting in its copy: `SharedBacklog.sync` once (time limit 20 s).
+    /// Without network the command's exit code stays (what was changed is saved here) and a `!` line says so.
+    static func carryPendingBacklogs() {
+        guard let cfg = RelayboxConfig.load(), cfg.poolFolderExists, !PoolFile.stalled else { return }
+        let pool = TaskPool(config: cfg)
+        for project in pool.loadProjects() {
+            let status = SharedBacklog.status(project: project.name, pool: pool)
+            guard status.isShared, status.issue == nil, status.pending > 0 else { continue }
+            let folder = project.localPath(projectsDir: cfg.projectsDir)
+            let result = SharedBacklog.sync(project: project.name,
+                                            in: SharedBacklog.copyDir(project: project.name, stateDir: pool.stateDir),
+                                            branch: status.branch, pool: pool,
+                                            projectFolder: GitSync.isGitProject(at: folder) ? URL(fileURLWithPath: folder) : nil)
+            BacklogCommands.report(project, result)
+            pool.syncBacklogFile(project: project, projectsDir: cfg.projectsDir)
+        }
+    }
+
+    static func runCommand(args: [String]) -> Int32 {
         guard let split = checked(CLIArguments.splitProjectOption(args)) else { return 2 }
         let explicitProject = split.project
         let rest = split.rest

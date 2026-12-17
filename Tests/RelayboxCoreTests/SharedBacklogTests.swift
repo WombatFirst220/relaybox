@@ -1918,6 +1918,40 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertNil(SharedBacklog.issueMessage(.private, project: "wetterstation"))
     }
 
+    func testTheSentencesAroundProposals() {
+        XCTAssertEqual(SharedBacklog.proposalsQuestion(count: 3), "3 vorgeschlagene Ideen ins gemeinsame Backlog übertragen?")
+        XCTAssertEqual(SharedBacklog.proposalsQuestion(count: 1), "1 vorgeschlagene Idee ins gemeinsame Backlog übertragen?")
+        XCTAssertEqual(SharedBacklog.proposalsKeptMessage(count: 3),
+                       "Die 3 Ideen liegen in deinem Eingang (rb ideen --alle) – von dort lassen sie sich später zuordnen "
+                       + "(rb zuordnen <V-Nr> <Projekt>).")
+        XCTAssertTrue(SharedBacklog.proposalsKeptMessage(count: 1).hasPrefix("Die Idee liegt in deinem Eingang"))
+    }
+
+    func testBringingUpToDateFetchesAMissingCopyAndCarriesAnExistingOne() throws {
+        let server = try makeServer()
+        let anna = try privatePool("anna-mac", server: server)
+        try fill(anna)
+        XCTAssertNil(SharedBacklog.bringUpToDate(project: "wetterstation", pool: anna), "private: nothing to do")
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(anna), pool: anna, date: day).ok)
+        // a second machine of the same pool: the setting says shared, the copy isn't there yet
+        let second = TaskPool(poolPath: anna.rootURL.path, machineName: "laptop", stateDir: tmp.appendingPathComponent("state-laptop"))
+        XCTAssertEqual(SharedBacklog.status(project: "wetterstation", pool: second).issue, .notConnected)
+        let fetched = try XCTUnwrap(SharedBacklog.bringUpToDate(project: "wetterstation", pool: second))
+        XCTAssertTrue(fetched.ok, fetched.message)
+        XCTAssertEqual(again(second).loadItems(project: "wetterstation").count, 3)
+        // there now: carried
+        _ = try again(second).createItem(project: "wetterstation", title: "vom Laptop")
+        let carried = try XCTUnwrap(SharedBacklog.bringUpToDate(project: "wetterstation", pool: again(second)))
+        XCTAssertTrue(carried.ok, carried.message)
+        XCTAssertEqual(carried.sent, 1)
+        XCTAssertEqual(SharedBacklog.status(project: "wetterstation", pool: again(second)).pending, 0)
+        let fromAnna = try XCTUnwrap(SharedBacklog.bringUpToDate(project: "wetterstation", pool: again(anna)))
+        XCTAssertEqual(fromAnna.received, 1, fromAnna.message)
+        // an unreadable setting touches nothing
+        try "{ kaputt".write(to: anna.rootURL.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(SharedBacklog.bringUpToDate(project: "wetterstation", pool: again(anna))?.issue, .settingUnreadable)
+    }
+
     func testTheStatusWhenTheSettingCantBeRead() throws {
         let pool = try sharedPool()
         try "{ kaputt".write(to: poolDir.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)

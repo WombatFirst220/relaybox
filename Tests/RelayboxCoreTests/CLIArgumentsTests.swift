@@ -509,4 +509,40 @@ final class CLIArgumentsTests: XCTestCase {
             XCTFail("Abschnitte fehlen")
         }
     }
+
+    // MARK: - carrying shared backlogs after a call (RF-23b)
+
+    func testReadingCallsNeverCarry() {
+        for args in [["ideen"], ["ideen", "--alle"], ["ls"], ["show", "V-3"], ["status"], ["st"], ["hilfe"], ["help"],
+                     ["version"], ["--version"], ["archiv"], ["kriterium", "V-3"], ["antriebe"], ["antriebe", "modelle", "agy"],
+                     ["projekt"], ["projekt", "backlog"], ["projekt", "backlog", "demo"], ["pool"], ["pool", "--details"],
+                     ["rechner"], ["update"], ["neu", "--help"], ["fertig", "-h"]] {
+            XCTAssertTrue(CLIArguments.isReadOnly(args), "\(args)")
+            XCTAssertFalse(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
+        }
+    }
+
+    func testChangingCallsCarryAfterwards() {
+        for args in [["neu", "Titel"], ["bug", "Absturz"], ["fertig", "V-3"], ["zuordnen", "V-1", "demo"],
+                     ["kriterium", "V-3", "neu", "Text"], ["kriterium", "V-3", "ab", "1"], ["claude", "V-3"], ["start"],
+                     ["pruefen", "V-3"], ["ausarbeiten", "V-3"], ["vorschlagen"], ["design", "V-2"], ["bild", "Logo"],
+                     ["release"], ["antriebe", "setzen", "bauen", "codex"], ["archivieren", "demo"], ["reaktivieren", "demo"]] {
+            XCTAssertFalse(CLIArguments.isReadOnly(args), "\(args)")
+            XCTAssertTrue(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
+        }
+    }
+
+    func testCallsThatCarryThemselvesOrTouchNoItems() {
+        // sync/park and the switches carry themselves; the settings of this machine change no items
+        for args in [["sync"], ["park", "--alle"], ["projekt", "backlog", "demo", "gemeinsam"], ["projekt", "backlog", "demo", "privat"],
+                     ["projekt", "backlog", "demo", "gemeinsam", "--wiederherstellen"], ["projekt", "add", "."],
+                     ["pool", "setzen", "/x"], ["rechner", "neu"], ["install"]] {
+            XCTAssertFalse(CLIArguments.isReadOnly(args), "\(args)")
+            XCTAssertFalse(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
+        }
+        // the cockpit and words that are no command
+        for args in [[], ["wetterstation"], ["xyz", "neu"]] {
+            XCTAssertFalse(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
+        }
+    }
 }

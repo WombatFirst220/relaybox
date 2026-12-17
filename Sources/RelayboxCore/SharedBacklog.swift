@@ -2308,6 +2308,18 @@ extension SharedBacklog {
             + "dir nicht mehr an."
     }
 
+    /// After `rb vorschlagen` in a shared project (end of input = no).
+    public static func proposalsQuestion(count: Int) -> String {
+        count == 1 ? "1 vorgeschlagene Idee ins gemeinsame Backlog übertragen?"
+            : "\(count) vorgeschlagene Ideen ins gemeinsame Backlog übertragen?"
+    }
+
+    /// After „no“ to `proposalsQuestion`: the ideas lie in the private inbox.
+    public static func proposalsKeptMessage(count: Int) -> String {
+        let lie = count == 1 ? "Die Idee liegt" : "Die \(count) Ideen liegen"
+        return "\(lie) in deinem Eingang (rb ideen --alle) – von dort lassen sie sich später zuordnen (rb zuordnen <V-Nr> <Projekt>)."
+    }
+
     /// The notice about items an older Relaybox wrote into the pool although the backlog is shared – nil for none.
     public static func strayNotice(project: String, count: Int) -> String? {
         guard count > 0 else { return nil }
@@ -2403,6 +2415,53 @@ extension SharedBacklog {
         status.pending = units.count
         status.pendingItemIDs = units.filter { $0.hasPrefix("item:") }.map { String($0.dropFirst(5)) }.sorted()
         return status
+    }
+
+    /// Set (to `1`) for an AI session whose results are asked about first (`rb vorschlagen`): the `rb` calls inside it
+    /// don't carry the shared backlogs at their end.
+    public static let holdBackVariable = "RELAYBOX_NICHT_UEBERTRAGEN"
+
+    /// „Stand holen“ for the shared backlog of `project` (RF-23b): a copy that isn't on this machine yet is fetched
+    /// (`connect`, under the copy's lock), otherwise the copy is carried (`sync`). Nil for a private project; a
+    /// setting that can't be read or a copy of another repository give their result without touching anything.
+    public static func bringUpToDate(project: String, pool: TaskPool, projectFolder: URL? = nil) -> BacklogSyncResult? {
+        let place = pool.place(project)
+        switch place.readProblem {
+        case .backlogSettingUnreadable?:
+            return result(.settingUnreadable, project: project)
+        case .sharedBacklogForeign(_, let address)?:
+            return result(.foreignCopy, project: project, branch: pool.knownBacklogSetting(project)?.branch
+                          ?? BacklogSetting.defaultBranch, address: address)
+        case .sharedBacklogMissing?:
+            let branch = pool.knownBacklogSetting(project)?.branch ?? BacklogSetting.defaultBranch
+            let remote = address(projectFolder: projectFolder, entry: pool.loadProjects().first { $0.name == project })
+            guard !remote.isEmpty else {
+                return otherResult("„\(project)“ hat keine Adresse eines Git-Servers – das gemeinsame Backlog lässt sich nicht holen.",
+                                   short: "Projekt ohne Git-Server")
+            }
+            let copy = copyDir(project: project, stateDir: pool.stateDir)
+            defer { pool.forgetBacklogPlaces() }
+            do {
+                return try withLock(copy: copy) {
+                    // another window may have fetched it meanwhile
+                    if FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path) {
+                        return carryLocked(project: project, copy: copy, branch: branch, machine: pool.machineName)
+                    }
+                    if isNonEmptyFolder(copy) { removeHalfCopy(copy) }  // a folder without git is no copy (a crash while fetching)
+                    return connect(remote: remote, branch: branch, into: copy, configFrom: projectFolder, project: project)
+                }
+            } catch TaskPool.PoolError.sharedBacklogBusy {
+                return result(.busy, project: project, branch: branch)
+            } catch {
+                return otherResult("\(project): \(error.localizedDescription)", short: "Backlog nicht geholt",
+                                   reason: error.localizedDescription)
+            }
+        default:
+            break
+        }
+        guard place.isShared else { return nil }
+        let branch = pool.knownBacklogSetting(project)?.branch ?? BacklogSetting.defaultBranch
+        return sync(project: project, in: place.root, branch: branch, pool: pool, projectFolder: projectFolder)
     }
 
     /// The sentence for a status with an `issue` (the table's terminal sentence) – nil without one.

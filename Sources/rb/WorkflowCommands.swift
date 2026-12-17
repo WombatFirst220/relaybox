@@ -168,16 +168,20 @@ enum WorkflowCommands {
             UI.info(UI.t(TaskPool.projectConflictMergedMessage(back)))
         }
         var failures = 0
+        var saidUnreadable = false
         for p in targets {
             UI.announce(p.name)
             let res = GitSync.sync(project: p, projectsDir: ctx.config.projectsDir, machine: ctx.config.machineName)
             if res.ok { UI.ok(UI.t(res.message)) } else { UI.warn(UI.t(res.message)); failures += 1 }
             if let hint = res.techHint { UI.info(UI.t(hint)) }
+            // a shared backlog: fetched when it isn't here yet, else carried (numbers on the server stay)
+            if !BacklogCommands.bringUpToDate(ctx, p, saidUnreadable: &saidUnreadable) { failures += 1 }
             // a file that lies only online or can't be read blocks renumbering: nothing changes then. Private projects
             // only – in a shared backlog numbers on the server stay (`SharedBacklog.renumber` while carrying)
             for change in (try? ctx.pool.renumberDuplicates(project: p.name)) ?? [] {
                 UI.info(UI.t("\(p.name): \(change.from) war doppelt vergeben (zwei Rechner gleichzeitig) – das jüngere heißt jetzt \(change.to)."))
             }
+            BacklogCommands.strayHint(ctx, p)
             ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir)
         }
         // over all projects: folders of projects archived on another machine go to the trash once all is saved
@@ -205,6 +209,11 @@ enum WorkflowCommands {
         }
         // a project named on purpose that isn't here: say so instead of an empty run that looks like success
         if project != nil, let p = targets.first, !isLocal(p) {
+            // its shared backlog may still have something waiting: that goes along
+            let status = SharedBacklog.status(project: p.name, pool: ctx.pool)
+            if status.isShared, status.issue == nil, status.pending > 0 {
+                return BacklogCommands.carryPending(ctx, [p]) ? 0 : 1
+            }
             UI.err("\(UI.t(p.name)) liegt nicht auf diesem Rechner – es gibt nichts zu sichern. Holen: rb sync \(UI.t(p.name))")
             return 1
         }
@@ -225,6 +234,8 @@ enum WorkflowCommands {
         if skipped == targets.count {
             UI.warn("Kein Projekt liegt auf diesem Rechner – nichts gesichert.")
         }
+        // what waits in shared backlogs goes along – also for projects not cloned here
+        if !BacklogCommands.carryPending(ctx, targets) { failures += 1 }
         if scopedByFolder { folderScopeHint(project, command: "park") }
         print()
         return failures == 0 ? 0 : 1
@@ -874,11 +885,37 @@ enum WorkflowCommands {
         Schlage 4 konkrete, sinnvolle Ideen oder Verbesserungen für das Backlog vor (auf Deutsch, Alltagssprache) und besprich mit mir, welche wir anlegen wollen.
         Für jede bestätigte Idee lege sie direkt per `rb neu "<Titel>" -d "<Beschreibung>"` an.
         """
+        // a shared backlog: what the AI proposes reaches the others only after asking (the `rb neu` inside don't carry)
+        let shared = SharedBacklog.status(project: project.name, pool: ctx.pool).isShared
+        let before = shared ? Set(ctx.pool.scanItems(project: project.name).items.map(\.id)) : []
         let started = Date()
-        let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model)
+        let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model,
+                                              environment: shared ? [SharedBacklog.holdBackVariable: "1"] : [:])
         hintIfModelRejected(ctx: ctx, role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
+        if shared { askBeforeCarryingProposals(ctx: ctx, project: project, before: before) }
         return code
+    }
+
+    /// After `rb vorschlagen` in a shared project: „<n> vorgeschlagene Ideen ins gemeinsame Backlog übertragen?“
+    /// (end of input = no). Yes: they go with the carrying at the end of the call. No: they move to the private inbox –
+    /// never deleted (paid AI output).
+    static func askBeforeCarryingProposals(ctx: CLIContext, project: ProjectEntry, before: Set<String>) {
+        let fresh = ctx.pool.scanItems(project: project.name).items.filter { !before.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        print()
+        if UI.confirmAnswer(SharedBacklog.proposalsQuestion(count: fresh.count), defaultYes: true) == true { return }
+        print()
+        var moved = 0
+        for item in fresh {
+            do {
+                if try ctx.pool.moveItem(id: item.id, from: project.name, to: nil) != nil { moved += 1 }
+            } catch {
+                UI.warn(UI.t("\(item.tag) ließ sich nicht in den Eingang legen: \(error.localizedDescription)"))
+            }
+        }
+        ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+        if moved > 0 { UI.info(UI.t(SharedBacklog.proposalsKeptMessage(count: moved))) }
     }
 
     static func elaborateItem(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind? = nil,

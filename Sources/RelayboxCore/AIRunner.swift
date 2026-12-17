@@ -121,14 +121,15 @@ public enum AIRunner {
     /// Launches the AI CLI interactively attached to the current TTY, blocking until exit.
     /// `model` goes to the AI as its own start option (`arguments`); a design session passes the program of its
     /// `DesignDrive` (`cli`) and its first prompt – for Claude Design `--model` comes before `"/design …"`.
+    /// `environment`: variables set for the AI (and every `rb` it calls) on top of this process's.
     public static func launchInteractive(drive: DriveKind, cwd: String, initialPrompt: String? = nil,
-                                         model: ModelName? = nil) -> Int32 {
+                                         model: ModelName? = nil, environment: [String: String] = [:]) -> Int32 {
         guard let bin = findBinary(drive.binaryName) else {
             Console.writeError("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n")
             return 127
         }
         let args = arguments(for: drive, prompt: initialPrompt, interactive: true, model: model)
-        return spawnInteractive(executable: bin, args: args, cwd: cwd)
+        return spawnInteractive(executable: bin, args: args, cwd: cwd, environment: environment)
     }
 
     /// Runs a one-shot non-interactive prompt and captures stdout/stderr.
@@ -146,7 +147,8 @@ public enum AIRunner {
         return Shell.run(executable: bin, arguments: args, cwd: cwd, forwardInterrupt: true)
     }
 
-    private static func spawnInteractive(executable: String, args: [String], cwd: String) -> Int32 {
+    private static func spawnInteractive(executable: String, args: [String], cwd: String,
+                                         environment: [String: String] = [:]) -> Int32 {
         // Never start an AI in whatever folder rb was called from: it would edit and commit in the wrong repository.
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
@@ -167,7 +169,8 @@ public enum AIRunner {
         let cArgs: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
         defer { for ptr in cArgs { if let ptr { free(ptr) } } }
         // Build envp from ProcessInfo instead of the C global `environ` (not concurrency-safe under Swift 6 on Linux).
-        let envStrings = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+        let envStrings = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+            .map { "\($0.key)=\($0.value)" }
         let cEnv: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
         defer { for ptr in cEnv { if let ptr { free(ptr) } } }
 

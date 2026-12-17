@@ -217,6 +217,52 @@ public enum CLIArguments {
         return "„\(line)“ gibt es so nicht. Meintest du: \(meant.joined(separator: " "))"
     }
 
+    // MARK: - Which calls carry the shared backlogs afterwards (RF-23b)
+
+    /// Whether a call of `rb` (`args`: after `-p <Projekt>` was taken out) only reads: it never goes on the network
+    /// for a shared backlog – `ideen`, `show`, `status`, `hilfe`, `version`, `archiv`, showing settings
+    /// (`antriebe` without `setzen`/`modell`, `projekt` without a switch, `pool`/`rechner` without a change),
+    /// `kriterium <V-Nr>` without a change, and every `--help`. The cockpit (no words) isn't a reading call.
+    public static func isReadOnly(_ args: [String]) -> Bool {
+        guard let first = args.first?.lowercased() else { return false }
+        if ["hilfe", "help", "-h", "--help", "version", "--version", "-v"].contains(first) { return true }
+        guard let command = CLICommands.find(first) else { return false }
+        let rest = Array(args.dropFirst())
+        if has(anyOf: ["--help", "-h"], in: rest) { return true }
+        let words = positionals(rest, valueOptions: command.valueOptions).map { $0.lowercased() }
+        switch command.name {
+        case "ideen", "show", "status", "archiv", "update":
+            return true
+        case "kriterium":
+            return words.count <= 1
+        case "antriebe":
+            return words.first.map { $0 == "modelle" } ?? true
+        case "projekt":
+            guard let sub = words.first else { return true }
+            if sub == "list" { return true }
+            guard sub == "backlog" else { return false }
+            return !words.dropFirst().contains { backlogMode($0) != nil } && !has(anyOf: ["--wiederherstellen", "--neu-verbinden"], in: rest)
+        case "pool":
+            return words.isEmpty
+        case "rechner":
+            return words.isEmpty
+        default:
+            return false
+        }
+    }
+
+    /// Whether `rb` carries what waits in the shared backlogs once the call is done (RF-23b): every command that may
+    /// change items – not reading calls (`isReadOnly`), not `sync`/`park` and `rb projekt` (they carry themselves
+    /// or change no items), not the settings of this machine (`pool`, `rechner`, `install`, `update`) and not the
+    /// cockpit or a word that is no command.
+    public static func carriesBacklogAfterwards(_ args: [String]) -> Bool {
+        guard let first = args.first, let command = CLICommands.find(first), !isReadOnly(args) else { return false }
+        switch command.name {
+        case "sync", "park", "projekt", "pool", "rechner", "install", "update": return false
+        default: return true
+        }
+    }
+
     /// What `rb projekt backlog …` asks for (RF-23a).
     public struct BacklogCall: Equatable, Sendable {
         public enum Mode: Equatable, Sendable {

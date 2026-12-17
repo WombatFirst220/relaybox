@@ -89,6 +89,49 @@ enum BacklogCommands {
         if let notice = SharedBacklog.strayNotice(project: project.name, count: count) { UI.warn(UI.t(notice)) }
     }
 
+    // MARK: Carrying at fixed moments (RF-23b)
+
+    /// `rb sync`: brings the shared backlog of `project` up to date (fetches a copy not here yet, else carries it).
+    /// Prints what happened; false when it failed. Nothing for a private project. `saidUnreadable`: the settings
+    /// can't be read – said once per run, not per project.
+    static func bringUpToDate(_ ctx: CLIContext, _ project: ProjectEntry, saidUnreadable: inout Bool) -> Bool {
+        guard let result = SharedBacklog.bringUpToDate(project: project.name, pool: ctx.pool,
+                                                       projectFolder: projectFolder(ctx, project)) else { return true }
+        if result.issue == .settingUnreadable {
+            if !saidUnreadable { UI.warn(UI.t(result.appMessage)) }
+            saidUnreadable = true
+            return false
+        }
+        report(project, result)
+        return result.ok
+    }
+
+    /// `rb park`: carries what waits in the shared backlogs of `projects` (copies there, something waiting). False
+    /// when one failed.
+    static func carryPending(_ ctx: CLIContext, _ projects: [ProjectEntry]) -> Bool {
+        var ok = true
+        for project in projects {
+            let status = SharedBacklog.status(project: project.name, pool: ctx.pool)
+            guard status.isShared, status.issue == nil, status.pending > 0 else { continue }
+            UI.announce(project.name)
+            let result = SharedBacklog.sync(project: project.name,
+                                            in: SharedBacklog.copyDir(project: project.name, stateDir: ctx.pool.stateDir),
+                                            branch: status.branch, pool: ctx.pool, projectFolder: projectFolder(ctx, project))
+            report(project, result)
+            ok = ok && result.ok
+        }
+        return ok
+    }
+
+    /// The outcome of carrying one shared backlog: ✓ or !, the server's hint, renumbered items.
+    static func report(_ project: ProjectEntry, _ result: BacklogSyncResult) {
+        if result.ok { UI.ok(UI.t(result.message)) } else { UI.warn(UI.t(result.message)) }
+        if let hint = result.techHint { UI.info(UI.t(hint)) }
+        for change in result.renumbered {
+            UI.info(UI.t(SharedBacklog.renumberedMessage(project: project.name, from: change.from, to: change.to)))
+        }
+    }
+
     // MARK: Switching
 
     /// Prints the outcome of a switch or repair: ✓ with the core's sentence, renumbered items, where the pool files
