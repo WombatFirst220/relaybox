@@ -274,7 +274,7 @@ enum WorkflowCommands {
             let open = scan.items.filter { !$0.isDiscarded && $0.stage != .done }.count
             let row = StatusRow(project: UI.t(p.name), existsLocally: st.existsLocally, branch: UI.t(st.branch), dirtyCount: st.dirtyCount,
                                 aheadCount: st.aheadCount, behindCount: st.behindCount, hasUpstream: st.hasUpstream, openItems: open,
-                                notLocalItems: scan.notLocal.count)
+                                notLocalItems: scan.notLocal.count, backlog: SharedBacklog.status(project: p.name, pool: ctx.pool))
             let cells: String
             if row.existsLocally {
                 let files = UI.pad(row.files, to: StatusRow.filesWidth)
@@ -286,7 +286,8 @@ enum WorkflowCommands {
             }
             let project = UI.bold(UI.pad(row.project, to: StatusRow.projectWidth))
             let notLocal = row.notLocal.map { " · " + UI.yellow($0) } ?? ""
-            print("  \(project) \(UI.dim(UI.pad(row.branch, to: StatusRow.branchWidth))) \(cells) \(UI.cyan(row.items))\(notLocal)")
+            let shared = row.shared.map { " · " + UI.dim(UI.t($0)) } ?? ""
+            print("  \(project) \(UI.dim(UI.pad(row.branch, to: StatusRow.branchWidth))) \(cells) \(UI.cyan(row.items))\(shared)\(notLocal)")
             let broken = scan.unreadable.count
             if broken > 0 {
                 UI.warn("\(broken == 1 ? "1 Vorhaben-Datei" : "\(broken) Vorhaben-Dateien") nicht lesbar (noch nicht fertig synchronisiert?)")
@@ -327,8 +328,12 @@ enum WorkflowCommands {
             }
             for proj in names {
                 let list = grouped[proj] ?? []
-                UI.section(UI.t(proj), count: list.count)
-                for item in buildingFirst(list) { printRow(item, showStage: true) }
+                // a shared backlog: said behind the name, waiting items marked, an old state named (never fetched here)
+                let backlog = SharedBacklog.status(project: proj, pool: ctx.pool)
+                UI.section(UI.t(proj), count: list.count, note: backlog.isShared ? "gemeinsam" : nil)
+                if let stale = backlog.staleLine(project: proj) { print("  \(UI.dim(UI.t(stale)))") }
+                let waiting = Set(backlog.pendingItemIDs)
+                for item in buildingFirst(list) { printRow(item, showStage: true, waiting: waiting.contains(item.id)) }
             }
             let inbox = items.filter { $0.project == nil }
             if !inbox.isEmpty {
@@ -341,22 +346,29 @@ enum WorkflowCommands {
         guard let project else { return 1 }
         let items = UI.whilePoolLoads { ctx.pool.loadItems(project: project.name) }.filter { !$0.isDiscarded }
         let path = project.localPath(projectsDir: ctx.config.projectsDir)
-        UI.header("Backlog · \(UI.t(project.name))", subtitle: "Branch: \(UI.t(GitSync.gitBranch(in: path)))")
+        let backlog = SharedBacklog.status(project: project.name, pool: ctx.pool)
+        UI.header("Backlog · \(UI.t(project.name))", subtitle: "Branch: \(UI.t(GitSync.gitBranch(in: path)))",
+                  note: backlog.isShared ? "gemeinsames Backlog" : nil)
+        // a shared backlog is never fetched here: a problem or an old state is said
+        if let problem = SharedBacklog.issueMessage(backlog, project: project.name) { UI.warn(UI.t(problem)) }
+        if let stale = backlog.staleLine(project: project.name) { UI.info(UI.t(stale)) }
+        let waiting = Set(backlog.pendingItemIDs)
         let building = items.filter { $0.stage == .build }
         let ideas = items.filter { $0.stage == .ideas }
         if !building.isEmpty {
             UI.section("Bauen", count: building.count)
-            for i in building { printRow(i) }
+            for i in building { printRow(i, waiting: waiting.contains(i.id)) }
         }
         UI.section("Ideen", count: ideas.count)
         if ideas.isEmpty { print("  \(UI.dim("Keine offenen Ideen – starte mit `rb neu \"Titel\"` oder `rb vorschlagen`."))") }
-        for i in ideas { printRow(i) }
+        for i in ideas { printRow(i, waiting: waiting.contains(i.id)) }
         print()
         return 0
     }
 
-    /// One item line. `showStage` adds a dimmed „ · in Arbeit“ to items being built (for lists that mix stages).
-    static func printRow(_ item: WorkItem, showStage: Bool = false) {
+    /// One item line. `showStage` adds a dimmed „ · in Arbeit“ to items being built (for lists that mix stages);
+    /// `waiting` marks an item of a shared backlog whose change isn't carried yet („wartet“ – its number may change).
+    static func printRow(_ item: WorkItem, showStage: Bool = false, waiting: Bool = false) {
         let tag = item.isBug ? UI.red(UI.pad(item.tag, to: 7)) : UI.cyan(UI.pad(item.tag, to: 7))
         let badge: String = {
             switch item.reviewBadge {
@@ -367,7 +379,8 @@ enum WorkflowCommands {
             }
         }()
         let stage = showStage && item.stage == .build ? UI.dim(" · in Arbeit") : ""
-        print("  \(tag) \(UI.t(item.title))\(stage)\(badge)")
+        let wait = waiting ? " " + UI.yellow("wartet") : ""
+        print("  \(tag) \(UI.t(item.title))\(stage)\(badge)\(wait)")
     }
 
     static func createIdea(ctx: CLIContext, project: ProjectEntry?, title: String, details: String, isBug: Bool) -> Int32 {
@@ -545,7 +558,9 @@ enum WorkflowCommands {
                 return 1
             }
             ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
-            UI.ok("\(item.tag) aus dem Eingang ist jetzt \(moved.tag) in \(UI.bold(UI.t(project.name))): \(UI.t(moved.title))")
+            let shared = SharedBacklog.status(project: project.name, pool: ctx.pool).isShared
+                ? " (\(SharedBacklog.assignedSharedWords))" : ""
+            UI.ok("\(item.tag) aus dem Eingang ist jetzt \(moved.tag) in \(UI.bold(UI.t(project.name)))\(shared): \(UI.t(moved.title))")
             return 0
         } catch {
             UI.err(UI.t("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)"))

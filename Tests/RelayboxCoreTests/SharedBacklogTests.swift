@@ -1952,6 +1952,54 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(SharedBacklog.bringUpToDate(project: "wetterstation", pool: again(anna))?.issue, .settingUnreadable)
     }
 
+    // MARK: - showing a shared backlog (RF-23c)
+
+    func testTheLinesForAnOldStateAndTheMirror() {
+        let utc = TimeZone(identifier: "UTC")!
+        var status = BacklogStatus(isShared: true, lastSync: day, pending: 2)
+        // reading commands never go on the network: an hour later a line says how old the state is
+        XCTAssertNil(status.staleLine(project: "wetterstation", now: day.addingTimeInterval(3599), timeZone: utc))
+        XCTAssertEqual(status.staleLine(project: "wetterstation", now: day.addingTimeInterval(3601), timeZone: utc),
+                       "Gemeinsames Backlog: Stand von 16.12. 10:00 – Neuestes holen: rb sync wetterstation")
+        XCTAssertEqual(status.mirrorLine(timeZone: utc),
+                       "Gemeinsames Backlog (Zweig relaybox/backlog) · abgeglichen 16.12. 10:00 · 2 Änderungen warten auf Übertragung")
+        XCTAssertEqual(status.mirrorLine(known: false, timeZone: utc), "Gemeinsames Backlog (Zweig relaybox/backlog)")
+        status.pending = 0
+        XCTAssertEqual(status.mirrorLine(timeZone: utc), "Gemeinsames Backlog (Zweig relaybox/backlog) · abgeglichen 16.12. 10:00")
+        status.lastSync = nil
+        XCTAssertEqual(status.staleLine(project: "Wetter Station", now: day, timeZone: utc),
+                       "Gemeinsames Backlog: noch nie abgeglichen – Neuestes holen: rb sync 'Wetter Station'")
+        XCTAssertNil(BacklogStatus.private.staleLine(project: "x"))
+        XCTAssertNil(BacklogStatus(isShared: true, issue: .notConnected).staleLine(project: "x"), "the problem is said instead")
+        XCTAssertEqual(SharedBacklog.assignedSharedWords, "gemeinsames Backlog – für alle im Projekt sichtbar")
+    }
+
+    func testTheMirrorOfASharedProjectHasASecondHeadLine() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        let before = try fill(pool)
+        let folder = try makeProjectFolder("wetterstation", user: "Anna", remote: server.path)
+        let entry = ProjectEntry(name: "wetterstation", remote: server.path)
+        let mirror = folder.appendingPathComponent(".relaybox/backlog.md")
+        pool.syncBacklogFile(project: entry, projectsDir: tmp.path)
+        let privateText = try String(contentsOf: mirror, encoding: .utf8)
+        XCTAssertFalse(privateText.contains("Gemeinsames Backlog"), "private: as before")
+        XCTAssertTrue(privateText.contains(" Ideen)\n*Hinweis für KI-Sitzungen"), "private: the head stays byte for byte")
+
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day).ok)
+        let copyLookup: TaskPool.CopyLookup = { copy in (SharedBacklog.lastSync(in: copy), SharedBacklog.pendingCount(in: copy)) }
+        let shared = TaskPool(poolPath: pool.rootURL.path, machineName: pool.machineName, stateDir: pool.stateDir, copyLookup: copyLookup)
+        _ = try shared.update(id: before[0].id, project: "wetterstation") { $0.title = "geändert" }
+        shared.syncBacklogFile(project: entry, projectsDir: tmp.path)
+        let lines = try String(contentsOf: mirror, encoding: .utf8).components(separatedBy: "\n")
+        let head = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("Stand: ") })
+        XCTAssertTrue(lines[head + 1].hasPrefix("Gemeinsames Backlog (Zweig relaybox/backlog) · abgeglichen "), lines[head + 1])
+        XCTAssertTrue(lines[head + 1].hasSuffix(" · 1 Änderung wartet auf Übertragung"), lines[head + 1])
+        // without a lookup (nobody asks git): only where it lies
+        again(pool).syncBacklogFile(project: entry, projectsDir: tmp.path)
+        XCTAssertTrue(try String(contentsOf: mirror, encoding: .utf8).contains("\nGemeinsames Backlog (Zweig relaybox/backlog)\n"))
+    }
+
     func testTheStatusWhenTheSettingCantBeRead() throws {
         let pool = try sharedPool()
         try "{ kaputt".write(to: poolDir.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)

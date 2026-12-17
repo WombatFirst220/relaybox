@@ -909,10 +909,12 @@ extension SharedBacklog {
 #if !os(iOS)
 extension TaskPool {
     /// The pool of `config` as `rb`, Cockpit and app use it for reading and writing: names the person at what is
-    /// written into a shared backlog (`SharedBacklog.authorLookup`).
+    /// written into a shared backlog (`SharedBacklog.authorLookup`) and says in the mirror `.relaybox/backlog.md` how
+    /// the copy of a shared backlog stands (`CopyLookup`).
     public convenience init(config: RelayboxConfig, stateDir: URL = RelayboxPaths.stateDir) {
         self.init(poolPath: config.poolPath, machineName: config.machineName, stateDir: stateDir,
-                  authorLookup: SharedBacklog.authorLookup(projectsDir: config.projectsDir))
+                  authorLookup: SharedBacklog.authorLookup(projectsDir: config.projectsDir),
+                  copyLookup: { copy in (SharedBacklog.lastSync(in: copy), SharedBacklog.pendingCount(in: copy)) })
     }
 }
 #endif
@@ -2308,6 +2310,9 @@ extension SharedBacklog {
             + "dir nicht mehr an."
     }
 
+    /// Behind the project after `rb zuordnen` into a shared backlog.
+    public static let assignedSharedWords = "gemeinsames Backlog – für alle im Projekt sichtbar"
+
     /// After `rb vorschlagen` in a shared project (end of input = no).
     public static func proposalsQuestion(count: Int) -> String {
         count == 1 ? "1 vorgeschlagene Idee ins gemeinsame Backlog übertragen?"
@@ -2372,6 +2377,45 @@ public struct BacklogStatus: Sendable, Equatable {
     public var placeWords: String {
         if issue == .settingUnreadable { return "unbekannt (Pool-Einstellungen nicht lesbar)" }
         return isShared ? "gemeinsam im Projekt-Repo" : "privat im Pool"
+    }
+
+    /// The second line of the head of the mirror `.relaybox/backlog.md` of a shared project: „Gemeinsames Backlog
+    /// (Zweig relaybox/backlog) · abgeglichen 16.12. 10:02 · 2 Änderungen warten auf Übertragung“. `known: false`
+    /// (nobody asked the copy): only where it lies.
+    public func mirrorLine(known: Bool = true, timeZone: TimeZone = .current) -> String {
+        var parts = ["Gemeinsames Backlog (Zweig \(branch))"]
+        if known {
+            parts.append(lastSync.map { "abgeglichen \(Self.timeText($0, timeZone: timeZone))" } ?? "noch nie abgeglichen")
+            if pending > 0 {
+                parts.append(pending == 1 ? "1 Änderung wartet auf Übertragung" : "\(pending) Änderungen warten auf Übertragung")
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// How long a reading command trusts the last carrying of a shared backlog before it says how old it is.
+    public static let staleAfter: TimeInterval = 3600
+
+    /// For `rb ideen`: a line when the shared backlog was last carried more than `staleAfter` ago (or never) –
+    /// reading commands never go on the network. Nil when it is fresh, private or has an `issue`.
+    public func staleLine(project: String, now: Date = Date(), timeZone: TimeZone = .current) -> String? {
+        guard isShared, issue == nil else { return nil }
+        let fetch = "Neuestes holen: rb sync \(SharedBacklog.commandWord(project))"
+        guard let lastSync else { return "Gemeinsames Backlog: noch nie abgeglichen – \(fetch)" }
+        guard now.timeIntervalSince(lastSync) > Self.staleAfter else { return nil }
+        return "Gemeinsames Backlog: Stand von \(Self.timeText(lastSync, timeZone: timeZone)) – \(fetch)"
+    }
+
+    /// For the column „Vorhaben“ of `rb status`: „gemeinsam“, „gemeinsam, 2 warten“, „gemeinsam, noch nicht geholt“ –
+    /// nil for a private backlog.
+    public var statusWords: String? {
+        guard isShared else { return nil }
+        switch issue {
+        case .notConnected?: return "gemeinsam, noch nicht geholt"
+        case .foreignCopy?: return "gemeinsam, Kopie gehört zu einem anderen Repo"
+        default: break
+        }
+        return pending == 0 ? "gemeinsam" : "gemeinsam, \(pending) \(pending == 1 ? "wartet" : "warten")"
     }
 
     /// The details of a shared backlog in one line: „Zweig relaybox/backlog · abgeglichen 16.12. 10:02 · 2 Änderungen

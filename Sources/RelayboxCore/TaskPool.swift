@@ -16,6 +16,8 @@ public final class TaskPool: Sendable {
     private let placeCache = PlaceCache()
     /// Who writes into a shared backlog (see `AuthorLookup`); nil: the machine's name.
     private let authorLookup: AuthorLookup?
+    /// How the copy of a shared backlog stands, for the mirror `.relaybox/backlog.md` (see `CopyLookup`); nil: not said.
+    private let copyLookup: CopyLookup?
 
     /// The name written as author into a shared backlog: gets the project's name, its entry in `projects.conf` (nil
     /// when it has none), the copy of its backlog and the machine's name; answers with a name, never an e-mail. Asked
@@ -23,12 +25,18 @@ public final class TaskPool: Sendable {
     /// `SharedBacklog.authorLookup(projectsDir:)` asks git (`TaskPool` itself never calls git).
     public typealias AuthorLookup = @Sendable (_ project: String, _ entry: ProjectEntry?, _ copy: URL, _ machine: String) -> String
 
+    /// When the copy of a shared backlog was last carried and how many changes wait in it – asked when the mirror
+    /// `.relaybox/backlog.md` of a shared project is written. `TaskPool(config:)` asks git (`SharedBacklog.lastSync`,
+    /// `pendingCount`); `TaskPool` itself never calls git.
+    public typealias CopyLookup = @Sendable (_ copy: URL) -> (lastSync: Date?, pending: Int)
+
     public init(poolPath: String, machineName: String = RelayboxConfig.defaultMachineName(),
-                stateDir: URL = RelayboxPaths.stateDir, authorLookup: AuthorLookup? = nil) {
+                stateDir: URL = RelayboxPaths.stateDir, authorLookup: AuthorLookup? = nil, copyLookup: CopyLookup? = nil) {
         self.rootURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath))
         self.machineName = machineName
         self.stateDir = stateDir
         self.authorLookup = authorLookup
+        self.copyLookup = copyLookup
     }
 
     private var projectsConfURL: URL { rootURL.appendingPathComponent("projects.conf") }
@@ -1801,6 +1809,16 @@ public final class TaskPool: Sendable {
         # Backlog · \(project.name)
 
         Stand: \(df.string(from: Date())) · \(items.count) offen (\(building.count) in Arbeit, \(ideas.count) Ideen)
+
+        """
+        // a shared backlog says so in a second line of the head (where it lies, last carried, what waits)
+        let place = place(project.name)
+        if place.isShared, let setting = knownBacklogSetting(project.name) {
+            let copy = copyLookup?(place.root)
+            let status = BacklogStatus(isShared: true, branch: setting.branch, lastSync: copy?.lastSync, pending: copy?.pending ?? 0)
+            md += status.mirrorLine(known: copy != nil) + "\n"
+        }
+        md += """
         *Hinweis für KI-Sitzungen: Alle offenen Vorhaben stehen hier. Details: `rb show <V-Nr>`.*
 
         """

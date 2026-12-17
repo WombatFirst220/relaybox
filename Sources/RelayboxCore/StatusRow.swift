@@ -24,9 +24,11 @@ public struct StatusRow: Equatable, Sendable {
     /// „N nur online“: item files of the project the sync service keeps only online (not opened, not counted in
     /// `items`) – nil when there are none.
     public let notLocal: String?
+    /// „gemeinsam“, „gemeinsam, 2 warten“ … for a shared backlog (`BacklogStatus.statusWords`) – nil for a private one.
+    public let shared: String?
 
     public init(project: String, existsLocally: Bool, branch: String, dirtyCount: Int, aheadCount: Int, behindCount: Int,
-                hasUpstream: Bool, openItems: Int, notLocalItems: Int = 0) {
+                hasUpstream: Bool, openItems: Int, notLocalItems: Int = 0, backlog: BacklogStatus = .private) {
         self.project = TerminalText.fit(project, width: Self.projectWidth, fill: nil)
         self.existsLocally = existsLocally
         self.branch = existsLocally ? TerminalText.fit(branch, width: Self.branchWidth, fill: nil) : "–"
@@ -36,6 +38,7 @@ public struct StatusRow: Equatable, Sendable {
         self.stateNeedsAttention = existsLocally && hasUpstream && (aheadCount > 0 || behindCount > 0)
         self.items = "\(openItems) offen"
         self.notLocal = notLocalItems > 0 ? "\(notLocalItems) nur online" : nil
+        self.shared = backlog.statusWords
     }
 
     /// How the branch stands against its upstream (as of the last fetch – `rb status` never asks the server).
