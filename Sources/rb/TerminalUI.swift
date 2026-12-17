@@ -173,12 +173,15 @@ enum ClipboardAttachment {
         case noImage
         /// Linux: neither `wl-paste` nor `xclip` is installed – rb can't read the clipboard at all.
         case toolMissing
+        /// Windows: PowerShell is missing, blocked or failed.
+        case unreadable
         case saveFailed(String)
 
         var errorDescription: String? {
             switch self {
             case .noImage: "Kein Bild/Screenshot in der Zwischenablage gefunden."
             case .toolMissing: "Für Bilder aus der Zwischenablage fehlt wl-paste (wl-clipboard) oder xclip."
+            case .unreadable: WindowsClipboard.unreadableMessage
             case .saveFailed(let msg): "Screenshot konnte nicht gespeichert werden: \(msg)"
             }
         }
@@ -196,6 +199,12 @@ enum ClipboardAttachment {
             data = png
         } else {
             data = nil
+        }
+        #elseif os(Windows)
+        switch WindowsClipboard.readPNG() {
+        case .image(let png): data = png
+        case .noImage: data = nil
+        case .unreadable: return .failure(.unreadable)
         }
         #else
         switch readLinuxClipboardPNG() {
@@ -219,7 +228,7 @@ enum ClipboardAttachment {
         }
     }
 
-    #if !os(macOS)
+    #if !os(macOS) && !os(Windows)
     /// What reading the Linux clipboard gave: an image, none, or no tool to ask (so the message can say what's missing).
     private enum LinuxClipboard {
         case image(Data)
