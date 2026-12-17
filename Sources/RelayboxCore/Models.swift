@@ -830,19 +830,24 @@ public struct Organization: Codable, Equatable, Sendable {
     /// Where each project's backlog lies (`backlogs`; only usable entries – a project without one is private) – read
     /// only; written by `TaskPool.setBacklogSetting`.
     public var backlogs: [String: BacklogSetting]
+    /// When `rb` writes the documentation after a passed review, per project (`dokuWann`; only `immer` and `nie` – a
+    /// missing or unknown entry is `fragen`) – this person's own choice, never the team's. Read only; written by
+    /// `TaskPool.setDocWhen`.
+    public var docWhen: [String: DocSettings.When]
 
     public init(categories: [ProjectCategory] = [], cli: CLIDriveConfig = CLIDriveConfig(),
                 models: ModelSettings = ModelSettings(), drives: DriveSettings = DriveSettings(),
-                backlogs: [String: BacklogSetting] = [:]) {
+                backlogs: [String: BacklogSetting] = [:], docWhen: [String: DocSettings.When] = [:]) {
         self.categories = categories
         self.cli = cli
         self.models = models
         self.drives = drives
         self.backlogs = backlogs
+        self.docWhen = docWhen
     }
 
-    /// Only these two are written by `saveOrganization`/`updateOrganization`: the keys for models and AIs per project
-    /// and for the backlogs are written entry by entry over the raw file, so what this version doesn't know in them
+    /// Only these two are written by `saveOrganization`/`updateOrganization`: the keys for models and AIs per project,
+    /// for the backlogs and for `dokuWann` are written entry by entry over the raw file, so what this version doesn't know in them
     /// stays.
     private enum CodingKeys: String, CodingKey { case categories, cli }
 
@@ -866,6 +871,17 @@ public struct Organization: Codable, Equatable, Sendable {
         models = ModelSettings(rawGlobal: loose("modelle"), rawPerProject: loose("modelleJeProjekt"))
         drives = DriveSettings(raw: loose("kiJeProjekt"))
         backlogs = Self.backlogs(raw: loose("backlogs"))
+        docWhen = Self.docWhen(raw: loose(TaskPool.docWhenKey))
+    }
+
+    /// The usable entries of the raw `dokuWann` value: project → `immer`/`nie` (`fragen` and unknown words are left
+    /// out – they mean asking).
+    static func docWhen(raw: Any?) -> [String: DocSettings.When] {
+        var out: [String: DocSettings.When] = [:]
+        for (project, value) in (raw as? [String: Any]) ?? [:] {
+            if let word = value as? String, let when = DocSettings.When(rawValue: word), when != .fragen { out[project] = when }
+        }
+        return out
     }
 
     /// The usable entries of the raw `backlogs` value (see `BacklogSetting.init(raw:)`); private ones are left out.

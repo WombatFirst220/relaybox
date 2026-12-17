@@ -444,6 +444,9 @@ public final class TaskPool: Sendable {
         case invalidDrive(String)
         /// A model name of the wrong form (the sentence says why) – nothing was written.
         case invalidModel(String)
+        /// A documentation folder that can't be one (`DocPaths.folderProblem`; the sentence says why) – to be entered, or
+        /// stored in `doku.json`; nothing was written.
+        case invalidDocFolder(String)
         /// A name that can't be the branch of a shared backlog (`BacklogSetting.isValidBranch`) – nothing was written.
         case invalidBranch(String)
         /// `organize.json` can't be read, so whether the backlog of the project is shared is unknown (project) – nothing
@@ -483,7 +486,7 @@ public final class TaskPool: Sendable {
                 "Der Zustandsordner dieses Rechners (\(path)) lässt sich nicht nutzen (\(reason)) – es wurde nichts geändert."
             case .invalidBranch(let name):
                 "„\(name)“ kann kein Zweig-Name sein (keine Leerzeichen, kein „..“, nicht mit „-“ oder „/“ beginnend) – es wurde nichts geändert."
-            case .invalidDrive(let sentence), .invalidModel(let sentence):
+            case .invalidDrive(let sentence), .invalidModel(let sentence), .invalidDocFolder(let sentence):
                 sentence
             case .writeUnclear(let file):
                 PoolPresenceNotice.writeUnclearError(file: file)
@@ -586,7 +589,7 @@ public final class TaskPool: Sendable {
 
     /// Removes the project entry with exactly this name (and its place in the categories).
     /// Returns false and writes nothing when no entry has this name. Its own AIs and models (`kiJeProjekt`,
-    /// `modelleJeProjekt`) go with it – unless `keepSettings` (archiving: a reactivated project has them again). Once the
+    /// `modelleJeProjekt`) and when its documentation is written (`dokuWann`) go with it – unless `keepSettings` (archiving: a reactivated project has them again). Once the
     /// entry is gone, a failed cleanup of those settings is not an error: they only apply to a listed project.
     @discardableResult
     public func removeProject(named name: String, keepSettings: Bool = false) throws -> Bool {
@@ -603,6 +606,7 @@ public final class TaskPool: Sendable {
         if !keepSettings {
             try? resetProjectSettings(project: name)
             try? setBacklogSetting(.private, for: name)
+            try? setDocWhen(.fragen, project: name)
         }
         return true
     }
@@ -699,6 +703,7 @@ public final class TaskPool: Sendable {
     static let modelsKey = "modelle"
     static let modelsPerProjectKey = "modelleJeProjekt"
     static let drivesPerProjectKey = "kiJeProjekt"
+    static let docWhenKey = "dokuWann"
 
     /// Sets (or with nil removes) the value at `path` inside nested objects; levels that become empty are removed, a
     /// level that isn't an object is replaced only when a value is set.
@@ -810,6 +815,18 @@ public final class TaskPool: Sendable {
             ?? [Self.modelsKey, role.rawValue, drive]
         try updateOrganizationRaw { raw in
             Self.setNested(&raw, path, value)
+        }
+    }
+
+    // MARK: - When the documentation is written (per person)
+
+    /// Enters when `rb` writes `project`'s documentation after a passed review (`organize.json › dokuWann`, this
+    /// person's own choice): `fragen` removes the entry (it is the default; empty levels go), `immer`/`nie` write it.
+    /// Only this one entry is written; nothing when it doesn't change. Never carried into a shared backlog.
+    public func setDocWhen(_ when: DocSettings.When, project: String) throws {
+        try Self.checkName(project)
+        try updateOrganizationRaw { raw in
+            Self.setNested(&raw, [Self.docWhenKey, project], when == .fragen ? nil : when.rawValue)
         }
     }
 
