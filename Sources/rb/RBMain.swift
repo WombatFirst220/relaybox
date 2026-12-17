@@ -7,7 +7,10 @@ struct RBMain {
 
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        // Windows: UTF-8 and escape sequences for every command, put back at the end (POSIX: nothing to do)
+        Console.prepare()
         let code = run(args: args)
+        Console.restore()
         exit(code)
     }
 
@@ -532,7 +535,11 @@ struct RBMain {
         if detected.isEmpty, !serviceKnown { print("  \(UI.dim(PoolMigration.noSyncFolderHint))") }
         print("  \(UI.dim("Umziehen:  rb pool umziehen \(example)"))")
         print("  \(UI.dim("Verbinden: rb pool setzen \(example)"))")
+        #if os(Windows)
+        print("  \(UI.dim("Projekte:  rb pool projekte ~\\code"))")
+        #else
         print("  \(UI.dim("Projekte:  rb pool projekte ~/code"))")
+        #endif
         print()
         return 0
     }
@@ -570,7 +577,7 @@ struct RBMain {
         if loadable > 0 {
             UI.info(UI.t(PoolPresenceNotice.fetchStart(count: loadable, folders: loadableFolders, service: service)))
         }
-        let live = UI.isTerminal
+        let live = UI.isTerminal && Console.virtualTerminalEnabled  // the counting line clears itself with an escape sequence
         let report = PoolFile.fetch(scan.entries, progress: { done, total in
             guard live else { return }
             print("\r  \(UI.cyan("•")) \(PoolPresenceNotice.fetchProgress(done: done, total: total))", terminator: "")
@@ -607,6 +614,8 @@ struct RBMain {
             UI.info("Neue Fassung \(UI.bold(UI.t(newer))) verfügbar (installiert: \(version)).")
             #if os(Linux)
             print("    Aktualisieren: im Relaybox-Ordner  git pull && ./scripts/install-linux.sh")
+            #elseif os(Windows)
+            print("    Laden: https://github.com/\(GitHubUpdater.defaultRepo)/releases/latest (rb-windows-x64.zip) – oder das Installationsskript erneut ausführen.")
             #else
             print("    Laden: https://github.com/\(GitHubUpdater.defaultRepo)/releases/latest")
             #endif
@@ -727,11 +736,27 @@ struct RBMain {
     }
 
     /// `rb install`: brings `rb` to `~/.local/bin`. macOS links to the running binary (in the app bundle, so app
-    /// updates bring a new `rb` along); Linux copies it, so a later `rm -rf .build` doesn't take `rb` away.
+    /// updates bring a new `rb` along); Linux copies it, so a later `rm -rf .build` doesn't take `rb` away. Windows puts
+    /// the folder of the running `rb.exe` into the user's search path (`UserSearchPath`).
     private static func installSymlink() -> Int32 {
         // argv[0] is just "rb" when started via PATH, or the link itself when started as ~/.local/bin/rb:
         // only the real, resolved binary is a valid source.
         guard let exe = ownExecutablePath() else { UI.err("Konnte eigenen Pfad nicht ermitteln."); return 1 }
+        #if os(Windows)
+        let folder = UserSearchPath.programFolder(ofExecutable: exe)
+        let processPath = AIRunner.environmentValue("PATH", in: ProcessInfo.processInfo.environment) ?? ""
+        switch UserSearchPath.install(folder: folder, processPath: processPath) {
+        case .added:
+            UI.ok(UI.t(UserSearchPath.addedMessage(folder: folder)))
+            return 0
+        case .already:
+            UI.ok(UI.t(UserSearchPath.alreadyMessage(folder: folder)))
+            return 0
+        case .failed(let reason):
+            UI.err(UI.t(UserSearchPath.failedMessage(folder: folder, reason: reason)))
+            return 1
+        }
+        #else
         let fm = FileManager.default
         let binDir = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
@@ -781,11 +806,13 @@ struct RBMain {
             return 1
         }
         #endif
+        #endif
     }
 
-    /// After `rb install`: if the folder isn't in `$PATH`, the shell won't find `rb` there – say so and how to fix it.
+    /// After `rb install` (macOS, Linux): if the folder isn't in `$PATH`, the shell won't find `rb` there – say so and
+    /// how to fix it.
     private static func warnIfNotInPath(_ dir: String) {
-        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let path = AIRunner.environmentValue("PATH", in: ProcessInfo.processInfo.environment) ?? ""
         guard !PathCheck.contains(dir: dir, in: path) else { return }
         UI.warn("\(ProjectArchive.displayPath(dir)) ist noch nicht im Suchpfad (PATH) – `rb` wird so nicht gefunden.")
         print("    Für dieses Terminal: export PATH=\"$HOME/.local/bin:$PATH\"")

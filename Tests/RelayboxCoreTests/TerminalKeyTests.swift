@@ -235,15 +235,60 @@ final class TerminalColorTests: XCTestCase {
     }
 
     func testCockpitColorModeFromEnvironment() {
-        XCTAssertEqual(TerminalColorMode.detect(environment: ["NO_COLOR": "1", "COLORTERM": "truecolor"]), .none)
-        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "xterm-256color", "COLORTERM": "truecolor"]), .full)
-        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "xterm-256color", "COLORTERM": "24bit"]), .full)
-        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "xterm-256color"]), .basic, "no COLORTERM: 16 colours")
-        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "xterm"]), .basic)
-        XCTAssertEqual(TerminalColorMode.detect(environment: ["TERM": "dumb", "COLORTERM": "truecolor"]), .none)
+        func mode(_ environment: [String: String]) -> TerminalColorMode {
+            TerminalColorMode.detect(environment: environment, platform: .posix)
+        }
+        XCTAssertEqual(mode(["NO_COLOR": "1", "COLORTERM": "truecolor"]), .none)
+        XCTAssertEqual(mode(["TERM": "xterm-256color", "COLORTERM": "truecolor"]), .full)
+        XCTAssertEqual(mode(["TERM": "xterm-256color", "COLORTERM": "24bit"]), .full)
+        XCTAssertEqual(mode(["TERM": "xterm-256color"]), .basic, "no COLORTERM: 16 colours")
+        XCTAssertEqual(mode(["TERM": "xterm"]), .basic)
+        XCTAssertEqual(mode(["TERM": "dumb", "COLORTERM": "truecolor"]), .none)
         // an empty NO_COLOR is ignored
-        XCTAssertEqual(TerminalColorMode.detect(environment: ["NO_COLOR": "", "COLORTERM": "truecolor"]), .full)
-        XCTAssertEqual(TerminalColorMode.detect(environment: ["NO_COLOR": ""]), .basic)
+        XCTAssertEqual(mode(["NO_COLOR": "", "COLORTERM": "truecolor"]), .full)
+        XCTAssertEqual(mode(["NO_COLOR": ""]), .basic)
+        // POSIX doesn't ask whether escape sequences could be turned on
+        XCTAssertEqual(TerminalColorMode.detect(environment: ["COLORTERM": "truecolor"], platform: .posix, vtEnabled: false), .full)
+        XCTAssertEqual(TerminalColorMode.detect(environment: [:], platform: .posix, vtEnabled: false), .basic)
+    }
+
+    func testCockpitColorModeUnderWindows() {
+        // every combination of NO_COLOR, TERM, COLORTERM and whether escape sequences could be turned on
+        for noColor in [nil, "", "1"] {
+            for term in [nil, "xterm-256color", "dumb"] {
+                for colorTerm in [nil, "truecolor"] {
+                    for vt in [true, false] {
+                        var environment: [String: String] = [:]
+                        environment["NO_COLOR"] = noColor
+                        environment["TERM"] = term
+                        environment["COLORTERM"] = colorTerm
+                        let expected: TerminalColorMode
+                        if noColor == "1" || term == "dumb" {
+                            expected = .none
+                        } else {
+                            expected = vt ? .full : .none  // COLORTERM doesn't matter: the console decides
+                        }
+                        XCTAssertEqual(TerminalColorMode.detect(environment: environment, platform: .windows, vtEnabled: vt),
+                                       expected, "\(environment) vt=\(vt)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testPlainOutputColourNeedsATerminalAndUnderWindowsEscapeSequences() {
+        for platform in [PathStyle.posix, .windows] {
+            for vt in [true, false] {
+                for terminal in [true, false] {
+                    for environment in [[:], ["NO_COLOR": "1"], ["TERM": "dumb"], ["NO_COLOR": ""]] {
+                        let expected = terminal && TerminalColor.allowed(environment: environment) && (platform == .posix || vt)
+                        XCTAssertEqual(TerminalColor.usable(environment: environment, isTerminal: terminal, platform: platform,
+                                                            vtEnabled: vt),
+                                       expected, "\(platform) vt=\(vt) terminal=\(terminal) \(environment)")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -257,6 +302,20 @@ final class PathCheckTests: XCTestCase {
         XCTAssertFalse(PathCheck.contains(dir: "/home/x/.local/bin", in: "/home/x/.local/bin2:/home/x/.local"))
         XCTAssertFalse(PathCheck.contains(dir: "/home/x/.local/bin", in: ""))
         XCTAssertFalse(PathCheck.contains(dir: "", in: "::/usr/bin"))
+    }
+
+    func testFolderInWindowsSearchPath() {
+        let path = "C:\\Windows\\system32;C:\\Users\\anna\\AppData\\Local\\Programs\\Relaybox\\;D:\\Werkzeuge"
+        let folder = "C:\\Users\\anna\\AppData\\Local\\Programs\\Relaybox"
+        XCTAssertTrue(PathCheck.contains(dir: folder, in: path, style: .windows), "a \\ at the end doesn't matter")
+        XCTAssertTrue(PathCheck.contains(dir: folder + "\\", in: path, style: .windows))
+        XCTAssertTrue(PathCheck.contains(dir: folder.uppercased(), in: path, style: .windows), "case doesn't matter")
+        XCTAssertTrue(PathCheck.contains(dir: "c:/users/anna/appdata/local/programs/relaybox", in: path, style: .windows))
+        XCTAssertTrue(PathCheck.contains(dir: "D:\\Werkzeuge", in: path, style: .windows))
+        // `;` separates under Windows, `:` doesn't
+        XCTAssertFalse(PathCheck.contains(dir: "D:\\Werkzeuge", in: "C:\\Windows:D:\\Werkzeuge", style: .windows))
+        XCTAssertFalse(PathCheck.contains(dir: folder, in: "C:\\Windows;C:\\Users\\anna", style: .windows))
+        XCTAssertFalse(PathCheck.contains(dir: folder, in: path, style: .posix))
     }
 }
 

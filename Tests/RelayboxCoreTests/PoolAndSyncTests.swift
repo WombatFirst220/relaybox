@@ -27,7 +27,7 @@ final class PoolAndSyncTests: XCTestCase {
         let home = tmp.appendingPathComponent("home").path
         try FileManager.default.createDirectory(atPath: home + "/Nextcloud", withIntermediateDirectories: true)
         let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
-        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "~/Nextcloud/Relaybox-Pool")
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home, style: .posix), "~/Nextcloud/Relaybox-Pool")
     }
 
     func testExamplePoolPathWithASpaceIsQuoted() throws {
@@ -35,11 +35,11 @@ final class PoolAndSyncTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: home + "/Library/Mobile Documents/com~apple~CloudDocs",
                                                 withIntermediateDirectories: true)
         let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
-        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home),
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home, style: .posix),
                        "\"~/Library/Mobile Documents/com~apple~CloudDocs/Relaybox-Pool\"")
         // a folder outside home keeps its full path
         let outside = PoolMigration.DetectedFolder(service: "Syncthing", path: "/mnt/sync")
-        XCTAssertEqual(PoolMigration.examplePoolPath(detected: [outside], home: home), "/mnt/sync/Relaybox-Pool")
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: [outside], home: home, style: .posix), "/mnt/sync/Relaybox-Pool")
     }
 
     func testExamplePoolPathWithoutSyncFolderIsAPlaceholder() throws {
@@ -47,7 +47,7 @@ final class PoolAndSyncTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
         let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertTrue(detected.isEmpty)
-        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "<dein Sync-Ordner>/Relaybox-Pool")
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home, style: .posix), "<dein Sync-Ordner>/Relaybox-Pool")
     }
 
     func testDetectSyncFoldersKeepsTwoFoldersOfOneServiceApart() throws {

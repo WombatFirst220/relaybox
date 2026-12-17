@@ -218,12 +218,16 @@ public enum PoolMigration {
 
     /// The pool path to show in setup hints (`rb pool setzen <…>`): `Relaybox-Pool` in the first detected sync folder,
     /// written with `~` when it lies in `home` and in double quotes when it contains a space (rb expands the `~` itself).
-    /// Without a detected folder a placeholder that can't be copied by mistake.
-    public static func examplePoolPath(detected: [DetectedFolder], home: String = RelayboxPaths.home) -> String {
-        guard let first = detected.first else { return "<dein Sync-Ordner>/Relaybox-Pool" }
-        var path = URL(fileURLWithPath: first.path).appendingPathComponent("Relaybox-Pool").path
-        path = RelayboxPaths.tildePath(path, home: home)
-        return path.contains(" ") ? "\"\(path)\"" : path
+    /// Without a detected folder a placeholder that can't be copied by mistake. Windows (`style: .windows`): written with
+    /// `\` and always in double quotes (`"~\kDrive\Relaybox-Pool"`), the same in PowerShell and the command prompt.
+    public static func examplePoolPath(detected: [DetectedFolder], home: String = RelayboxPaths.home,
+                                       style: PathStyle = .current) -> String {
+        guard let first = detected.first else {
+            return style == .windows ? "<dein Sync-Ordner>\\Relaybox-Pool" : "<dein Sync-Ordner>/Relaybox-Pool"
+        }
+        var path = PathRules.join(first.path, "Relaybox-Pool", style: style)
+        path = RelayboxPaths.tildePath(path, home: home, style: style)
+        return style == .windows || path.contains(" ") ? "\"\(path)\"" : path
     }
 
     /// Said before the placeholder of `examplePoolPath` when no sync folder was detected.

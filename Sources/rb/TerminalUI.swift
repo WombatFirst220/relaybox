@@ -8,10 +8,10 @@ enum UI {
     /// Colour is decided per stream: text on stdout only when stdout is a terminal, error lines on stderr only when
     /// stderr is one – and neither with a non-empty `NO_COLOR` or `TERM=dumb` (`TerminalColor.allowed`).
     static let useColorOut: Bool = {
-        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && Console.isTerminal(.stdout)
+        TerminalColor.usable(environment: ProcessInfo.processInfo.environment, isTerminal: Console.isTerminal(.stdout))
     }()
     static let useColorErr: Bool = {
-        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && Console.isTerminal(.stderr)
+        TerminalColor.usable(environment: ProcessInfo.processInfo.environment, isTerminal: Console.isTerminal(.stderr))
     }()
 
     /// stdout is a terminal (git may ask for a login there).

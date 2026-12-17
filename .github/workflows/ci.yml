@@ -103,3 +103,10 @@ jobs:
         run: swift build
       - name: Run Swift tests
         run: swift test
+      # rb without the cockpit (RF-37): output byte for byte as UTF-8, no escape sequences into a pipe, NO_COLOR, help
+      # without Unix paths – pool, projects, configuration and state in a temp folder
+      - name: rb smoke test (console, umlauts)
+        # also when single tests failed (the job is still informative): rb itself was built
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/rauchtest-windows.ps1 -Rb .build/debug/rb.exe

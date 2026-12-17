@@ -46,7 +46,7 @@ public enum AIRunner {
 
     /// The value of the environment variable `name`; under Windows the name is matched without regard to case (there
     /// `PATH` is usually spelled `Path`).
-    static func environmentValue(_ name: String, in environment: [String: String], style: PathStyle = .current) -> String? {
+    public static func environmentValue(_ name: String, in environment: [String: String], style: PathStyle = .current) -> String? {
         if let value = environment[name] { return value }
         guard style == .windows else { return nil }
         return environment.first { $0.key.uppercased() == name.uppercased() }?.value

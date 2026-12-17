@@ -73,7 +73,8 @@ public enum CLIHelp {
         rb pool importieren <Pfad>     Älteren roam/Signalbox-Pool einmalig übernehmen
         rb pool laden                  Dateien laden lassen, die nur online liegen
         rb rechner [Name]              Namen dieses Rechners zeigen oder ändern
-        rb install                     rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)
+        rb install                     rb in den Suchpfad bringen
+                                       (macOS: Verknüpfung, Linux: Kopie, Windows: PATH-Eintrag)
         rb update                      Nachsehen, ob es eine neuere Fassung gibt
 
       ARCHIV (braucht gh, die GitHub CLI)

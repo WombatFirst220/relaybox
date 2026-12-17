@@ -498,7 +498,7 @@ public enum CLICommands {
                    summary: "Bei GitHub nachsehen, ob es eine neuere Fassung gibt (nur auf diesen Befehl hin; lädt nichts)."),
         CLICommand(["install"],
                    usage: ["rb install"],
-                   summary: "Befehl rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)."),
+                   summary: "Befehl rb in den Suchpfad bringen (macOS: Verknüpfung nach ~/.local/bin, Linux: Kopie dorthin, Windows: PATH-Eintrag)."),
     ]
 
     /// Every word that calls a command; such a word is never taken as a project name.

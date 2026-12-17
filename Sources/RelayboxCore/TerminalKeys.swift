@@ -368,6 +368,15 @@ public enum TerminalColor {
         if environment["TERM"] == "dumb" { return false }
         return true
     }
+
+    /// Whether `rb` colours a stream: colour is `allowed`, the stream is a terminal, and the console understands escape
+    /// sequences – POSIX always; Windows only when `Console.prepare` could turn them on (`vtEnabled`), otherwise the
+    /// sequences would stand as text in an old console window.
+    public static func usable(environment: [String: String], isTerminal: Bool, platform: PathStyle = .current,
+                              vtEnabled: Bool = Console.virtualTerminalEnabled) -> Bool {
+        guard allowed(environment: environment), isTerminal else { return false }
+        return platform == .posix || vtEnabled
+    }
 }
 
 /// How many colours the cockpit uses, decided once at start.
@@ -375,11 +384,16 @@ public enum TerminalColor {
 /// - `basic`: the 16 ANSI colours without own backgrounds (selection and bars in inverse video) – every other terminal,
 ///   also over SSH, where `COLORTERM` is often not passed on.
 /// - `none`: only bold and inverse – when colour is not allowed (`TerminalColor.allowed`: `NO_COLOR`, `TERM=dumb`).
+/// Windows (`platform: .windows`): `full` when `Console.prepare` could turn on escape sequences (`vtEnabled` – Windows
+/// Terminal and the console host of Windows 10/11 show 24-bit colour; `COLORTERM` is rarely set there), otherwise `none`
+/// (the sequences would stand as text). `NO_COLOR` and `TERM=dumb` count there as well.
 public enum TerminalColorMode: Equatable, Sendable {
     case full, basic, none
 
-    public static func detect(environment: [String: String]) -> TerminalColorMode {
+    public static func detect(environment: [String: String], platform: PathStyle = .current,
+                              vtEnabled: Bool = Console.virtualTerminalEnabled) -> TerminalColorMode {
         guard TerminalColor.allowed(environment: environment) else { return .none }
+        if platform == .windows { return vtEnabled ? .full : .none }
         let colorTerm = (environment["COLORTERM"] ?? "").lowercased()
         if colorTerm.contains("truecolor") || colorTerm.contains("24bit") { return .full }
         return .basic

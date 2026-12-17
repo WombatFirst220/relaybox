@@ -226,6 +226,8 @@ final class RelayboxTUI {
 
     func run() -> Int32 {
         guard terminal.isInteractive else {
+            // Windows: a window that isn't a console (Git Bash without a pseudo console) – say where the cockpit runs
+            if let notice = ConsoleNotice.notATerminalHere { Console.writeError("\(notice)\n") }
             if let code = ctx.checkPool() { return code }
             return WorkflowCommands.status(ctx: ctx)
         }
