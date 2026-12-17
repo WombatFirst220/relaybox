@@ -1109,7 +1109,9 @@ final class RelayboxStore {
     /// `PoolError.writeUnclear` (whether it was saved is open).
     nonisolated static func saveFailed(_ prefix: String, _ error: Error, suffix: String = "") -> String {
         if case TaskPool.PoolError.writeUnclear = error { return error.localizedDescription }
-        return "\(prefix): \(error.localizedDescription)\(suffix)"
+        // the app's words (no `rb` commands), e.g. for a backlog not fetched yet or an attachment too large for it
+        let text = (error as? TaskPool.PoolError)?.appMessage ?? error.localizedDescription
+        return "\(prefix): \(text)\(suffix)"
     }
 
     /// Like `rb projekt entfernen`: takes the project off the list on every machine; folder, repository and the

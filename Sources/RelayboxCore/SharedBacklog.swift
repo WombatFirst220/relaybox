@@ -24,6 +24,22 @@ public enum SharedBacklog {
     public static let markerFileName = "relaybox-backlog.json"
     /// How long a way of writing waits for the lock of a project before it gives up (`sharedBacklogBusy`).
     public static let lockTimeout: TimeInterval = 10
+    /// The largest attachment a shared backlog takes (fixed, not a setting): git forgets nothing, every file stays in the
+    /// repository for good. Exactly 2 MB still fits.
+    public static let maxAttachmentBytes = 2 * 1024 * 1024
+
+    /// A size above the limit in megabytes, rounded up to one place after the comma („3,1 MB“; 2 MB and one byte is
+    /// „2,1 MB“ – never „2,0 MB“, which would read as within the limit).
+    public static func sizeText(_ bytes: Int) -> String {
+        let tenths = Int((Double(bytes) / 1_048_576 * 10).rounded(.up))
+        return "\(tenths / 10),\(tenths % 10) MB"
+    }
+
+    /// „Der Anhang ist zu groß für das gemeinsame Backlog (3,1 MB, höchstens 2 MB) – bitte verkleinern oder im Projekt
+    /// ablegen.“ – the same words in `rb`, the cockpit and the app.
+    public static func attachmentTooLargeMessage(bytes: Int) -> String {
+        "Der Anhang ist zu groß für das gemeinsame Backlog (\(sizeText(bytes)), höchstens 2 MB) – bitte verkleinern oder im Projekt ablegen."
+    }
 
     /// `<stateDir>/backlogs` – created with the rights 0700 (the git settings taken over into a copy can carry a token).
     public static func backlogsDir(stateDir: URL) -> URL {
@@ -1795,13 +1811,16 @@ public struct AdoptPlan: Sendable, Equatable {
     public var copy: URL
     /// Planning fetched the copy itself: `discard` removes it again when the answer is „no“.
     public var madeCopy: Bool
+    /// Attachments too large for the shared backlog (`SharedBacklog.maxAttachmentBytes`) as „skizze.png (V-3)“ – they
+    /// stay in the backup folder in the pool, their item gets a note. Not counted in `attachments`.
+    public var tooLarge: [String]
 
     /// There is something of this person's own in the pool (items or features).
     public var hasOwnItems: Bool { items > 0 || features > 0 }
 
     public init(project: String, remote: String, branch: String = BacklogSetting.defaultBranch, items: Int = 0,
                 features: Int = 0, attachments: Int = 0, branchExists: Bool = false, serverItems: Int = 0,
-                serverFeatures: Int = 0, copy: URL, madeCopy: Bool = false) {
+                serverFeatures: Int = 0, copy: URL, madeCopy: Bool = false, tooLarge: [String] = []) {
         self.project = project
         self.remote = remote
         self.branch = branch
@@ -1813,6 +1832,7 @@ public struct AdoptPlan: Sendable, Equatable {
         self.serverFeatures = serverFeatures
         self.copy = copy
         self.madeCopy = madeCopy
+        self.tooLarge = tooLarge
     }
 }
 
@@ -1891,9 +1911,14 @@ extension SharedBacklog {
                 short: "Projekt ohne Git-Server")))
         }
         let copy = copyDir(project: project, stateDir: pool.stateDir)
+        let split = splitTooLarge(own)
         var plan = AdoptPlan(project: project, remote: remote, branch: branch, items: own.items.count,
-                             features: own.features.count, attachments: own.attachments.count, branchExists: false,
-                             serverItems: 0, serverFeatures: 0, copy: copy, madeCopy: false)
+                             features: own.features.count, attachments: split.fitting.attachments.count, branchExists: false,
+                             serverItems: 0, serverFeatures: 0, copy: copy, madeCopy: false,
+                             tooLarge: split.tooLarge.map { file in
+                                 let tag = own.items.first { $0.id == file.itemID }?.tag
+                                 return tag.map { "\(file.filename) (\($0))" } ?? file.filename
+                             })
         switch exists(remote: remote, branch: branch, configFrom: projectFolder, project: project) {
         case .unknown(let r): return .failure(BacklogFailure(r))
         case .absent: return .success(plan)
@@ -1939,7 +1964,8 @@ extension SharedBacklog {
         if case .failure(let failure) = setting(of: p, pool: pool) { return failure.result }
         let own: PrivateBacklog
         do {
-            own = try pool.readPrivateBacklog(project: p)
+            // too large attachments stay behind in the backup folder; their items say so in a note
+            own = splitTooLarge(try pool.readPrivateBacklog(project: p), project: p, machine: pool.machineName, date: date).fitting
         } catch {
             return unreadablePool(p, error)
         }
@@ -2000,6 +2026,42 @@ extension SharedBacklog {
         carried.appMessage = "Gemeinsames Backlog von „\(p)“ verbunden – \(itemsText(own.items.count)) dazugelegt."
         carried.shortMessage = "Gemeinsames Backlog verbunden"
         return movedToBackup(carried, project: p, pool: pool, date: date)
+    }
+
+    /// Splits what lies privately in the pool into what may go into a shared backlog and the attachments too large for
+    /// it (`maxAttachmentBytes`). With `project`, each item with a too large attachment loses it from its list and gets
+    /// a note saying where it stays (the backup folder of `date`); unknown keys of the item's file stay.
+    static func splitTooLarge(_ own: PrivateBacklog, project: String? = nil, machine: String = "",
+                              date: Date = Date()) -> (fitting: PrivateBacklog, tooLarge: [BacklogAttachment]) {
+        let tooLarge = own.attachments.filter { $0.data.count > maxAttachmentBytes }
+        guard !tooLarge.isEmpty else { return (own, []) }
+        var fitting = own
+        fitting.attachments = own.attachments.filter { $0.data.count <= maxAttachmentBytes }
+        guard let project else { return (fitting, tooLarge) }
+        let backup = "projects/\(project)/\(TaskPool.privateBackupName(date: date))"
+        let nested = ["notes": ItemNote.codingKeyNames, "criteria": Criterion.codingKeyNames]
+        for index in fitting.items.indices {
+            let mine = tooLarge.filter { $0.itemID == fitting.items[index].id }
+            guard !mine.isEmpty else { continue }
+            var item = fitting.items[index]
+            for file in mine {
+                item.attachments.removeAll { $0 == file.filename }
+                item.notes.append(ItemNote(date: date, machine: machine,
+                                           text: tooLargeNote(filename: file.filename, bytes: file.data.count, backup: backup)))
+            }
+            fitting.items[index] = item
+            if let fresh = try? TaskPool.encoder.encode(item) {
+                fitting.itemData[item.id] = overlaid(fresh, newer: fitting.itemData[item.id].flatMap(jsonObject), older: nil,
+                                                     known: WorkItem.codingKeyNames, nested: nested)
+            }
+        }
+        return (fitting, tooLarge)
+    }
+
+    /// The note at an item whose attachment stayed in the pool when its backlog moved into the repository.
+    static func tooLargeNote(filename: String, bytes: Int, backup: String) -> String {
+        "Der Anhang „\(filename)“ (\(sizeText(bytes))) ist zu groß für das gemeinsame Backlog (höchstens 2 MB) – "
+            + "er blieb beim Umstellen im Pool unter \(backup)/attachments."
     }
 
     /// The sentence when the pool folder of a project couldn't be read completely.
@@ -2340,7 +2402,7 @@ extension SharedBacklog {
         let subject = total == 0 ? "Das Backlog liegt" : total == 1 ? "Es liegt" : "Sie liegen"
         let place = forApp ? "\(subject) dann im Projekt-Repo, getrennt vom Code."
             : "\(subject) dann auf einem eigenen Zweig „\(plan.branch)“ im Repo."
-        return [
+        var points = [
             moving,
             place,
             "Alle, die das Repo lesen können, sehen das Backlog; alle, die schreiben können, ändern es.",
@@ -2348,6 +2410,13 @@ extension SharedBacklog {
                 : "Dein Name (aus git) und der Name dieses Rechners stehen an deinen Notizen.",
             "Dein Eingang und deine KI-Rollen bleiben privat.",
         ]
+        if !plan.tooLarge.isEmpty {
+            let one = plan.tooLarge.count == 1
+            points.insert("\(one ? "1 Anhang ist" : "\(plan.tooLarge.count) Anhänge sind") zu groß für das gemeinsame "
+                + "Backlog (höchstens 2 MB) und \(one ? "bleibt" : "bleiben") im Pool: \(plan.tooLarge.joined(separator: ", ")).",
+                at: 1)
+        }
+        return points
     }
 
     /// What lies privately in the pool, as the subject of a sentence: „Deine 4 privaten Vorhaben“, „Dein privates

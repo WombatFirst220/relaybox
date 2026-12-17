@@ -1682,6 +1682,90 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(SharedBacklog.pendingCount(in: p.copy), 0)
     }
 
+    // MARK: - attachments in a shared backlog (RF-28)
+
+    func testTheSizeOfATooLargeAttachmentIsRoundedUp() {
+        XCTAssertEqual(SharedBacklog.maxAttachmentBytes, 2_097_152)
+        XCTAssertEqual(SharedBacklog.sizeText(2_097_153), "2,1 MB", "never „2,0 MB“ for a file above the limit")
+        XCTAssertEqual(SharedBacklog.sizeText(3 * 1_048_576), "3,0 MB")
+        XCTAssertEqual(SharedBacklog.sizeText(3 * 1_048_576 + 1), "3,1 MB")
+        XCTAssertEqual(SharedBacklog.sizeText(12_582_912), "12,0 MB")
+        XCTAssertEqual(SharedBacklog.attachmentTooLargeMessage(bytes: 2_097_153),
+                       "Der Anhang ist zu groß für das gemeinsame Backlog (2,1 MB, höchstens 2 MB) – bitte verkleinern oder im Projekt ablegen.")
+    }
+
+    func testASharedBacklogTakesAttachmentsUpToExactlyTwoMegabytes() throws {
+        let pool = try sharedPool()
+        let item = try pool.createItem(project: "wetterstation", title: "Windfahne")
+        let limit = SharedBacklog.maxAttachmentBytes
+        let saved = try pool.saveAttachment(data: Data(repeating: 0x41, count: limit), filename: "genau.bin", to: item)
+        XCTAssertEqual(saved.attachments, ["genau.bin"])
+        XCTAssertEqual(try Data(contentsOf: copyDir.appendingPathComponent("attachments/\(item.id)/genau.bin")).count, limit)
+
+        XCTAssertThrowsError(try pool.saveAttachment(data: Data(repeating: 0x41, count: limit + 1), filename: "zu-gross.bin", to: saved)) { error in
+            guard case TaskPool.PoolError.attachmentTooLarge(let name, let bytes)? = error as? TaskPool.PoolError else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertEqual(name, "zu-gross.bin")
+            XCTAssertEqual(bytes, limit + 1)
+            XCTAssertEqual(error.localizedDescription,
+                           "Der Anhang ist zu groß für das gemeinsame Backlog (2,1 MB, höchstens 2 MB) – bitte verkleinern oder im Projekt ablegen.")
+            XCTAssertEqual((error as? TaskPool.PoolError)?.appMessage, error.localizedDescription, "no command in it: the same for the app")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyDir.appendingPathComponent("attachments/\(item.id)/zu-gross.bin").path))
+        XCTAssertEqual(pool.loadItem(id: item.id, project: "wetterstation")?.attachments, ["genau.bin"], "the item is unchanged")
+
+        // a private project knows no such limit
+        let own = try pool.createItem(project: "privat", title: "Großes Bild")
+        XCTAssertEqual(try pool.saveAttachment(data: Data(repeating: 0x41, count: 3 * limit), filename: "gross.bin", to: own).attachments, ["gross.bin"])
+        // … and the inbox neither
+        let idea = try pool.createItem(project: nil, title: "Einfall")
+        XCTAssertEqual(try pool.saveAttachment(data: Data(repeating: 0x41, count: limit + 1), filename: "gross.bin", to: idea).attachments, ["gross.bin"])
+    }
+
+    func testMovingAnItemWithATooLargeAttachmentIntoASharedBacklogMovesNothing() throws {
+        let pool = try sharedPool()
+        let item = try pool.createItem(project: "privat", title: "Großes Bild")
+        _ = try pool.saveAttachment(data: Data(repeating: 0x41, count: SharedBacklog.maxAttachmentBytes + 1), filename: "gross.bin", to: item)
+        XCTAssertThrowsError(try pool.moveItem(id: item.id, from: "privat", to: "wetterstation")) { error in
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Der Anhang ist zu groß für das gemeinsame Backlog (2,1 MB"), "\(error)")
+        }
+        XCTAssertEqual(pool.loadItems(project: "privat").map(\.id), [item.id], "still where it was")
+        XCTAssertTrue(pool.loadItems(project: "wetterstation").isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyDir.appendingPathComponent("attachments/\(item.id)").path))
+    }
+
+    func testMovingABacklogIntoTheRepositoryLeavesTooLargeAttachmentsInTheBackupWithANote() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        let before = try fill(pool)
+        _ = try pool.saveAttachment(data: Data(repeating: 0x41, count: SharedBacklog.maxAttachmentBytes + 1), filename: "video.mov", to: before[1])
+        let tagged = try XCTUnwrap(pool.loadItem(id: before[1].id, project: "wetterstation"))
+        let p = try plan(pool)
+        XCTAssertEqual(p.attachments, 1, "only what fits is counted")
+        XCTAssertEqual(p.tooLarge, ["video.mov (\(tagged.tag))"])
+        let notice = SharedBacklog.adoptNotice(plan: p)
+        XCTAssertEqual(notice.count, 6)
+        XCTAssertEqual(notice[1], "1 Anhang ist zu groß für das gemeinsame Backlog (höchstens 2 MB) und bleibt im Pool: video.mov (\(tagged.tag)).")
+
+        let r = SharedBacklog.adopt(plan: p, pool: pool, date: day)
+        XCTAssertTrue(r.ok, r.message)
+        let onServer = try filesOnServer(server)
+        XCTAssertTrue(onServer.contains("attachments/\(before[0].id)/skizze.png"))
+        XCTAssertFalse(onServer.contains { $0.hasSuffix("video.mov") }, "git forgets nothing: it never gets there")
+        let moved = try XCTUnwrap(again(pool).loadItem(id: before[1].id, project: "wetterstation"))
+        XCTAssertFalse(moved.attachments.contains("video.mov"))
+        XCTAssertEqual(moved.notes.last?.text,
+                       "Der Anhang „video.mov“ (2,1 MB) ist zu groß für das gemeinsame Backlog (höchstens 2 MB) – er blieb beim Umstellen im Pool unter projects/wetterstation/privat-2026-12-16/attachments.")
+        XCTAssertNil(moved.notes.last?.author, "a note of Relaybox, not of a person")
+        XCTAssertEqual(moved.tag, tagged.tag, "the number stays")
+        let backup = try XCTUnwrap(r.backupFolder)
+        XCTAssertEqual(try Data(contentsOf: backup.appendingPathComponent("attachments/\(before[1].id)/video.mov")).count,
+                       SharedBacklog.maxAttachmentBytes + 1, "nothing is lost")
+        // the item with the unknown key keeps it
+        XCTAssertTrue(try git(["show", "\(BacklogSetting.defaultBranch):tasks/\(before[2].id).json"], in: server).contains("\"zukunft\""))
+    }
+
     #if !os(Windows)
     func testAnUploadTheServerRefusesChangesNothing() throws {
         let server = try makeServer()

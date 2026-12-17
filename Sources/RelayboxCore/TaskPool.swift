@@ -447,8 +447,13 @@ public final class TaskPool: Sendable {
         case sharedBacklogBusy(String)
         /// The state folder of this machine can't be used (path, reason) – nothing written.
         case stateFolder(String, String)
+        /// An attachment above `SharedBacklog.maxAttachmentBytes` for a shared backlog (file name, size in bytes) – git
+        /// forgets nothing, so nothing was written.
+        case attachmentTooLarge(String, Int)
         public var errorDescription: String? {
             switch self {
+            case .attachmentTooLarge(_, let bytes):
+                SharedBacklog.attachmentTooLargeMessage(bytes: bytes)
             case .backlogSettingUnreadable(let project):
                 "\(project): Die Einstellungen im Pool sind gerade nicht lesbar – Relaybox weiß nicht, wo das Backlog liegt, und hat nichts geändert."
             case .sharedBacklogMissing(let project):
@@ -1516,6 +1521,14 @@ public final class TaskPool: Sendable {
         let from = place(source)
         let to = place(target)
         let oldAttachments = try attachmentsDir(for: item)
+        // into a shared backlog only what fits there (`SharedBacklog.maxAttachmentBytes`) – checked before anything moves
+        if to.isShared, from.fileRoot != to.fileRoot, try PoolFile.exists(oldAttachments, root: from.fileRoot) {
+            for file in try PoolFile.list(oldAttachments, root: from.fileRoot) {
+                if let size = PoolFile.size(file), size > Int64(SharedBacklog.maxAttachmentBytes) {
+                    throw PoolError.attachmentTooLarge(file.lastPathComponent, Int(size))
+                }
+            }
+        }
         item.project = target
         item.number = try freeNumber(in: target)
         item.featureID = nil
@@ -1712,6 +1725,10 @@ public final class TaskPool: Sendable {
         if let project = item.project, !project.isEmpty { try Self.checkName(project) }
         let project = (item.project ?? "").isEmpty ? nil : item.project
         return try writing([project]) {
+            // a shared backlog keeps every file for good: a fixed upper limit (2 MB)
+            if place(project).isShared, data.count > SharedBacklog.maxAttachmentBytes {
+                throw PoolError.attachmentTooLarge(filename, data.count)
+            }
             let fileRoot = place(project).fileRoot
             let dir = try attachmentsDir(for: item)
             try PoolFile.makeFolder(dir, root: fileRoot)
