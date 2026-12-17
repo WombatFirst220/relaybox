@@ -1938,6 +1938,26 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertTrue(try filesOnServer(server).contains("tasks/\(before[0].id).json"), "the shared backlog stays for the others")
     }
 
+    func testAWindowStillTakingTheBacklogForSharedNeverMakesTheCopyAgain() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        try fill(pool)
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day).ok)
+        let open = again(pool)
+        XCTAssertTrue(open.place("wetterstation").isShared, "read once: shared, the copy is there")
+        XCTAssertTrue(SharedBacklog.leave(project: "wetterstation", pool: again(pool), trash: fakeTrash).ok)
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: pool.stateDir)
+        XCTAssertThrowsError(try open.createItem(project: "wetterstation", title: "zu spät")) { error in
+            guard case TaskPool.PoolError.sharedBacklogMissing("wetterstation")? = error as? TaskPool.PoolError else {
+                return XCTFail("\(error)")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "the copy isn't made again")
+        // the next try reads anew and writes into the pool
+        XCTAssertNoThrow(try open.createItem(project: "wetterstation", title: "jetzt privat"))
+        XCTAssertTrue(again(pool).loadItems(project: "wetterstation").contains { $0.title == "jetzt privat" })
+    }
+
     func testLeavingIsRefusedWhileChangesWait() throws {
         let server = try makeServer()
         let pool = try privatePool("anna-mac", server: server)

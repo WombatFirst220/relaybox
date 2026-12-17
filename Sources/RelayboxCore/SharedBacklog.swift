@@ -2370,7 +2370,10 @@ extension SharedBacklog {
         }
         let copy = place.root
         let copied: Int
+        var kept: String?
         do {
+            // all under the copy's lock, the trash too: a window that still takes the backlog for shared can't write
+            // into the copy between copying it into the pool and taking it away
             copied = try withLock(copy: copy) { () throws -> Int in
                 let n = pendingCount(in: copy)
                 if n > 0 {
@@ -2381,6 +2384,7 @@ extension SharedBacklog {
                 }
                 let copied = try pool.copyIntoPool(project: p, from: copy)
                 try pool.setBacklogSetting(.private, for: p)
+                kept = trashCopy(copy, trash: trash)
                 return copied
             }
         } catch let failure as BacklogFailure {
@@ -2397,7 +2401,7 @@ extension SharedBacklog {
         done.message = "\(p): Backlog wieder privat im Pool (\(itemsText(copied)) kopiert)."
         done.appMessage = "Das Backlog von „\(p)“ liegt wieder privat im Pool (\(itemsText(copied)) kopiert)."
         done.shortMessage = "Backlog wieder privat"
-        if let kept = trashCopy(copy, trash: trash) {
+        if let kept {
             done.message += " Die Backlog-Kopie ließ sich nicht in den Papierkorb legen (\(kept)) – sie liegt noch unter \(copy.path)."
         }
         return done

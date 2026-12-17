@@ -259,7 +259,17 @@ public final class TaskPool: Sendable {
         }
         func locked(_ rest: ArraySlice<String>) throws -> T {
             guard let first = rest.first else { return try body() }
-            return try SharedBacklog.withLock(project: first, stateDir: stateDir) { try locked(rest.dropFirst()) }
+            return try SharedBacklog.withLock(project: first, stateDir: stateDir) {
+                // while waiting for the lock the copy may have gone (back into the pool, „neu verbinden“): never make
+                // it again by writing into its folder
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: SharedBacklog.copyDir(project: first, stateDir: stateDir).path,
+                                                     isDirectory: &isDir), isDir.boolValue else {
+                    forgetBacklogPlaces()
+                    throw PoolError.sharedBacklogMissing(first)
+                }
+                return try locked(rest.dropFirst())
+            }
         }
         return try locked(shared.sorted()[...])
     }
