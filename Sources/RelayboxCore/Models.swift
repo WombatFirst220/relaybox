@@ -152,6 +152,9 @@ public enum NoteKind: Equatable, Sendable {
     case reviewPassed(reviewer: String)
     /// `[pruefung:zurueck:<KI>] …` – the review sent it back.
     case reviewRejected(reviewer: String)
+    /// `[dienst:<Ereignis>:<Dienst>] …` – a step of the Relaybox-Dienst or a person's word to it (`DienstEvent`); the
+    /// state it adds up to is `DienstState.of`.
+    case dienst(DienstEvent, dienst: String)
 }
 
 public extension ItemNote {
@@ -171,6 +174,9 @@ public extension ItemNote {
         if let t = tagged("[pruefung:ok:") { return (.reviewPassed(reviewer: t.value), t.rest) }
         if let t = tagged("[pruefung:zurueck:") { return (.reviewRejected(reviewer: t.value), t.rest) }
         if let t = tagged("[ungeprueft]") { return (.unreviewed, t.rest) }
+        if let t = tagged("[dienst:"), let parsed = DienstMarker.parse(t.value) {
+            return (.dienst(parsed.event, dienst: parsed.dienst), t.rest)
+        }
         return (.plain, text)
     }
 
@@ -291,6 +297,29 @@ public extension ItemNote {
         case .unreviewed: return "Fertig gebaut – noch nicht geprüft"
         case .reviewPassed(let reviewer): return withRest("Prüfung bestanden (\(name(reviewer)))")
         case .reviewRejected(let reviewer): return withRest("Prüfung: zurückgegeben (\(name(reviewer)))")
+        case .dienst(let event, let dienst): return Self.dienstText(event, dienst: dienst, rest: rest)
+        }
+    }
+
+    /// A `[dienst:…]` note in everyday words (the table of the Relaybox-Dienst in the feature plan): „Zum Bauen
+    /// freigegeben für bauserver“, „bauserver baut (Claude Code)“, „Fertig gebaut von bauserver – Zweig … hochgeladen. …“,
+    /// „bauserver: <Satz>“ …
+    static func dienstText(_ event: DienstEvent, dienst: String, rest: String) -> String {
+        func after(_ head: String, _ sep: String) -> String { rest.isEmpty ? head : "\(head)\(sep)\(rest)" }
+        switch event {
+        case .freigabe: return "Zum Bauen freigegeben für \(dienst)"
+        case .zurueck: return "Freigabe zurückgenommen"
+        case .stopp: return "Abbruch angefordert"
+        case .start:
+            // „Bau gestartet (Claude Code)“ → „bauserver baut (Claude Code)“
+            var label = rest
+            if label.hasPrefix("Bau gestartet") { label = label.dropFirst("Bau gestartet".count).trimmingCharacters(in: .whitespaces) }
+            return label.isEmpty ? "\(dienst) baut" : "\(dienst) baut \(label)"
+        case .fertig: return after("Fertig gebaut von \(dienst)", " – ")
+        case .ausgeliefert: return "Ausgeliefert"
+        case .ausliefernFehler: return after("Ausliefern fehlgeschlagen", ": ")
+        case .fehler, .pause: return rest.isEmpty ? "\(dienst): Fehler" : "\(dienst): \(rest)"
+        case .abgebrochen: return "Bauen abgebrochen"
         }
     }
 }
@@ -465,7 +494,7 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
             switch n.kind {
             case .sessionStarted:
                 sawNewerSession = true
-            case .plain:
+            case .plain, .dienst:
                 continue
             case _ where sawNewerSession:
                 // a verdict older than the newest build session
@@ -488,7 +517,7 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
             switch n.kind {
             case .sessionStarted: return nil
             case .reviewPassed, .reviewRejected, .unreviewed: return n.id
-            case .plain: continue
+            case .plain, .dienst: continue
             }
         }
         return nil

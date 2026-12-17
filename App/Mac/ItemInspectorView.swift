@@ -317,6 +317,7 @@ struct ItemInspectorView: View {
         case .unreviewed: ("questionmark.circle", .orange)
         case .reviewPassed: ("checkmark.seal.fill", .green)
         case .reviewRejected: ("xmark.octagon.fill", .red)
+        case .dienst: ("server.rack", .secondary)
         }
         let when = DisplayDate.dayAndTime(n.date)
         return VStack(alignment: .leading, spacing: 2) {
