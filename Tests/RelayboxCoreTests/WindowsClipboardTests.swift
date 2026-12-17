@@ -33,6 +33,26 @@ final class WindowsClipboardTests: XCTestCase {
         XCTAssertTrue(WindowsClipboard.script(savingTo: "C:\\O'Brien\\b.png").contains("'C:\\O''Brien\\b.png'"))
         XCTAssertEqual(Array(WindowsClipboard.arguments(savingTo: "C:\\t.png").prefix(3)), ["-NoProfile", "-NonInteractive", "-Command"])
         XCTAssertEqual(WindowsClipboard.arguments(savingTo: "C:\\t.png").count, 4)
+        // the typographic single quotes PowerShell also accepts are doubled as well
+        for quote in ["\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}"] {
+            XCTAssertTrue(WindowsClipboard.script(savingTo: "C:\\O\(quote)Brien\\b.png")
+                .contains("'C:\\O\(quote)\(quote)Brien\\b.png'"), quote)
+        }
+    }
+
+    func testUnderWindowsTheScriptGetsTheNativePath() {
+        // Foundation may give `/C:/…` – .NET refuses that form
+        XCTAssertEqual(WindowsClipboard.scriptPath("/C:/x/y.png", style: .windows), "C:\\x\\y.png")
+        XCTAssertEqual(WindowsClipboard.scriptPath("C:\\x\\y.png", style: .windows), "C:\\x\\y.png")
+        XCTAssertEqual(WindowsClipboard.scriptPath("/tmp/y.png", style: .posix), "/tmp/y.png")
+        var script = ""
+        _ = WindowsClipboard.readPNG(powershell: "C:\\ps.exe", temporaryFolder: URL(fileURLWithPath: "/C:/x"),
+                                     style: .windows) { _, args, _ in
+            script = args.last ?? ""
+            return self.result(3)
+        }
+        XCTAssertTrue(script.contains(".Save('C:\\x\\relaybox-zwischenablage-"), script)
+        XCTAssertFalse(script.contains("/"), script)
     }
 
     func testPowershellComesFromTheSystemFolderFirst() {
@@ -81,7 +101,7 @@ final class WindowsClipboardTests: XCTestCase {
         XCTAssertEqual(outcome, .image(png))
         XCTAssertEqual(seenLimit, 15)
         let path = try XCTUnwrap(seenPath)
-        XCTAssertTrue(path.hasPrefix(tmp.path))
+        XCTAssertTrue(path.hasPrefix(WindowsClipboard.scriptPath(tmp.path, style: .current)))
         XCTAssertFalse(FileManager.default.fileExists(atPath: path), "die Temp-Datei blieb liegen")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tmp.path), [])
     }

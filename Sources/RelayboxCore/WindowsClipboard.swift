@@ -23,11 +23,25 @@ public enum WindowsClipboard {
     public static let unreadableMessage =
         "Das Bild aus der Zwischenablage ließ sich nicht lesen (PowerShell fehlt oder ist gesperrt)."
 
+    /// The characters PowerShell takes for a single quote: `'` and the typographic ones (U+2018–U+201B).
+    static let singleQuotes: Set<Character> = ["\u{27}", "\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}"]
+
+    /// `text` as a single-quoted PowerShell string: every character PowerShell takes for a single quote is doubled, so
+    /// none can end the string (a user name such as `O’Brien` in the temporary folder).
+    static func singleQuoted(_ text: String) -> String {
+        var out = "'"
+        for c in text {
+            out.append(c)
+            if singleQuotes.contains(c) { out.append(c) }
+        }
+        return out + "'"
+    }
+
     /// The script for `-Command`: exit 3 without a picture, exit 0 after saving it to `path`. `path` is a temporary
-    /// path of `rb`, never text from the pool; a `'` in it is doubled (PowerShell's single-quoted string), and the
-    /// script contains no `"`.
+    /// path of `rb`, never text from the pool; it stands in a single-quoted string (`singleQuoted`), and the script
+    /// contains no `"`.
     public static func script(savingTo path: String) -> String {
-        let quoted = "'" + path.replacingOccurrences(of: "'", with: "''") + "'"
+        let quoted = singleQuoted(path)
         return "$ErrorActionPreference = 'Stop'; "
             + "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
             + "$bild = Get-Clipboard -Format Image; "
@@ -65,14 +79,20 @@ public enum WindowsClipboard {
         return .image(fileData)
     }
 
+    /// The path of the temporary file as the script gets it: under Windows as .NET wants it (`C:\\…`, never Foundation's
+    /// `/C:/…`, which `Image.Save` refuses), elsewhere as it is (the tests play the run there).
+    static func scriptPath(_ path: String, style: PathStyle) -> String {
+        style == .windows ? PathRules.windowsNativePath(path) : path
+    }
+
     /// Reads the picture: runs PowerShell (`run(executable, arguments, limit)`) with a fresh temporary path, reads the
     /// file and removes it again – also when something went wrong.
-    public static func readPNG(powershell: String?, temporaryFolder: URL,
+    public static func readPNG(powershell: String?, temporaryFolder: URL, style: PathStyle = .current,
                                run: (String, [String], TimeInterval) -> GitSync.ShellResult) -> Outcome {
         guard let powershell else { return .unreadable }
         let file = temporaryFolder.appendingPathComponent("relaybox-zwischenablage-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: file) }
-        let result = run(powershell, arguments(savingTo: file.path), limit)
+        let result = run(powershell, arguments(savingTo: scriptPath(file.path, style: style)), limit)
         return outcome(exitCode: result.exitCode, timedOut: result.timedOut, fileData: try? Data(contentsOf: file))
     }
 
