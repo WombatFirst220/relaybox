@@ -657,6 +657,9 @@ struct RBMain {
             UI.info("\(name): nichts gesichert.")
         case .moved(let n):
             if n > 0 { UI.ok("\(name): \(n == 1 ? "1 gesicherter Stand" : "\(n) gesicherte Stände") auf den neuen Namen übertragen.") }
+            if p.oldKept > 0 {
+                UI.warn("\(name): \(UI.t(GitSync.oldParkedRefsKeptMessage(new: new, old: old, reason: p.oldKeptReason)))")
+            }
             if p.notOurs > 0 {
                 let one = p.notOurs == 1
                 UI.info("\(name): \(one ? "1 gesicherter Stand stammt" : "\(p.notOurs) gesicherte Stände stammen") nicht aus diesem "

@@ -1440,7 +1440,7 @@ final class PoolAndSyncTests: XCTestCase {
         let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
         XCTAssertFalse(res.ok)
         XCTAssertEqual(res.issue, .diverged)
-        XCTAssertEqual(res.message, "Demo: main und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
+        XCTAssertEqual(res.message, "Demo: main und der Server sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
     }
 
     func testSyncNamesParkedWorkThatDiffers() throws {
@@ -1725,6 +1725,81 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try GitSync.moveParkedRefs(from: "gleich", to: "b", in: b.path).get(), GitSync.ParkMove(moved: 0, notOurs: 1))
         XCTAssertEqual(try git(["rev-parse", "refs/relaybox/gleich/main"], in: remote), parkedByA)
         XCTAssertEqual(try serverRefs(remote), ["refs/relaybox/gleich/main"])
+    }
+
+    /// Azure DevOps / TFS can't do `git push --atomic`: the states move in two steps (new ref, then old one deleted).
+    func testParkedStatesMoveWithoutAtomicPush() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try git(["config", "receive.advertiseAtomic", "false"], in: remote)
+        try git(["checkout", "-q", "-b", "feature/x"], in: a)
+        try "auf x".write(to: a.appendingPathComponent("x.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        try git(["checkout", "-q", "main"], in: a)
+        try "auf main".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        let mainID = try git(["rev-parse", "refs/relaybox/alt/main"], in: remote)
+
+        // the server really refuses --atomic
+        let atomic = GitSync.runGit(["push", "--atomic", "--dry-run", "origin", "\(mainID):refs/relaybox/probe/main"], cwd: a.path)
+        XCTAssertFalse(atomic.ok)
+        XCTAssertTrue(GitSync.atomicUnsupported(atomic.stderr), atomic.stderr)
+
+        XCTAssertEqual(try GitSync.moveParkedRefs(from: "alt", to: "neu", in: a.path).get(), GitSync.ParkMove(moved: 2, notOurs: 0))
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/neu/feature%2Fx", "refs/relaybox/neu/main"])
+        XCTAssertEqual(try git(["rev-parse", "refs/relaybox/neu/main"], in: remote), mainID)
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/alt/main"], cwd: a.path).ok, "old local ref gone")
+        XCTAssertTrue(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/neu/main"], cwd: a.path).ok)
+    }
+
+    /// Without `--atomic` and with a server that refuses deleting refs: both stay, and the result says so.
+    /// A server like Azure DevOps without the permission to delete refs: no `--atomic`, deleting a ref is refused.
+    private func refuseAtomicAndDeleting(_ remote: URL) throws {
+        try git(["config", "receive.advertiseAtomic", "false"], in: remote)
+        let hook = remote.appendingPathComponent("hooks/pre-receive")
+        try """
+            #!/bin/sh
+            while read old new ref; do
+              case "$new" in *[!0]*) ;; *) echo "TF401027: You need the Git 'ForcePush' permission to delete refs." >&2; exit 1 ;; esac
+            done
+            exit 0
+
+            """.write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+    }
+
+    func testParkedStatesStayUnderBothNamesWhenTheServerKeepsTheOldOnes() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try refuseAtomicAndDeleting(remote)
+        try "auf main".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+
+        let move = try GitSync.moveParkedRefs(from: "alt", to: "neu", in: a.path).get()
+        XCTAssertEqual(move.moved, 1)
+        XCTAssertEqual(move.oldKept, 1)
+        XCTAssertEqual(move.oldKeptReason, "TF401027: You need the Git 'ForcePush' permission to delete refs.")
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/alt/main", "refs/relaybox/neu/main"])
+        XCTAssertEqual(GitSync.oldParkedRefsKeptMessage(new: "neu", old: "alt", reason: move.oldKeptReason),
+                       "Die gesicherten Stände liegen jetzt unter „neu“; die alten unter „alt“ ließen sich nicht entfernen "
+                        + "(TF401027: You need the Git 'ForcePush' permission to delete refs.).")
+        XCTAssertEqual(GitSync.oldParkedRefsKeptMessage(new: "neu", old: "alt", reason: nil),
+                       "Die gesicherten Stände liegen jetzt unter „neu“; die alten unter „alt“ ließen sich nicht entfernen.")
+        XCTAssertTrue(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/neu/main"], cwd: a.path).ok)
+    }
+
+    func testMachineRenameSaysWhenTheOldStatesCouldNotBeRemoved() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try refuseAtomicAndDeleting(remote)
+        try "auf main".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        env.isolateConfig(at: tmp.appendingPathComponent("config"))
+        let report = MachineRename.run(config: RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "alt"),
+                                       projects: [project], newName: "neu")
+        XCTAssertNil(report.problem)
+        XCTAssertFalse(report.hasFailures, "the states are under the new name – the old copies are no failure")
+        XCTAssertEqual(report.projects.first?.outcome, .moved(1))
+        XCTAssertEqual(report.projects.first?.oldKept, 1)
+        XCTAssertEqual(report.projects.first?.oldKeptReason, "TF401027: You need the Git 'ForcePush' permission to delete refs.")
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/alt/main", "refs/relaybox/neu/main"])
     }
 
     func testProjectWithoutOriginHasNothingParked() throws {
@@ -2108,6 +2183,117 @@ final class PoolAndSyncTests: XCTestCase {
                        "Anmeldung beim Git-Server nötig")
         XCTAssertEqual(GitSync.errorReason("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."),
                        "Anmeldung beim Git-Server nötig")
+    }
+
+    /// Error texts of git, GitHub and Azure DevOps / TFS, word for word: the reason, a missing login, a server that
+    /// can't be reached.
+    func testErrorTextsOfForeignGitServers() {
+        struct Case { let stderr: String; let reason: String; let login: Bool; let unreachable: Bool }
+        let cases: [Case] = [
+            // Azure DevOps: branch policy – the server's reason, not git's „failed to push some refs“
+            Case(stderr: """
+                To https://dev.azure.com/firma/wetterstation/_git/wetterstation
+                 ! [remote rejected] main -> main (TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.)
+                error: failed to push some refs to 'https://dev.azure.com/firma/wetterstation/_git/wetterstation'
+                """,
+                 reason: "TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.",
+                 login: false, unreachable: false),
+            // a TF line of the server wins over the rest
+            Case(stderr: """
+                remote: TF401027: You need the Git 'GenericContribute' permission to perform this action.
+                fatal: unable to access 'https://tfs.example.ts.net/tfs/Sammlung/_git/wetterstation/': The requested URL returned error: 500
+                """,
+                 reason: "TF401027: You need the Git 'GenericContribute' permission to perform this action.", login: false, unreachable: false),
+            Case(stderr: "remote: error: TF402455: Pushes to this branch are not permitted.\nerror: failed to push some refs to 'x'",
+                 reason: "TF402455: Pushes to this branch are not permitted.", login: false, unreachable: false),
+            // a plain git hook
+            Case(stderr: " ! [remote rejected] relaybox/backlog -> relaybox/backlog (pre-receive hook declined)\nerror: failed to push some refs to '/srv/x.git'",
+                 reason: "pre-receive hook declined", login: false, unreachable: false),
+            // GitHub: protected branch
+            Case(stderr: """
+                remote: error: GH006: Protected branch update failed for refs/heads/main.
+                To https://github.com/anna/wetterstation.git
+                 ! [remote rejected] main -> main (protected branch hook declined)
+                error: failed to push some refs to 'https://github.com/anna/wetterstation.git'
+                """,
+                 reason: "protected branch hook declined", login: false, unreachable: false),
+            // missing login: HTTP 401/403 and the Azure DevOps codes
+            Case(stderr: "fatal: unable to access 'https://dev.azure.com/firma/x/_git/x/': The requested URL returned error: 401",
+                 reason: GitSync.loginReason, login: true, unreachable: false),
+            Case(stderr: "remote: Permission to anna/wetterstation.git denied to ben.\nfatal: unable to access 'https://github.com/anna/wetterstation.git/': The requested URL returned error: 403",
+                 reason: GitSync.loginReason, login: true, unreachable: false),
+            Case(stderr: "remote: TF400813: The user 'Anna' is not authorized to access this resource.\nfatal: Authentication failed for 'https://tfs.example.ts.net/'",
+                 reason: GitSync.loginReason, login: true, unreachable: false),
+            Case(stderr: "remote: TF401019: The Git repository with name or identifier wetterstation does not exist or you do not have permissions for the operation you are attempting.\nfatal: repository 'https://dev.azure.com/firma/x/_git/wetterstation/' not found",
+                 reason: GitSync.loginReason, login: true, unreachable: false),
+            // not reachable (VPN off, no network)
+            Case(stderr: "fatal: unable to access 'https://tfs.example.ts.net/tfs/Sammlung/_git/wetterstation/': Could not resolve host: tfs.example.ts.net",
+                 reason: "unable to access 'https://tfs.example.ts.net/tfs/Sammlung/_git/wetterstation/': Could not resolve host: tfs.example.ts.net",
+                 login: false, unreachable: true),
+            Case(stderr: "fatal: unable to access 'https://10.0.0.5/x.git/': Failed to connect to 10.0.0.5 port 443 after 75003 ms: Couldn't connect to server",
+                 reason: "unable to access 'https://10.0.0.5/x.git/': Failed to connect to 10.0.0.5 port 443 after 75003 ms: Couldn't connect to server",
+                 login: false, unreachable: true),
+            Case(stderr: "ssh: connect to host bauserver port 22: Operation timed out\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+                 reason: "Could not read from remote repository.", login: false, unreachable: true),
+            Case(stderr: "ssh: connect to host bauserver port 22: Connection timed out\nfatal: Could not read from remote repository.",
+                 reason: "Could not read from remote repository.", login: false, unreachable: true),
+            Case(stderr: "ssh: connect to host bauserver port 22: Network is unreachable\nfatal: Could not read from remote repository.",
+                 reason: "Could not read from remote repository.", login: false, unreachable: true),
+            Case(stderr: "fatal: unable to access 'https://tfs.example.ts.net/x/': Recv failure: Connection reset by peer",
+                 reason: "unable to access 'https://tfs.example.ts.net/x/': Recv failure: Connection reset by peer", login: false, unreachable: true),
+            // the server answered: an HTTP status or a certificate problem is no „not reachable“
+            Case(stderr: "fatal: unable to access 'https://tfs.example.ts.net/x/': The requested URL returned error: 503",
+                 reason: "unable to access 'https://tfs.example.ts.net/x/': The requested URL returned error: 503", login: false, unreachable: false),
+            Case(stderr: "fatal: unable to access 'https://tfs.example.ts.net/x/': SSL certificate problem: unable to get local issuer certificate",
+                 reason: "unable to access 'https://tfs.example.ts.net/x/': SSL certificate problem: unable to get local issuer certificate",
+                 login: false, unreachable: false),
+            // a refused ssh connection: the server is there – and a rejected push that isn't the server's
+            Case(stderr: "ssh: connect to host bauserver port 22: Connection refused\nfatal: Could not read from remote repository.",
+                 reason: "Could not read from remote repository.", login: false, unreachable: false),
+            Case(stderr: " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'x'",
+                 reason: "failed to push some refs to 'x'", login: false, unreachable: false),
+        ]
+        for c in cases {
+            XCTAssertEqual(GitSync.errorReason(c.stderr), c.reason, c.stderr)
+            XCTAssertEqual(GitSync.isLoginProblem(c.stderr), c.login, c.stderr)
+            XCTAssertEqual(GitSync.isUnreachable(c.stderr), c.unreachable, c.stderr)
+        }
+        XCTAssertTrue(GitSync.atomicUnsupported("fatal: the receiving end does not support --atomic push"))
+        XCTAssertTrue(GitSync.atomicUnsupported("fatal: die Gegenseite unterstützt keinen --atomic Push"))
+        XCTAssertFalse(GitSync.atomicUnsupported(" ! [rejected] x -> y (atomic push failed)"))
+    }
+
+    /// A server that can't be reached (the „server“ is a stand-in for ssh that fails like a missing VPN – no network):
+    /// `sync` and `park` say so in one sentence, git's words go to the terminal line only.
+    func testUnreachableServerIsReportedInPlainWords() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        try git(["remote", "add", "origin", "ssh://git@bauserver.invalid/demo.git"], in: repo)
+        try git(["config", "core.sshCommand",
+                 "sh -c 'echo \"ssh: connect to host bauserver.invalid port 22: Operation timed out\" >&2; exit 255'"], in: repo)
+        let project = ProjectEntry(name: "Demo", remote: "ssh://git@bauserver.invalid/demo.git")
+
+        let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertFalse(sync.ok)
+        XCTAssertEqual(sync.message, "Demo: Der Git-Server ist nicht erreichbar (VPN an?).")
+        XCTAssertEqual(sync.issue, .unreachable)
+        XCTAssertEqual(sync.techHint, "Meldung von git: Could not read from remote repository.")
+
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertFalse(park.ok)
+        XCTAssertEqual(park.message, "Demo: Der Git-Server ist nicht erreichbar (VPN an?).")
+        XCTAssertEqual(park.issue, .unreachable)
+    }
+
+    func testRunGitTakesAnOwnTimeLimit() throws {
+        let start = Date()
+        let r = GitSync.runGit(["-c", "alias.warte=!sleep 30", "warte"], cwd: tmp.path, timeout: 1)
+        XCTAssertTrue(r.timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 15)
+        // without one, a local call has no limit
+        XCTAssertNil(GitSync.networkTimeout(for: ["status"]))
+        XCTAssertTrue(GitSync.runGit(["--version"], cwd: tmp.path).ok)
     }
 
     /// A project whose server wants a login: `sync` and `park` say so in plain words, give the terminal line and

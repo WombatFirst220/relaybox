@@ -988,10 +988,16 @@ final class RelayboxStore {
                 // „Server nicht erreichbar (<englischer git-Text>)“: the app says only the first part
                 let short = reason.components(separatedBy: " (").first ?? reason
                 lines.append("\(p.name): \(short) – der Stand bleibt unter „\(report.previous)“ liegen.")
-            case .moved where p.notOurs > 0:
-                lines.append("\(p.name): " + (p.notOurs == 1
-                    ? "1 gesicherter Stand stammt nicht aus diesem Ordner und bleibt unter „\(report.previous)“."
-                    : "\(p.notOurs) gesicherte Stände stammen nicht aus diesem Ordner und bleiben unter „\(report.previous)“."))
+            case .moved:
+                // the server without --atomic didn't let the old refs go: the states lie under both names
+                if p.oldKept > 0 {
+                    lines.append("\(p.name): " + GitSync.oldParkedRefsKeptMessage(new: report.name, old: report.previous, reason: nil))
+                }
+                if p.notOurs > 0 {
+                    lines.append("\(p.name): " + (p.notOurs == 1
+                        ? "1 gesicherter Stand stammt nicht aus diesem Ordner und bleibt unter „\(report.previous)“."
+                        : "\(p.notOurs) gesicherte Stände stammen nicht aus diesem Ordner und bleiben unter „\(report.previous)“."))
+                }
             default:
                 break
             }
@@ -1504,7 +1510,7 @@ final class RelayboxStore {
                 + "heißen zwei Rechner gleich? Gib einem davon einen eigenen Namen (Einstellungen › Pool & Rechner › "
                 + "Dieser Rechner), dann nochmal „Stand sichern“. Es wurde nichts überschrieben. War es dieser Mac selbst "
                 + "(Ordner neu geholt)? Dann ebenso diesem Mac einen neuen Namen geben und „Stand holen“."
-        case .needsLogin, .cancelled, .other, .none:
+        case .needsLogin, .unreachable, .cancelled, .other, .none:
             return reportLine(res)
         }
     }

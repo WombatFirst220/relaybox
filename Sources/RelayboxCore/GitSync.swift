@@ -34,6 +34,8 @@ public enum GitSync {
         case parkDiffers(machine: String)
         /// the git server wants a login that git couldn't ask for (no terminal) or that it refused
         case needsLogin
+        /// the git server can't be reached at all (no network, name not resolvable, VPN off – `isUnreachable`)
+        case unreachable
         /// stopped from outside (the app's „Abbrechen“, `Shell.cancel(group: GitSync.networkCancelGroup)`)
         case cancelled
         /// `park`: under this machine's name the server holds a parked state this folder doesn't know – two machines
@@ -73,8 +75,11 @@ public enum GitSync {
     }
 
     #if !os(iOS)
-    public static func runGit(_ args: [String], cwd: String) -> ShellResult {
-        let limit = networkTimeout(for: args)
+    /// Runs git in `cwd`. `timeout` replaces the time limit of `networkTimeout(for:)` (e.g. a shorter one for the
+    /// shared backlog); without it, calls that talk to the server get theirs and local calls none. Every call with a
+    /// time limit belongs to `networkCancelGroup`.
+    public static func runGit(_ args: [String], cwd: String, timeout: TimeInterval? = nil) -> ShellResult {
+        let limit = timeout ?? networkTimeout(for: args)
         return Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd, timeout: limit,
                          cancelGroup: limit == nil ? nil : networkCancelGroup)
     }
@@ -145,11 +150,42 @@ public enum GitSync {
     /// The same advice for the app (no git commands).
     public static let loginAppHint = "Öffne das Projekt einmal im Terminal und hole dort den Stand – dabei fragt git nach der Anmeldung."
 
-    /// True when git's error output says the server wants a login it didn't get (no terminal to ask, or refused).
+    /// True when git's error output says the server wants a login it didn't get (no terminal to ask, or refused) – also
+    /// an HTTP 401/403 and the Azure DevOps / TFS codes for a missing login (TF400813) or missing access (TF401019).
     public static func isLoginProblem(_ stderr: String) -> Bool {
         let text = stderr.lowercased()
         return ["could not read username", "could not read password", "terminal prompts disabled",
-                "authentication failed", "permission denied (publickey"].contains { text.contains($0) }
+                "authentication failed", "permission denied (publickey",
+                "the requested url returned error: 401", "the requested url returned error: 403",
+                "tf400813", "tf401019"].contains { text.contains($0) }
+    }
+
+    /// The terminal line under `unreachableMessage`: what git said (the app shows only the sentence).
+    static func unreachableTechHint(_ reason: String) -> String {
+        "Meldung von git: \(reason)"
+    }
+
+    /// The sentence when the git server can't be reached at all (`SyncIssue.unreachable`).
+    public static func unreachableMessage(_ project: String) -> String {
+        "\(project): Der Git-Server ist nicht erreichbar (VPN an?)."
+    }
+
+    /// True when git's error output says the server couldn't be reached at all: the name doesn't resolve, no connection,
+    /// no route, the connection timed out (also over ssh, „Could not read from remote repository“ after it). An answer
+    /// of the server (an HTTP status) or a certificate problem is no „not reachable“ – the server was there.
+    public static func isUnreachable(_ stderr: String) -> Bool {
+        let text = stderr.lowercased()
+        // ssh says „Connection/Operation timed out“ before its „Could not read from remote repository“
+        if ["could not resolve host", "failed to connect to", "connection timed out", "operation timed out",
+            "network is unreachable", "no route to host"].contains(where: { text.contains($0) }) {
+            return true
+        }
+        if text.contains("unable to access") {
+            let answered = text.contains("the requested url returned error")  // git's words for every HTTP status
+            let certificate = text.contains("ssl") || text.contains("certificate")
+            return !answered && !certificate
+        }
+        return false
     }
 
     /// A folder Relaybox may take in as a project: a directory with `.git` (folder, or file for worktrees).
@@ -264,12 +300,16 @@ public enum GitSync {
 
     /// The line of git's error output that says what went wrong. git surrounds it with progress („Cloning into …“)
     /// and advice („Please make sure you have the correct access rights …“), so neither the first nor the last line
-    /// will do: GitHub's own `ERROR:` line first, then the first `fatal:`/`error:` line, then the last `remote:` line.
+    /// will do: a server's own reason first – an Azure DevOps / TFS line `remote: TF<Nr>: …`, then the reason of a
+    /// `! [remote rejected] <ref> (<reason>)` (rather than git's „failed to push some refs to …“) –, then GitHub's
+    /// `ERROR:` line, then the first `fatal:`/`error:` line, then the last `remote:` line.
     public static func errorReason(_ stderr: String, exitCode: Int32? = nil) -> String {
         if isLoginProblem(stderr) { return loginReason }
         let lines = stderr.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        if let hit = lines.lazy.compactMap(tfsReason).first { return hit }
+        if let hit = lines.lazy.compactMap(remoteRejectedReason).first { return hit }
         func strip(_ line: String, _ prefixes: [String]) -> String? {
             for p in prefixes where line.lowercased().hasPrefix(p.lowercased()) {
                 let rest = line.dropFirst(p.count).trimmingCharacters(in: .whitespaces)
@@ -283,6 +323,28 @@ public enum GitSync {
         let noise = ["Cloning into", "Klone nach", "hint:", "Hinweis:"]
         if let last = lines.last(where: { line in !noise.contains { line.hasPrefix($0) } }) { return last }
         return exitCode.map { "Fehler \($0)" } ?? "unbekannter Fehler"
+    }
+
+    /// `remote: TF402455: Pushes to this branch …` (also `remote: error: TF…`) → `TF402455: Pushes to this branch …`.
+    static func tfsReason(_ line: String) -> String? {
+        guard line.lowercased().hasPrefix("remote:") else { return nil }
+        var rest = line.dropFirst("remote:".count).trimmingCharacters(in: .whitespaces)
+        if rest.lowercased().hasPrefix("error:") { rest = rest.dropFirst("error:".count).trimmingCharacters(in: .whitespaces) }
+        guard rest.range(of: #"^TF[0-9]+:"#, options: .regularExpression) != nil else { return nil }
+        return rest
+    }
+
+    /// ` ! [remote rejected] main -> main (pre-receive hook declined)` → `pre-receive hook declined`. Ref names hold no
+    /// space, so the reason starts at the first ` (`.
+    static func remoteRejectedReason(_ line: String) -> String? {
+        let marker = "! [remote rejected]"
+        guard line.hasPrefix(marker) else { return nil }
+        let rest = line.dropFirst(marker.count)
+        guard let open = rest.range(of: " (") else { return nil }
+        var reason = rest[open.upperBound...]
+        if reason.hasSuffix(")") { reason = reason.dropLast() }
+        let text = reason.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
     }
 
     private static func firstLine(_ s: String) -> String {
@@ -367,8 +429,14 @@ public enum GitSync {
         let push = runGit(pushArgs, cwd: path)
         if stopped(push) { return stop(push, pushArgs) }
         if !push.ok {
-            let message = "\(project.name): Push fehlgeschlagen (\(errorReason(push.stderr, exitCode: push.exitCode)))."
-            return isLoginProblem(push.stderr) ? failed(message, .needsLogin, techHint: loginTechHint) : failed(message)
+            let reason = errorReason(push.stderr, exitCode: push.exitCode)
+            if isLoginProblem(push.stderr) {
+                return failed("\(project.name): Push fehlgeschlagen (\(reason)).", .needsLogin, techHint: loginTechHint)
+            }
+            if isUnreachable(push.stderr) {
+                return failed(unreachableMessage(project.name), .unreachable, techHint: unreachableTechHint(reason))
+            }
+            return failed("\(project.name): Push fehlgeschlagen (\(reason)).")
         }
         if let pushed = commitID("HEAD", in: path) {
             _ = runGit(["config", "--local", parkedConfigKey(branch: branch), pushed], cwd: path)
@@ -463,7 +531,11 @@ public enum GitSync {
                 return result(false, timeoutMessage(project.name, "Holen", args: cloneArgs), .other)
             }
             if !clone.ok {
-                let message = "\(project.name): Klonen fehlgeschlagen (\(errorReason(clone.stderr))).",
+                let reason = errorReason(clone.stderr)
+                if !isLoginProblem(clone.stderr), isUnreachable(clone.stderr) {
+                    return result(false, unreachableMessage(project.name), .unreachable, techHint: unreachableTechHint(reason))
+                }
+                let message = "\(project.name): Klonen fehlgeschlagen (\(reason)).",
                     login = isLoginProblem(clone.stderr)
                 return result(false, message, login ? .needsLogin : .other, techHint: login ? loginCloneTechHint : nil)
             }
@@ -488,7 +560,11 @@ public enum GitSync {
             return result(false, timeoutMessage(project.name, "Abholen", args: fetchArgs), .other)
         }
         if !fetch.ok {
-            let message = "\(project.name): Abholen fehlgeschlagen (\(errorReason(fetch.stderr, exitCode: fetch.exitCode))).",
+            let reason = errorReason(fetch.stderr, exitCode: fetch.exitCode)
+            if !isLoginProblem(fetch.stderr), isUnreachable(fetch.stderr) {
+                return result(false, unreachableMessage(project.name), .unreachable, techHint: unreachableTechHint(reason))
+            }
+            let message = "\(project.name): Abholen fehlgeschlagen (\(reason)).",
                 login = isLoginProblem(fetch.stderr)
             return result(false, message, login ? .needsLogin : .other, techHint: login ? loginTechHint : nil)
         }
@@ -512,7 +588,7 @@ public enum GitSync {
         if upstream.ok {
             let ff = runGit(["merge", "--ff-only", "@{u}"], cwd: path)
             if !ff.ok {
-                return result(false, "\(project.name): \(branch) und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).", .diverged)
+                return result(false, "\(project.name): \(branch) und der Server sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).", .diverged)
             }
             switch ownParkState(machine: machine, branch: branch, in: path) {
             case .outdated:
@@ -631,10 +707,30 @@ public enum GitSync {
         public var moved = 0
         /// States under the old name this working copy doesn't know as its own (`knowsParkedCommit`): left there.
         public var notOurs = 0
+        /// Of `moved`: states whose old ref the server didn't let go (only on the way without `--atomic`) – they lie under
+        /// both names now.
+        public var oldKept = 0
+        /// Why the server didn't let the first of them go (`errorReason`).
+        public var oldKeptReason: String?
+    }
+
+    /// The sentence when parked states were moved to `new`, but the server didn't let their refs under `old` go (the
+    /// way without `--atomic`). `reason` nil: without git's reason (the app).
+    public static func oldParkedRefsKeptMessage(new: String, old: String, reason: String?) -> String {
+        "Die gesicherten Stände liegen jetzt unter „\(new)“; die alten unter „\(old)“ ließen sich nicht entfernen"
+            + (reason.map { " (\($0))." } ?? ".")
+    }
+
+    /// True when git's error output says the server can't do `git push --atomic` (Azure DevOps / TFS: „the receiving end
+    /// does not support --atomic push“). Only that message names the option; translations keep its name.
+    static func atomicUnsupported(_ stderr: String) -> Bool {
+        stderr.contains("--atomic")
     }
 
     /// Moves the parked states of `old` on the server to the same branch under `new` (`rb rechner`): one atomic push per
-    /// ref creates the new ref and deletes the old one; locally the old ref goes, the new one is set. Only states this
+    /// ref creates the new ref and deletes the old one; locally the old ref goes, the new one is set. A server without
+    /// `--atomic` (Azure DevOps / TFS) gets two pushes instead: first the new ref, then the old one deleted; when the
+    /// delete is refused, both stay (`ParkMove.oldKept`, also locally) – nothing is lost. Only states this
     /// working copy knows as its own move – one it doesn't know belongs to a same-named machine (or to this machine
     /// before its folder was cloned anew, RB-10) and stays under `old`, where `sync` treats it like any other machine's.
     /// An existing ref under `new` is never overwritten (the push then fails). Failure: why (states moved until then
@@ -647,6 +743,7 @@ public enum GitSync {
         }
         let oldPrefix = "refs/relaybox/\(old)/"
         var result = ParkMove()
+        var atomic = true
         for entry in list {
             guard let branch = parseParkRef(entry.ref)?.branch, knowsParkedCommit(entry.sha, branch: branch, in: dir) else {
                 result.notOurs += 1
@@ -661,14 +758,36 @@ public enum GitSync {
                     return .failure(ServerProblem(reason: "Abholen fehlgeschlagen (\(reason))"))
                 }
             }
-            let push = runGit(["push", "--atomic", "origin", "\(entry.sha):\(newRef)", ":\(entry.ref)"], cwd: dir)
-            if !push.ok {
+            func failure(_ push: ShellResult) -> Result<ParkMove, ServerProblem> {
                 let reason = push.timedOut ? "keine Antwort vom Git-Server" : errorReason(push.stderr, exitCode: push.exitCode)
                 return .failure(ServerProblem(reason: "Übertragen fehlgeschlagen (\(reason))"))
             }
+            if atomic {
+                let push = runGit(["push", "--atomic", "origin", "\(entry.sha):\(newRef)", ":\(entry.ref)"], cwd: dir)
+                if push.ok {
+                    _ = runGit(["update-ref", newRef, entry.sha], cwd: dir)
+                    _ = runGit(["update-ref", "-d", entry.ref], cwd: dir)
+                    result.moved += 1
+                    continue
+                }
+                guard !push.timedOut, !push.cancelled, atomicUnsupported(push.stderr) else { return failure(push) }
+                atomic = false  // the same server for every further ref
+            }
+            // without --atomic: first the new ref (never overwriting another), only then the old one goes
+            let create = runGit(["push", "origin", "\(entry.sha):\(newRef)"], cwd: dir)
+            guard create.ok else { return failure(create) }
             _ = runGit(["update-ref", newRef, entry.sha], cwd: dir)
-            _ = runGit(["update-ref", "-d", entry.ref], cwd: dir)
             result.moved += 1
+            let delete = runGit(["push", "origin", ":\(entry.ref)"], cwd: dir)
+            if delete.ok {
+                _ = runGit(["update-ref", "-d", entry.ref], cwd: dir)
+            } else {
+                result.oldKept += 1
+                if result.oldKeptReason == nil {
+                    result.oldKeptReason = delete.timedOut ? "keine Antwort vom Git-Server"
+                        : errorReason(delete.stderr, exitCode: delete.exitCode)
+                }
+            }
         }
         return .success(result)
     }
