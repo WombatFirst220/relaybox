@@ -1983,6 +1983,26 @@ Die **zweite Gegenprüfung** (zu den drei Ergänzungen: Sync-Platzhalter für je
 
 Wird von RF-35 gefüllt (Tabelle: Frage · Ergebnis · betroffene Karte).
 
+**Stand (17.12.2026): Job geschrieben, noch nicht gelaufen.** Der Job steht in `.github/workflows/windows-spike.yml`, die Proben in `spike/windows/` (je Frage ein eigenes kleines Programm, Ablauf in `spike/windows/run-spike.ps1`). Er startet beim Hochladen auf einen Zweig `spike/windows…` oder `umsetzung/…` (Push nur mit Freigabe des Eigentümers) und legt seine Ergebnisse als `ergebnisse.md` in die Zusammenfassung des Laufs und ins Artefakt `windows-spike`; von dort kommen sie in die Tabelle unten. Abweichung von der Karte: Der Job liegt nicht auf einem eigenen Wegwerf-Zweig, sondern auf dem Umsetzungs-Zweig (der Zweig durfte nicht gewechselt werden); Ordner und Job-Datei werden mit RF-36d/RF-46 wieder entfernt.
+
+Schon festgehalten: **Schreibweise der Aktion** – `compnerd/gha-setup-swift` v0.5.1, festgenagelt auf `9ff1ee4c44888c5817fc14d1b257ac8cabb4935f`, mit `swift-version: swift-6.2-release` und `swift-build: 6.2-RELEASE` (die älteren Eingaben `branch`/`tag` gelten dort als veraltet). Für Swift neuer als 5.9 richtet die Aktion die Visual-Studio-Umgebung nicht mehr ein – `dumpbin` sucht der Spike deshalb über `vswhere`.
+
+| Frage | Ergebnis | betroffene Karte |
+|---|---|---|
+| Fehlerliste `swift build --target RelayboxCore` (auch `rb`, Tests) | offen – Lauf steht aus | RF-36a – RF-36d |
+| (a) Form von `URL(fileURLWithPath: "C:\\Users\\a").path` | offen – Lauf steht aus | RF-32, RF-36a, RF-36b |
+| (b) `FileManager.trashItem` | offen – Lauf steht aus | RF-39 |
+| (c) Atomares Schreiben über eine offene Datei | offen – Lauf steht aus | RF-36c |
+| (d) `Process` mit `.cmd` und `a&echo X` | offen – Lauf steht aus | RF-38 |
+| (e) `--static-swift-stdlib`, DLLs von `rb.exe` | offen – Lauf steht aus | RF-44 |
+| (f) `Get-Clipboard -Format Image` in `powershell.exe` | offen – Lauf steht aus | RF-42 |
+| (g) `SHFileOperationW` mit `FOF_ALLOWUNDO` (auch `subst`- und Netzlaufwerk) | offen – Lauf steht aus | RF-39 |
+| (h) `_write` im Textmodus | offen – Lauf steht aus | RF-37 |
+| (i) conhost: 24-Bit-Farbe, `?2004` | offen – Lauf steht aus (Einfügen selbst nur von Hand: RF-47) | RF-37, RF-40 |
+| (j) `FILE_FLAG_OPEN_NO_RECALL` an einer Nur-online-Datei | offen – Lauf steht aus (mit echtem Sync-Dienst: RF-47) | RF-41 |
+| (k) `CfGetSyncRootInfoByPath` aus Swift | offen – Lauf steht aus | RF-41, RF-72 |
+| (l) `GetDriveTypeW`/`GetVolumeInformationW` für `subst`- und Netzlaufwerk | offen – Lauf steht aus | RF-72 |
+
 ## Quellen
 
 Abgerufen am 16.12.2026. Wo eine Quelle nur als Suchtreffer oder aus dem Gedächtnis vorlag, ist das vermerkt – beim Umsetzen nachlesen.

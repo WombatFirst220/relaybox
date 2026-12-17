@@ -1,0 +1,84 @@
+name: Windows-Spike
+
+# RF-35 (docs/featureplan.md): a throwaway job that shows how far Relaybox builds on Windows and answers the open
+# questions of Stapel C with small probes (spike/windows). It never fails the run because of a finding – every finding
+# lands in the step summary and in the artifact „windows-spike“. Replaced by the job `test-windows` in ci.yml (RF-36d).
+
+on:
+  push:
+    branches: ["spike/windows**", "umsetzung/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-spike:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # Swift fixed at 6.2 (the same as swift:6.2-noble in the Linux matrix), never „the newest“. The action names the
+      # release as swift-version „swift-6.2-release“ and swift-build „6.2-RELEASE“ (inputs of v0.5.1).
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.2-release
+          swift-build: 6.2-RELEASE
+      - name: Swift version
+        run: |
+          # the runner context isn't available in a job's env: the folder for every finding is set here
+          $out = Join-Path $env:RUNNER_TEMP "windows-spike"
+          "SPIKE_OUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $env:SPIKE_OUT = $out
+          New-Item -ItemType Directory -Force -Path $env:SPIKE_OUT | Out-Null
+          swift --version 2>&1 | Tee-Object -FilePath "$env:SPIKE_OUT\swift-version.txt"
+      # The error list of the core – the reason for the spike. Every build step goes on after a failure.
+      - name: Build RelayboxCore
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          swift build --target RelayboxCore 2>&1 | Tee-Object -FilePath "$env:SPIKE_OUT\build-relayboxcore.log"
+          "$LASTEXITCODE" | Set-Content -Path "$env:SPIKE_OUT\build-relayboxcore.exit"
+          exit $LASTEXITCODE
+      - name: Build rb
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          swift build --product rb 2>&1 | Tee-Object -FilePath "$env:SPIKE_OUT\build-rb.log"
+          "$LASTEXITCODE" | Set-Content -Path "$env:SPIKE_OUT\build-rb.exit"
+          exit $LASTEXITCODE
+      - name: Build tests
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          swift build --build-tests 2>&1 | Tee-Object -FilePath "$env:SPIKE_OUT\build-tests.log"
+          "$LASTEXITCODE" | Set-Content -Path "$env:SPIKE_OUT\build-tests.exit"
+          exit $LASTEXITCODE
+      # Questions (a) – (l) of RF-35; writes ergebnisse.md
+      - name: Probes
+        continue-on-error: true
+        run: ./spike/windows/run-spike.ps1 -Out $env:SPIKE_OUT
+      - name: Results in the step summary
+        if: always()
+        run: |
+          $file = Join-Path $env:SPIKE_OUT "ergebnisse.md"
+          if (Test-Path $file) {
+            Get-Content -Path $file -Encoding utf8 | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          } else {
+            "Keine Ergebnisse – der Schritt „Probes“ lief nicht bis zum Ende." | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-spike
+          path: ${{ runner.temp }}\windows-spike
+          if-no-files-found: warn
