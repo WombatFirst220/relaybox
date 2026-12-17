@@ -126,8 +126,10 @@ public final class TaskPool: Sendable {
         var writeProblem: PoolError?
     }
 
-    /// Makes the next access read the backlog settings, the project list and the copies again.
-    func forgetBacklogPlaces() {
+    /// Makes the next access read the backlog settings, the project list and the copies again – for a window that
+    /// keeps one instance open (Cockpit at `r`): another terminal, the app or another machine may have switched a
+    /// backlog meanwhile, and a read that timed out once must not keep every write from working.
+    public func forgetBacklogPlaces() {
         placeCache.lock.lock()
         placeCache.settings = nil
         placeCache.remotes = nil

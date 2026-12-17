@@ -118,6 +118,19 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(itemFilesInPool(), ["inbox/\(idea.id).json", "projects/privat/tasks/\(own.id).json"].sorted())
     }
 
+    func testAWindowKeepingItsInstanceSeesASwitchMadeElsewhereAfterForgetting() throws {
+        let open = try sharedPool()
+        XCTAssertTrue(open.place("wetterstation").isShared)
+        // another terminal switches it back to private: the open window still has the setting it read once …
+        try again(open).setBacklogSetting(.private, for: "wetterstation")
+        XCTAssertTrue(open.place("wetterstation").isShared)
+        // … until it reads anew (Cockpit at `r`): new items then land where the setting says
+        open.forgetBacklogPlaces()
+        XCTAssertFalse(open.place("wetterstation").isShared)
+        let item = try open.createItem(project: "wetterstation", title: "Privat")
+        XCTAssertEqual(itemFilesInPool(), ["projects/wetterstation/tasks/\(item.id).json"])
+    }
+
     func testMovingAnItemBetweenThePoolAndASharedBacklogCopiesItAndItsAttachments() throws {
         let pool = try sharedPool()
         let idea = try pool.createItem(project: nil, title: "Windfahne")

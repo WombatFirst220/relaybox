@@ -1037,6 +1037,9 @@ final class RelayboxTUI {
     /// The full read: project list, categories, open items of every project, branch and changed files (git).
     /// Small changes to items only recount the selected project (`reloadItems`).
     private func reloadProjects() {
+        // the backlog settings and copies may have changed elsewhere (another terminal, the app, another machine):
+        // read them anew – the carrier shares this instance
+        ctx.pool.forgetBacklogPlaces()
         movedNotice = PoolMigration.movedMarker(in: ctx.config.poolPath)?.terminalNotice
         // the pool first (slow while a sync folder still downloads – the bottom line then says so), git after it
         let root = ctx.pool.rootURL
