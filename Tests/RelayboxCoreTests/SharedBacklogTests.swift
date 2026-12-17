@@ -1026,6 +1026,31 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(SharedBacklog.pendingCount(in: anna.copy), 0)
     }
 
+    func testReadingTakesNoIndexLockAndALeftOverOneDoesNotBlockCarrying() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        _ = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let lock = anna.copy.appendingPathComponent(".git/index.lock")
+        // a reader would refresh the index (and take its lock) after a file changed: not with `GIT_OPTIONAL_LOCKS=0`
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 5)],
+                                              ofItemAtPath: anna.copy.appendingPathComponent(SharedBacklog.markerFileName).path)
+        try Data().write(to: lock)
+        XCTAssertEqual(SharedBacklog.pendingCount(in: anna.copy), 1, "reading works while another git holds the index")
+        try FileManager.default.removeItem(at: lock)
+        _ = SharedBacklog.pendingCount(in: anna.copy)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lock.path))
+
+        // a fresh lock (a git at work) stays; one left over by a stopped git goes before carrying
+        try Data().write(to: lock)
+        SharedBacklog.removeStaleIndexLock(in: anna.copy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lock.path))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: lock.path)
+        let r = sync(anna)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.sent, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lock.path))
+    }
+
     func testAServerThatDoesNotAnswerNeverKeepsWritesWaitingForTheLock() throws {
         let server = try makeServer()
         let anna = try person("anna-mac", server: server, creates: true)

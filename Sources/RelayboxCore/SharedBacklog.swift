@@ -589,8 +589,14 @@ extension SharedBacklog {
     /// gives its `timeout` and belongs to `GitSync.networkCancelGroup` (the app's „Abbrechen“); a local one gets
     /// `localTimeout` – a hanging local git doesn't hold the lock for ever, and waiting with a time limit is much
     /// quicker than `Process.waitUntilExit` (a carrying run makes many small git calls).
+    ///
+    /// Every call runs with `GIT_OPTIONAL_LOCKS=0`: a `git status` that only reads (marks in the cockpit and the app,
+    /// `rb ideen`, `rb status` – asked without the copy's lock) then never takes `.git/index.lock` for a moment, so a
+    /// carrying under the lock in another window can't fail on it.
     static func git(_ args: [String], in dir: URL, timeout: TimeInterval? = nil,
                     environment: [String: String] = [:]) -> GitSync.ShellResult {
+        var environment = environment
+        if environment["GIT_OPTIONAL_LOCKS"] == nil { environment["GIT_OPTIONAL_LOCKS"] = "0" }
         let assignments = environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         return Shell.run(executable: "/usr/bin/env", arguments: assignments + ["git"] + args, cwd: dir.path,
                          timeout: timeout ?? localTimeout, cancelGroup: timeout == nil ? nil : GitSync.networkCancelGroup)
@@ -1128,6 +1134,7 @@ extension SharedBacklog {
             return result(.notConnected, project: p, branch: branch)
         }
         let remote = originURL(of: copy)
+        removeStaleIndexLock(in: copy)
         repairInterruptedMerge(in: copy)
         if let data = try? Data(contentsOf: copy.appendingPathComponent(markerFileName)),
            let found = markerFormat(data), found > format {
@@ -1515,6 +1522,21 @@ extension SharedBacklog {
     /// move would change and that still has the content of where it came from is set to where it went (the branch
     /// moved already) – or the other way round (the branch didn't move yet; the next merge does it again). A file
     /// with a third content was changed afterwards and stays as it is.
+    /// How old a `.git/index.lock` must be before carrying takes it for left over.
+    static let staleIndexLockAge: TimeInterval = 30
+
+    /// Removes a `.git/index.lock` left over by a git that was stopped (time limit, a crash) – it would keep every
+    /// further step from working, and nothing offers to repair it. Called under the copy's lock: every git that writes
+    /// in the copy runs under it, and the ones that only read take no lock (`GIT_OPTIONAL_LOCKS=0`); only a file older
+    /// than `staleIndexLockAge` goes, in case an older version still reads without that.
+    static func removeStaleIndexLock(in copy: URL, now: Date = Date()) {
+        let lock = copy.appendingPathComponent(".git/index.lock")
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: lock.path),
+              let changed = attributes[.modificationDate] as? Date,
+              now.timeIntervalSince(changed) > staleIndexLockAge else { return }
+        try? FileManager.default.removeItem(at: lock)
+    }
+
     static func repairInterruptedMerge(in copy: URL) {
         let note = mergeNoteFile(in: copy)
         guard let text = try? String(contentsOf: note, encoding: .utf8) else { return }
