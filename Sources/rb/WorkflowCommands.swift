@@ -1064,69 +1064,49 @@ enum WorkflowCommands {
         let devSlugs = devDrives.map(\.cliSlug).joined(separator: ", ")
         let devLabels = devDrives.map(\.label).joined(separator: ", ")
 
-        let reviewer: DriveKind
         // what is installed here, and how (Windows: real program or script link) – the reviewer must take a prompt
         let tools = AIRunner.foundTools()
-        if let explicit = reviewerOverride {
-            guard DriveRules.canReview(reviewer: explicit, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) else {
-                let allowed = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
-                    .map(\.cliSlug).joined(separator: ", ")
-                let blocking = sessions.filter {
-                    !DriveRules.canReview(reviewer: explicit, sessions: [$0], confirmedCopilotFamily: confirmedCopilotFamily)
-                }
+        // without a named reviewer the project's entry must be usable before one is chosen
+        if reviewerOverride == nil, !projectDriveUsable(drives, role: .pruefen) { return 1 }
+        let reviewer: DriveKind
+        switch ReviewRun.chooseReviewer(developerSessions: sessions, configured: drives.config.review, installed: tools,
+                                        explicit: reviewerOverride, confirmedCopilotFamily: confirmedCopilotFamily) {
+        case .success(let chosen):
+            reviewer = chosen
+        case .failure(let problem):
+            switch problem {
+            case .copilotCannotReview:
+                UI.err(copilotCannotReview)
+            case .crossReviewViolated(let explicit, let blocking, let allowed, let copilotUnclear):
                 var builders: [String] = []
                 for s in blocking where !builders.contains(sessionLabel(s)) { builders.append(sessionLabel(s)) }
                 let names = builders.joined(separator: ", ")
-                let allowedText = allowed.isEmpty ? "keine" : allowed
-                if confirmedCopilotFamily == nil, blocking.contains(where: { $0.drive == .copilot }) {
+                let allowedText = allowed.isEmpty ? "keine" : allowed.map(\.cliSlug).joined(separator: ", ")
+                if copilotUnclear {
                     UI.err("Kreuz-Prüfung verletzt: \(explicit.label) darf Arbeit von \(names) nicht prüfen – Copilot kann mit Modellen mehrerer Hersteller laufen. Erlaubt: \(allowedText)")
                 } else {
                     UI.err("Kreuz-Prüfung verletzt: \(explicit.label) gehört zum selben Hersteller wie \(names). Erlaubt: \(allowedText)")
                 }
-                return 2
-            }
-            // a reviewer found here only as a script link (Windows .cmd/.bat) can't take the prompt: say so before anything
-            if let problem = AIRunner.promptProblem(explicit, tools: tools) {
-                UI.err(UI.t(problem))
-                return 1
-            }
-            reviewer = explicit
-        } else if !projectDriveUsable(drives, role: .pruefen) {
-            return 1
-        } else {
-            switch AIRunner.reviewerPick(sessions: sessions, configured: drives.config.review,
-                                         confirmedCopilotFamily: confirmedCopilotFamily, tools: tools) {
-            case .chosen(let chosen):
-                reviewer = chosen
+            case .scriptOnly(_, let message):
+                // a reviewer found here only as a script link (Windows .cmd/.bat) can't take the prompt
+                UI.err(UI.t(message))
             case .noneCanTakePrompt(let scriptOnly):
                 let said = AIRunner.noReviewerCanTakePromptMessage(scriptOnly: scriptOnly)
                 UI.err(UI.t(said.message))
                 UI.errHint(UI.t(said.hint))
-                return 1
             case .noneAllowed:
                 let subject = targetItem.map { "Für \($0.tag)" } ?? "Für die letzten Änderungen"
                 let call = (["rb pruefen"] + (targetItem.map { [$0.tag] } ?? []) + ["--entwickelt-mit <ki>"]).joined(separator: " ")
                 UI.err("\(subject) gibt es keinen zulässigen Prüfer: daran haben \(devLabels) gebaut. Kreuz-Prüfung braucht einen anderen Hersteller. Wenn nur der letzte Stand zählt: \(call)")
-                return 2
+            case .notInstalled(let chosen, let others):
+                // the project folder is looked for first (its sentence comes before this one)
+                guard localFolder(ctx, project) != nil else { return 1 }
+                UI.err(notInstalledMessage(chosen, others: others, item: targetItem, developedWithOverride: developedWithOverride))
             }
+            return problem.exitCode
         }
 
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        guard AIRunner.findBinary(reviewer.binaryName) != nil else {
-            var msg = "\(reviewer.label) (`\(reviewer.binaryName)`) ist auf diesem Rechner nicht installiert."
-            // only AIs that can take the review's prompt here (Windows: no script links)
-            let others = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
-                .filter { $0 != reviewer && tools[$0].map { AIRunner.canTakePrompt($0) } == true }
-            if !others.isEmpty {
-                var call = ["rb pruefen"]
-                if let tag = targetItem?.tag { call.append(tag) }
-                if let dev = developedWithOverride { call.append("--entwickelt-mit \(dev.cliSlug)") }
-                call.append("--mit \(others.map(\.cliSlug).joined(separator: "|"))")
-                msg += " Andere Prüf-KI wählen: \(call.joined(separator: " "))"
-            }
-            UI.err(msg)
-            return 1
-        }
         // the verdict goes into the pool: when it can't be written there, don't spend a review on it
         if let item = targetItem, let problem = ctx.pool.writeProblem() {
             UI.err("\(item.tag): \(UI.t(problem))")
@@ -1147,67 +1127,61 @@ enum WorkflowCommands {
         // the reviewer's report only comes at the end: say so now, even when the output goes into a pipe
         Console.flush()
 
-        let prompt = """
-        Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devLabels)).
-        Prüfe die aktuellen Änderungen (Diff / letzten Commit) in diesem Projekt gründlich.
-        Führe die vorhandenen Tests aus, falls du hier Befehle ausführen darfst. Darfst du das nicht oder liefen sie nicht, schreibe in deine Zusammenfassung ausdrücklich „Tests nicht ausgeführt“ – behaupte nie, Tests seien grün, die du nicht laufen gesehen hast.
-        \(targetItem.map { "Vorhaben: \($0.tag) – \($0.title)\nBeschreibung: \($0.details)" } ?? "")
-
-        Antworte am Ende mit genau diesen zwei Zeilen:
-        ORDNER: <absoluter Pfad des Ordners, in dem du gearbeitet hast>
-        ERGEBNIS: OK <kurze Zusammenfassung>
-        (oder statt der zweiten Zeile: ERGEBNIS: ZURUECK <konkreter Grund>)
-        """
-
         let started = Date()
-        let res = AIRunner.runPrompt(drive: reviewer, cwd: cwd, prompt: prompt, allowCommands: mayRunCommands, model: model.model)
-        if res.interrupted {
+        let report = ReviewRun.run(item: targetItem, folder: cwd, reviewer: reviewer, developedWith: devDrives,
+                                   model: model.model, allowCommands: mayRunCommands)
+        let unchanged = targetItem.map { " \($0.tag) bleibt unverändert." } ?? ""
+        switch report.outcome {
+        case .notRun(.interrupted):
             print()
-            UI.err("Prüfung abgebrochen.\(targetItem.map { " \($0.tag) bleibt unverändert." } ?? "")")
+            UI.err("Prüfung abgebrochen.\(unchanged)")
             return 130
+        case .notRun(.notInstalled):
+            // it was there a moment ago (`chooseReviewer`)
+            UI.err(notInstalledMessage(reviewer, others: [], item: targetItem, developedWithOverride: developedWithOverride))
+            return 1
+        default:
+            break
         }
-        let output = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         print()
-        print(UI.tb(output))
+        print(UI.tb(report.output))
         print()
 
-        let verdict = ReviewVerdict.parse(output)
-        // A crashed, missing or logged-out reviewer gives no verdict: leave the item exactly as it is.
-        if !res.ok {
-            let firstError = res.stderr.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .first { !$0.isEmpty }
-                .map { " " + UI.t(String($0.prefix(300))) } ?? ""
-            UI.err("Prüfung nicht durchgeführt: \(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)).\(firstError)")
+        let passed: Bool
+        switch report.outcome {
+        case .notRun(.failed(let exitCode, let stderrLine)):
+            // A crashed, missing or logged-out reviewer gives no verdict: leave the item exactly as it is.
+            let firstError = stderrLine.map { " " + UI.t($0) } ?? ""
+            UI.err("Prüfung nicht durchgeführt: \(reviewer.label) ist nicht sauber durchgelaufen (Code \(exitCode)).\(firstError)")
             hintIfModelRejected(ctx: ctx, role: .pruefen, drive: reviewerName, project: project.name, model: model, interactive: false,
-                                exitCode: res.exitCode, since: started)
+                                exitCode: exitCode, since: started)
             return 1
-        }
-        let unchanged = targetItem.map { " \($0.tag) bleibt unverändert." } ?? ""
         // A reviewer may silently work in another project (agy in a folder it hasn't been allowed into yet):
         // its verdict would then be about that project. It only counts when it names this project's folder.
-        guard let workFolder = verdict.workFolder else {
+        case .notRun(.noFolder):
             UI.err("Prüfung ohne Ergebnis: \(reviewer.label) hat seinen Arbeitsordner nicht genannt (Zeile „ORDNER: …“ fehlt).\(unchanged)")
             return 1
-        }
-        guard ReviewVerdict.sameFolder(workFolder, cwd) else {
+        case .notRun(.foreignFolder(let workFolder)):
             UI.err("Prüfung nicht durchgeführt: \(reviewer.label) hat nicht in diesem Projekt gearbeitet, sondern in \(UI.t(workFolder)).\(unchanged)")
             UI.errHint("\(reviewer.label) kennt diesen Ordner noch nicht: einmal `rb \(reviewer.cliSlug)` in diesem Projekt starten, den Ordner dort freigeben, die Sitzung beenden – dann nochmal prüfen.")
             return 1
-        }
-        if verdict.outcome == .unclear {
+        case .notRun(.interrupted), .notRun(.notInstalled):
+            return 1 // said above
+        case .notRun(.noVerdict):
             UI.err("Prüfung ohne Ergebnis: \(reviewer.label) hat keine Zeile „ERGEBNIS: OK“ oder „ERGEBNIS: ZURUECK“ geliefert.\(unchanged)")
             return 1
+        case .passed:
+            passed = true
+        case .rejected:
+            passed = false
         }
-        let passed = verdict.passed
-        let cleanSummary = verdict.summary
+        // passed or rejected: there is a note
+        guard let note = ReviewRun.note(for: report.outcome, reviewer: reviewer, model: model.model,
+                                        machine: ctx.config.machineName) else { return 1 }
 
         if let item = targetItem {
             // The review may have taken a long time: write only the verdict onto a freshly read item.
             if passed {
-                let note = WorkItem.reviewNote(passed: true, reviewer: reviewer,
-                                               summary: cleanSummary.isEmpty ? "Prüfung bestanden (ob Tests liefen, hat der Prüfer nicht gesagt)" : cleanSummary,
-                                               model: passedModel(model.model, to: reviewer), machine: ctx.config.machineName)
                 // Only --auto or the setting finish without asking; without a terminal (EOF) nothing is closed.
                 let shouldFinish = autoMerge || UI.confirm("Prüfung bestanden – \(item.tag) jetzt als Fertig markieren?", defaultYes: true, onEOF: false)
                 let updated: WorkItem?
@@ -1231,9 +1205,6 @@ enum WorkflowCommands {
                     }
                 }
             } else {
-                let note = WorkItem.reviewNote(passed: false, reviewer: reviewer,
-                                               summary: cleanSummary.isEmpty ? "Prüfung hat Einwände" : cleanSummary,
-                                               model: passedModel(model.model, to: reviewer), machine: ctx.config.machineName)
                 do {
                     _ = try ctx.pool.update(id: item.id, project: item.project) {
                         $0.stage = .build
@@ -1255,6 +1226,21 @@ enum WorkflowCommands {
             }
         }
         return passed ? 0 : 1
+    }
+
+    /// „<KI> (`<Programm>`) ist auf diesem Rechner nicht installiert.“ – with the call for another reviewer when `others`
+    /// (allowed, installed, able to take the prompt) isn't empty.
+    static func notInstalledMessage(_ reviewer: DriveKind, others: [DriveKind], item: WorkItem?,
+                                    developedWithOverride: DriveKind?) -> String {
+        var msg = "\(reviewer.label) (`\(reviewer.binaryName)`) ist auf diesem Rechner nicht installiert."
+        if !others.isEmpty {
+            var call = ["rb pruefen"]
+            if let tag = item?.tag { call.append(tag) }
+            if let dev = developedWithOverride { call.append("--entwickelt-mit \(dev.cliSlug)") }
+            call.append("--mit \(others.map(\.cliSlug).joined(separator: "|"))")
+            msg += " Andere Prüf-KI wählen: \(call.joined(separator: " "))"
+        }
+        return msg
     }
 
     /// What the reviewer may do in the project folder, as `rb pruefen` says it under its header.
