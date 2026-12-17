@@ -332,7 +332,7 @@ enum WorkflowCommands {
                 let list = grouped[proj] ?? []
                 // a shared backlog: said behind the name, waiting items marked, an old state named (never fetched here)
                 let backlog = SharedBacklog.status(project: proj, pool: ctx.pool)
-                UI.section(UI.t(proj), count: list.count, note: backlog.isShared ? "gemeinsam" : nil)
+                UI.section(UI.t(proj), tag: backlog.isShared ? "gemeinsam" : nil, count: list.count)
                 if let stale = backlog.staleLine(project: proj) { print("  \(UI.dim(UI.t(stale)))") }
                 let waiting = Set(backlog.pendingItemIDs)
                 for item in buildingFirst(list) {

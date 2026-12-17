@@ -90,11 +90,13 @@ enum UI {
     }
 
     /// Section title with an optional count „(n)“ and an optional dimmed note after „ · “.
-    static func section(_ title: String, count: Int? = nil, note: String? = nil) {
+    /// `tag` stands in brackets right behind the title („wetterstation (gemeinsam) (3)“), `note` at the end.
+    static func section(_ title: String, tag: String? = nil, count: Int? = nil, note: String? = nil) {
         print()
+        let t = tag.map { dim(" (\($0))") } ?? ""
         let c = count.map { dim(" (\($0))") } ?? ""
         let n = note.map { dim(" · \($0)") } ?? ""
-        print("  \(bold(title))\(c)\(n)")
+        print("  \(bold(title))\(t)\(c)\(n)")
     }
 
     static func ok(_ msg: String) { print("  \(green("✓")) \(msg)") }
