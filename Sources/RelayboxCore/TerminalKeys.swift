@@ -1,5 +1,15 @@
 import Foundation
 
+/// What a terminal driver of the cockpit delivers (`TerminalDriver.read` in `rb`): one byte of input, the window was
+/// resized, something finished in the background and the screen is to be drawn anew (`wake`), or the input ended.
+/// Here in the core, so platform-neutral input translation (e.g. of Windows console events) can be tested everywhere.
+public enum TerminalInput: Equatable, Sendable {
+    case byte(UInt8)
+    case resize
+    case wake
+    case eof
+}
+
 /// A key press decoded from the raw bytes of a terminal in raw mode.
 public enum TerminalKey: Equatable, Sendable {
     case up, down, left, right, enter, tab, escape, backspace, ctrlC

@@ -3,24 +3,19 @@ import RelayboxCore
 #if canImport(AppKit)
 import AppKit
 #endif
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
 
 enum UI {
     /// Colour is decided per stream: text on stdout only when stdout is a terminal, error lines on stderr only when
     /// stderr is one – and neither with a non-empty `NO_COLOR` or `TERM=dumb` (`TerminalColor.allowed`).
     static let useColorOut: Bool = {
-        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && isatty(STDOUT_FILENO) != 0
+        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && Console.isTerminal(.stdout)
     }()
     static let useColorErr: Bool = {
-        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && isatty(STDERR_FILENO) != 0
+        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && Console.isTerminal(.stderr)
     }()
 
     /// stdout is a terminal (git may ask for a login there).
-    static var isTerminal: Bool { isatty(STDOUT_FILENO) != 0 }
+    static var isTerminal: Bool { Console.isTerminal(.stdout) }
 
     /// Before a call that talks to the git server: names the project, so a question git asks in the terminal stands
     /// under it (only in a terminal).
@@ -118,7 +113,7 @@ enum UI {
     /// that still downloads), then every ten seconds that it is still reading – only when stderr is a terminal.
     /// For reading only: nothing that starts git or an AI (they may ask something in the terminal).
     static func whilePoolLoads<T>(_ body: () -> T) -> T {
-        guard isatty(STDERR_FILENO) != 0 else { return body() }
+        guard Console.isTerminal(.stderr) else { return body() }
         Console.flush()  // what stdout already printed (a header) stands above the line
         let said = FirstTime()
         let notice = SlowNotice { seconds in
@@ -135,7 +130,7 @@ enum UI {
         let def = defaultValue.isEmpty ? "" : " \(dim("[\(defaultValue)]"))"
         print("  \(bold(prompt))\(def): ", terminator: "")
         Console.flush()
-        guard let raw = readLine() else { return eofValue ?? defaultValue }
+        guard let raw = Console.readLine() else { return eofValue ?? defaultValue }
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? defaultValue : line
     }
@@ -145,7 +140,7 @@ enum UI {
         let hint = defaultYes ? "J/n" : "j/N"
         print("  \(bold("\(prompt) [\(hint)]")): ", terminator: "")
         Console.flush()
-        guard let raw = readLine() else { return nil }
+        guard let raw = Console.readLine() else { return nil }
         let ans = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ans.isEmpty { return defaultYes }
         return ans == "j" || ans == "ja" || ans == "y" || ans == "yes"
@@ -157,7 +152,7 @@ enum UI {
         let hint = defaultYes ? "J/n" : "j/N"
         print("  \(bold("\(prompt) [\(hint)]")): ", terminator: "")
         Console.flush()
-        guard let raw = readLine() else { return onEOF ?? defaultYes }
+        guard let raw = Console.readLine() else { return onEOF ?? defaultYes }
         let ans = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ans.isEmpty { return defaultYes }
         return ans == "j" || ans == "ja" || ans == "y" || ans == "yes"

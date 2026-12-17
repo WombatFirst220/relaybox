@@ -1,67 +1,5 @@
 import Foundation
 import RelayboxCore
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
-
-/// Process-wide terminal state for signal handlers, which can't capture any context.
-private enum TerminalGuard {
-    nonisolated(unsafe) static var saved = termios()
-    nonisolated(unsafe) static var rawActive = false
-    nonisolated(unsafe) static var wakeReadFD: Int32 = -1
-    nonisolated(unsafe) static var wakeWriteFD: Int32 = -1
-    nonisolated(unsafe) static var installed = false
-    /// What goes through the wake pipe: the window was resized / a shared backlog was fetched or carried (RF-25).
-    static let resizeByte: UInt8 = 1
-    static let backlogByte: UInt8 = 2
-
-    /// Wakes the key loop from another thread: something finished in the background, draw anew.
-    static func wake() {
-        guard wakeWriteFD >= 0 else { return }
-        var b = backlogByte
-        _ = write(wakeWriteFD, &b, 1)
-    }
-    /// Ends bracketed paste, leaves the alternate screen, shows the cursor, resets colors (prepared up front: no
-    /// allocation in a handler).
-    nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
-
-    /// Puts the terminal back the way the user had it (raw mode off, normal screen).
-    static func restore() {
-        guard rawActive else { return }
-        rawActive = false
-        _ = restoreBytes.withUnsafeBufferPointer { write(STDOUT_FILENO, $0.baseAddress, $0.count) }
-        tcsetattr(STDIN_FILENO, TCSANOW, &saved)
-    }
-
-    /// TERM/HUP/INT/QUIT restore the terminal, then end the process as the signal would have;
-    /// WINCH (window resized) wakes the key loop through a pipe so the screen is redrawn at once.
-    static func install() {
-        guard !installed else { return }
-        installed = true
-        var fds: [Int32] = [-1, -1]
-        if pipe(&fds) == 0 {
-            for fd in fds { _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) }
-            wakeReadFD = fds[0]
-            wakeWriteFD = fds[1]
-        }
-        for sig in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] { signal(sig, tuiTerminateHandler) }
-        signal(SIGWINCH, tuiResizeHandler)
-        atexit { TerminalGuard.restore() }
-    }
-}
-
-private func tuiTerminateHandler(_ sig: Int32) {
-    TerminalGuard.restore()
-    signal(sig, SIG_DFL)
-    raise(sig)
-}
-
-private func tuiResizeHandler(_ sig: Int32) {
-    var b: UInt8 = TerminalGuard.resizeByte
-    _ = write(TerminalGuard.wakeWriteFD, &b, 1)
-}
 
 /// Norton-Commander-style two-pane TUI for `rb` (macOS & Linux); 24-bit colour, 16 colours or none (`TerminalColorMode`).
 final class RelayboxTUI {
@@ -220,7 +158,8 @@ final class RelayboxTUI {
     private var loadingProjects = false
     /// The first full read takes what `CLIContext.load` counted just before (no second walk through the pool).
     private var countedAtLoad = true
-    private var origTermios = termios()
+    /// The terminal: raw mode, size, input and output (`TerminalDriver`).
+    private let terminal: TerminalDriver
     private var inRawMode = false
     /// The window was resized: wipe the screen before the next frame.
     private var needsClear = false
@@ -249,10 +188,11 @@ final class RelayboxTUI {
     private var lastBacklogMessages: [String] = []
 
     /// Reads nothing yet: the pool and git are read in `run()`, once the screen can say „Lade Projekte …“.
-    init(ctx: CLIContext, initialProject: ProjectEntry?) {
+    init(ctx: CLIContext, initialProject: ProjectEntry?, terminal: TerminalDriver = TerminalDrivers.standard()) {
         self.ctx = ctx
         self.initialProject = initialProject?.name
-        self.carrier = BacklogCarrier(pool: ctx.pool, projectsDir: ctx.config.projectsDir)
+        self.terminal = terminal
+        self.carrier = BacklogCarrier(pool: ctx.pool, projectsDir: ctx.config.projectsDir, wake: { terminal.wake() })
     }
 
     private func loadState(preferredProject: String?) {
@@ -285,11 +225,11 @@ final class RelayboxTUI {
     }
 
     func run() -> Int32 {
-        guard isatty(STDIN_FILENO) != 0, isatty(STDOUT_FILENO) != 0 else {
+        guard terminal.isInteractive else {
             if let code = ctx.checkPool() { return code }
             return WorkflowCommands.status(ctx: ctx)
         }
-        TerminalGuard.install()
+        terminal.installExitGuard()
         enterTUI()
         defer { leaveTUI(); saveState() }
         reloadAll {
@@ -852,7 +792,7 @@ final class RelayboxTUI {
         render()
         let deadline = Date().addingTimeInterval(Self.quitWaitSeconds)
         while carrier.isBusy, Date() < deadline {
-            if let byte = Self.readByte(timeoutMs: 200), byte == UInt8(ascii: "q") || byte == 3 { break }
+            if let byte = readByte(timeoutMs: 200), byte == UInt8(ascii: "q") || byte == 3 { break }
         }
         return 0
     }
@@ -896,7 +836,7 @@ final class RelayboxTUI {
             print()
             print("  \(UI.dim("Enter drücken, um zu Relaybox zurückzukehren …"))", terminator: "")
             Console.flush()
-            _ = readLine()
+            _ = Console.readLine()
         }
         enterTUI(); reloadAll()
         if code != 0 {
@@ -957,7 +897,7 @@ final class RelayboxTUI {
         print()
         print("  \(UI.dim("Enter drücken, um zu Relaybox zurückzukehren …"))", terminator: "")
         Console.flush()
-        _ = readLine()
+        _ = Console.readLine()
         enterTUI()
         reloadAll()
     }
@@ -1136,12 +1076,11 @@ final class RelayboxTUI {
         guard inRawMode, !tooSmall else { return body() }
         let (cols, rows) = termSize()
         // the bottom line is the last row (see `render`); only strings go to the background queue
-        let style = "\(pal.barBG)\(pal.muted)", reset = pal.reset
+        let style = "\(pal.barBG)\(pal.muted)", reset = pal.reset, terminal = terminal
         let notice = SlowNotice { seconds in
             let line = TerminalText.fit(TerminalText.line(PoolLoadNotice.statusLine(seconds: seconds)), width: cols - 1)
             let frame = "\u{1B}[?2026h\u{1B}[\(rows);1H\(style) \(line)\(reset)\u{1B}[?2026l"
-            let data = Data(frame.utf8)
-            _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+            terminal.write(Array(frame.utf8))
         }
         defer { notice.stop() }
         return body()
@@ -1566,8 +1505,7 @@ final class RelayboxTUI {
 
         if overlay != .none { out += renderOverlay(cols: cols, rows: rows) }
         out += "\u{1B}[?2026l"
-        let data = Data(out.utf8)
-        _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+        terminal.write(Array(out.utf8))
     }
 
     /// Instead of a broken frame: „Fenster zu klein für Relaybox.“ and the size needed, centred (wrapped if even
@@ -1596,8 +1534,7 @@ final class RelayboxTUI {
         }
         out += "\u{1B}[?2026l"
         needsClear = true
-        let data = Data(out.utf8)
-        _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+        terminal.write(Array(out.utf8))
     }
 
     private func previewLines(_ it: WorkItem, width: Int) -> [String] {
@@ -2114,31 +2051,14 @@ final class RelayboxTUI {
 
     private func enterTUI() {
         guard !inRawMode else { return }
-        tcgetattr(STDIN_FILENO, &origTermios)
-        var raw = origTermios
-        raw.c_lflag &= ~tcflag_t(ECHO | ICANON | ISIG)
-        raw.c_iflag &= ~tcflag_t(IXON | ICRNL)
-        withUnsafeMutablePointer(to: &raw.c_cc) { ptr in
-            ptr.withMemoryRebound(to: cc_t.self, capacity: Int(NCCS)) { cc in
-                cc[Int(VMIN)] = 1; cc[Int(VTIME)] = 0
-            }
-        }
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw)
+        terminal.enterRaw()
         inRawMode = true
-        TerminalGuard.saved = origTermios
-        TerminalGuard.rawActive = true
-        // bracketed paste: the terminal marks pasted text, so it can't run as key commands
-        let s = "\u{1B}[?1049h\u{1B}[?25l\u{1B}[?2004h"
-        _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
     }
 
     private func leaveTUI() {
         guard inRawMode else { return }
-        let s = "\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m"
-        _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &origTermios)
+        terminal.leaveRaw()
         inRawMode = false
-        TerminalGuard.rawActive = false
     }
 
     /// Waits for a key or a resize. nil: nothing usable (ignored sequence, interrupted wait).
@@ -2146,31 +2066,17 @@ final class RelayboxTUI {
     /// followed by more waiting bytes is the line break of a paste – it and everything waiting become one `.paste`,
     /// so a pasted line break can't save the form and send the rest through the key commands.
     private func readKey(pasteFallback: Bool) -> Key? {
-        var fds = [
-            pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
-            pollfd(fd: TerminalGuard.wakeReadFD, events: Int16(POLLIN), revents: 0)
-        ]
-        if poll(&fds, nfds_t(fds.count), -1) < 0 {
-            return errno == EINTR ? nil : .eof
+        guard let input = terminal.read(timeoutMs: nil) else { return nil }
+        let b: UInt8
+        switch input {
+        case .eof: return .eof
+        case .resize: return .resize
+        case .wake: return .wake
+        case .byte(let byte): b = byte
         }
-        if fds[1].revents & Int16(POLLIN) != 0 {
-            var drain = [UInt8](repeating: 0, count: 64)
-            var resized = false
-            while true {
-                let n = read(TerminalGuard.wakeReadFD, &drain, drain.count)
-                guard n > 0 else { break }
-                if drain[0..<n].contains(TerminalGuard.resizeByte) { resized = true }
-            }
-            return resized ? .resize : .wake
-        }
-        guard fds[0].revents != 0 else { return nil }
-        var b: UInt8 = 0
-        let n = read(STDIN_FILENO, &b, 1)
-        if n == 0 { return .eof }
-        if n < 0 { return errno == EINTR || errno == EAGAIN ? nil : .eof }
-        let key = TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: Self.sequenceWaitMs) },
-                                     nextBlocking: { Self.readByte(timeoutMs: 1000) })
-        if pasteFallback, key == .enter, let rest = Self.readPending(), !rest.isEmpty {
+        let key = TerminalKey.decode(first: b, next: { self.readByte(timeoutMs: Self.sequenceWaitMs) },
+                                     nextBlocking: { self.readByte(timeoutMs: 1000) })
+        if pasteFallback, key == .enter, let rest = readPending(), !rest.isEmpty {
             return .paste(TerminalKey.pasteText([b] + rest))
         }
         return key.map(Key.init)
@@ -2181,27 +2087,22 @@ final class RelayboxTUI {
     private static let sequenceWaitMs: Int32 = 100
 
     /// The bytes already waiting on stdin (without waiting for more), at most `TerminalKey.maxPasteBytes`.
-    private static func readPending() -> [UInt8]? {
+    private func readPending() -> [UInt8]? {
         var bytes: [UInt8] = []
         while bytes.count < TerminalKey.maxPasteBytes, let b = readByte(timeoutMs: 0) { bytes.append(b) }
         return bytes
     }
 
     /// The next byte of stdin if it arrives within `timeoutMs` (the rest of an escape sequence or UTF-8 character).
-    private static func readByte(timeoutMs: Int32) -> UInt8? {
-        var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-        guard poll(&fds, 1, timeoutMs) > 0 else { return nil }
-        var b: UInt8 = 0
-        return read(STDIN_FILENO, &b, 1) == 1 ? b : nil
+    private func readByte(timeoutMs: Int32) -> UInt8? {
+        if case .byte(let b)? = terminal.read(timeoutMs: timeoutMs) { return b }
+        return nil
     }
 
     /// The window size; 80 × 24 only when the terminal doesn't tell (a small window stays small: see `tooSmall`).
     private func termSize() -> (Int, Int) {
-        var ws = winsize()
-        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0, ws.ws_col > 0, ws.ws_row > 0 {
-            return (Int(ws.ws_col), Int(ws.ws_row))
-        }
-        return (80, 24)
+        let size = terminal.size()
+        return (size.cols, size.rows)
     }
 
     /// Plain text in exactly `width` columns (`TerminalText.fit`): control characters become spaces
@@ -2281,9 +2182,13 @@ private final class BacklogCarrier: @unchecked Sendable {
         return unfinished > 0
     }
 
-    init(pool: TaskPool, projectsDir: String) {
+    /// Wakes the cockpit's key loop once a run finished (`TerminalDriver.wake`).
+    private let wake: @Sendable () -> Void
+
+    init(pool: TaskPool, projectsDir: String, wake: @escaping @Sendable () -> Void) {
         self.pool = pool
         self.projectsDir = projectsDir
+        self.wake = wake
     }
 
     /// Fetches (`afterChange` false: start, `r`) or carries what waits (`afterChange` true: after writing) the shared
@@ -2336,7 +2241,7 @@ private final class BacklogCarrier: @unchecked Sendable {
             lock.lock()
             finished.append(Run(results: results))
             lock.unlock()
-            TerminalGuard.wake()
+            wake()
         }
     }
 
