@@ -20,9 +20,15 @@ let package = Package(
             dependencies: ["RelayboxCore"],
             path: "Sources/rb"
         ),
+        // Test helper only – no product, never shipped: a small child for the tests of `Shell` on every system
+        // (instead of /bin/sh). Built before the tests because the test target depends on it.
+        .executableTarget(
+            name: "rbtestkind",
+            path: "Sources/rbtestkind"
+        ),
         .testTarget(
             name: "RelayboxCoreTests",
-            dependencies: ["RelayboxCore"],
+            dependencies: ["RelayboxCore", "rbtestkind"],
             path: "Tests/RelayboxCoreTests"
         )
     ]

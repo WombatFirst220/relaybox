@@ -1,0 +1,91 @@
+// rbtestkind – a small child process for the tests of `Shell` (macOS, Linux, Windows). Not a product, never shipped.
+//
+//   rbtestkind echo <Text …>                    the texts with spaces between them and a line break
+//   rbtestkind schlaf <s>                       waits s seconds
+//   rbtestkind laerm <Bytes stdout> <Bytes stderr>  first that many bytes to stderr, then to stdout
+//   rbtestkind enkel <s>                        starts itself with `schlaf <s>` (sharing stdout/stderr) and waits for it
+//   rbtestkind argumente <…>                    every argument on a line of its own
+//   rbtestkind umgebung <Name>                  the value of the environment variable (exit 1 when it isn't set)
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif os(Windows)
+import ucrt
+#endif
+
+#if !os(Windows)
+// Like a shell (the tests used /bin/sh before), start with no blocked signals: under Linux a child started from a
+// dispatch thread inherits that thread's blocked signals (Foundation doesn't reset them), and Ctrl-C would not reach it.
+var noBlockedSignals = sigset_t()
+sigemptyset(&noBlockedSignals)
+sigprocmask(SIG_SETMASK, &noBlockedSignals, nil)
+#endif
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+
+func write(_ handle: FileHandle, _ text: String) {
+    handle.write(Data(text.utf8))
+}
+
+func fail(_ text: String) -> Never {
+    write(FileHandle.standardError, "rbtestkind: \(text)\n")
+    exit(2)
+}
+
+func number(_ index: Int) -> Double {
+    guard index < arguments.count, let value = Double(arguments[index]), value >= 0 else {
+        fail("Zahl fehlt bei „\(arguments.first ?? "")“")
+    }
+    return value
+}
+
+/// `count` bytes in blocks, so a large amount doesn't sit in memory at once.
+func flood(_ handle: FileHandle, _ count: Int) {
+    let block = Data(repeating: UInt8(ascii: "x"), count: 64 * 1024)
+    var left = count
+    while left > 0 {
+        let n = min(left, block.count)
+        handle.write(block.prefix(n))
+        left -= n
+    }
+}
+
+guard let command = arguments.first else {
+    fail("Befehl fehlt (echo, schlaf, laerm, enkel, argumente, umgebung)")
+}
+
+switch command {
+case "echo":
+    write(FileHandle.standardOutput, arguments.dropFirst().joined(separator: " ") + "\n")
+case "schlaf":
+    Thread.sleep(forTimeInterval: number(1))
+case "laerm":
+    let out = Int(number(1)), err = Int(number(2))
+    flood(FileHandle.standardError, err)
+    flood(FileHandle.standardOutput, out)
+case "enkel":
+    let seconds = number(1)
+    let me = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: me)
+    child.arguments = ["schlaf", String(seconds)]
+    do {
+        try child.run()
+    } catch {
+        fail("konnte mich nicht selbst starten: \(error.localizedDescription)")
+    }
+    child.waitUntilExit()
+case "argumente":
+    for argument in arguments.dropFirst() {
+        write(FileHandle.standardOutput, argument + "\n")
+    }
+case "umgebung":
+    guard arguments.count > 1 else { fail("Name fehlt") }
+    guard let value = ProcessInfo.processInfo.environment[arguments[1]] else { exit(1) }
+    write(FileHandle.standardOutput, value + "\n")
+default:
+    fail("unbekannter Befehl „\(command)“")
+}
+exit(0)

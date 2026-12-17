@@ -650,9 +650,8 @@ extension SharedBacklog {
                     environment: [String: String] = [:]) -> GitSync.ShellResult {
         var environment = environment
         if environment["GIT_OPTIONAL_LOCKS"] == nil { environment["GIT_OPTIONAL_LOCKS"] = "0" }
-        let assignments = environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-        return Shell.run(executable: "/usr/bin/env", arguments: assignments + ["git"] + args, cwd: dir.path,
-                         timeout: timeout ?? localTimeout, cancelGroup: timeout == nil ? nil : GitSync.networkCancelGroup)
+        return GitSync.startGit(args, cwd: dir.path, timeout: timeout ?? localTimeout,
+                                cancelGroup: timeout == nil ? nil : GitSync.networkCancelGroup, environment: environment)
     }
 
     /// The time limit of a local git call in a copy.

@@ -68,7 +68,8 @@ public struct GitHubSlug: Codable, Hashable, Sendable, CustomStringConvertible {
     /// The real host name SSH uses for `alias` (`ssh -G` only reads the configuration, it doesn't connect).
     public static func sshHostName(_ alias: String) -> String? {
         guard !alias.isEmpty, !alias.hasPrefix("-"), alias.allSatisfy({ $0.isLetter || $0.isNumber || "-_.".contains($0) }) else { return nil }
-        let r = Shell.run(executable: "/usr/bin/env", arguments: ["ssh", "-G", alias])
+        guard let ssh = AIRunner.findExecutable("ssh") else { return nil }
+        let r = Shell.run(executable: ssh, arguments: ["-G", alias])
         guard r.ok else { return nil }
         for line in r.stdout.split(separator: "\n") where line.hasPrefix("hostname ") {
             return String(line.dropFirst("hostname ".count)).trimmingCharacters(in: .whitespaces)
@@ -133,13 +134,13 @@ public struct GitHubCLI: Sendable {
     /// The `gh` of this machine (found like the AI CLIs: PATH, ~/.local/bin, Homebrew, /usr/local/bin, /usr/bin).
     /// Prompts are switched off: Relaybox never waits for an answer nobody sees.
     public static func system() -> GitHubCLI {
-        guard let gh = AIRunner.findBinary("gh") else {
+        guard let gh = AIRunner.findExecutable("gh") else {
             return GitHubCLI(isInstalled: false) { _ in
                 GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "gh nicht gefunden")
             }
         }
         return GitHubCLI { args in
-            Shell.run(executable: "/usr/bin/env", arguments: ["GH_PROMPT_DISABLED=1", "NO_COLOR=1", gh] + args)
+            Shell.run(executable: gh, arguments: args, environment: ["GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"])
         }
     }
     #endif

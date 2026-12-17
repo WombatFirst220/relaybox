@@ -22,13 +22,18 @@ public enum Console {
 /// with clean TTY handoff (`posix_spawn` + `waitpid`), and runs non-interactive prompts.
 public enum AIRunner {
     #if !os(iOS)
-    /// Where the AI CLIs are looked for: `$PATH`, then the usual install folders (an app started by launchd sees a
-    /// short `$PATH` only).
+    /// Where the AI CLIs (and `git`, `gh`, `ssh`) are looked for: `$PATH`, then the usual install folders (an app
+    /// started by launchd sees a short `$PATH` only).
     public static var searchPaths: [String] {
-        let home = RelayboxPaths.home
-        let dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
-            .split(separator: ":")
-            .map(String.init)
+        searchPaths(environment: ProcessInfo.processInfo.environment, home: RelayboxPaths.home)
+    }
+
+    /// `searchPaths` for the given environment and home folder: the entries of `PATH` (split by
+    /// `PathRules.searchPathEntries`, `:` resp. `;`), then – POSIX – the usual install folders. The fixed folders of
+    /// Windows come with the Windows start of the AI CLIs; until then only `PATH` counts there.
+    static func searchPaths(environment: [String: String], home: String, style: PathStyle = .current) -> [String] {
+        let dirs = PathRules.searchPathEntries(environmentValue("PATH", in: environment, style: style) ?? "", style: style)
+        guard style == .posix else { return dirs }
         return dirs + [
             "\(home)/.local/bin",
             "\(home)/.npm-global/bin",
@@ -39,15 +44,110 @@ public enum AIRunner {
         ]
     }
 
-    /// The first executable `name` in `searchPaths` (default: `AIRunner.searchPaths`), or nil.
-    public static func findBinary(_ name: String, searchPaths dirs: [String]? = nil) -> String? {
-        for dir in dirs ?? searchPaths where !dir.isEmpty {
-            let full = "\(dir)/\(name)"
-            if FileManager.default.isExecutableFile(atPath: full) {
-                return full
-            }
+    /// The value of the environment variable `name`; under Windows the name is matched without regard to case (there
+    /// `PATH` is usually spelled `Path`).
+    static func environmentValue(_ name: String, in environment: [String: String], style: PathStyle = .current) -> String? {
+        if let value = environment[name] { return value }
+        guard style == .windows else { return nil }
+        return environment.first { $0.key.uppercased() == name.uppercased() }?.value
+    }
+
+    /// A program found by `locate`: its full path and whether it is a real program (`.executable`) or – Windows
+    /// only – a script link (`.cmd`/`.bat`), which runs through `cmd.exe` and must never get free text.
+    public struct FoundTool: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable {
+            case executable
+            case script
         }
-        return nil
+        public let path: String
+        public let kind: Kind
+
+        public init(path: String, kind: Kind) {
+            self.path = path
+            self.kind = kind
+        }
+    }
+
+    /// The endings Windows tries when `PATHEXT` isn't set.
+    public static let defaultPathExt = ".COM;.EXE;.BAT;.CMD"
+
+    /// The first `name` in `dirs`, as pure function (`exists` is asked for each candidate path).
+    /// POSIX: `<Ordner>/<name>`, always `.executable`. Windows style: a name that already ends in `.exe`, `.com`,
+    /// `.cmd` or `.bat` is looked for as it is; otherwise with the endings from `pathExt` (the value of `PATHEXT`, empty
+    /// or nil: `.COM;.EXE;.BAT;.CMD`) – first `.exe`/`.com` through **all** folders, only then `.cmd`/`.bat`, so a real
+    /// program later in the search path wins over a script link earlier in it (npm puts `claude.cmd` there). Other
+    /// endings from `PATHEXT` (`.JS`, `.VBS`, …) are never taken, nor a file without ending.
+    public static func locate(_ name: String, searchPaths dirs: [String], pathExt: String? = nil,
+                              style: PathStyle = .current,
+                              exists: (String) -> Bool = AIRunner.isRunnableFile) -> FoundTool? {
+        let dirs = dirs.filter { !$0.isEmpty }
+        guard !name.isEmpty else { return nil }
+        switch style {
+        case .posix:
+            for dir in dirs {
+                let full = "\(dir)/\(name)"
+                if exists(full) { return FoundTool(path: full, kind: .executable) }
+            }
+            return nil
+        case .windows:
+            func join(_ dir: String, _ file: String) -> String {
+                dir.last.map(style.isSeparator) == true ? dir + file : dir + "\\" + file
+            }
+            let lower = name.lowercased()
+            if let ending = (programEndings + scriptEndings).first(where: { lower.hasSuffix($0) }) {
+                let kind: FoundTool.Kind = programEndings.contains(ending) ? .executable : .script
+                for dir in dirs where exists(join(dir, name)) { return FoundTool(path: join(dir, name), kind: kind) }
+                return nil
+            }
+            var endings = PathRules.searchPathEntries(pathExt ?? "", style: .windows)
+                .map { ending in (ending.hasPrefix(".") ? ending : "." + ending).lowercased() }
+            if endings.isEmpty { endings = PathRules.searchPathEntries(defaultPathExt, style: .windows).map { $0.lowercased() } }
+            let groups: [(endings: [String], kind: FoundTool.Kind)] = [
+                (endings.filter(programEndings.contains), .executable),
+                (endings.filter(scriptEndings.contains), .script)
+            ]
+            for group in groups {
+                for dir in dirs {
+                    for ending in group.endings where exists(join(dir, name + ending)) {
+                        return FoundTool(path: join(dir, name + ending), kind: group.kind)
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Endings of real programs and of script links under Windows (lower case).
+    static let programEndings = [".exe", ".com"]
+    static let scriptEndings = [".cmd", ".bat"]
+
+    /// True for a file that can be started (POSIX: executable; Windows: exists) – never for a folder.
+    public static func isRunnableFile(_ path: String) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { return false }
+        #if os(Windows)
+        return true
+        #else
+        return FileManager.default.isExecutableFile(atPath: path)
+        #endif
+    }
+
+    /// `name` in `searchPaths` (default: `AIRunner.searchPaths`) with the `PATHEXT` of this process.
+    public static func findTool(_ name: String, searchPaths dirs: [String]? = nil) -> FoundTool? {
+        let env = ProcessInfo.processInfo.environment
+        return locate(name, searchPaths: dirs ?? searchPaths, pathExt: environmentValue("PATHEXT", in: env))
+    }
+
+    /// The first executable `name` in `searchPaths` (default: `AIRunner.searchPaths`), or nil – the path of `locate`.
+    public static func findBinary(_ name: String, searchPaths dirs: [String]? = nil) -> String? {
+        findTool(name, searchPaths: dirs)?.path
+    }
+
+    /// Like `findBinary`, but only a real program – never a script link (Windows `.cmd`/`.bat`, which runs through
+    /// `cmd.exe` and can't take arguments safely). For `git`, `gh` and `ssh`, which get paths and texts from the pool.
+    public static func findExecutable(_ name: String, searchPaths dirs: [String]? = nil) -> String? {
+        guard let tool = findTool(name, searchPaths: dirs), tool.kind == .executable else { return nil }
+        return tool.path
     }
 
     /// The AI CLIs found in `searchPaths` (default: `AIRunner.searchPaths`), in the order of `DriveKind.allCases`.

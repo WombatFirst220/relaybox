@@ -61,7 +61,7 @@ jobs:
       - name: AI and model per project with the AI stubs
         run: ./scripts/pruefe-modelle.sh
       - name: Build rb release binary
-        run: swift build -c release
+        run: swift build -c release --product rb
       - name: Build Mac app
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen

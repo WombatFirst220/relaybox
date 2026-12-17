@@ -2,41 +2,44 @@ import Foundation
 import XCTest
 @testable import RelayboxCore
 
+/// The children here are `rbtestkind` (`Sources/rbtestkind`, `TestEnvironment.testChildPath`), not /bin/sh – so the
+/// same tests run on every system.
 final class ShellTests: XCTestCase {
-    /// A child that floods stderr (far beyond the ~64 KB pipe buffer) before writing stdout must not hang.
-    func testLargeStderrDoesNotDeadlock() {
+    /// A child that floods stderr and stdout (each far beyond the ~64 KB pipe buffer, stderr first) must not hang.
+    func testLargeOutputDoesNotDeadlock() throws {
+        let child = try TestEnvironment.testChildPath()
         let finished = expectation(description: "child finished")
         let box = ResultBox()
         DispatchQueue.global().async {
-            box.result = Shell.run(
-                executable: "/bin/sh",
-                arguments: ["-c", "i=0; while [ $i -lt 3000 ]; do echo 'Fortschritt …………………………………………………………………………………………' >&2; i=$((i+1)); done; echo fertig"]
-            )
+            box.result = Shell.run(executable: child, arguments: ["laerm", "300000", "400000"])
             finished.fulfill()
         }
         wait(for: [finished], timeout: 30)
         XCTAssertEqual(box.result?.exitCode, 0)
-        XCTAssertEqual(box.result?.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "fertig")
-        XCTAssertGreaterThan(box.result?.stderr.utf8.count ?? 0, 128 * 1024)
+        XCTAssertEqual(box.result?.stdout.utf8.count, 300_000)
+        XCTAssertEqual(box.result?.stderr.utf8.count, 400_000)
     }
 
     /// A child that runs past its time limit is ended and says so; without a limit nothing changes.
-    func testTimeoutEndsChild() {
+    func testTimeoutEndsChild() throws {
+        let child = try TestEnvironment.testChildPath()
         let start = Date()
-        let r = Shell.run(executable: "/bin/sleep", arguments: ["30"], timeout: 1)
+        let r = Shell.run(executable: child, arguments: ["schlaf", "30"], timeout: 1)
         XCTAssertLessThan(Date().timeIntervalSince(start), 6)
         XCTAssertTrue(r.timedOut)
         XCTAssertFalse(r.ok)
 
-        let quick = Shell.run(executable: "/bin/sh", arguments: ["-c", "echo da"], timeout: 10)
+        let quick = Shell.run(executable: child, arguments: ["echo", "da"], timeout: 10)
         XCTAssertFalse(quick.timedOut)
         XCTAssertEqual(quick.stdout, "da\n")
-        XCTAssertFalse(Shell.run(executable: "/bin/sh", arguments: ["-c", "exit 0"]).timedOut)
+        XCTAssertFalse(Shell.run(executable: child, arguments: ["argumente"]).timedOut)
     }
 
+    #if !os(Windows)
     /// Ctrl-C while a child runs with `forwardInterrupt` ends the child (not only the caller) and says so;
     /// afterwards the caller's own reaction to Ctrl-C is back.
-    func testInterruptIsForwardedToChild() {
+    func testInterruptIsForwardedToChild() throws {
+        let child = try TestEnvironment.testChildPath()
         // a stray SIGINT before Shell.run takes over must not end the test runner
         let before = signal(SIGINT, ignoreInterruptForTest)
         defer { signal(SIGINT, before) }
@@ -44,7 +47,7 @@ final class ShellTests: XCTestCase {
         let box = ResultBox()
         let start = Date()
         DispatchQueue.global().async {
-            box.result = Shell.run(executable: "/bin/sh", arguments: ["-c", "sleep 30; echo nie"], forwardInterrupt: true)
+            box.result = Shell.run(executable: child, arguments: ["schlaf", "30"], forwardInterrupt: true)
             finished.fulfill()
         }
         Thread.sleep(forTimeInterval: 0.7)
@@ -59,16 +62,18 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(unsafeBitCast(restored, to: Int.self), unsafeBitCast(expected, to: Int.self),
                        "Shell.run must put the previous Ctrl-C handler back")
 
-        let normal = Shell.run(executable: "/bin/sh", arguments: ["-c", "echo da"], forwardInterrupt: true)
+        let normal = Shell.run(executable: child, arguments: ["echo", "da"], forwardInterrupt: true)
         XCTAssertFalse(normal.interrupted)
         XCTAssertEqual(normal.stdout, "da\n")
     }
+    #endif
 
     /// A helper the child started keeps running and holds the pipes (like ssh to a server that never answers):
     /// the result still comes shortly after the limit.
-    func testTimeoutDoesNotWaitForHelpersThatKeepRunning() {
+    func testTimeoutDoesNotWaitForHelpersThatKeepRunning() throws {
+        let child = try TestEnvironment.testChildPath()
         let start = Date()
-        let r = Shell.run(executable: "/bin/sh", arguments: ["-c", "sleep 15 & sleep 15"], timeout: 1)
+        let r = Shell.run(executable: child, arguments: ["enkel", "15"], timeout: 1)
         XCTAssertLessThan(Date().timeIntervalSince(start), 10)
         XCTAssertTrue(r.timedOut)
         XCTAssertFalse(r.ok)
@@ -76,18 +81,19 @@ final class ShellTests: XCTestCase {
 
     /// `cancel(group:)` ends a running child of the group at once; a run without a group goes on undisturbed; until
     /// `resetCancel(group:)` no further child of the group starts.
-    func testCancelGroupEndsOnlyItsChildren() {
+    func testCancelGroupEndsOnlyItsChildren() throws {
+        let child = try TestEnvironment.testChildPath()
         let grouped = ResultBox()
         let plain = ResultBox()
         let done = DispatchGroup()
         done.enter()
         DispatchQueue.global().async {
-            grouped.result = Shell.run(executable: "/bin/sleep", arguments: ["30"], cancelGroup: "t")
+            grouped.result = Shell.run(executable: child, arguments: ["schlaf", "30"], cancelGroup: "t")
             done.leave()
         }
         done.enter()
         DispatchQueue.global().async {
-            plain.result = Shell.run(executable: "/bin/sleep", arguments: ["2"])
+            plain.result = Shell.run(executable: child, arguments: ["schlaf", "2"])
             done.leave()
         }
         Thread.sleep(forTimeInterval: 0.5)
@@ -105,13 +111,126 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(plain.result?.cancelled, false)
         XCTAssertEqual(plain.result?.ok, true, "the run without a group ran to its end")
 
-        let later = Shell.run(executable: "/bin/echo", arguments: ["x"], cancelGroup: "t")
+        let later = Shell.run(executable: child, arguments: ["echo", "x"], cancelGroup: "t")
         XCTAssertTrue(later.cancelled, "not started while the group is cancelled")
         Shell.resetCancel(group: "t")
-        let again = Shell.run(executable: "/bin/echo", arguments: ["x"], cancelGroup: "t")
+        let again = Shell.run(executable: child, arguments: ["echo", "x"], cancelGroup: "t")
         XCTAssertTrue(again.ok)
         XCTAssertFalse(again.cancelled)
         XCTAssertEqual(again.stdout, "x\n")
+    }
+
+    /// `environment` reaches the child on top of the inherited environment; without it the child inherits unchanged.
+    func testEnvironmentReachesChild() throws {
+        let child = try TestEnvironment.testChildPath()
+        let r = Shell.run(executable: child, arguments: ["umgebung", "GIT_TERMINAL_PROMPT"],
+                          environment: ["GIT_TERMINAL_PROMPT": "0"])
+        XCTAssertEqual(r.exitCode, 0, r.stderr)
+        XCTAssertEqual(r.stdout, "0\n")
+        // the rest of the environment is still there
+        let inherited = try XCTUnwrap(ProcessInfo.processInfo.environment["PATH"])
+        let path = Shell.run(executable: child, arguments: ["umgebung", "PATH"], environment: ["NO_COLOR": "1"])
+        XCTAssertEqual(path.stdout, inherited + "\n")
+        // a value laid over wins against the inherited one; nothing stays for the next call
+        let over = Shell.run(executable: child, arguments: ["umgebung", "PATH"], environment: ["PATH": "/nirgends"])
+        XCTAssertEqual(over.stdout, "/nirgends\n")
+        XCTAssertEqual(Shell.run(executable: child, arguments: ["umgebung", "PATH"]).stdout, inherited + "\n")
+        let unset = Shell.run(executable: child, arguments: ["umgebung", "RELAYBOX_TESTKIND_NIE_GESETZT"])
+        XCTAssertEqual(unset.exitCode, 1)
+        XCTAssertEqual(unset.stdout, "")
+    }
+
+    /// Arguments arrive one by one and unchanged – spaces, quotes and shell characters included.
+    func testArgumentsArriveUnchanged() throws {
+        let child = try TestEnvironment.testChildPath()
+        let args = ["ein Wort", "\"zitiert\"", "a&echo X", "$HOME", "%PATH%", "^", "Ümläut"]
+        let r = Shell.run(executable: child, arguments: ["argumente"] + args)
+        XCTAssertEqual(r.exitCode, 0, r.stderr)
+        XCTAssertEqual(r.stdout, args.map { $0 + "\n" }.joined())
+    }
+
+    /// git is found with `findExecutable` and started directly (not through `env`).
+    func testGitIsStartedDirectly() throws {
+        let git = try XCTUnwrap(AIRunner.findExecutable("git"), "git fehlt auf diesem Rechner")
+        let r = Shell.run(executable: git, arguments: ["--version"])
+        XCTAssertEqual(r.exitCode, 0, r.stderr)
+        XCTAssertTrue(r.stdout.hasPrefix("git version"), r.stdout)
+        XCTAssertEqual(GitSync.runGit(["--version"], cwd: NSTemporaryDirectory()).stdout, r.stdout)
+    }
+
+    // MARK: Finding programs (`AIRunner.locate`)
+
+    /// POSIX: the first folder with the name wins, always a real program; empty entries don't count.
+    func testLocatePosix() {
+        let files: Set<String> = ["/b/claude", "/c/claude"]
+        let found = AIRunner.locate("claude", searchPaths: ["", "/a", "/b", "/c"], style: .posix, exists: files.contains)
+        XCTAssertEqual(found, AIRunner.FoundTool(path: "/b/claude", kind: .executable))
+        XCTAssertNil(AIRunner.locate("codex", searchPaths: ["/a", "/b"], style: .posix, exists: files.contains))
+        XCTAssertNil(AIRunner.locate("", searchPaths: ["/b"], style: .posix, exists: { _ in true }))
+    }
+
+    /// A folder is never a program, even when it is called like one.
+    func testRunnableFileIsNoFolder() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-locate-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("claude"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertFalse(AIRunner.isRunnableFile(dir.appendingPathComponent("claude").path))
+        XCTAssertNil(AIRunner.findBinary("claude", searchPaths: [dir.path]))
+        XCTAssertTrue(AIRunner.isRunnableFile(try TestEnvironment.testChildPath()))
+    }
+
+    /// Windows: `.exe`/`.com` through all folders before any `.cmd`/`.bat` – the real program later in the search path
+    /// wins over npm's script link earlier in it; only when there is no program the script link, marked as such.
+    func testLocateWindowsPrefersProgramsAcrossFolders() {
+        let files: Set<String> = [
+            #"C:\Users\anna\AppData\Roaming\npm\claude.cmd"#,
+            #"C:\Users\anna\AppData\Roaming\npm\claude"#,
+            #"C:\Users\anna\.local\bin\claude.exe"#,
+            #"C:\Users\anna\AppData\Roaming\npm\codex.cmd"#,
+            #"C:\Tools\agy.BAT"#
+        ]
+        let lowered = Set(files.map { $0.lowercased() })
+        let exists: (String) -> Bool = { lowered.contains($0.lowercased()) }
+        let dirs = [#"C:\Users\anna\AppData\Roaming\npm"#, #"C:\Users\anna\.local\bin\"#, #"C:\Tools"#]
+        XCTAssertEqual(AIRunner.locate("claude", searchPaths: dirs, style: .windows, exists: exists),
+                       AIRunner.FoundTool(path: #"C:\Users\anna\.local\bin\claude.exe"#, kind: .executable))
+        XCTAssertEqual(AIRunner.locate("codex", searchPaths: dirs, style: .windows, exists: exists),
+                       AIRunner.FoundTool(path: #"C:\Users\anna\AppData\Roaming\npm\codex.cmd"#, kind: .script))
+        XCTAssertEqual(AIRunner.locate("agy", searchPaths: dirs, style: .windows, exists: exists)?.kind, .script)
+        // a name with its ending is looked for as it is
+        XCTAssertEqual(AIRunner.locate("codex.cmd", searchPaths: dirs, style: .windows, exists: exists)?.kind, .script)
+        XCTAssertEqual(AIRunner.locate("claude.exe", searchPaths: dirs, style: .windows, exists: exists)?.path,
+                       #"C:\Users\anna\.local\bin\claude.exe"#)
+        // never the file without ending (npm's script for Git Bash)
+        XCTAssertNil(AIRunner.locate("claude", searchPaths: [dirs[0]], pathExt: ".EXE", style: .windows, exists: exists))
+    }
+
+    /// Windows: the endings come from `PATHEXT` (empty: `.COM;.EXE;.BAT;.CMD`); other endings (`.JS`) are never taken.
+    func testLocateWindowsUsesPathExt() {
+        let files: Set<String> = [#"D:\x\tool.cmd"#, #"D:\x\tool.js"#, #"D:\y\tool.com"#, #"D:\x\nur.js"#]
+        let exists: (String) -> Bool = { files.contains($0) }
+        XCTAssertEqual(AIRunner.locate("tool", searchPaths: [#"D:\x"#, #"D:\y"#], pathExt: ".JS;.CMD;.COM", style: .windows,
+                                       exists: exists), AIRunner.FoundTool(path: #"D:\y\tool.com"#, kind: .executable))
+        XCTAssertEqual(AIRunner.locate("tool", searchPaths: [#"D:\x"#], pathExt: ".JS;.CMD", style: .windows, exists: exists),
+                       AIRunner.FoundTool(path: #"D:\x\tool.cmd"#, kind: .script))
+        XCTAssertEqual(AIRunner.locate("tool", searchPaths: [#"D:\x"#], pathExt: "", style: .windows, exists: exists)?.kind,
+                       .script)
+        XCTAssertNil(AIRunner.locate("nur", searchPaths: [#"D:\x"#], pathExt: ".JS;.EXE;.CMD", style: .windows, exists: exists))
+        // without .cmd/.bat in PATHEXT no script link is taken
+        XCTAssertNil(AIRunner.locate("tool", searchPaths: [#"D:\x"#], pathExt: ".EXE", style: .windows, exists: exists))
+    }
+
+    /// The search path: `PATH` split by the style's separator (Windows: `Path` in any case), then – POSIX – the fixed
+    /// install folders.
+    func testSearchPathsPerStyle() {
+        let posix = AIRunner.searchPaths(environment: ["PATH": "/usr/bin::/h/bin"], home: "/h", style: .posix)
+        XCTAssertEqual(Array(posix.prefix(3)), ["/usr/bin", "/h/bin", "/h/.local/bin"])
+        XCTAssertTrue(posix.contains("/opt/homebrew/bin"))
+        let windows = AIRunner.searchPaths(environment: ["Path": #"C:\Windows\system32;"C:\Program Files\Git\cmd";"#],
+                                           home: #"C:\Users\anna"#, style: .windows)
+        XCTAssertEqual(windows, [#"C:\Windows\system32"#, #"C:\Program Files\Git\cmd"#])
+        XCTAssertEqual(AIRunner.environmentValue("PATHEXT", in: ["PathExt": ".EXE"], style: .windows), ".EXE")
+        XCTAssertNil(AIRunner.environmentValue("PATHEXT", in: ["PathExt": ".EXE"], style: .posix))
     }
 
     /// Only calls that talk to the server get a limit; global options in front are skipped.
@@ -135,4 +254,6 @@ final class ShellTests: XCTestCase {
     }
 }
 
+#if !os(Windows)
 private func ignoreInterruptForTest(_ sig: Int32) {}
+#endif

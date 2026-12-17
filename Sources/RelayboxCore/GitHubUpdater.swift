@@ -113,8 +113,8 @@ public enum GitHubUpdater {
     /// otherwise make GitHub ask for one).
     public static func checkViaGit(currentVersion: String, repo: String = defaultRepo) -> Result<String?, GitSync.ServerProblem> {
         let args = ["ls-remote", "--tags", "--refs", "https://github.com/\(repo).git", "v*"]
-        let r = Shell.run(executable: "/usr/bin/env", arguments: ["GIT_TERMINAL_PROMPT=0", "git"] + args,
-                          cwd: NSTemporaryDirectory(), timeout: GitSync.networkTimeout(for: args))
+        let r = GitSync.startGit(args, cwd: NSTemporaryDirectory(), timeout: GitSync.networkTimeout(for: args),
+                                 environment: ["GIT_TERMINAL_PROMPT": "0"])
         if r.timedOut { return .failure(GitSync.ServerProblem(reason: "keine Antwort")) }
         guard r.ok else { return .failure(GitSync.ServerProblem(reason: GitSync.errorReason(r.stderr, exitCode: r.exitCode))) }
         guard let latest = latestVersion(fromTagList: r.stdout), isNewer(latest, than: currentVersion) else { return .success(nil) }

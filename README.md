@@ -446,12 +446,15 @@ neuere Fassung gibt, zeigt `rb update`. **Entfernen:** App in den Papierkorb, `~
 ```bash
 # CLI & Core-Tests (macOS & Linux)
 swift test
-swift build -c release
+swift build -c release --product rb
 
 # Mac-App (macOS mit Xcode & XcodeGen)
 cd App && xcodegen generate
 xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release build
 ```
+
+Das Paket enthält neben `rb` das Programm `rbtestkind` – ein reines Hilfsprogramm für die Tests (`swift test` baut es
+von selbst), das nie ausgeliefert wird; deshalb `--product rb` beim Bauen.
 
 Wie man Relaybox für Tests von der eigenen Einrichtung trennt, steht unter [Wo liegt was?](#wo-liegt-was).
 

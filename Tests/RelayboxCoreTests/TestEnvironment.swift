@@ -28,6 +28,33 @@ final class TestEnvironment {
         set("RELAYBOX_STATE", folder.path)
     }
 
+    /// The test child `rbtestkind` (`Sources/rbtestkind`), which SwiftPM builds before the tests (the test target depends
+    /// on it): under macOS next to the test bundle, under Linux and Windows next to the test program
+    /// (`rbtestkind.exe`). Missing: the test stops with a clear sentence instead of being skipped.
+    static func testChildPath() throws -> String {
+        #if os(macOS)
+        let folder = Bundle(for: TestBundleMarker.self).bundleURL.deletingLastPathComponent()
+        #else
+        let folder = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        #endif
+        #if os(Windows)
+        let name = "rbtestkind.exe"
+        #else
+        let name = "rbtestkind"
+        #endif
+        let path = folder.appendingPathComponent(name).path
+        guard FileManager.default.isExecutableFile(atPath: path) else { throw TestChildMissing(path: path) }
+        return path
+    }
+
+    struct TestChildMissing: Error, CustomStringConvertible, LocalizedError {
+        let path: String
+        var description: String {
+            "Das Test-Hilfsprogramm rbtestkind fehlt (\(path)) – `swift test` baut es vor den Tests, sonst `swift build --product rbtestkind`."
+        }
+        var errorDescription: String? { description }
+    }
+
     func restore() {
         for (name, value) in saved {
             if let value { setenv(name, value, 1) } else { unsetenv(name) }
@@ -35,6 +62,9 @@ final class TestEnvironment {
         saved = [:]
     }
 }
+
+/// Only there to find the test bundle (`Bundle(for:)`).
+private final class TestBundleMarker: NSObject {}
 
 /// Modification date of the real configuration file (nil if there is none) – to show a test didn't touch it.
 func realConfigModificationDate() -> Date? {

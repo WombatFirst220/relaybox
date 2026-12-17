@@ -1,9 +1,4 @@
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
 
 /// Runs a child process and captures stdout and stderr.
 ///
@@ -24,13 +19,22 @@ public enum Shell {
     /// With `cancelGroup` the child can be stopped from elsewhere: `cancel(group:)` ends every running child of the
     /// group (like the time limit: SIGTERM, 3 s later SIGKILL) and every later one of the group isn't started at all,
     /// until `resetCancel(group:)`. The result then says `cancelled`.
+    ///
+    /// `environment` is laid over the inherited environment for this one child (`GIT_TERMINAL_PROMPT=0`); empty: the
+    /// child inherits this process's environment unchanged. The program is started directly – never through
+    /// the `env` program or a shell; look it up with `AIRunner.findBinary`/`findExecutable`.
+    ///
+    /// The system calls for ending a child and passing Ctrl-C on live in `ProcessControl`.
     public static func run(executable: String, arguments: [String], cwd: String? = nil,
                            timeout: TimeInterval? = nil, forwardInterrupt: Bool = false,
-                           cancelGroup: String? = nil) -> GitSync.ShellResult {
+                           cancelGroup: String? = nil, environment: [String: String] = [:]) -> GitSync.ShellResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = arguments
         if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
+        if !environment.isEmpty {
+            p.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        }
         let outPipe = Pipe()
         let errPipe = Pipe()
         p.standardOutput = outPipe
@@ -55,31 +59,7 @@ public enum Shell {
             return GitSync.ShellResult(exitCode: -1, stdout: "", stderr: error.localizedDescription)
         }
         defer { if let cancelGroup, let runID { CancelRegistry.shared.finish(runID, group: cancelGroup) } }
-        // Set up only now that the child runs: it must keep the normal reaction to Ctrl-C itself.
-        var previousInterrupt: (@convention(c) (Int32) -> Void)?
-        if forwardInterrupt {
-            let pid = p.processIdentifier
-            InterruptForwarding.target = getpgid(pid) == pid ? -pid : pid
-            InterruptForwarding.count = 0
-            previousInterrupt = signal(SIGINT, forwardInterruptHandler)
-        }
-        let expired = Flag()
-        var timer: DispatchSourceTimer?
-        if let timeout {
-            let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-            t.schedule(deadline: .now() + max(0, timeout))
-            t.setEventHandler {
-                guard p.isRunning else { return }
-                expired.set()
-                p.terminate()
-                let pid = p.processIdentifier
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
-                    if p.isRunning { kill(pid, SIGKILL) }
-                }
-            }
-            t.resume()
-            timer = t
-        }
+        ProcessControl.attachToKillGroup(p)
         // Both pipes are read on their own queue while this one waits for the child.
         let outBox = DataBox()
         let errBox = DataBox()
@@ -92,27 +72,46 @@ public enum Shell {
                 readers.leave()
             }
         }
-        // A helper the child started may hold the pipes open and hang just like the child did. After the time limit
-        // nothing waits for it any longer (its output is then left out). On Linux even the child's end is only seen
-        // once every helper is gone – so after SIGTERM, the SIGKILL 3 s later and a short grace, the result is given
-        // without it.
-        var ended = true
-        if timeout == nil, cancelGroup == nil {
-            p.waitUntilExit()
-        } else {
+        let expired = Flag()
+        // Waits for the child; false when it gave up waiting (see below).
+        let waitForChild = { () -> Bool in
+            var timer: DispatchSourceTimer?
+            if let timeout {
+                let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                t.schedule(deadline: .now() + max(0, timeout))
+                t.setEventHandler {
+                    guard p.isRunning else { return }
+                    expired.set()
+                    p.terminate()
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+                        if p.isRunning { ProcessControl.forceKill(p) }
+                    }
+                }
+                t.resume()
+                timer = t
+            }
+            defer { timer?.cancel() }
+            // A helper the child started may hold the pipes open and hang just like the child did. After the time
+            // limit nothing waits for it any longer (its output is then left out). On Linux even the child's end is
+            // only seen once every helper is gone – so after SIGTERM, the SIGKILL 3 s later and a short grace, the
+            // result is given without it.
+            if timeout == nil, cancelGroup == nil {
+                p.waitUntilExit()
+                return true
+            }
             while exited.wait(timeout: .now() + 0.25) == .timedOut {
                 if let since = expired.since ?? cancelled.since, Date().timeIntervalSince(since) > 5 {
-                    ended = false
-                    break
+                    return false
                 }
             }
+            return true
         }
-        timer?.cancel()
+        let ended: Bool
         var interrupted = false
         if forwardInterrupt {
-            signal(SIGINT, previousInterrupt)
-            interrupted = InterruptForwarding.count > 0
-            InterruptForwarding.target = 0
+            (ended, interrupted) = ProcessControl.withInterruptHandling(child: p, body: waitForChild)
+        } else {
+            ended = waitForChild()
         }
         if expired.isSet || interrupted || cancelled.isSet {
             _ = readers.wait(timeout: .now() + (ended ? 2 : 0))
@@ -120,7 +119,7 @@ public enum Shell {
             readers.wait()
         }
         var result = GitSync.ShellResult(
-            exitCode: ended ? p.terminationStatus : SIGTERM,
+            exitCode: ended ? p.terminationStatus : ProcessControl.gaveUpExitCode,
             stdout: String(decoding: outBox.get(), as: UTF8.self),
             stderr: String(decoding: errBox.get(), as: UTF8.self)
         )
@@ -178,9 +177,8 @@ public enum Shell {
             for child in children where child.process.isRunning {
                 child.flag.set()
                 child.process.terminate()
-                let pid = child.process.processIdentifier
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
-                    if child.process.isRunning { kill(pid, SIGKILL) }
+                    if child.process.isRunning { ProcessControl.forceKill(child.process) }
                 }
             }
         }
@@ -190,14 +188,6 @@ public enum Shell {
             cancelled.remove(group)
             lock.unlock()
         }
-    }
-
-    /// The child Ctrl-C goes to while `run(…forwardInterrupt: true)` waits for it (negative: its whole process group),
-    /// and how often Ctrl-C came. Set before the handler is installed, so the handler only reads plain values.
-    /// One such run at a time (the terminal's `rb pruefen`).
-    fileprivate enum InterruptForwarding {
-        nonisolated(unsafe) static var target: pid_t = 0
-        nonisolated(unsafe) static var count: Int32 = 0
     }
 
     /// Filled by a reader queue; read under the lock (after a time limit the reader may still be running).
@@ -216,13 +206,4 @@ public enum Shell {
         var since: Date? { lock.lock(); defer { lock.unlock() }; return value }
         var isSet: Bool { since != nil }
     }
-}
-
-/// SIGINT while a child runs under `Shell.run(…forwardInterrupt: true)`: the first Ctrl-C asks it to stop (SIGINT),
-/// another one ends it for good (SIGKILL). Only async-signal-safe calls here.
-private func forwardInterruptHandler(_ sig: Int32) {
-    let target = Shell.InterruptForwarding.target
-    guard target != 0 else { return }
-    Shell.InterruptForwarding.count += 1
-    kill(target, Shell.InterruptForwarding.count > 1 ? SIGKILL : SIGINT)
 }

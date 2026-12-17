@@ -1696,17 +1696,10 @@ final class PoolAndSyncTests: XCTestCase {
 
     /// git with extra environment values (e.g. a commit date in the past).
     private func gitWithEnvironment(_ extra: [String: String], _ args: [String], in dir: URL) throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["git"] + args
-        p.currentDirectoryURL = dir
-        var env = ProcessInfo.processInfo.environment
-        for (k, v) in extra { env[k] = v }
-        p.environment = env
-        try p.run()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
-            throw NSError(domain: "git", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "git \(args)"])
+        let git = try XCTUnwrap(AIRunner.findExecutable("git"), "git fehlt auf diesem Rechner")
+        let r = Shell.run(executable: git, arguments: args, cwd: dir.path, environment: extra)
+        guard r.exitCode == 0 else {
+            throw NSError(domain: "git", code: Int(r.exitCode), userInfo: [NSLocalizedDescriptionKey: "git \(args): \(r.stderr)"])
         }
     }
 

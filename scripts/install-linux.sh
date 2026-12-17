@@ -12,8 +12,9 @@ fi
 echo "Baue Relaybox CLI (rb) …"
 cd "$ROOT"
 # Swift-Laufzeit und Foundation fest einbauen: rb läuft dann weiter, auch wenn die Toolchain
-# später aktualisiert oder entfernt wird.
-swift build -c release --static-swift-stdlib
+# später aktualisiert oder entfernt wird. Nur das Programm rb bauen – das Paket enthält auch
+# rbtestkind, ein reines Hilfsprogramm für die Tests, das nicht ausgeliefert wird.
+swift build -c release --static-swift-stdlib --product rb
 
 mkdir -p "$BIN"
 cp -f "$ROOT/.build/release/rb" "$BIN/rb"

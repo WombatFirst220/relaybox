@@ -87,9 +87,23 @@ public enum GitSync {
     /// time limit belongs to `networkCancelGroup`.
     public static func runGit(_ args: [String], cwd: String, timeout: TimeInterval? = nil) -> ShellResult {
         let limit = timeout ?? networkTimeout(for: args)
-        return Shell.run(executable: "/usr/bin/env", arguments: ["git"] + args, cwd: cwd, timeout: limit,
-                         cancelGroup: limit == nil ? nil : networkCancelGroup)
+        return startGit(args, cwd: cwd, timeout: limit, cancelGroup: limit == nil ? nil : networkCancelGroup)
     }
+
+    /// The one place that starts git: found with `AIRunner.findExecutable` (PATH, then the usual install folders) and
+    /// started directly, `environment` laid over the inherited one for this call. Without git the result says so
+    /// (`gitMissingMessage`, exit code 127 like a shell).
+    static func startGit(_ args: [String], cwd: String, timeout: TimeInterval? = nil, cancelGroup: String? = nil,
+                         environment: [String: String] = [:]) -> ShellResult {
+        guard let git = AIRunner.findExecutable("git") else {
+            return ShellResult(exitCode: 127, stdout: "", stderr: gitMissingMessage)
+        }
+        return Shell.run(executable: git, arguments: args, cwd: cwd, timeout: timeout, cancelGroup: cancelGroup,
+                         environment: environment)
+    }
+
+    /// Said when this machine has no git.
+    public static let gitMissingMessage = "`git` wurde auf diesem Rechner nicht gefunden."
 
     /// The cancel group of every git call that talks to the server (`fetch`, `push`, `ls-remote`, `clone`):
     /// `Shell.cancel(group:)` with it stops them – the app's „Abbrechen“ while „Hole Stand …“/„Sichere Stand …“ runs.
