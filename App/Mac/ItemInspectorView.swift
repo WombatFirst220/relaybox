@@ -112,7 +112,7 @@ struct ItemInspectorView: View {
                                     store.runRB(project: proj, args: ["design", item.tag])
                                 } label: { Label("Design", systemImage: "paintbrush") }
                                 .controlSize(.small)
-                                .help(local ? "Entwurf mit \(store.organization.cli.effectiveDesign.label) – nur GPT oder Gemini"
+                                .help(local ? "Entwurf mit \(store.organization.cli.effectiveDesign.label)"
                                             : RelayboxStore.notLocalHelp)
                             }
                         }

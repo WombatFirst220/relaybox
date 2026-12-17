@@ -70,11 +70,20 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Picker("Design & Bilder (GPT, Gemini oder Claude Design)", selection: Binding(
+                    Picker("Design & Bilder", selection: Binding(
                         get: { store.organization.cli.effectiveDesign },
                         set: { store.setDesignDrive($0) }
                     )) {
-                        ForEach(DriveRules.allowedDesignDrives) { Text($0.label).tag($0) }
+                        ForEach(DesignDrive.allCases) { Text($0.label).tag($0) }
+                    }
+                    Text("Erlaubt sind GPT, Gemini oder Claude Design – nicht Claude Code selbst.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if store.organization.cli.effectiveDesign == .claudeDesign {
+                        Text("Claude Design braucht Claude Code ab 2.1.265 und eine Anmeldung mit claude.ai-Konto (Pro, Max, Ultra, Team oder Enterprise). Der Entwurf erscheint als Seite bei claude.ai.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Toggle("Nach bestandener Prüfung automatisch als Fertig markieren", isOn: Binding(

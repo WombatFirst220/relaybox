@@ -982,7 +982,7 @@ final class RelayboxStore {
         }
     }
 
-    /// Sets one AI role (plan, review, design); only that role is written.
+    /// Sets one AI role (plan, review); only that role is written. Design has its own type: `setDesignDrive`.
     func setDrive(_ keyPath: WritableKeyPath<CLIDriveConfig, DriveKind> & Sendable, _ value: DriveKind) {
         changeOrganization { $0.cli[keyPath: keyPath] = value }
     }

@@ -148,9 +148,10 @@ struct BoardView: View {
         .onAppear { applyDebugStart() }
         #endif
         // one argument: `runRB` quotes each by itself; `--` in front, so a text like „-Logo in Blau“ or „--help“ is
-        // never read as an option of `rb bild`; the AI is the core's design AI (never Claude)
+        // never read as an option of `rb bild`; the AI is the core's design AI (GPT, Gemini or Claude Design – never
+        // plain Claude Code)
         .sheet(isPresented: $showAssetSheet) {
-            AssetSheet(projectName: project.name, designDrive: store.organization.cli.effectiveDesign.label) { text in
+            AssetSheet(projectName: project.name, designDrive: store.organization.cli.effectiveDesign) { text in
                 store.runRB(project: project, args: ["bild", CLIArguments.endOfOptions, text])
             }
         }

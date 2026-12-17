@@ -1,14 +1,15 @@
+import RelayboxCore
 import SwiftUI
 
 /// „Bild erzeugen · <Projekt>“ from the menu „Aktionen“ – the app's way to `rb bild "<Beschreibung>"`.
-/// `designDrive`: the name of the AI that makes images (`effectiveDesign` from the core – never Claude); `onCreate`
-/// gets the trimmed description and starts `rb` in the Terminal.
+/// `designDrive`: the AI that makes images (`effectiveDesign` from the core – GPT, Gemini or Claude Design, never plain
+/// Claude Code); `onCreate` gets the trimmed description and starts `rb` in the Terminal.
 ///
 /// Keys: Return creates (the highlighted default button), Esc cancels. „Erzeugen“ stays greyed out while the text is
 /// empty. A text starting with „-“ is fine: the caller passes it after `--`, so `rb` never reads it as an option.
 struct AssetSheet: View {
     let projectName: String
-    let designDrive: String
+    let designDrive: DesignDrive
     let onCreate: (_ description: String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -27,10 +28,15 @@ struct AssetSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .accessibilityLabel("Was soll das Bild zeigen?")
-            Text("Bilder erzeugt \(designDrive) – nur GPT oder Gemini, nie Claude. Öffnet das Terminal.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Bilder erzeugt \(designDrive.label). Öffnet das Terminal.")
+                if designDrive == .claudeDesign {
+                    Text("Claude Design legt keine Bilddatei im Projekt ab – der Entwurf erscheint bei claude.ai und lässt sich dort als PNG exportieren.")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Abbrechen") { dismiss() }
