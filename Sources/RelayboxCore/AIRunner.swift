@@ -401,37 +401,119 @@ public enum AIRunner {
         "\(drive.label) nimmt kein Modell als Startangabe an – sie läuft mit dem Modell, das dort eingestellt ist."
     }
 
+    /// How an AI CLI is started (`arguments(for:prompt:mode:model:)`).
+    public enum AIMode: Equatable, Sendable {
+        /// A session that keeps running in the terminal, optionally with a first prompt.
+        case interactive
+        /// Answer the prompt and exit (print mode). `allowCommands`: whether the AI may run commands in the folder
+        /// (tests). `writableSandbox`: `codex` gets `-s workspace-write` – for the review in the Relaybox-Dienst, whose
+        /// tests write build output (codex only reads by default); the other AIs: no effect.
+        case answer(allowCommands: Bool, writableSandbox: Bool = false)
+        /// Build unattended – no questions back; only the Relaybox-Dienst starts this (`rb` and the app never: test).
+        /// `folder`: the working folder (`codex -C`), `timeout`: the limit of the run (`agy --print-timeout`),
+        /// `resultFile`: where `codex` puts its last message (`-o`), `maxBudgetUSD`: `claude --max-budget-usd`.
+        case build(folder: String, timeout: TimeInterval, resultFile: URL?, maxBudgetUSD: Double? = nil)
+    }
+
+    /// Command-line arguments for each AI CLI – the older form: `interactive` true is `.interactive`, false
+    /// `.answer(allowCommands:)` (see `arguments(for:prompt:mode:model:)`); `model` is passed through.
+    public static func arguments(for drive: DriveKind, prompt: String?, interactive: Bool,
+                                 allowCommands: Bool = true, model: ModelName? = nil) -> [String] {
+        arguments(for: drive, prompt: prompt, mode: interactive ? .interactive : .answer(allowCommands: allowCommands),
+                  model: model)
+    }
+
     /// Command-line arguments for each AI CLI.
-    /// - interactive: start a session that keeps running, optionally with a first prompt.
-    /// - one-shot (`interactive: false`): answer `prompt` and exit (print mode).
+    /// - `.interactive`: start a session that keeps running, optionally with a first prompt.
+    /// - `.answer`: answer `prompt` and exit (print mode).
+    /// - `.build`: build unattended (the calls of the Relaybox-Dienst, from `--help` – claude 2.1.349, codex 0.178.0,
+    ///   agy 1.5.32 – and the vendors' documentation; none tried in a real run yet, `isBuildVerified`):
+    ///   `claude -p <Auftrag> --setting-sources user --strict-mcp-config --permission-mode acceptEdits
+    ///   --allowedTools Bash,Read,Edit,Write --permission-prompts none --output-format json [--max-budget-usd <n>]`
+    ///   (no settings, hooks or MCP servers from the repo), `codex exec -s workspace-write -C <Ordner> [-o <Datei>]
+    ///   <Auftrag>`, `agy --mode accept-edits --print-timeout <s>s --output-format json -p <Auftrag>`; Copilot can't
+    ///   build unattended (`unattendedBuildProblem`) – its list is the harmless answer without tool rights.
     /// Antigravity (`agy`) has no `chat` subcommand: `-i` starts with a first prompt, `-p` prints one answer.
     /// A prompt that starts with `-` (after leading spaces/line breaks) gets one space in front, so no CLI can read
     /// a free task like `rb claude "--dangerously-skip-permissions"` as one of its options.
-    /// `allowCommands` (one-shot only) says whether the AI may run commands in the folder (tests). Only switches that
+    /// `allowCommands` (`.answer` only) says whether the AI may run commands in the folder (tests). Only switches that
     /// were tried out are passed: `claude` runs nothing in print mode unless `--allowedTools Bash` follows the prompt
     /// (in front of it the prompt would be taken as its value); `agy` runs commands without asking unless
     /// `--mode plan` comes before `-p`. `codex` and `copilot` stay as they are – their own settings decide.
-    /// `model` (`modelArguments`) comes before everything that carries the prompt – for `codex exec` right after
-    /// `exec`; an interactive start without a prompt carries it alone. Without a model the lists are as before.
-    public static func arguments(for drive: DriveKind, prompt: String?, interactive: Bool,
-                                 allowCommands: Bool = true, model: ModelName? = nil) -> [String] {
+    /// `model` (`modelArguments`) comes before everything that carries the prompt, in every mode – for `codex exec`
+    /// right after `exec`; an interactive start without a prompt carries it alone. Without a model the lists are as
+    /// before.
+    public static func arguments(for drive: DriveKind, prompt: String?, mode: AIMode,
+                                 model: ModelName? = nil) -> [String] {
         let raw = prompt ?? ""
         let trimmed = String(raw.drop(while: { $0.isWhitespace }))
         let prompt = trimmed.hasPrefix("-") ? " " + trimmed : raw
         let m = modelArguments(for: drive, model: model) ?? []
-        if interactive {
+        switch mode {
+        case .interactive:
             guard !prompt.isEmpty else { return m }
             switch drive {
             case .claude, .codex: return m + [prompt]
             case .agy, .copilot: return m + ["-i", prompt]
             }
+        case .answer(let allowCommands, let writableSandbox):
+            switch drive {
+            case .claude: return m + (allowCommands ? ["-p", prompt, "--allowedTools", "Bash"] : ["-p", prompt])
+            case .codex: return ["exec"] + m + (writableSandbox ? ["-s", "workspace-write"] : []) + [prompt]
+            case .agy: return m + (allowCommands ? ["-p", prompt] : ["--mode", "plan", "-p", prompt])
+            case .copilot: return m + ["-p", prompt]
+            }
+        case .build(let folder, let timeout, let resultFile, let maxBudgetUSD):
+            switch drive {
+            case .claude:
+                var args = m + ["-p", prompt, "--setting-sources", "user", "--strict-mcp-config",
+                                "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write",
+                                "--permission-prompts", "none", "--output-format", "json"]
+                if let budget = budgetText(maxBudgetUSD) { args += ["--max-budget-usd", budget] }
+                return args
+            case .codex:
+                return ["exec"] + m + ["-s", "workspace-write", "-C", folder]
+                    + (resultFile.map { ["-o", $0.path] } ?? []) + [prompt]
+            case .agy:
+                return m + ["--mode", "accept-edits", "--print-timeout", printTimeoutText(timeout),
+                            "--output-format", "json", "-p", prompt]
+            case .copilot:
+                return m + ["-p", prompt]
+            }
         }
+    }
+
+    /// The cost limit as `claude` takes it: a whole amount without decimals (`5`), else with a point (`2.5`); nothing
+    /// for a missing, zero, negative or broken amount.
+    static func budgetText(_ amount: Double?) -> String? {
+        guard let amount, amount.isFinite, amount > 0 else { return nil }
+        if amount == amount.rounded(), amount < 1e9 { return String(Int(amount)) }
+        return String(amount)
+    }
+
+    /// The time limit as `agy --print-timeout` takes it: whole seconds, rounded up, at least `1s` (`0s` would mean no
+    /// limit); no usable limit (not finite, not positive, above a week): `0s` – the run's own limit (`Shell.runLogged`)
+    /// still holds.
+    static func printTimeoutText(_ timeout: TimeInterval) -> String {
+        guard timeout.isFinite, timeout > 0, timeout <= 7 * 24 * 3600 else { return "0s" }
+        return "\(max(1, Int(timeout.rounded(.up))))s"
+    }
+
+    /// Why `drive` can't build unattended (the Relaybox-Dienst says this sentence); nil when it can.
+    public static func unattendedBuildProblem(_ drive: DriveKind) -> String? {
         switch drive {
-        case .claude: return m + (allowCommands ? ["-p", prompt, "--allowedTools", "Bash"] : ["-p", prompt])
-        case .codex: return ["exec"] + m + [prompt]
-        case .agy: return m + (allowCommands ? ["-p", prompt] : ["--mode", "plan", "-p", prompt])
-        case .copilot: return m + ["-p", prompt]
+        case .copilot: return "GitHub Copilot kann der Dienst nicht einsetzen – der Hersteller des Modells ist nicht erkennbar."
+        case .claude, .codex, .agy: return nil
         }
+    }
+
+    /// Whether the unattended build call of `drive` (`.build`) was tried in a real run. Until the trial run (RF-67)
+    /// none was – the Relaybox-Dienst only uses one that wasn't with `UNBELEGTE_KI="ja"`.
+    static let buildVerified: [DriveKind: Bool] = [.claude: false, .codex: false, .agy: false, .copilot: false]
+
+    /// See `buildVerified`.
+    public static func isBuildVerified(_ drive: DriveKind) -> Bool {
+        buildVerified[drive] ?? false
     }
 
     /// True when Relaybox passes a confirmed switch for `allowCommands` to this AI CLI (see `arguments`).
