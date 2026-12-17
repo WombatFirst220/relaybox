@@ -3,8 +3,8 @@ import RelayboxCore
 
 /// Everything the cockpit (`RelayboxTUI`) needs from the terminal, so the cockpit itself holds no system calls:
 /// raw mode, window size, reading input, writing output and putting the terminal back when the program ends.
-/// POSIX (macOS, Linux): `PosixTerminal`. Writing may come from another thread (a progress line while the pool loads),
-/// waking too (`wake`), so a driver is `Sendable`.
+/// POSIX (macOS, Linux): `PosixTerminal`; Windows: `WindowsTerminal`. Writing may come from another thread (a progress
+/// line while the pool loads), waking too (`wake`), so a driver is `Sendable`.
 protocol TerminalDriver: AnyObject, Sendable {
     /// Both stdin and stdout are a terminal – otherwise the cockpit doesn't start (`rb` shows the status instead).
     var isInteractive: Bool { get }
@@ -37,27 +37,12 @@ enum TerminalSequences {
 }
 
 enum TerminalDrivers {
-    /// The driver for this system. Windows has no cockpit driver yet: there the cockpit doesn't start and `rb`
-    /// shows the status as without a terminal.
+    /// The driver for this system: `PosixTerminal` on macOS and Linux, `WindowsTerminal` (the console) under Windows.
     static func standard() -> TerminalDriver {
         #if os(Windows)
-        return NoTerminal()
+        return WindowsTerminal()
         #else
         return PosixTerminal()
         #endif
     }
 }
-
-#if os(Windows)
-/// Stands in until the Windows console driver exists: never interactive, so none of the rest is ever called.
-final class NoTerminal: TerminalDriver {
-    var isInteractive: Bool { false }
-    func enterRaw() {}
-    func leaveRaw() {}
-    func size() -> (cols: Int, rows: Int) { (80, 24) }
-    func read(timeoutMs: Int32?) -> TerminalInput? { .eof }
-    func write(_ bytes: [UInt8]) {}
-    func installExitGuard() {}
-    func wake() {}
-}
-#endif
