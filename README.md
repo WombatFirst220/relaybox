@@ -339,6 +339,8 @@ und schreibt neue Vorhaben weiter in den Pool. Relaybox findet solche Vorhaben s
   damit.)
 - Automatiken, die alte Zweige aufräumen, müssen `relaybox/backlog` auslassen.
 
+„Stand sichern“ mit TFS/Azure DevOps Server ist nicht belegt.
+
 ## Tasten im Cockpit
 
 `rb` ohne Befehl öffnet das Cockpit: links die Projekte, rechts das Backlog des gewählten Projekts. `?` zeigt dort
