@@ -793,14 +793,27 @@ final class RelayboxTUI {
         let isRel = aiPickerForRelease; aiPickerForRelease = false
         let ref = focusedItem?.tag
         leaveTUI()
+        let code: Int32
         if isRel {
-            _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind, model: model, driveDefault: driveDefault)
+            code = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind, model: model, driveDefault: driveDefault)
         } else {
-            _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false,
-                                          model: model, driveDefault: driveDefault)
+            code = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false,
+                                             model: model, driveDefault: driveDefault)
+        }
+        // nothing started, or the AI ended with an error: what rb or the AI said (e.g. an invalid or rejected model)
+        // must stay readable – wait for Enter like `runExternal`
+        if code != 0 {
+            print()
+            print("  \(UI.dim("Enter drücken, um zu Relaybox zurückzukehren …"))", terminator: "")
+            Console.flush()
+            _ = readLine()
         }
         enterTUI(); reloadAll()
-        say(.ok, isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label).")
+        if code != 0 {
+            say(.error, isRel ? "Die Release-Sitzung endete mit einem Fehler." : "\(kind.label) endete mit einem Fehler oder startete nicht.")
+        } else {
+            say(.ok, isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label).")
+        }
     }
 
     private func handleInput(_ key: Key) {
