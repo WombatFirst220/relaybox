@@ -68,7 +68,7 @@ final class PoolFetchTests: XCTestCase {
                                              arguments: ["/d", "/c", "type", "C:\\Users\\anna\\OneDrive\\Pool\\inbox\\V-1.json"]))
         XCTAssertEqual(PoolFile.fetchCommand(forPath: "D:/Pool/projects/Wetter Station/tasks", isFolder: true, system: .windows,
                                              findBinary: find)?.arguments,
-                       ["/d", "/c", "dir", "/b", "D:/Pool/projects/Wetter Station/tasks"])
+                       ["/d", "/c", "dir", "/b", "D:\\Pool\\projects\\Wetter Station\\tasks"])
         XCTAssertEqual(PoolFile.fetchCommand(forPath: "\\\\bauserver\\pool\\projects.conf", isFolder: false, system: .windows,
                                              findBinary: find)?.arguments.last, "\\\\bauserver\\pool\\projects.conf")
         for bad in ["C:\\Pool\\a&calc.json", "C:\\Pool\\a|b.json", "C:\\Pool\\%PATH%.json", "C:\\Pool\\a^b.json",

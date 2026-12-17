@@ -117,7 +117,14 @@ public enum PoolFile {
     /// Whether the sync service keeps `folder` on this machine for good: kDrive `P` → true, `U`/`E` → false; nil when
     /// nothing says so (other services, other systems).
     /// Asked on the reader thread; no answer in time is nil.
+    /// Windows: the folder's attributes – `FILE_ATTRIBUTE_PINNED` → true, `FILE_ATTRIBUTE_UNPINNED` → false (every
+    /// cloud service that uses the system's cloud files shows its „Immer auf diesem Gerät behalten“ like that).
     public static func keptLocal(folder: URL) -> Bool? {
+        if let windows = windowsQueries {
+            let answer = try? onReader(folder.lastPathComponent, limit: limit) { windows.attributes(folder.path) }
+            guard case .attributes(let value)? = answer else { return nil }
+            return keptLocal(windowsAttributes: value)
+        }
         let pin = (try? onReader(folder.lastPathComponent, limit: limit) {
             attribute(kDrivePinAttribute, at: folder.path, followLinks: true)
         }) ?? nil
@@ -299,9 +306,11 @@ public enum PoolFile {
         return .local
     }
     #elseif os(Windows)
-    /// Windows (until RF-41): opens with every sharing mode – a sync program or virus scanner that holds the file open
-    /// doesn't block reading – and without special flags, then reads. RF-41 adds `FILE_FLAG_OPEN_NO_RECALL` and the
-    /// second look at the open file. [unbelegt – nicht auf Windows gebaut; RF-35]
+    /// Windows: opens with every sharing mode – a sync program or virus scanner that holds the file open doesn't block
+    /// reading – and with `FILE_FLAG_OPEN_NO_RECALL`, so opening never makes a cloud service load the file; then looks
+    /// at the open file once more (`GetFileInformationByHandle`: a placeholder's attributes – the state may have
+    /// changed since the first look, or that look failed) and only then reads. [unbelegt – nicht auf Windows gebaut;
+    /// RF-35 (j); Abnahme mit echtem Sync-Dienst RF-47]
     private static func openAndRead(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
         let name = url.lastPathComponent
         if let answer = descriptorPresenceOverride?(url) {
@@ -312,8 +321,9 @@ public enum PoolFile {
         }
         let path = PathRules.windowsNativePath(url.path)
         let share = DWORD(truncatingIfNeeded: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        let flags = DWORD(windowsOpenFlags)
         let opened = path.withCString(encodedAs: UTF16.self) {
-            CreateFileW($0, DWORD(truncatingIfNeeded: GENERIC_READ), share, nil, DWORD(truncatingIfNeeded: OPEN_EXISTING), 0, nil)
+            CreateFileW($0, DWORD(truncatingIfNeeded: GENERIC_READ), share, nil, DWORD(truncatingIfNeeded: OPEN_EXISTING), flags, nil)
         }
         guard let handle = opened, handle != INVALID_HANDLE_VALUE else {
             let code = GetLastError()
@@ -323,6 +333,13 @@ public enum PoolFile {
             throw TaskPool.PoolError.unreadable(name, reason)
         }
         defer { CloseHandle(handle) }
+        var info = BY_HANDLE_FILE_INFORMATION()
+        guard GetFileInformationByHandle(handle, &info) else {
+            throw TaskPool.PoolError.unreadable(name, windowsReason(UInt32(GetLastError())))
+        }
+        if windowsNotLocal(attributes: UInt32(info.dwFileAttributes)) {
+            throw TaskPool.PoolError.notLocal(name, datalessService(url, root: root, memo: memo))
+        }
         guard GetFileType(handle) == DWORD(truncatingIfNeeded: FILE_TYPE_DISK) else {
             throw TaskPool.PoolError.unreadable(name, "keine gewöhnliche Datei")
         }
@@ -405,6 +422,9 @@ public enum PoolFile {
             return []
         case .local:
             break
+        }
+        if let windows = windowsQueries {
+            return try windowsList(dir, queries: windows, memo: memo)
         }
         do {
             return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
@@ -523,8 +543,24 @@ public enum PoolFile {
         private var folders: [String: StatOutcome] = [:]
         private var followedFolders: [String: StatOutcome] = [:]
         private var resolvedRoots: [String: String] = [:]
+        private var listedAttributes: [String: UInt32] = [:]
 
         init() {}
+
+        /// Windows: the attributes a listing (`FindFirstFileExW`) gave for the entries of a folder – only there
+        /// `FILE_ATTRIBUTE_RECALL_ON_OPEN` appears, so a later look at one of them uses them as well.
+        func noteListed(_ entries: [(path: String, attributes: UInt32)]) {
+            lock.lock()
+            for entry in entries { listedAttributes[entry.path] = entry.attributes }
+            lock.unlock()
+        }
+
+        /// What the listing of its folder said about `path` (Windows), nil when it wasn't listed in this run.
+        func listed(_ path: String) -> UInt32? {
+            lock.lock()
+            defer { lock.unlock() }
+            return listedAttributes[path]
+        }
 
         func folder(_ path: String, _ look: () -> StatOutcome) -> StatOutcome {
             lock.lock()
@@ -631,6 +667,9 @@ public enum PoolFile {
         if let root, let fromFolder = try foldersPresence(above: path, root: root, memo: memo) {
             return fromFolder
         }
+        if let listed = memo?.listed(path), windowsNotLocal(attributes: listed) {
+            return .onlineOnly(datalessService(url, root: root, memo: memo))
+        }
         if let kDrive = kDrivePresence(status: attribute(kDriveStatusAttribute, at: path, followLinks: false)) {
             return kDrive
         }
@@ -715,6 +754,9 @@ public enum PoolFile {
                 .appendingPathComponent(url.lastPathComponent).path
         }
         if resolvedPath != path, let service = fileProviderService(path: resolvedPath) { return service }
+        if let windows = windowsQueries {
+            return windowsSyncService(for: root ?? url.deletingLastPathComponent(), queries: windows)
+        }
         if isUbiquitous(url) { return .iCloud }
         return .other(name: nil)
     }
@@ -731,6 +773,8 @@ public enum PoolFile {
     /// `lstat` of one path (or the test's answer).
     static func lstatOutcome(_ path: String) -> StatOutcome {
         if let answer = lstatOverride?(path) { return answer }
+        // Windows: the attributes – they say whether the entry is only a placeholder of a cloud service (RF-41)
+        if let windows = windowsQueries { return windowsStatOutcome(windows.attributes(path)) }
         #if canImport(Darwin) || canImport(Glibc)
         var info = stat()
         guard lstat(path, &info) == 0 else {
@@ -744,7 +788,7 @@ public enum PoolFile {
         #endif
         return .found(dataless: dataless, directory: UInt32(info.st_mode) & 0o170000 == 0o040000)
         #else
-        // other systems (Windows: RF-41) – only whether something is there
+        // other systems – only whether something is there
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return .missing }
         return .found(dataless: false, directory: isDir.boolValue)
@@ -787,6 +831,7 @@ public enum PoolFile {
 
     /// An everyday reason for an errno.
     static func reason(_ code: Int32) -> String {
+        if code < 0 { return windowsReason(UInt32(-Int64(code))) }  // a Windows code (`windowsFailure`)
         if code == EACCES || code == EPERM { return "keine Leserechte" }
         return String(cString: strerror(code))
     }
@@ -1163,6 +1208,228 @@ extension PoolFile {
     }
 }
 
+// MARK: - Windows: placeholders of the system's cloud files (RF-41)
+
+/// Under Windows, cloud services report their placeholders through one interface of the system (cloud files, from
+/// Windows 10 1709 on): the state lies in the attributes of a file or folder. Relaybox reads them without opening
+/// anything – `GetFileAttributesW` for one path, the listing of the folder (`FindFirstFileExW`) for its entries (only
+/// there `FILE_ATTRIBUTE_RECALL_ON_OPEN` appears) – and asks the system for the name of the service once per pool folder
+/// (`CfGetSyncRootInfoByPath`). The decisions are pure functions, the questions are injectable: every case is tested on
+/// every system. Which service sets which attribute and reports which name is [unbelegt → RF-47]; Google Drive streams
+/// through a drive of its own – there only the time limit helps.
+extension PoolFile {
+    /// `FILE_ATTRIBUTE_*` values (Microsoft, `winnt.h`) – written out, so they are the same on every system.
+    enum WindowsAttribute {
+        static let directory: UInt32 = 0x0000_0010
+        /// The data isn't available at once (an old flag some services still set).
+        static let offline: UInt32 = 0x0000_1000
+        /// No local counterpart at all – the entry is virtual (appears only when listing).
+        static let recallOnOpen: UInt32 = 0x0004_0000
+        /// The user asked to keep it on this machine for good („Immer auf diesem Gerät behalten“).
+        static let pinned: UInt32 = 0x0008_0000
+        /// The user asked to free it up again („Speicherplatz freigeben“).
+        static let unpinned: UInt32 = 0x0010_0000
+        /// Not fully on this machine – reading the data fetches it from afar.
+        static let recallOnDataAccess: UInt32 = 0x0040_0000
+        /// Any of these: the entry isn't (fully) on this machine.
+        static let notLocal: UInt32 = offline | recallOnOpen | recallOnDataAccess
+    }
+
+    /// `FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN` for opening a pool file under Windows: opening never makes
+    /// the cloud service load the file (the look at the open file catches a placeholder).
+    static let windowsOpenFlags: UInt32 = 0x0010_0000 | 0x0800_0000
+
+    /// Whether these attributes say the entry lies only online: `RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN` or `OFFLINE`.
+    /// `PINNED` alone says nothing about the data being there – such an entry is local.
+    static func windowsNotLocal(attributes: UInt32) -> Bool {
+        attributes & WindowsAttribute.notLocal != 0
+    }
+
+    /// Whether a folder is kept on this machine for good: `PINNED` → true, `UNPINNED` → false, neither → nil.
+    static func keptLocal(windowsAttributes attributes: UInt32?) -> Bool? {
+        guard let attributes else { return nil }
+        if attributes & WindowsAttribute.pinned != 0 { return true }
+        if attributes & WindowsAttribute.unpinned != 0 { return false }
+        return nil
+    }
+
+    /// What `GetFileAttributesW` said about one path.
+    public enum WindowsAttributeAnswer: Sendable, Equatable {
+        case attributes(UInt32)
+        /// `INVALID_FILE_ATTRIBUTES` – the code `GetLastError` gave.
+        case error(UInt32)
+    }
+
+    /// One entry of a folder listing with its attributes.
+    public struct WindowsListedEntry: Sendable, Equatable {
+        public var name: String
+        public var attributes: UInt32
+
+        public init(name: String, attributes: UInt32) {
+            self.name = name
+            self.attributes = attributes
+        }
+    }
+
+    /// What listing a folder (`FindFirstFileExW`) gave.
+    public enum WindowsListing: Sendable, Equatable {
+        /// The entries, without `.` and `..`.
+        case entries([WindowsListedEntry])
+        /// The code `GetLastError` gave.
+        case error(UInt32)
+    }
+
+    /// The questions Relaybox asks Windows about pool entries – real under Windows (`.system`, `Platform/CloudFiles.swift`),
+    /// played in the tests on every system. Paths come as Relaybox has them; the real questions make Windows paths of them.
+    public struct WindowsFileQueries: Sendable {
+        /// `GetFileAttributesW` – never opens the entry.
+        public var attributes: @Sendable (_ path: String) -> WindowsAttributeAnswer
+        /// The entries of a folder with their attributes (`FindFirstFileExW`).
+        public var listing: @Sendable (_ path: String) -> WindowsListing
+        /// The provider name of the sync folder a path lies in (`CfGetSyncRootInfoByPath`), nil when there is none or the
+        /// question fails.
+        public var syncProviderName: @Sendable (_ path: String) -> String?
+
+        public init(attributes: @escaping @Sendable (_ path: String) -> WindowsAttributeAnswer,
+                    listing: @escaping @Sendable (_ path: String) -> WindowsListing,
+                    syncProviderName: @escaping @Sendable (_ path: String) -> String?) {
+            self.attributes = attributes
+            self.listing = listing
+            self.syncProviderName = syncProviderName
+        }
+    }
+
+    /// Tests only: plays Windows on any system – looks, listings and the service then go through these questions.
+    nonisolated(unsafe) static var windowsQueriesOverride: WindowsFileQueries?
+
+    /// The questions to Windows – nil on the other systems (unless a test plays Windows).
+    static var windowsQueries: WindowsFileQueries? {
+        if let played = windowsQueriesOverride { return played }
+        #if os(Windows)
+        return .system
+        #else
+        return nil
+        #endif
+    }
+
+    /// What one answer of `GetFileAttributesW` means: `ERROR_FILE_NOT_FOUND` (2), `ERROR_PATH_NOT_FOUND` (3) and
+    /// `ERROR_INVALID_NAME` (123) are „there is no such file“; `ERROR_ACCESS_DENIED` (5) is no rights; anything else a
+    /// failed look (never „local“). A placeholder is `dataless` – the same way as the File Provider's on macOS.
+    static func windowsStatOutcome(_ answer: WindowsAttributeAnswer) -> StatOutcome {
+        switch answer {
+        case .attributes(let value):
+            return .found(dataless: windowsNotLocal(attributes: value), directory: value & WindowsAttribute.directory != 0)
+        case .error(let code):
+            switch code {
+            case 2, 3, 123: return .missing
+            default: return .failed(windowsFailure(code))
+            }
+        }
+    }
+
+    /// A Windows error code where `StatOutcome.failed` holds an errno: negative, so it never meets one
+    /// (`reason` gives the everyday Windows reason for it).
+    static func windowsFailure(_ code: UInt32) -> Int32 {
+        -Int32(truncatingIfNeeded: min(code, UInt32(Int32.max)))
+    }
+
+    /// The provider name of the sync folder a path lies in – under Windows the Cloud Files API, elsewhere nil.
+    static func windowsSyncProviderName(_ path: String) -> String? {
+        #if os(Windows)
+        return CloudFiles.syncProviderName(path)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Lists a pool folder under Windows and remembers the attributes of its entries for this run (`FolderMemo`).
+    static func windowsList(_ dir: URL, queries: WindowsFileQueries, memo: FolderMemo?) throws -> [URL] {
+        switch queries.listing(dir.path) {
+        case .entries(let entries):
+            let urls = entries.filter { $0.name != "." && $0.name != ".." }.map { entry in
+                (url: dir.appendingPathComponent(entry.name, isDirectory: entry.attributes & WindowsAttribute.directory != 0),
+                 attributes: entry.attributes)
+            }
+            memo?.noteListed(urls.map { ($0.url.standardizedFileURL.path, $0.attributes) })
+            return urls.map(\.url)
+        case .error(let code):
+            // ERROR_FILE_NOT_FOUND (an empty drive root), ERROR_PATH_NOT_FOUND: nothing in there
+            if code == 2 || code == 3 { return [] }
+            throw TaskPool.PoolError.unreadable(dir.lastPathComponent, windowsReason(code))
+        }
+    }
+
+    /// The service of the sync folder `folder` lies in – asked once per folder and run (`resetStall` forgets it), from the
+    /// provider name the system reports. No name (no sync folder, the question failed, `cldapi.dll` missing): the
+    /// service isn't known – the message then says „der Sync-Dienst“ and „Immer auf diesem Gerät behalten“.
+    static func windowsSyncService(for folder: URL, queries: WindowsFileQueries) -> OnDemandService {
+        let key = folder.standardizedFileURL.path
+        let name = providerNames.value(key) { queries.syncProviderName(key) }
+        guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return .other(name: nil) }
+        return service(fromProviderName: name)
+    }
+
+    /// The provider names already asked for in this run (also „none“).
+    private static let providerNames = OnceMemo()
+
+    /// Forgets the provider names asked for (a new run, `resetStall`).
+    static func forgetProviderNames() {
+        providerNames.clear()
+    }
+
+    /// The name in a `CF_SYNC_ROOT_PROVIDER_INFO` as `CfGetSyncRootInfoByPath` filled it: after the status (4 bytes)
+    /// `ProviderName` – 256 UTF-16 characters, ended by a zero. Nil when it is empty or the buffer is too short.
+    static func providerName(fromProviderInfo bytes: [UInt8]) -> String? {
+        guard bytes.count >= cfProviderNameOffset + 2 else { return nil }
+        let end = min(bytes.count, cfProviderNameOffset + 2 * (cfMaxProviderNameLength + 1))
+        var units: [UInt16] = []
+        var i = cfProviderNameOffset
+        while i + 1 < end {
+            let unit = UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8  // little endian, as on every Windows machine
+            if unit == 0 { break }
+            units.append(unit)
+            i += 2
+        }
+        let name = String(decoding: units, as: UTF16.self).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
+    /// `CF_SYNC_ROOT_INFO_PROVIDER` (`CF_SYNC_ROOT_INFO_CLASS`).
+    static let cfSyncRootInfoProvider: Int32 = 2
+    /// `CF_MAX_PROVIDER_NAME_LENGTH` and `CF_MAX_PROVIDER_VERSION_LENGTH`.
+    static let cfMaxProviderNameLength = 255
+    /// Where `ProviderName` starts in `CF_SYNC_ROOT_PROVIDER_INFO` (after `ProviderStatus`, a 4-byte enum).
+    static let cfProviderNameOffset = 4
+    /// The size of `CF_SYNC_ROOT_PROVIDER_INFO`: status, name and version.
+    static let cfProviderInfoSize = cfProviderNameOffset + 2 * 2 * (cfMaxProviderNameLength + 1)
+}
+
+/// Answers asked once per key (nil answers included). Thread-safe.
+final class OnceMemo: @unchecked Sendable {
+    private let lock = NSLock()
+    private var known: [String: String?] = [:]
+
+    func value(_ key: String, _ ask: () -> String?) -> String? {
+        lock.lock()
+        if let answer = known[key] {
+            lock.unlock()
+            return answer
+        }
+        lock.unlock()
+        let answer = ask()
+        lock.lock()
+        known[key] = .some(answer)
+        lock.unlock()
+        return answer
+    }
+
+    func clear() {
+        lock.lock()
+        known = [:]
+        lock.unlock()
+    }
+}
+
 // MARK: - Where the pool lies
 
 extension PoolFile {
@@ -1183,19 +1450,24 @@ extension PoolFile {
         public var syncProviderName: @Sendable (_ path: String) -> String?
         /// Windows: whether the drive of a path is a network drive, and the name of its file system.
         public var windowsDrive: @Sendable (_ path: String) -> (remote: Bool, fileSystem: String?)?
+        /// Windows: the attributes of a folder (`GetFileAttributesW`), nil when there are none – „angeheftet“ means the
+        /// folder stays on this machine.
+        public var windowsAttributes: @Sendable (_ path: String) -> UInt32?
 
         public init(resolve: @escaping @Sendable (URL) -> URL,
                     attribute: @escaping @Sendable (_ name: String, _ path: String) -> String?,
                     fileSystemType: @escaping @Sendable (_ path: String) -> String?,
                     mountInfo: @escaping @Sendable () -> String?,
                     syncProviderName: @escaping @Sendable (_ path: String) -> String?,
-                    windowsDrive: @escaping @Sendable (_ path: String) -> (remote: Bool, fileSystem: String?)?) {
+                    windowsDrive: @escaping @Sendable (_ path: String) -> (remote: Bool, fileSystem: String?)?,
+                    windowsAttributes: @escaping @Sendable (_ path: String) -> UInt32? = { _ in nil }) {
             self.resolve = resolve
             self.attribute = attribute
             self.fileSystemType = fileSystemType
             self.mountInfo = mountInfo
             self.syncProviderName = syncProviderName
             self.windowsDrive = windowsDrive
+            self.windowsAttributes = windowsAttributes
         }
 
         /// The real questions on the running system.
@@ -1210,8 +1482,12 @@ extension PoolFile {
                 return nil
                 #endif
             },
-            syncProviderName: { _ in nil },  // RF-41: CfGetSyncRootInfoByPath
-            windowsDrive: { PoolFile.windowsDriveInfo($0) }
+            syncProviderName: { PoolFile.windowsSyncProviderName($0) },
+            windowsDrive: { PoolFile.windowsDriveInfo($0) },
+            windowsAttributes: { path in
+                guard case .attributes(let value)? = PoolFile.windowsQueries?.attributes(path) else { return nil }
+                return value
+            }
         )
     }
 
@@ -1260,6 +1536,8 @@ extension PoolFile {
         if let availability, availability.notLocalCount > 0 || availability.loadingCount > 0 {
             location.onDemand = true
         } else if system == .macOS, keptLocal(pin: queries.attribute(kDrivePinAttribute, resolved)) == true {
+            location.onDemand = false
+        } else if system == .windows, keptLocal(windowsAttributes: queries.windowsAttributes(resolved)) == true {
             location.onDemand = false
         }
         return location
@@ -1366,11 +1644,12 @@ extension PoolFile {
     }
 
     /// Windows: network drive or not, and the file system's name, of the volume a path lies on.
-    /// [unbelegt – nicht auf Windows gebaut; RF-35 (l), RF-41]
+    /// [unbelegt – nicht auf Windows gebaut; RF-35 (l)]
     static func windowsDriveInfo(_ path: String) -> (remote: Bool, fileSystem: String?)? {
         #if os(Windows)
         var volume = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
-        let found = path.withCString(encodedAs: UTF16.self) { GetVolumePathNameW($0, &volume, DWORD(volume.count)) }
+        let native = PathRules.windowsNativePath(path)
+        let found = native.withCString(encodedAs: UTF16.self) { GetVolumePathNameW($0, &volume, DWORD(volume.count)) }
         guard found else { return nil }
         let remote = GetDriveTypeW(volume) == UINT(DRIVE_REMOTE)
         var name = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
@@ -1434,7 +1713,8 @@ extension PoolFile {
     static let cmdSpecialCharacters: Set<Character> = ["\"", "%", "!", "^", "&", "|", "<", ">", "(", ")"]
 
     /// How a child reads `path` (a file) or lists it (a folder): macOS and Linux `cat <Datei>` / `ls <Ordner>` (found
-    /// with `findBinary`), Windows `cmd.exe /d /c type <Datei>` / `cmd.exe /d /c dir /b <Ordner>` (`findBinary("cmd.exe")`).
+    /// with `findBinary`), Windows `cmd.exe /d /c type <Datei>` / `cmd.exe /d /c dir /b <Ordner>` (`findBinary("cmd.exe")`,
+    /// the path in Windows form with `\`).
     /// Never a shell line: the path is one argument of its own. Under Windows only for an absolute path without a
     /// character `cmd.exe` would read as a command (`& | < > ^ % ! ( ) "`) or a control character – the path comes from
     /// listing the pool, but its names come from the shared pool. Nil: no program found, or not safe.
@@ -1448,12 +1728,15 @@ extension PoolFile {
             guard path.hasPrefix("/"), let program = findBinary(isFolder ? "ls" : "cat") else { return nil }
             return FetchCommand(executable: program, arguments: ["--", path])
         case .windows:
-            let chars = Array(path)
-            let absolute = (chars.count >= 3 && chars[0].isLetter && chars[1] == ":" && (chars[2] == "\\" || chars[2] == "/"))
-                || path.hasPrefix("\\\\")
-            guard absolute, !path.contains(where: { cmdSpecialCharacters.contains($0) }),
+            // `cmd.exe` reads a `/` as the start of a switch (`type C:/Pool/x` fails): always the Windows form, also for
+            // the `/C:/…` Foundation may give
+            let native = PathRules.windowsNativePath(path)
+            let chars = Array(native)
+            let absolute = (chars.count >= 3 && chars[0].isLetter && chars[1] == ":" && chars[2] == "\\")
+                || native.hasPrefix("\\\\")
+            guard absolute, !native.contains(where: { cmdSpecialCharacters.contains($0) }),
                   let cmd = findBinary("cmd.exe") else { return nil }
-            return FetchCommand(executable: cmd, arguments: isFolder ? ["/d", "/c", "dir", "/b", path] : ["/d", "/c", "type", path])
+            return FetchCommand(executable: cmd, arguments: isFolder ? ["/d", "/c", "dir", "/b", native] : ["/d", "/c", "type", native])
         }
     }
 
@@ -1608,11 +1891,13 @@ extension PoolFile {
     /// Lets the pool be tried again (the app's „Neu einlesen“, `r` in the cockpit): clears `stalled` and starts a new
     /// reader thread – unless `maxHangingReaders` threads hang already (then it stays `stalled`).
     public static func resetStall() {
+        forgetProviderNames()
         ReaderPool.shared.resetStall()
     }
 
     /// Tests only: a fresh reader thread (it reads `RELAYBOX_DEBUG_LESEPAUSE` anew), nothing stalled.
     static func resetReaderForTests() {
+        forgetProviderNames()
         ReaderPool.shared.resetForTests()
     }
 
