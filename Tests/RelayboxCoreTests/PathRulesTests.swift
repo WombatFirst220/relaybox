@@ -113,6 +113,9 @@ final class PathRulesTests: XCTestCase {
         XCTAssertEqual(RelayboxPaths.tildePath("C:\\Users\\a\\Developer", home: "C:\\Users\\a", style: .windows), "~\\Developer")
         XCTAssertEqual(RelayboxPaths.tildePath("c:\\users\\A", home: "C:\\Users\\a\\", style: .windows), "~")
         XCTAssertEqual(RelayboxPaths.tildePath("C:\\Users\\anna\\x", home: "C:\\Users\\a", style: .windows), "C:\\Users\\anna\\x")
+        XCTAssertEqual(RelayboxPaths.tildePath("/C:/Users/a/Developer", home: "C:\\Users\\a", style: .windows), "~\\Developer")
+        XCTAssertEqual(RelayboxPaths.tildePath("C:\\Users\\a\\Developer", home: "/C:/Users/a/", style: .windows), "~\\Developer")
+        XCTAssertEqual(RelayboxPaths.tildePath("C:/Users/anna/x", home: "C:\\Users\\a", style: .windows), "C:/Users/anna/x")
         XCTAssertEqual(RelayboxPaths.tildePath("/h/x", home: "/h", style: .posix), "~/x")
     }
 

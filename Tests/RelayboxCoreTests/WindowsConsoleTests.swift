@@ -87,6 +87,14 @@ final class WindowsConsoleTests: XCTestCase {
         let outside = PoolMigration.DetectedFolder(service: "Syncthing", path: "D:\\Sync")
         XCTAssertEqual(PoolMigration.examplePoolPath(detected: [outside], home: home, style: .windows), "\"D:\\Sync\\Relaybox-Pool\"")
         XCTAssertEqual(PoolMigration.examplePoolPath(detected: [], home: home, style: .windows), "<dein Sync-Ordner>\\Relaybox-Pool")
+        // Foundation's forms of the same folders (`/C:/…`, `C:/…`) give the same line
+        for written in ["/C:/Users/anna/kDrive", "C:/Users/anna/kDrive"] {
+            let folder = PoolMigration.DetectedFolder(service: "kDrive", path: written)
+            XCTAssertEqual(PoolMigration.examplePoolPath(detected: [folder], home: home, style: .windows),
+                           "\"~\\kDrive\\Relaybox-Pool\"", written)
+        }
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: [PoolMigration.DetectedFolder(service: "Syncthing", path: "/D:/Sync")],
+                                                     home: home, style: .windows), "\"D:\\Sync\\Relaybox-Pool\"")
         // POSIX as before
         let posix = PoolMigration.DetectedFolder(service: "Nextcloud", path: "/home/anna/Nextcloud")
         XCTAssertEqual(PoolMigration.examplePoolPath(detected: [posix], home: "/home/anna", style: .posix), "~/Nextcloud/Relaybox-Pool")

@@ -164,7 +164,7 @@ public enum RelayboxPaths {
 
     /// `path` for display, with the home folder shortened to `~` (`/Users/anna/Developer` → `~/Developer`); paths
     /// outside it stay as they are. Under Windows upper and lower case don't matter and `\` separates as well as `/`
-    /// (`C:\Users\anna\Developer` → `~\Developer`).
+    /// (`C:\Users\anna\Developer`, also `/C:/Users/anna/Developer` → `~\Developer`).
     public static func tildePath(_ path: String, home: String = RelayboxPaths.home, style: PathStyle = .current) -> String {
         guard home.count > 1 else { return path }
         switch style {
@@ -173,12 +173,15 @@ public enum RelayboxPaths {
             if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
             return path
         case .windows:
-            var base = home
-            while base.count > 1, let last = base.last, style.isSeparator(last) { base.removeLast() }
-            guard path.count >= base.count, path.prefix(base.count).lowercased() == base.lowercased() else { return path }
-            let rest = path.dropFirst(base.count)
+            // compared in the form Windows writes (`\`, without Foundation's `/` before the drive): `C:/Users/a/x` and
+            // `/C:/Users/a/x` lie in the home `C:\Users\a` as well
+            let native = PathRules.windowsNativePath(path)
+            var base = PathRules.windowsNativePath(home)
+            while base.count > 1, base.last == "\\" { base.removeLast() }
+            guard native.count >= base.count, native.prefix(base.count).lowercased() == base.lowercased() else { return path }
+            let rest = native.dropFirst(base.count)
             if rest.isEmpty { return "~" }
-            return style.isSeparator(rest.first!) ? "~" + rest : path
+            return rest.first == "\\" ? "~" + rest : path
         }
     }
 }

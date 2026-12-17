@@ -225,7 +225,9 @@ public enum PoolMigration {
         guard let first = detected.first else {
             return style == .windows ? "<dein Sync-Ordner>\\Relaybox-Pool" : "<dein Sync-Ordner>/Relaybox-Pool"
         }
-        var path = PathRules.join(first.path, "Relaybox-Pool", style: style)
+        // under Windows in the form Windows writes: Foundation may give `C:/Users/a/kDrive` or `/C:/Users/a/kDrive`
+        let folder = style == .windows ? PathRules.windowsNativePath(first.path) : first.path
+        var path = PathRules.join(folder, "Relaybox-Pool", style: style)
         path = RelayboxPaths.tildePath(path, home: home, style: style)
         return style == .windows || path.contains(" ") ? "\"\(path)\"" : path
     }
