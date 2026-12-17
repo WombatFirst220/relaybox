@@ -224,6 +224,12 @@ public final class TaskPool: Sendable {
         return place
     }
 
+    /// The pool folder of `project` (`<Pool>/projects/<Projekt>`) – where its items lie while it is private, whatever
+    /// the setting says now (moving to and from a shared backlog, items left there by an older version).
+    func pooledPlace(_ project: String) -> ProjectPlace {
+        ProjectPlace(root: rootURL.appendingPathComponent("projects/\(project)"), fileRoot: rootURL)
+    }
+
     /// Runs `body` – a way of writing – once every shared project among `projects` may be written and its lock is held
     /// (in the order of their names, so two of them never wait for each other). Private projects and the inbox: as
     /// before, no lock. Throws the first `writeProblem` without running `body`.
@@ -1013,9 +1019,14 @@ public final class TaskPool: Sendable {
     /// sync service keeps only online is never opened (`notLocal`); a file that can't be read safely – also one of
     /// only zero bytes – is `unreadable`, never an empty item.
     public func scanItems(project: String?) -> ItemScan {
+        if let project, !PoolPath.isSafeComponent(project) { return ItemScan(items: [], unreadable: [], looseNumbers: []) }
+        return scanItems(project: project, in: place(project))
+    }
+
+    /// `scanItems` in a given place – `pooledPlace` reads the pool folder of a project whatever its setting says.
+    func scanItems(project: String?, in place: ProjectPlace) -> ItemScan {
         var scan = ItemScan(items: [], unreadable: [], looseNumbers: [])
         if let project, !PoolPath.isSafeComponent(project) { return scan }
-        let place = place(project)
         if let problem = place.readProblem {
             scan.problems[""] = place.scanProblem ?? problem
             Self.flag(problem, settingUnreadable: &scan.settingUnreadable, notConnected: &scan.notConnected)
@@ -1572,9 +1583,14 @@ public final class TaskPool: Sendable {
     }
 
     public func scanFeatures(project: String) -> FeatureScan {
+        guard PoolPath.isSafeComponent(project) else { return FeatureScan() }
+        return scanFeatures(project: project, in: place(project))
+    }
+
+    /// `scanFeatures` in a given place (see `scanItems(project:in:)`).
+    func scanFeatures(project: String, in place: ProjectPlace) -> FeatureScan {
         var scan = FeatureScan()
         guard PoolPath.isSafeComponent(project) else { return scan }
-        let place = place(project)
         if let problem = place.readProblem {
             scan.numberingBlocker = problem
             Self.flag(problem, settingUnreadable: &scan.settingUnreadable, notConnected: &scan.notConnected)
@@ -1876,5 +1892,134 @@ public final class TaskPool: Sendable {
             out += "  Kriterien: " + item.criteria.map { ($0.checked ? "[x] " : "[ ] ") + $0.text }.joined(separator: " · ") + "\n"
         }
         return out
+    }
+}
+
+// MARK: - Moving a project's backlog between the pool and a shared backlog (RF-22)
+
+/// Everything of one project that lies privately in the pool (`<Pool>/projects/<Projekt>/`): the items and features
+/// with the raw bytes of their files (keys this version doesn't know stay when they move) and the attachments.
+public struct PrivateBacklog: Sendable {
+    public var items: [WorkItem] = []
+    public var features: [Feature] = []
+    public var attachments: [BacklogAttachment] = []
+    /// The raw content of each item's file, by id (the merged item's encoding when conflict copies were merged).
+    var itemData: [String: Data] = [:]
+    var featureData: [String: Data] = [:]
+
+    public var isEmpty: Bool { items.isEmpty && features.isEmpty }
+}
+
+extension TaskPool {
+    /// Reads everything of `project` in its pool folder, whatever the setting says. Throws the first file that lies
+    /// only online or can't be read: moving a backlog must never leave an item behind unnoticed (rule d).
+    public func readPrivateBacklog(project: String) throws -> PrivateBacklog {
+        try Self.checkName(project)
+        let place = pooledPlace(project)
+        let scan = scanItems(project: project, in: place)
+        if let problem = scan.problems.sorted(by: { $0.key < $1.key }).first?.value { throw problem }
+        let features = scanFeatures(project: project, in: place)
+        if let blocker = features.numberingBlocker { throw blocker }
+        if let first = features.unreadable.first { throw PoolError.unreadable(first, "kein lesbares Feature") }
+        var out = PrivateBacklog(items: scan.items, features: features.features)
+        for item in scan.items {
+            let url = place.root.appendingPathComponent("tasks/\(item.id).json")
+            // the file as it is (unknown keys stay); merged conflict copies: the merged item
+            if let raw = try PoolFile.readIfPresent(url, root: rootURL), let read = Self.decodeItem(raw, fileDate: nil),
+               read == item {
+                out.itemData[item.id] = raw
+            } else {
+                out.itemData[item.id] = try Self.encoder.encode(item)
+            }
+            let folder = place.root.appendingPathComponent("attachments/\(item.id)")
+            for file in try PoolFile.list(folder, root: rootURL).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = file.lastPathComponent
+                guard !name.hasPrefix("."), PoolPath.isSafeComponent(name) else { continue }
+                let data = try PoolFile.read(file, root: rootURL, limit: PoolFile.attachmentLimit, stalls: false)
+                out.attachments.append(BacklogAttachment(itemID: item.id, filename: name, data: data))
+            }
+        }
+        for feature in features.features {
+            let url = place.root.appendingPathComponent("features/\(feature.id).json")
+            out.featureData[feature.id] = try PoolFile.readIfPresent(url, root: rootURL) ?? Self.encoder.encode(feature)
+        }
+        return out
+    }
+
+    /// How many items lie in the pool folder of `project` (also while its backlog is shared: left there by an older
+    /// Relaybox on another machine). Files that can't be read count as well.
+    public func privateItemCount(project: String) -> Int {
+        guard PoolPath.isSafeComponent(project) else { return 0 }
+        let scan = scanItems(project: project, in: pooledPlace(project))
+        return scan.items.count + scan.unreadable.count + scan.notLocal.filter { $0 != "tasks" }.count
+    }
+
+    /// The backup folder of a project's pool files after its backlog moved into the repository:
+    /// `projects/<Projekt>/privat-<JJJJ-MM-TT>` (`-2`, `-3` … when it exists). `scanItems` never reads it.
+    public static func privateBackupName(date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return "privat-\(df.string(from: date))"
+    }
+
+    /// Moves `tasks`, `features` and `attachments` of `project`'s pool folder into its backup folder
+    /// (`privateBackupName`) – nothing is deleted. Returns the folder, nil when there was nothing to move.
+    @discardableResult
+    public func moveToPrivateBackup(project: String, date: Date = Date()) throws -> URL? {
+        try Self.checkName(project)
+        let root = pooledPlace(project).root
+        let parts = try ["tasks", "features", "attachments"].filter {
+            try PoolFile.exists(root.appendingPathComponent($0), root: rootURL)
+        }
+        guard !parts.isEmpty else { return nil }
+        let base = Self.privateBackupName(date: date)
+        var backup = root.appendingPathComponent(base)
+        var n = 2
+        while try PoolFile.exists(backup, root: rootURL) {
+            backup = root.appendingPathComponent("\(base)-\(n)")
+            n += 1
+        }
+        try PoolFile.makeFolder(backup, root: rootURL)
+        for part in parts {
+            try PoolFile.move(root.appendingPathComponent(part), to: backup.appendingPathComponent(part), root: rootURL)
+        }
+        return backup
+    }
+
+    /// Copies the items, features and attachments of a shared backlog's copy (`copy`, outside the pool) into the pool
+    /// folder of `project` as they are (unknown keys stay). A file of the same name there is replaced; on a failure
+    /// the files written so far are removed again and the error is thrown. Returns the number of items copied.
+    @discardableResult
+    public func copyIntoPool(project: String, from copy: URL) throws -> Int {
+        try Self.checkName(project)
+        let root = pooledPlace(project).root
+        let fm = FileManager.default
+        var files: [String] = []
+        for folder in ["tasks", "features"] {
+            let names = (try? fm.contentsOfDirectory(atPath: copy.appendingPathComponent(folder).path)) ?? []
+            files += names.filter { $0.hasSuffix(".json") && !$0.contains(".konflikt-") && PoolPath.isSafeComponent($0) }
+                .sorted().map { "\(folder)/\($0)" }
+        }
+        let attachments = copy.appendingPathComponent("attachments")
+        for id in ((try? fm.contentsOfDirectory(atPath: attachments.path)) ?? []).sorted() where PoolPath.isSafeComponent(id) {
+            let names = (try? fm.contentsOfDirectory(atPath: attachments.appendingPathComponent(id).path)) ?? []
+            files += names.filter { !$0.hasPrefix(".") && PoolPath.isSafeComponent($0) }.sorted().map { "attachments/\(id)/\($0)" }
+        }
+        var written: [URL] = []
+        do {
+            for file in files {
+                let data = try Data(contentsOf: copy.appendingPathComponent(file))
+                let target = root.appendingPathComponent(file)
+                try PoolFile.makeFolder(target.deletingLastPathComponent(), root: rootURL)
+                let existed = try PoolFile.exists(target, root: rootURL)
+                try PoolFile.write(data, to: target, root: rootURL)
+                if !existed { written.append(target) }
+            }
+        } catch {
+            for url in written.reversed() { _ = try? PoolFile.remove(url, root: rootURL) }
+            throw error
+        }
+        return files.filter { $0.hasPrefix("tasks/") }.count
     }
 }

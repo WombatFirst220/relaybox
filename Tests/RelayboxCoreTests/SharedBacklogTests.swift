@@ -1500,6 +1500,305 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(SharedBacklog.authorLookup(projectsDir: tmp.path)("projekt", entry, copy, "buero-mac"), "Anna")
     }
 
+    // MARK: - switching: pool ⇄ repository (RF-22)
+
+    /// A private pool of `name` with `wetterstation` (address `server`), its own state folder.
+    private func privatePool(_ name: String, server: URL) throws -> TaskPool {
+        let poolURL = tmp.appendingPathComponent("pool-\(name)")
+        try FileManager.default.createDirectory(at: poolURL, withIntermediateDirectories: true)
+        let pool = TaskPool(poolPath: poolURL.path, machineName: name, stateDir: tmp.appendingPathComponent("state-\(name)"))
+        try pool.saveProjects([ProjectEntry(name: "wetterstation", remote: server.path), ProjectEntry(name: "privat")])
+        return pool
+    }
+
+    /// A fresh instance of the same pool (the setting is read once per instance).
+    private func again(_ pool: TaskPool) -> TaskPool {
+        TaskPool(poolPath: pool.rootURL.path, machineName: pool.machineName, stateDir: pool.stateDir)
+    }
+
+    /// Every file below `dir` with its content.
+    private func snapshot(_ dir: URL) throws -> [String: Data] {
+        var out: [String: Data] = [:]
+        for file in files(below: dir) { out[file] = try Data(contentsOf: dir.appendingPathComponent(file)) }
+        return out
+    }
+
+    /// Takes folders into `tmp/Papierkorb` instead of the real trash.
+    private var fakeTrash: SharedBacklog.Trasher {
+        let bin = tmp.appendingPathComponent("Papierkorb")
+        return { url in
+            try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            let target = bin.appendingPathComponent("\(url.lastPathComponent)-\(UUID().uuidString.prefix(4))")
+            do {
+                try FileManager.default.moveItem(at: url, to: target)
+                return .trashed(target.path)
+            } catch {
+                return .left(error.localizedDescription)
+            }
+        }
+    }
+
+    private let day = Date(timeIntervalSince1970: 1_797_415_200)  // 16.12.2026, midday everywhere
+
+    /// Three items (one a bug, one with an attachment and a key this version doesn't know) and a feature in the pool.
+    @discardableResult
+    private func fill(_ pool: TaskPool) throws -> [WorkItem] {
+        let a = try pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let b = try pool.createItem(project: "wetterstation", title: "Luftdruck null", isBug: true)
+        let c = try pool.createItem(project: "wetterstation", title: "Frostwarnung")
+        _ = try pool.saveAttachment(data: Data("skizze".utf8), filename: "skizze.png", to: a)
+        _ = try pool.createFeature(project: "wetterstation", title: "Messwerte")
+        let file = pool.rootURL.appendingPathComponent("projects/wetterstation/tasks/\(c.id).json")
+        var raw = try json(file)
+        raw["zukunft"] = "bleibt"
+        try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys]).write(to: file)
+        return [a, b, c]
+    }
+
+    private func plan(_ pool: TaskPool, file: StaticString = #filePath, line: UInt = #line) throws -> AdoptPlan {
+        switch SharedBacklog.adoptPlan(project: "wetterstation", pool: pool) {
+        case .success(let plan): return plan
+        case .failure(let failure):
+            XCTFail(failure.result.message, file: file, line: line)
+            throw failure
+        }
+    }
+
+    func testAdoptingWithoutABranchMovesEverythingAndKeepsTheNumbers() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        let before = try fill(pool)
+        let p = try plan(pool)
+        XCTAssertEqual([p.items, p.features, p.attachments], [3, 1, 1])
+        XCTAssertFalse(p.branchExists)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: p.copy.path), "planning without a branch fetches nothing")
+
+        let r = SharedBacklog.adopt(plan: p, pool: pool, date: day)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.message, "wetterstation: Backlog liegt jetzt im Projekt-Repo (3 Vorhaben übertragen).")
+        let now = again(pool)
+        XCTAssertEqual(try now.backlogSetting(of: "wetterstation"), BacklogSetting(isShared: true))
+        let items = now.loadItems(project: "wetterstation")
+        XCTAssertEqual(items.map(\.tag).sorted(), before.map(\.tag).sorted(), "numbers stay")
+        XCTAssertEqual(Set(items.map(\.id)), Set(before.map(\.id)))
+        XCTAssertEqual(now.loadFeatures(project: "wetterstation").map(\.title), ["Messwerte"])
+        let withPicture = try XCTUnwrap(items.first { $0.id == before[0].id })
+        XCTAssertEqual(try now.readAttachment(filename: "skizze.png", of: withPicture), Data("skizze".utf8))
+        let onServer = try filesOnServer(server)
+        for item in before { XCTAssertTrue(onServer.contains("tasks/\(item.id).json")) }
+        XCTAssertTrue(onServer.contains("attachments/\(before[0].id)/skizze.png"))
+        XCTAssertEqual(onServer.filter { $0.hasPrefix("features/") }.count, 1)
+        XCTAssertEqual(try git(["show", "\(BacklogSetting.defaultBranch):tasks/\(before[2].id).json"], in: server)
+            .contains("\"zukunft\""), true, "keys this version doesn't know move along")
+        // the pool files lie in the backup folder, which is never read
+        let backup = try XCTUnwrap(r.backupFolder)
+        XCTAssertEqual(backup.lastPathComponent, TaskPool.privateBackupName(date: day))
+        XCTAssertEqual(backup.lastPathComponent, "privat-2026-12-16")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.appendingPathComponent("tasks/\(before[0].id).json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pool.rootURL.appendingPathComponent("projects/wetterstation/tasks").path))
+        XCTAssertEqual(SharedBacklog.strayPrivateItems(project: "wetterstation", pool: now), 0)
+        XCTAssertEqual(SharedBacklog.pendingCount(in: p.copy), 0)
+    }
+
+    #if !os(Windows)
+    func testAnUploadTheServerRefusesChangesNothing() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        try fill(pool)
+        let hook = server.appendingPathComponent("hooks/pre-receive")
+        try "#!/bin/sh\necho 'nicht erlaubt' >&2\nexit 1\n".write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        let poolBefore = try snapshot(pool.rootURL)
+        let p = try plan(pool)
+        let r = SharedBacklog.adopt(plan: p, pool: pool, date: day)
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.issue, .rejected, r.message)
+        XCTAssertEqual(try snapshot(pool.rootURL), poolBefore, "the pool stays byte for byte")
+        XCTAssertEqual(try again(pool).backlogSetting(of: "wetterstation"), .private)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: p.copy.path), "no half copy left")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.originFile(copy: p.copy).path))
+    }
+    #endif
+
+    func testThereAndBackAgain() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        let before = try fill(pool)
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day).ok)
+        let shared = again(pool)
+        _ = try shared.update(id: before[1].id, project: "wetterstation") { $0.stage = .build }
+        XCTAssertTrue(SharedBacklog.sync(project: "wetterstation", in: SharedBacklog.copyDir(project: "wetterstation",
+                                                                                              stateDir: shared.stateDir),
+                                         pool: shared).ok)
+
+        let r = SharedBacklog.leave(project: "wetterstation", pool: again(pool), trash: fakeTrash)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.message, "wetterstation: Backlog wieder privat im Pool (3 Vorhaben kopiert).")
+        let back = again(pool)
+        XCTAssertEqual(try back.backlogSetting(of: "wetterstation"), .private)
+        let items = back.loadItems(project: "wetterstation")
+        XCTAssertEqual(items.map(\.tag).sorted(), before.map(\.tag).sorted())
+        XCTAssertEqual(items.first { $0.id == before[1].id }?.stage, .build, "the latest state comes back")
+        XCTAssertEqual(back.loadFeatures(project: "wetterstation").count, 1)
+        let withPicture = try XCTUnwrap(items.first { $0.id == before[0].id })
+        XCTAssertEqual(try back.readAttachment(filename: "skizze.png", of: withPicture), Data("skizze".utf8))
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: back.stateDir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "the copy went to the trash")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.originFile(copy: copy).path))
+        XCTAssertEqual(files(below: tmp.appendingPathComponent("Papierkorb")).filter { $0.hasSuffix(".json") && $0.contains("/tasks/") }.count, 3)
+        XCTAssertTrue(try filesOnServer(server).contains("tasks/\(before[0].id).json"), "the shared backlog stays for the others")
+    }
+
+    func testLeavingIsRefusedWhileChangesWait() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        let before = try fill(pool)
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day).ok)
+        _ = try again(pool).update(id: before[0].id, project: "wetterstation") { $0.title = "noch nicht übertragen" }
+        let r = SharedBacklog.leave(project: "wetterstation", pool: again(pool), trash: fakeTrash)
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.message, "Erst übertragen: 1 Änderung wartet noch (rb sync wetterstation).")
+        XCTAssertEqual(r.appMessage, "Erst übertragen: 1 Änderung wartet noch. Hol einmal den Stand.")
+        XCTAssertEqual(r.pending, 1)
+        XCTAssertEqual(try again(pool).backlogSetting(of: "wetterstation"), BacklogSetting(isShared: true))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pool.rootURL.appendingPathComponent("projects/wetterstation/tasks").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("Papierkorb").path))
+    }
+
+    func testRestoreUploadsTheCopyAsTheBranchAgain() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        let before = try fill(pool)
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day).ok)
+        try git(["update-ref", "-d", "refs/heads/\(BacklogSetting.defaultBranch)"], in: server)
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: pool.stateDir)
+        XCTAssertEqual(SharedBacklog.sync(project: "wetterstation", in: copy, pool: again(pool)).issue, .branchGone)
+        let r = SharedBacklog.restore(project: "wetterstation", pool: again(pool))
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.message, "wetterstation: gemeinsames Backlog wiederhergestellt (3 Vorhaben).")
+        for item in before { XCTAssertTrue(try filesOnServer(server).contains("tasks/\(item.id).json")) }
+        XCTAssertTrue(SharedBacklog.sync(project: "wetterstation", in: copy, pool: again(pool)).ok)
+        try assertNoMergeCommits(server)
+    }
+
+    func testReconnectFetchesTheRightBacklogOnlyWhenNothingWaitsInTheForeignCopy() throws {
+        let server = try makeServer()
+        let other = try makeServer("anderes.git")
+        let pool = try privatePool("anna-mac", server: server)
+        try fill(pool)
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day).ok)
+        // the other repository has a backlog of its own
+        let elsewhere = tmp.appendingPathComponent("anderswo")
+        let theirs = WorkItem(number: 1, project: "wetterstation", title: "aus dem anderen Repo")
+        XCTAssertTrue(SharedBacklog.create(remote: other.path, into: elsewhere, items: [theirs], features: [], attachments: [],
+                                           project: "wetterstation").ok)
+        // the project now points at the other repository: the copy here is foreign
+        try pool.saveProjects([ProjectEntry(name: "wetterstation", remote: other.path)])
+        XCTAssertTrue(again(pool).scanItems(project: "wetterstation").notConnected)
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: pool.stateDir)
+        let stray = copy.appendingPathComponent("tasks/wartet.json")
+        try TaskPool.encoder.encode(WorkItem(id: "wartet", number: 9, project: "wetterstation", title: "wartet")).write(to: stray)
+
+        let refused = SharedBacklog.reconnect(project: "wetterstation", pool: again(pool), trash: fakeTrash)
+        XCTAssertFalse(refused.ok)
+        XCTAssertEqual(refused.message, "In der Backlog-Kopie warten noch 1 Änderung für ein anderes Repo "
+                       + "(\(SharedBacklog.normalizedRemote(server.path))) – erst dort übertragen.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stray.path), "nothing taken away")
+
+        try FileManager.default.removeItem(at: stray)
+        let r = SharedBacklog.reconnect(project: "wetterstation", pool: again(pool), trash: fakeTrash)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(again(pool).loadItems(project: "wetterstation").map(\.title), ["aus dem anderen Repo"])
+        XCTAssertEqual(try String(contentsOf: SharedBacklog.originFile(copy: copy), encoding: .utf8),
+                       SharedBacklog.normalizedRemote(other.path) + "\n")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("Papierkorb").path), "the old copy is in the trash")
+    }
+
+    func testABranchThereWithOwnItemsAddsThemWithNewNumbersOrKeepsThemAside() throws {
+        let server = try makeServer()
+        let anna = try privatePool("anna-mac", server: server)
+        _ = try anna.createItem(project: "wetterstation", title: "von Anna 1")
+        _ = try anna.createItem(project: "wetterstation", title: "von Anna 2")
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(anna), pool: anna, date: day).ok)
+
+        // Ben lays his two items next to them: their numbers were taken
+        let ben = try privatePool("ben-mac", server: server)
+        let b1 = try ben.createItem(project: "wetterstation", title: "von Ben 1")
+        _ = try ben.createItem(project: "wetterstation", title: "von Ben 2")
+        let p = try plan(ben)
+        XCTAssertTrue(p.branchExists)
+        XCTAssertTrue(p.madeCopy)
+        XCTAssertEqual([p.items, p.serverItems], [2, 2])
+        XCTAssertTrue(p.hasOwnItems)
+        let r = SharedBacklog.adopt(plan: p, pool: ben, date: day)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.message, "wetterstation: gemeinsames Backlog verbunden – 2 Vorhaben dazugelegt.")
+        // both were made in the same second: which comes first is decided by the id (`renumber`)
+        XCTAssertEqual(r.renumbered.map(\.from).sorted(), ["V-1", "V-2"])
+        XCTAssertEqual(r.renumbered.map(\.to).sorted(), ["V-3", "V-4"])
+        let benNow = again(ben)
+        XCTAssertEqual(benNow.loadItems(project: "wetterstation").map(\.tag).sorted(), ["V-1", "V-2", "V-3", "V-4"])
+        let renamed = try XCTUnwrap(benNow.loadItem(id: b1.id, project: "wetterstation"))
+        XCTAssertEqual(renamed.notes.last?.text, "Nummer V-1 war im gemeinsamen Backlog schon vergeben – jetzt \(renamed.tag)")
+        XCTAssertEqual(try filesOnServer(server).filter { $0.hasPrefix("tasks/") }.count, 4)
+        XCTAssertNotNil(r.backupFolder, "his pool files lie aside")
+
+        // Cleo keeps hers aside
+        let cleo = try privatePool("cleo-mac", server: server)
+        _ = try cleo.createItem(project: "wetterstation", title: "von Cleo")
+        let kept = SharedBacklog.adopt(plan: try plan(cleo), pool: cleo, addOwn: false, date: day)
+        XCTAssertTrue(kept.ok, kept.message)
+        XCTAssertEqual(kept.message, "wetterstation: gemeinsames Backlog verbunden (4 Vorhaben).")
+        XCTAssertEqual(kept.backupFolder?.lastPathComponent, "privat-2026-12-16")
+        XCTAssertEqual(again(cleo).loadItems(project: "wetterstation").count, 4)
+        XCTAssertEqual(try filesOnServer(server).filter { $0.hasPrefix("tasks/") }.count, 4, "nothing of Cleo's was uploaded")
+
+        // Dora has nothing of her own; Eve says no to the question
+        let dora = try privatePool("dora-mac", server: server)
+        let joined = SharedBacklog.adopt(plan: try plan(dora), pool: dora, date: day)
+        XCTAssertTrue(joined.ok, joined.message)
+        XCTAssertNil(joined.backupFolder)
+        XCTAssertEqual(again(dora).loadItems(project: "wetterstation").count, 4)
+        let eve = try privatePool("eve-mac", server: server)
+        let asked = try plan(eve)
+        SharedBacklog.discard(asked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: asked.copy.path))
+        XCTAssertEqual(try again(eve).backlogSetting(of: "wetterstation"), .private)
+        try assertNoMergeCommits(server)
+    }
+
+    func testPlanningSaysWhatKeepsItFromSwitching() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        try pool.saveProjects([ProjectEntry(name: "wetterstation"), ProjectEntry(name: "fern", remote: tmp.appendingPathComponent("fehlt.git").path)])
+        guard case .failure(let noAddress) = SharedBacklog.adoptPlan(project: "wetterstation", pool: pool) else { return XCTFail() }
+        XCTAssertTrue(noAddress.result.message.contains("hat keine Adresse eines Git-Servers"), noAddress.result.message)
+        guard case .failure(let offline) = SharedBacklog.adoptPlan(project: "fern", pool: pool) else { return XCTFail() }
+        XCTAssertEqual(offline.result.issue, .offline, offline.result.message)
+        try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "fern")
+        guard case .failure(let already) = SharedBacklog.adoptPlan(project: "fern", pool: again(pool)) else { return XCTFail() }
+        XCTAssertEqual(already.result.message, "„fern“ führt sein Backlog schon gemeinsam im Projekt-Repo.")
+        XCTAssertEqual(SharedBacklog.leave(project: "wetterstation", pool: pool, trash: fakeTrash).message,
+                       "„wetterstation“ führt sein Backlog schon privat im Pool.")
+    }
+
+    func testItemsLeftInThePoolOfASharedProjectAreCounted() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        try fill(pool)
+        _ = try pool.createItem(project: "privat", title: "eigenes")
+        XCTAssertEqual(SharedBacklog.strayPrivateItems(project: "wetterstation", pool: pool), 0, "private: nothing stray")
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day).ok)
+        // an older Relaybox on another machine still writes into the pool
+        let tasks = pool.rootURL.appendingPathComponent("projects/wetterstation/tasks")
+        try FileManager.default.createDirectory(at: tasks, withIntermediateDirectories: true)
+        let old = WorkItem(number: 4, project: "wetterstation", title: "von der alten Fassung")
+        try TaskPool.encoder.encode(old).write(to: tasks.appendingPathComponent("\(old.id).json"))
+        XCTAssertEqual(SharedBacklog.strayPrivateItems(project: "wetterstation", pool: again(pool)), 1)
+        XCTAssertEqual(SharedBacklog.strayPrivateItems(project: "privat", pool: again(pool)), 0)
+        XCTAssertFalse(again(pool).loadItems(project: "wetterstation").contains { $0.id == old.id }, "never shown as shared")
+    }
+
 }
 
 /// A counter several threads may add to.

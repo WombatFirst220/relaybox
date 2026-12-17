@@ -294,6 +294,9 @@ public struct BacklogSyncResult: Sendable {
     public var pending: Int
     /// Items of this machine that got a new number because the server had given theirs to another (RF-20).
     public var renumbered: [(from: String, to: String)]
+    /// Where the pool files of a project went after its backlog moved into the repository (`SharedBacklog.adopt`,
+    /// `projects/<Projekt>/privat-<Datum>`), nil when nothing was moved.
+    public var backupFolder: URL?
 
     public init(ok: Bool, issue: BacklogIssue, message: String, appMessage: String, shortMessage: String,
                 techHint: String? = nil, appHint: String? = nil, reason: String? = nil, received: Int = 0, sent: Int = 0,
@@ -730,6 +733,15 @@ extension SharedBacklog {
     public static func create(remote: String, branch: String = BacklogSetting.defaultBranch, into copy: URL,
                               items: [WorkItem], features: [Feature], attachments: [BacklogAttachment],
                               configFrom projectFolder: URL? = nil, project: String? = nil) -> BacklogSyncResult {
+        create(remote: remote, branch: branch, into: copy, items: items, features: features, attachments: attachments,
+               itemData: [:], featureData: [:], configFrom: projectFolder, project: project)
+    }
+
+    /// `create` with the raw content of item and feature files by id (`PrivateBacklog`): used instead of encoding them
+    /// again, so keys this version doesn't know move along.
+    static func create(remote: String, branch: String, into copy: URL, items: [WorkItem], features: [Feature],
+                       attachments: [BacklogAttachment], itemData: [String: Data], featureData: [String: Data],
+                       configFrom projectFolder: URL?, project: String?) -> BacklogSyncResult {
         let name = project ?? copy.lastPathComponent
         let folder = copy.deletingLastPathComponent()
         if let refused = refuseToMake(copy, branch: branch, project: name) { return refused }
@@ -756,7 +768,8 @@ extension SharedBacklog {
         _ = git(["config", "--local", "branch.\(branch).remote", "origin"], in: copy)
         _ = git(["config", "--local", "branch.\(branch).merge", "refs/heads/\(branch)"], in: copy)
         do {
-            try writeBranchFiles(into: copy, items: items, features: features, attachments: attachments)
+            try writeBranchFiles(into: copy, items: items, features: features, attachments: attachments,
+                                 itemData: itemData, featureData: featureData)
         } catch {
             return fail(error.localizedDescription)
         }
@@ -840,8 +853,8 @@ extension SharedBacklog {
     }
 
     /// Writes the files of a new branch into `copy` – the same encoder as the pool, so a file reads the same in both.
-    static func writeBranchFiles(into copy: URL, items: [WorkItem], features: [Feature],
-                                 attachments: [BacklogAttachment]) throws {
+    static func writeBranchFiles(into copy: URL, items: [WorkItem], features: [Feature], attachments: [BacklogAttachment],
+                                 itemData: [String: Data] = [:], featureData: [String: Data] = [:]) throws {
         let fm = FileManager.default
         let marker: [String: Any] = ["format": format, "angelegt": isoString(Date())]
         try JSONSerialization.data(withJSONObject: marker, options: [.prettyPrinted, .sortedKeys])
@@ -856,14 +869,16 @@ extension SharedBacklog {
             let dir = copy.appendingPathComponent("tasks")
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             for item in items {
-                try TaskPool.encoder.encode(item).write(to: dir.appendingPathComponent("\(try checked(item.id)).json"))
+                try (itemData[item.id] ?? TaskPool.encoder.encode(item))
+                    .write(to: dir.appendingPathComponent("\(try checked(item.id)).json"))
             }
         }
         if !features.isEmpty {
             let dir = copy.appendingPathComponent("features")
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             for feature in features {
-                try TaskPool.encoder.encode(feature).write(to: dir.appendingPathComponent("\(try checked(feature.id)).json"))
+                try (featureData[feature.id] ?? TaskPool.encoder.encode(feature))
+                    .write(to: dir.appendingPathComponent("\(try checked(feature.id)).json"))
             }
         }
         for file in attachments {
@@ -1679,6 +1694,503 @@ extension SharedBacklog {
         let canonical: ([String: Any]) -> Data? = { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
         if let a = canonical(merged), let b = canonical(new), a == b { return fresh }
         return (try? JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])) ?? fresh
+    }
+}
+#endif
+
+// MARK: - Switching a project's backlog: pool ⇄ repository (RF-22)
+
+/// What moving a project's backlog into the repository would do (`SharedBacklog.adoptPlan`) – the numbers for the
+/// question before it (RF-23a, RF-26).
+public struct AdoptPlan: Sendable, Equatable {
+    public var project: String
+    /// The address of the repository (`remote.origin.url` of the project folder, else the address in the pool).
+    public var remote: String
+    public var branch: String
+    /// What lies privately in the pool now.
+    public var items: Int
+    public var features: Int
+    public var attachments: Int
+    /// The backlog branch is on the server already – then its copy is fetched while planning.
+    public var branchExists: Bool
+    /// What the shared backlog holds already (only with `branchExists`).
+    public var serverItems: Int
+    public var serverFeatures: Int
+    /// Where the copy lies (`SharedBacklog.copyDir`).
+    public var copy: URL
+    /// Planning fetched the copy itself: `discard` removes it again when the answer is „no“.
+    public var madeCopy: Bool
+
+    /// There is something of this person's own in the pool (items or features).
+    public var hasOwnItems: Bool { items > 0 || features > 0 }
+}
+
+/// A result that keeps a switch from going on (planning, leaving …) – its sentences are those of `BacklogSyncResult`.
+public struct BacklogFailure: Error, Sendable {
+    public var result: BacklogSyncResult
+    public init(_ result: BacklogSyncResult) { self.result = result }
+}
+
+#if !os(iOS)
+extension SharedBacklog {
+    /// Takes a folder to the trash (tests: somewhere else).
+    public typealias Trasher = @Sendable (URL) -> Trash.Outcome
+
+    /// The address of the project's repository: `remote.origin.url` of the project folder, else the address in the
+    /// pool (empty: none).
+    public static func address(projectFolder: URL?, entry: ProjectEntry?) -> String {
+        if let projectFolder, FileManager.default.fileExists(atPath: projectFolder.path) {
+            let origin = originURL(of: projectFolder)
+            if !origin.isEmpty { return origin }
+        }
+        return entry?.remote ?? ""
+    }
+
+    /// „1 Vorhaben“ / „12 Vorhaben“ – the word is the same; for symmetry with `changes`.
+    static func itemsText(_ n: Int) -> String { "\(n) Vorhaben" }
+
+    /// How many items and features a copy holds.
+    static func counts(in copy: URL) -> (items: Int, features: Int) {
+        func count(_ folder: String) -> Int {
+            ((try? FileManager.default.contentsOfDirectory(atPath: copy.appendingPathComponent(folder).path)) ?? [])
+                .filter { $0.hasSuffix(".json") && !$0.contains(".konflikt-") }.count
+        }
+        return (count("tasks"), count("features"))
+    }
+
+    /// The setting of `project`, or the result saying why it can't be read.
+    static func setting(of project: String, pool: TaskPool) -> Result<BacklogSetting, BacklogFailure> {
+        do {
+            return .success(try pool.backlogSetting(of: project))
+        } catch {
+            return .failure(BacklogFailure(result(.settingUnreadable, project: project)))
+        }
+    }
+
+    // MARK: Into the repository
+
+    /// Counts what lies privately in the pool for `project` and asks the server whether its backlog branch exists
+    /// (`exists`, time limit `networkTimeout`). When it does, the copy is fetched right away (`connect`; a copy of
+    /// the same repository already here is brought up to date instead) and what the shared backlog holds is counted.
+    /// Changes neither the pool nor the setting. Fails when the project is shared already, has no address, a file of
+    /// it can't be read (nothing may stay behind unnoticed) or the server can't be asked.
+    public static func adoptPlan(project: String, pool: TaskPool, projectFolder: URL? = nil,
+                                 branch: String = BacklogSetting.defaultBranch) -> Result<AdoptPlan, BacklogFailure> {
+        guard BacklogSetting.isValidBranch(branch) else {
+            return .failure(BacklogFailure(otherResult("\(project): „\(branch)“ kann kein Zweig sein.", short: "Ungültiger Zweig")))
+        }
+        switch setting(of: project, pool: pool) {
+        case .failure(let failure): return .failure(failure)
+        case .success(let current) where current.isShared:
+            return .failure(BacklogFailure(otherResult("„\(project)“ führt sein Backlog schon gemeinsam im Projekt-Repo.",
+                                                       short: "Backlog ist schon gemeinsam")))
+        case .success: break
+        }
+        let own: PrivateBacklog
+        do {
+            own = try pool.readPrivateBacklog(project: project)
+        } catch {
+            return .failure(BacklogFailure(unreadablePool(project, error)))
+        }
+        let entry = pool.loadProjects().first { $0.name == project }
+        let remote = address(projectFolder: projectFolder, entry: entry)
+        guard !remote.isEmpty else {
+            return .failure(BacklogFailure(otherResult(
+                "„\(project)“ hat keine Adresse eines Git-Servers – ein gemeinsames Backlog liegt im Projekt-Repo und braucht eine.",
+                short: "Projekt ohne Git-Server")))
+        }
+        let copy = copyDir(project: project, stateDir: pool.stateDir)
+        var plan = AdoptPlan(project: project, remote: remote, branch: branch, items: own.items.count,
+                             features: own.features.count, attachments: own.attachments.count, branchExists: false,
+                             serverItems: 0, serverFeatures: 0, copy: copy, madeCopy: false)
+        switch exists(remote: remote, branch: branch, configFrom: projectFolder, project: project) {
+        case .unknown(let r): return .failure(BacklogFailure(r))
+        case .absent: return .success(plan)
+        case .present: plan.branchExists = true
+        }
+        if FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path) {
+            // a copy from an earlier try: only when it belongs to this repository, brought up to date
+            let origin = originURL(of: copy)
+            guard normalizedRemote(origin) == normalizedRemote(remote) else {
+                return .failure(BacklogFailure(result(.foreignCopy, project: project, branch: branch,
+                                                      address: normalizedRemote(origin))))
+            }
+            let fresh = carry(project: project, copy: copy, branch: branch, machine: pool.machineName)
+            guard fresh.ok else { return .failure(BacklogFailure(fresh)) }
+        } else {
+            if isNonEmptyFolder(copy) { removeHalfCopy(copy) }  // a folder without git is no copy (a crash while fetching)
+            let fetched = connect(remote: remote, branch: branch, into: copy, configFrom: projectFolder, project: project)
+            guard fetched.ok else { return .failure(BacklogFailure(fetched)) }
+            plan.madeCopy = true
+        }
+        (plan.serverItems, plan.serverFeatures) = counts(in: copy)
+        return .success(plan)
+    }
+
+    /// The answer to the question was „no“: removes a copy that `adoptPlan` fetched itself (nothing else changed).
+    public static func discard(_ plan: AdoptPlan) {
+        if plan.madeCopy { removeHalfCopy(plan.copy) }
+    }
+
+    /// Moves the backlog of `project` into the repository as `plan` says:
+    /// - **no branch yet:** `create` with every item, feature and attachment of the pool (numbers stay); only after
+    ///   the upload succeeded the setting becomes „gemeinsam“ and the pool files move to the backup folder
+    ///   (`projects/<Projekt>/privat-<JJJJ-MM-TT>`, never read). Fails the upload, pool and setting stay as they were
+    ///   and no copy is left.
+    /// - **branch there, nothing of one's own:** the copy fetched while planning, setting „gemeinsam“.
+    /// - **branch there, own items:** `addOwn` puts them into the shared backlog (numbers the server gave to others
+    ///   change, `renumber`) and carries them – only when that succeeded the setting changes and the pool files move
+    ///   to the backup folder; otherwise everything stays as it was. Without `addOwn` they move to the backup folder
+    ///   and the setting changes (`backupFolder` says where they lie).
+    public static func adopt(plan: AdoptPlan, pool: TaskPool, addOwn: Bool = true, projectFolder: URL? = nil,
+                             date: Date = Date()) -> BacklogSyncResult {
+        let p = plan.project
+        if case .failure(let failure) = setting(of: p, pool: pool) { return failure.result }
+        let own: PrivateBacklog
+        do {
+            own = try pool.readPrivateBacklog(project: p)
+        } catch {
+            return unreadablePool(p, error)
+        }
+        let shared = BacklogSetting(isShared: true, branch: plan.branch)
+        if !plan.branchExists {
+            var made = create(remote: plan.remote, branch: plan.branch, into: plan.copy, items: own.items,
+                              features: own.features, attachments: own.attachments, itemData: own.itemData,
+                              featureData: own.featureData, configFrom: projectFolder, project: p)
+            guard made.ok else { return made }
+            if let failed = switchSetting(shared, project: p, pool: pool) { return failed }
+            made.message = "\(p): Backlog liegt jetzt im Projekt-Repo (\(itemsText(own.items.count)) übertragen)."
+            made.appMessage = "Das Backlog von „\(p)“ liegt jetzt im Projekt-Repo (\(itemsText(own.items.count)) übertragen)."
+            made.shortMessage = "Backlog liegt jetzt im Projekt-Repo"
+            return movedToBackup(made, project: p, pool: pool, date: date)
+        }
+        if !FileManager.default.fileExists(atPath: plan.copy.appendingPathComponent(".git").path) {
+            let fetched = connect(remote: plan.remote, branch: plan.branch, into: plan.copy, configFrom: projectFolder, project: p)
+            guard fetched.ok else { return fetched }
+        }
+        let server = counts(in: plan.copy)
+        guard !own.isEmpty, addOwn else {
+            if let failed = switchSetting(shared, project: p, pool: pool) { return failed }
+            var done = result(.none, project: p, branch: plan.branch, received: server.items + server.features)
+            done.message = "\(p): gemeinsames Backlog verbunden (\(itemsText(server.items)))."
+            done.appMessage = "Gemeinsames Backlog von „\(p)“ verbunden (\(itemsText(server.items)))."
+            done.shortMessage = "Gemeinsames Backlog verbunden"
+            return movedToBackup(done, project: p, pool: pool, date: date)
+        }
+        // own items into the shared backlog: written into the copy under its lock, then carried; a failure on the way
+        // puts the copy back where it was
+        let before = revParse("HEAD", in: plan.copy)
+        var renumbered: [(from: String, to: String)] = []
+        var carried: BacklogSyncResult
+        do {
+            carried = try withLock(copy: plan.copy) {
+                renumbered = try addToCopy(own, copy: plan.copy, machine: pool.machineName)
+                return carryLocked(project: p, copy: plan.copy, branch: plan.branch, machine: pool.machineName)
+            }
+        } catch TaskPool.PoolError.sharedBacklogBusy {
+            return result(.busy, project: p, branch: plan.branch)
+        } catch {
+            putBack(plan, to: before)
+            return otherResult("\(p): Die eigenen Vorhaben ließen sich nicht ins gemeinsame Backlog legen "
+                               + "(\(error.localizedDescription)) – es wurde nichts umgestellt.",
+                               app: "Die eigenen Vorhaben ließen sich nicht ins gemeinsame Backlog legen – es wurde nichts umgestellt.",
+                               short: "Eigene Vorhaben nicht dazugelegt", reason: error.localizedDescription)
+        }
+        guard carried.ok else {
+            putBack(plan, to: before)
+            carried.message += " Es wurde nichts umgestellt – deine Vorhaben liegen weiter privat im Pool."
+            carried.appMessage += " Es wurde nichts umgestellt."
+            carried.renumbered = []
+            return carried
+        }
+        if let failed = switchSetting(shared, project: p, pool: pool) { return failed }
+        carried.renumbered = joinRenumbered(renumbered, carried.renumbered)
+        carried.message = "\(p): gemeinsames Backlog verbunden – \(itemsText(own.items.count)) dazugelegt."
+        carried.appMessage = "Gemeinsames Backlog von „\(p)“ verbunden – \(itemsText(own.items.count)) dazugelegt."
+        carried.shortMessage = "Gemeinsames Backlog verbunden"
+        return movedToBackup(carried, project: p, pool: pool, date: date)
+    }
+
+    /// The sentence when the pool folder of a project couldn't be read completely.
+    static func unreadablePool(_ project: String, _ error: Error) -> BacklogSyncResult {
+        otherResult("\(project): Im Pool ist nicht alles lesbar (\(error.localizedDescription)) – es wurde nichts umgestellt.",
+                    app: "Im Pool ist nicht alles lesbar – es wurde nichts umgestellt.",
+                    short: "Pool nicht ganz lesbar – nichts umgestellt", reason: error.localizedDescription)
+    }
+
+    /// Sets the backlog setting; nil when done, else the result to give back.
+    static func switchSetting(_ setting: BacklogSetting, project: String, pool: TaskPool) -> BacklogSyncResult? {
+        do {
+            try pool.setBacklogSetting(setting, for: project)
+            pool.forgetBacklogPlaces()
+            return nil
+        } catch {
+            return otherResult("\(project): Die Einstellung ließ sich nicht speichern (\(error.localizedDescription)).",
+                               app: "Die Einstellung ließ sich nicht speichern.", short: "Einstellung nicht gespeichert",
+                               reason: error.localizedDescription)
+        }
+    }
+
+    /// Moves the pool files of `project` to the backup folder after a successful switch and says where they lie.
+    static func movedToBackup(_ done: BacklogSyncResult, project p: String, pool: TaskPool, date: Date) -> BacklogSyncResult {
+        var out = done
+        do {
+            out.backupFolder = try pool.moveToPrivateBackup(project: p, date: date)
+        } catch {
+            out.message += " Die Dateien im Pool ließen sich nicht beiseitelegen (\(error.localizedDescription)) – "
+                + "sie liegen noch unter projects/\(p) im Pool."
+            out.appMessage += " Die bisherigen Dateien im Pool ließen sich nicht beiseitelegen."
+        }
+        return out
+    }
+
+    /// Puts `own` into the copy: items new there keep their number unless the server gave it to another
+    /// (`renumber`); one that is there already is merged with it (`TaskPool.mergeAll`, the server's number). Features
+    /// and attachments the copy has already stay as they are. Returns the renumbered items.
+    static func addToCopy(_ own: PrivateBacklog, copy: URL, machine: String) throws -> [(from: String, to: String)] {
+        let fm = FileManager.default
+        let tasks = copy.appendingPathComponent("tasks")
+        var server: [String: WorkItem] = [:]
+        for name in ((try? fm.contentsOfDirectory(atPath: tasks.path)) ?? []) where name.hasSuffix(".json") && !name.contains(".konflikt-") {
+            if let data = try? Data(contentsOf: tasks.appendingPathComponent(name)),
+               let item = TaskPool.decodeItem(data, fileDate: nil) { server[item.id] = item }
+        }
+        let fresh = own.items.filter { server[$0.id] == nil }
+        let (numbered, changes) = renumber(localNew: fresh, server: Array(server.values), machine: machine)
+        try fm.createDirectory(at: tasks, withIntermediateDirectories: true)
+        func checked(_ part: String) throws -> String {
+            guard PoolPath.isSafeComponent(part) else { throw TaskPool.PoolError.invalidName(part) }
+            return part
+        }
+        let nested = ["notes": ItemNote.codingKeyNames, "criteria": Criterion.codingKeyNames]
+        for (index, item) in numbered.enumerated() {
+            let raw = own.itemData[item.id]
+            let data = item.number == fresh[index].number && raw != nil ? raw!
+                : overlaid(try TaskPool.encoder.encode(item), newer: raw.flatMap(jsonObject), older: nil,
+                           known: WorkItem.codingKeyNames, nested: nested)
+            try data.write(to: tasks.appendingPathComponent("\(try checked(item.id)).json"))
+        }
+        for item in own.items {
+            guard let there = server[item.id] else { continue }
+            var merged = TaskPool.mergeAll([item, there])
+            merged.number = there.number
+            try TaskPool.encoder.encode(merged).write(to: tasks.appendingPathComponent("\(try checked(item.id)).json"))
+        }
+        if !own.features.isEmpty {
+            let dir = copy.appendingPathComponent("features")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for feature in own.features {
+                let file = dir.appendingPathComponent("\(try checked(feature.id)).json")
+                guard !fm.fileExists(atPath: file.path) else { continue }
+                try (own.featureData[feature.id] ?? TaskPool.encoder.encode(feature)).write(to: file)
+            }
+        }
+        for attachment in own.attachments {
+            let dir = copy.appendingPathComponent("attachments/\(try checked(attachment.itemID))")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent(try checked(attachment.filename))
+            guard !fm.fileExists(atPath: file.path) else { continue }
+            try attachment.data.write(to: file)
+        }
+        return changes
+    }
+
+    /// After a failed `adopt` with own items: the copy back to `head` (what it was after planning) – or gone, when
+    /// planning made it.
+    static func putBack(_ plan: AdoptPlan, to head: String?) {
+        if plan.madeCopy {
+            removeHalfCopy(plan.copy)
+            return
+        }
+        if let head { _ = git(["reset", "--quiet", "--hard", head], in: plan.copy) }
+        _ = git(["clean", "-fdq"], in: plan.copy)
+    }
+
+    // MARK: Back into the pool
+
+    /// Moves the backlog of `project` back into the pool: only when nothing waits in the copy (else „Erst übertragen
+    /// …“), copies its items, features and attachments into `projects/<Projekt>/` of the pool, sets the setting to
+    /// „privat“, takes the copy to the trash (never deleted) and removes `<Projekt>.herkunft`. The shared backlog on
+    /// the server stays for the others.
+    public static func leave(project p: String, pool: TaskPool,
+                             trash: Trasher = { Trash.moveToTrash($0) }) -> BacklogSyncResult {
+        let place = pool.place(p)
+        switch place.readProblem {
+        case .backlogSettingUnreadable?: return result(.settingUnreadable, project: p)
+        case .sharedBacklogForeign(_, let address)?: return result(.foreignCopy, project: p, address: address)
+        case .sharedBacklogMissing?: return result(.notConnected, project: p)
+        default: break
+        }
+        guard place.isShared else {
+            return otherResult("„\(p)“ führt sein Backlog schon privat im Pool.", short: "Backlog ist schon privat")
+        }
+        let copy = place.root
+        let copied: Int
+        do {
+            copied = try withLock(copy: copy) { () throws -> Int in
+                let n = pendingCount(in: copy)
+                if n > 0 {
+                    let waiting = "\(changes(n)) \(n == 1 ? "wartet" : "warten") noch"
+                    throw BacklogFailure(otherResult("Erst übertragen: \(waiting) (rb sync \(p)).",
+                                                     app: "Erst übertragen: \(waiting). Hol einmal den Stand.",
+                                                     short: "Erst übertragen: \(n) \(n == 1 ? "wartet" : "warten")", pending: n))
+                }
+                let copied = try pool.copyIntoPool(project: p, from: copy)
+                try pool.setBacklogSetting(.private, for: p)
+                return copied
+            }
+        } catch let failure as BacklogFailure {
+            return failure.result
+        } catch TaskPool.PoolError.sharedBacklogBusy {
+            return result(.busy, project: p)
+        } catch {
+            return otherResult("\(p): Das Backlog ließ sich nicht in den Pool holen (\(error.localizedDescription)).",
+                               app: "Das Backlog ließ sich nicht in den Pool holen.", short: "Backlog nicht in den Pool geholt",
+                               reason: error.localizedDescription)
+        }
+        pool.forgetBacklogPlaces()
+        var done = result(.none, project: p)
+        done.message = "\(p): Backlog wieder privat im Pool (\(itemsText(copied)) kopiert)."
+        done.appMessage = "Das Backlog von „\(p)“ liegt wieder privat im Pool (\(itemsText(copied)) kopiert)."
+        done.shortMessage = "Backlog wieder privat"
+        if let kept = trashCopy(copy, trash: trash) {
+            done.message += " Die Backlog-Kopie ließ sich nicht in den Papierkorb legen (\(kept)) – sie liegt noch unter \(copy.path)."
+        }
+        return done
+    }
+
+    /// Takes a copy to the trash and removes its `<Projekt>.herkunft`; the reason when it stayed, else nil.
+    static func trashCopy(_ copy: URL, trash: Trasher) -> String? {
+        var kept: String?
+        if FileManager.default.fileExists(atPath: copy.path) {
+            switch trash(copy) {
+            case .trashed: break
+            case .left(let why), .leftForGood(let why): kept = why
+            }
+        }
+        if kept == nil { try? FileManager.default.removeItem(at: originFile(copy: copy)) }
+        return kept
+    }
+
+    // MARK: Repairs
+
+    /// For a copy of another repository (`foreignCopy`): only when nothing waits in it (else „In der Backlog-Kopie
+    /// warten noch …“), takes it to the trash and fetches the project's backlog anew (`connect`).
+    public static func reconnect(project p: String, pool: TaskPool, projectFolder: URL? = nil,
+                                 trash: Trasher = { Trash.moveToTrash($0) }) -> BacklogSyncResult {
+        let current: BacklogSetting
+        switch setting(of: p, pool: pool) {
+        case .failure(let failure): return failure.result
+        case .success(let found): current = found
+        }
+        guard current.isShared else {
+            return otherResult("„\(p)“ führt sein Backlog privat im Pool – es gibt nichts neu zu verbinden.",
+                               short: "Backlog ist privat")
+        }
+        let remote = address(projectFolder: projectFolder, entry: pool.loadProjects().first { $0.name == p })
+        guard !remote.isEmpty else {
+            return otherResult("„\(p)“ hat keine Adresse eines Git-Servers.", short: "Projekt ohne Git-Server")
+        }
+        let copy = copyDir(project: p, stateDir: pool.stateDir)
+        do {
+            return try withLock(copy: copy) {
+                if FileManager.default.fileExists(atPath: copy.path) {
+                    let foreign = foreignAddress(of: copy)
+                    let n = pendingCount(in: copy)
+                    if n > 0 {
+                        return otherResult("In der Backlog-Kopie warten noch \(changes(n)) für ein anderes Repo "
+                                           + "(\(foreign)) – erst dort übertragen.",
+                                           short: "Kopie hat noch \(n) für ein anderes Repo", pending: n)
+                    }
+                    if let kept = trashCopy(copy, trash: trash) {
+                        return otherResult("\(p): Die alte Backlog-Kopie ließ sich nicht in den Papierkorb legen (\(kept)).",
+                                           short: "Alte Kopie nicht im Papierkorb", reason: kept)
+                    }
+                }
+                try? FileManager.default.removeItem(at: originFile(copy: copy))
+                let fetched = connect(remote: remote, branch: current.branch, into: copy, configFrom: projectFolder, project: p)
+                pool.forgetBacklogPlaces()
+                return fetched
+            }
+        } catch TaskPool.PoolError.sharedBacklogBusy {
+            return result(.busy, project: p, branch: current.branch)
+        } catch {
+            return otherResult("\(p): \(error.localizedDescription)", short: "Backlog nicht neu verbunden",
+                               reason: error.localizedDescription)
+        }
+    }
+
+    /// The address a copy belongs to, for messages: its `<Projekt>.herkunft`, else its `origin`.
+    static func foreignAddress(of copy: URL) -> String {
+        if let line = (try? String(contentsOf: originFile(copy: copy), encoding: .utf8))?
+            .components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces), !line.isEmpty {
+            return line
+        }
+        return normalizedRemote(originURL(of: copy))
+    }
+
+    /// For a backlog branch gone from the server (`branchGone`): uploads this machine's copy as the branch again –
+    /// never with `--force`; has someone made it meanwhile, the copy merges into it like `sync`.
+    public static func restore(project p: String, pool: TaskPool) -> BacklogSyncResult {
+        let place = pool.place(p)
+        switch place.readProblem {
+        case .backlogSettingUnreadable?: return result(.settingUnreadable, project: p)
+        case .sharedBacklogForeign(_, let address)?: return result(.foreignCopy, project: p, address: address)
+        case .sharedBacklogMissing?: return result(.notConnected, project: p)
+        default: break
+        }
+        guard place.isShared, case .success(let current) = setting(of: p, pool: pool) else {
+            return otherResult("„\(p)“ führt sein Backlog privat im Pool – es gibt nichts wiederherzustellen.",
+                               short: "Backlog ist privat")
+        }
+        let copy = place.root
+        let branch = current.branch
+        do {
+            return try withLock(copy: copy) {
+                if let problem = commitLocalChanges(in: copy) {
+                    return otherResult("\(p): Die Änderungen am gemeinsamen Backlog ließen sich hier nicht festhalten (\(problem)).",
+                                       short: "Backlog-Änderungen nicht festgehalten", reason: problem)
+                }
+                let push = git(["push", "--quiet", "--no-verify", "origin", "HEAD:refs/heads/\(branch)"], in: copy,
+                               timeout: connectTimeout)
+                if push.ok {
+                    _ = git(["update-ref", "refs/remotes/origin/\(branch)", "HEAD"], in: copy)
+                    noteLastSync(in: copy)
+                    let n = counts(in: copy)
+                    var done = result(.none, project: p, branch: branch, sent: n.items + n.features)
+                    done.message = "\(p): gemeinsames Backlog wiederhergestellt (\(itemsText(n.items)))."
+                    done.appMessage = "Das gemeinsame Backlog von „\(p)“ ist wiederhergestellt (\(itemsText(n.items)))."
+                    done.shortMessage = "Gemeinsames Backlog wiederhergestellt"
+                    return done
+                }
+                if push.cancelled { return otherResult(GitSync.cancelledMessage(p), short: "Abgebrochen") }
+                let reason = GitSync.errorReason(push.stderr, exitCode: push.exitCode)
+                if isRefnameConflict(push.stderr) {
+                    let existing = conflictingBranch(push.stderr, branch: branch)
+                    return otherResult(refnameConflictMessage(project: p, existing: existing),
+                                       short: "Zweig „\(existing)“ gibt es schon – anderen Namen wählen", reason: reason)
+                }
+                // someone restored it meanwhile: merge into theirs, never overwrite it
+                if !push.timedOut, isRace(push.stderr) {
+                    return carryLocked(project: p, copy: copy, branch: branch, machine: pool.machineName)
+                }
+                let issue = networkIssue(push)
+                return result(issue == .other ? .rejected : issue, project: p, branch: branch, remote: originURL(of: copy),
+                              reason: reason, pending: pendingCount(in: copy), limit: connectTimeout)
+            }
+        } catch TaskPool.PoolError.sharedBacklogBusy {
+            return result(.busy, project: p, branch: branch)
+        } catch {
+            return otherResult("\(p): \(error.localizedDescription)", short: "Backlog nicht wiederhergestellt",
+                               reason: error.localizedDescription)
+        }
+    }
+
+    /// Items that lie privately in the pool although the project's backlog is shared (written there by an older
+    /// Relaybox on another machine) – 0 for a private project or when the setting can't be read.
+    public static func strayPrivateItems(project: String, pool: TaskPool) -> Int {
+        guard (try? pool.backlogSetting(of: project))?.isShared == true else { return 0 }
+        return pool.privateItemCount(project: project)
     }
 }
 #endif
