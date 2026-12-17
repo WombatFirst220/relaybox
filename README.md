@@ -285,6 +285,8 @@ KI-Sitzungen starten nur auf Tastendruck – Relaybox baut nie von selbst.
   dürfen nicht denselben Namen tragen. Unter Linux liegt die Konfiguration unter `$XDG_CONFIG_HOME/relaybox`, wenn
   `XDG_CONFIG_HOME` gesetzt ist.
 - `~/.config/relaybox/tui-state.json` – zuletzt gewähltes Projekt, zugeklappte Kategorien.
+- `~/.local/state/relaybox/` – Daten nur dieses Rechners, die weder in den Sync-Ordner noch ins Projekt gehören (unter
+  Linux `$XDG_STATE_HOME/relaybox`).
 - `<Projekt>/.relaybox/backlog.md` – Spiegel des Backlogs für die KI, wird nicht eingecheckt.
 
 Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **Einstellungen › Pool & Rechner**
@@ -298,7 +300,9 @@ Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **E
 **Für Tests und Skripte** gehen `RELAYBOX_POOL` und `RELAYBOX_PROJECTS` vor der Konfigurationsdatei;
 `RELAYBOX_CONFIG=/absoluter/Pfad/config` legt die Konfigurationsdatei selbst an einen anderen Ort – `rb` liest und
 schreibt dann nur diese Datei. Ist die Variable gesetzt, aber kein absoluter Pfad (leer, relativ), bricht `rb` ab,
-statt auf die echte Datei auszuweichen.
+statt auf die echte Datei auszuweichen. Ebenso legt `RELAYBOX_STATE=/absoluter/Pfad` den Zustandsordner dieses
+Rechners an einen anderen Ort; auch hier bricht `rb` bei einem leeren oder relativen Wert ab. `rb pool` zeigt, welcher
+Zustandsordner gilt.
 
 **Pool-Ordner immer lokal halten.** Viele Sync-Dienste laden Dateien erst bei Bedarf: kDrive („Lite Sync“), iCloud
 Drive („Speicher optimieren“), OneDrive („Dateien bei Bedarf“), Dropbox („nur online“), Google Drive („Dateien

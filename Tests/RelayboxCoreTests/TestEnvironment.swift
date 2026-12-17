@@ -22,6 +22,12 @@ final class TestEnvironment {
         set("RELAYBOX_PROJECTS", nil)
     }
 
+    /// Points `RELAYBOX_STATE` at `folder`, so a test reads and writes only its own state folder – never the real
+    /// `~/.local/state/relaybox`.
+    func isolateState(at folder: URL) {
+        set("RELAYBOX_STATE", folder.path)
+    }
+
     func restore() {
         for (name, value) in saved {
             if let value { setenv(name, value, 1) } else { unsetenv(name) }

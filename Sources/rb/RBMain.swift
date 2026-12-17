@@ -38,7 +38,7 @@ struct RBMain {
             }
         }
         // a typo in a script must never make rb read or write the real configuration
-        if let problem = RelayboxConfig.configVariableProblem {
+        if let problem = RelayboxConfig.configVariableProblem ?? RelayboxPaths.stateVariableProblem {
             UI.err(problem)
             return 2
         }
@@ -478,6 +478,8 @@ struct RBMain {
             let exists = FileManager.default.fileExists(atPath: projects, isDirectory: &isDir) && isDir.boolValue
             print("  \(UI.pad("Projekte-Ordner", to: 20)) \(UI.bold(UI.t(projects)))\(exists ? "" : " " + UI.yellow("(Ordner fehlt)"))")
         }
+        // data of this machine only (e.g. copies of shared backlogs) – neither in the pool nor in a project
+        print("  \(UI.dim("Zustand dieses Rechners: " + UI.t(RelayboxPaths.tildePath(RelayboxPaths.stateDir.path))))")
         let detected = PoolMigration.detectSyncFolders()
         if !detected.isEmpty {
             UI.section("Erkannte Sync-Ordner", count: detected.count)

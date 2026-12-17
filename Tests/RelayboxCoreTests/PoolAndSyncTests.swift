@@ -1040,6 +1040,48 @@ final class PoolAndSyncTests: XCTestCase {
         #endif
     }
 
+    func testStateFolderFollowsTheEnvironment() {
+        // RELAYBOX_STATE: an absolute path wins over everything (trailing `/` dropped, `~` expanded)
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": "/tmp/zustand"]).path,
+                       "/tmp/zustand")
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": "/tmp/zustand/",
+                                                            "XDG_STATE_HOME": "/tmp/xdg"]).path, "/tmp/zustand")
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": "~/zustand"]).path,
+                       "/tmp/h/zustand")
+        XCTAssertNil(RelayboxPaths.stateVariableProblem(environment: ["RELAYBOX_STATE": "/tmp/zustand"]))
+        XCTAssertNil(RelayboxPaths.stateVariableProblem(environment: [:]))
+
+        // set, but no absolute path (empty, blank, relative): never the real folder – one nothing can be created in
+        for raw in ["", "  ", "relativ/zustand", "zustand"] {
+            let dir = RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": raw])
+            XCTAssertEqual(dir.path, "/dev/null/relaybox-state", "RELAYBOX_STATE=„\(raw)“")
+            XCTAssertThrowsError(try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true))
+            XCTAssertEqual(RelayboxPaths.stateVariableProblem(environment: ["RELAYBOX_STATE": raw]),
+                           "RELAYBOX_STATE muss ein absoluter Pfad sein (gesetzt: „\(raw)“) – sonst ohne die Variable starten.")
+        }
+
+        // standard: ~/.local/state/relaybox – XDG_STATE_HOME only under Linux and only when absolute
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h"]).path, "/tmp/h/.local/state/relaybox")
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "XDG_STATE_HOME": "relativ"]).path,
+                       "/tmp/h/.local/state/relaybox")
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "XDG_STATE_HOME": ""]).path,
+                       "/tmp/h/.local/state/relaybox")
+        let xdg = RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "XDG_STATE_HOME": "/tmp/xdg"]).path
+        #if os(Linux)
+        XCTAssertEqual(xdg, "/tmp/xdg/relaybox")
+        #else
+        XCTAssertEqual(xdg, "/tmp/h/.local/state/relaybox", "macOS keeps ~/.local/state/relaybox")
+        #endif
+    }
+
+    func testIsolateStatePointsTheProcessAtTheTestFolder() {
+        let folder = tmp.appendingPathComponent("zustand")
+        env.isolateState(at: folder)
+        XCTAssertEqual(RelayboxPaths.stateDir.path, folder.path)
+        XCTAssertNil(RelayboxPaths.stateVariableProblem)
+        env.restore()
+    }
+
     func testConfigFollowsHomeVariable() throws {
         let realBefore = realConfigModificationDate()
         let home = tmp.appendingPathComponent("home")
