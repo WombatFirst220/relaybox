@@ -440,10 +440,14 @@ public final class TaskPool: Sendable {
             }
         }
         func lookAtFiles(in dir: URL, _ rel: String, skipping: Set<String> = []) {
-            for url in entries(dir, rel).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let urls = entries(dir, rel).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).filter {
+                !$0.lastPathComponent.hasPrefix(".") && !skipping.contains($0.lastPathComponent)
+            }
+            // bundled looks: one job on the reader thread per slice of time, not per file (a time limit: stop)
+            let looks = (try? PoolFile.presences(of: urls, root: rootURL, memo: memo)) ?? []
+            for (url, presence) in zip(urls, looks) {
+                guard let presence else { continue }
                 let name = url.lastPathComponent
-                guard !name.hasPrefix("."), !skipping.contains(name),
-                      let presence = try? PoolFile.presence(of: url, root: rootURL, memo: memo) else { continue }
                 let shown = Self.placeholderTarget(name) ?? name
                 count(presence, rel.isEmpty ? shown : rel + "/" + shown)
             }

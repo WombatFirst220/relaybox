@@ -124,8 +124,23 @@ public enum PoolFile {
     }
 
     /// The service `RELAYBOX_DEBUG_NUR_ONLINE` pretends for a path part named `name`, or nil.
-    static func debugOnlineOnly(name: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> OnDemandService? {
+    /// Asked for every file looked at: reads the one variable (`getenv`), not the whole environment.
+    static func debugOnlineOnly(name: String) -> OnDemandService? {
+        #if os(Windows)
+        let raw = ProcessInfo.processInfo.environment[debugOnlineOnlyVariable]
+        #else
+        let raw = getenv(debugOnlineOnlyVariable).map { String(cString: $0) }
+        #endif
+        guard let raw, !raw.isEmpty else { return nil }
+        return debugOnlineOnly(name: name, raw: raw)
+    }
+
+    static func debugOnlineOnly(name: String, environment: [String: String]) -> OnDemandService? {
         guard let raw = environment[debugOnlineOnlyVariable], !raw.isEmpty else { return nil }
+        return debugOnlineOnly(name: name, raw: raw)
+    }
+
+    private static func debugOnlineOnly(name: String, raw: String) -> OnDemandService? {
         var part = raw
         var service = OnDemandService.kDrive
         if let colon = raw.lastIndex(of: ":"), let named = debugService(String(raw[raw.index(after: colon)...])) {
@@ -498,6 +513,31 @@ public enum PoolFile {
         try onReader(url.lastPathComponent, limit: limit) {
             try presenceNow(of: url, root: root, memo: memo)
         }
+    }
+
+    /// Looks at many pool files (as `presence(of:root:)`; nil: that one couldn't be looked at) – bundled: each job on
+    /// the reader thread looks at files until `slice` seconds are over, instead of one job per file (handing a job to
+    /// the reader thread costs more than looking at a local file). A job stays far below `limit` unless a single look
+    /// hangs – then the run is `stalled` as with `presence`, and `PoolError.timedOut` comes back.
+    static func presences(of urls: [URL], root: URL?, memo: FolderMemo?, slice: TimeInterval = 0.2,
+                          limit: TimeInterval = PoolFile.limit) throws -> [FilePresence?] {
+        var out: [FilePresence?] = []
+        out.reserveCapacity(urls.count)
+        while out.count < urls.count {
+            let start = out.count
+            out += try onReader(urls[start].lastPathComponent, limit: limit) { () -> [FilePresence?] in
+                let begin = DispatchTime.now().uptimeNanoseconds
+                let budget = UInt64(max(0, slice) * 1_000_000_000)
+                var part: [FilePresence?] = []
+                var index = start
+                repeat {
+                    part.append(try? presenceNow(of: urls[index], root: root, memo: memo))
+                    index += 1
+                } while index < urls.count && DispatchTime.now().uptimeNanoseconds - begin < budget
+                return part
+            }
+        }
+        return out
     }
 
     /// The looking itself (on the reader thread).

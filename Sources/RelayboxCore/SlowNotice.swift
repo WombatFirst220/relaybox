@@ -161,7 +161,9 @@ public enum PoolPresenceNotice {
 
     /// The warning about pool files that lie only online (nothing when everything is local). `keptLocal`: the pool
     /// folder is set to stay on this machine already (`PoolFile.keptLocal`) – then the service is still loading.
+    /// `afterwards`: what to do once the folder is set (the cockpit says „Danach [r] drücken.“).
     public static func warning(availability: TaskPool.PoolAvailability, poolPath: String, keptLocal: Bool? = nil,
+                               afterwards: String = "Danach den Befehl wiederholen.",
                                system: HostSystem = .current) -> [String] {
         guard !availability.isComplete else { return [] }
         let service = availability.service
@@ -195,8 +197,57 @@ public enum PoolPresenceNotice {
         lines.append("Ordner: \(ProjectArchive.displayPath(poolPath))")
         lines.append(keptLocal == true
             ? stillLoading(service, system: system)
-            : howToKeepLocal(service: service, system: system) + " Danach den Befehl wiederholen.")
+            : howToKeepLocal(service: service, system: system) + " " + afterwards)
         return lines
+    }
+
+    /// `rb pool`: „Verfügbarkeit: alles lokal“ · „Verfügbarkeit: 12 Dateien nur online (OneDrive)“ – without a
+    /// recognized service the brackets go.
+    public static func availabilityLine(_ availability: TaskPool.PoolAvailability, system: HostSystem = .current) -> String {
+        "Verfügbarkeit: " + availabilityWords(availability, system: system)
+    }
+
+    /// `availabilityLine` without „Verfügbarkeit: “ (for a column with that title): „alles lokal“ …
+    public static func availabilityWords(_ availability: TaskPool.PoolAvailability, system: HostSystem = .current) -> String {
+        let brackets = inBrackets(availability.service, system: system)
+        if availability.poolNotLocal { return "Pool-Ordner nur online\(brackets)" }
+        let count = availability.notLocalCount, loading = availability.loadingCount
+        var parts: [String] = []
+        if count > 0 { parts.append(count == 1 ? "1 Datei nur online" : "\(count) Dateien nur online") }
+        if loading > 0 {
+            parts.append(count > 0 ? "\(loading) \(loading == 1 ? "wird" : "werden") gerade geladen"
+                : (loading == 1 ? "1 Datei wird gerade geladen" : "\(loading) Dateien werden gerade geladen"))
+        }
+        guard !parts.isEmpty else { return "alles lokal" }
+        return parts.joined(separator: ", ") + brackets
+    }
+
+    /// The cockpit's yellow status line until the next reload – nil when everything is local:
+    /// „12 Dateien im Pool nur online (OneDrive) – Ordner dauerhaft auf diesen Rechner laden, dann [r]“.
+    public static func cockpitLine(_ availability: TaskPool.PoolAvailability, keptLocal: Bool? = nil,
+                                   system: HostSystem = .current) -> String? {
+        guard !availability.isComplete else { return nil }
+        let short = short(availability: availability, system: system)
+        if availability.notLocalCount == 0 { return short + " – gleich nochmal mit [r] neu laden" }
+        if keptLocal == true { return short + " – der Ordner bleibt schon auf diesem Rechner, in ein paar Minuten [r]" }
+        return short + " – Ordner dauerhaft auf diesen Rechner laden, dann [r]"
+    }
+
+    /// The cockpit's yellow status line when the project list (`projects.conf`) or the settings (`organize.json`) lie
+    /// only online: „Projektliste nur online (iCloud Drive) – Ordner dauerhaft auf diesen Rechner laden, dann [r]“.
+    public static func cockpitListLine(file: String, service: OnDemandService?, system: HostSystem = .current) -> String {
+        (file == "organize.json" ? "Einstellungen" : "Projektliste") + " nur online\(inBrackets(service, system: system))"
+            + " – Ordner dauerhaft auf diesen Rechner laden, dann [r]"
+    }
+
+    /// The cockpit's red status line when the pool didn't answer at the start or on `r`.
+    public static let cockpitNotAnswering = "Der Pool antwortet nicht – [r] versucht es noch einmal"
+
+    /// The cockpit's help (`?`) while files lie only online: the long sentences with the service's instructions.
+    public static func cockpitHelp(availability: TaskPool.PoolAvailability, poolPath: String, keptLocal: Bool? = nil,
+                                   system: HostSystem = .current) -> [String] {
+        warning(availability: availability, poolPath: poolPath, keptLocal: keptLocal, afterwards: "Danach [r] drücken.",
+                system: system)
     }
 
     /// The pool folder is set to stay on this machine already – the service is still loading.

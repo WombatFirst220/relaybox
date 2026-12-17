@@ -51,6 +51,7 @@ enum UI {
         static func dim(_ s: String) -> String { ansi("2", s, enabled: useColorErr) }
         static func cyan(_ s: String) -> String { ansi("36", s, enabled: useColorErr) }
         static func red(_ s: String) -> String { ansi("31", s, enabled: useColorErr) }
+        static func yellow(_ s: String) -> String { ansi("33", s, enabled: useColorErr) }
     }
 
     /// Pads to a visible width in terminal columns (`TerminalText.width`). Colored strings (ANSI escapes) are never cut,
@@ -100,6 +101,14 @@ enum UI {
     static func info(_ msg: String) { print("  \(cyan("•")) \(msg)") }
     static func warn(_ msg: String) { print("  \(yellow("!")) \(msg)") }
     static func err(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.red("✗")) \(msg)\n") }
+    /// A block on stderr: the first line with `mark` (`!` yellow, `✗` red), every further line as a point (`•`).
+    static func errBlock(_ lines: [String], mark: String) {
+        guard let head = lines.first else { return }
+        Console.flush()
+        let marked = mark == "✗" ? ToErr.red(mark) : ToErr.yellow(mark)
+        Console.writeError("  \(marked) \(t(head))\n")
+        for line in lines.dropFirst() { Console.writeError("  \(ToErr.cyan("•")) \(t(line))\n") }
+    }
     /// A hint that belongs to an error (`err`): same look as `info`, but on stderr with it.
     static func errHint(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.cyan("•")) \(msg)\n") }
 

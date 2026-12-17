@@ -82,9 +82,18 @@ struct RBMain {
             return 1
         }
 
+        // A pool that doesn't answer or a project list that lies only online: stop here (exit 1); files that lie only
+        // online elsewhere: the warning block once (stderr), then the command shows what is there. The cockpit says
+        // it in its own lines and stays usable.
+        let mayOpenCockpit = rest.isEmpty
+            || (explicitProject == nil && rest.count == 1 && !CLICommands.words.contains(rest[0].lowercased()))
+        if !mayOpenCockpit, let code = ctx.checkPool() { return code }
+
         // `-p` names a project explicitly: it must fit exactly one – never fall back to the current folder.
         let active: ProjectEntry?
         if let explicitProject {
+            // without a readable project list no name can be found: say why instead of „nicht gefunden“
+            if ctx.stalledFile != nil || ctx.listNotLocal != nil, let code = ctx.checkPool() { return code }
             guard let named = ctx.namedProject(explicitProject) else { return 1 }
             active = named
         } else {
@@ -107,6 +116,8 @@ struct RBMain {
                 return 2
             }
         }
+
+        if mayOpenCockpit, let code = ctx.checkPool() { return code }  // a word that is no project: on as a command
 
         switch cmd {
         case "sync", "pull", "holen", "park", "sichern":
@@ -359,6 +370,10 @@ struct RBMain {
                     UI.warn("Der alte Ordner ließ sich nicht als umgezogen markieren – bitte den anderen Rechnern Bescheid geben.")
                 }
                 return 0
+            } catch PoolMigration.MigrationError.notAllLocal(let count, let service) {
+                UI.err(UI.t(PoolPresenceNotice.moveRefused(count: count, service: service)))
+                UI.errHint(UI.t(PoolPresenceNotice.howToKeepLocal(service: service)) + " Es wurde nichts geändert.")
+                return 1
             } catch {
                 UI.err(UI.t(error.localizedDescription))
                 return 1
@@ -382,6 +397,10 @@ struct RBMain {
                 if !rep.skipped.isEmpty { UI.warn("\(rep.skipped.count) Einträge ohne task.md oder mit ungültigem Namen übersprungen.") }
                 UI.info("Der alte Pool bleibt unverändert. Ein zweiter Lauf holt nur Neueres nach und überschreibt nichts, was hier geändert wurde.")
                 return 0
+            } catch LegacyPoolImport.ImportError.notAllLocal(let count, let service) {
+                UI.err(UI.t(PoolPresenceNotice.importRefused(count: count, service: service)))
+                UI.errHint(UI.t(PoolPresenceNotice.howToKeepLocal(service: service)) + " Es wurde nichts geändert.")
+                return 1
             } catch {
                 UI.err(UI.t(error.localizedDescription))
                 return 1
@@ -410,6 +429,20 @@ struct RBMain {
                 lines.append(line)
             }
             for line in lines { print("  \(UI.pad("", to: 20)) \(UI.dim(UI.t(line)))") }
+            // what the sync service keeps only online, and how the folder stays on this machine
+            if PoolFile.stalled {
+                print("  \(UI.pad("Verfügbarkeit", to: 20)) \(UI.yellow(UI.t(PoolPresenceNotice.notAnswering(file: root.lastPathComponent))))")
+            } else {
+                let words = PoolPresenceNotice.availabilityWords(availability)
+                print("  \(UI.pad("Verfügbarkeit", to: 20)) \(availability.isComplete ? UI.green(words) : UI.yellow(UI.t(words)))")
+                if availability.notLocalCount > 0 {
+                    let help = PoolFile.keptLocal(folder: root) == true
+                        ? PoolPresenceNotice.stillLoading(availability.service)
+                        : PoolPresenceNotice.howToKeepLocal(service: availability.service)
+                    // the line of the sync service may carry the same instructions already
+                    if !lines.contains(where: { $0.contains(help) }) { print("  \(UI.pad("", to: 20)) \(UI.dim(UI.t(help)))") }
+                }
+            }
         }
         if let projects = RelayboxConfig.load()?.projectsDir {
             var isDir: ObjCBool = false

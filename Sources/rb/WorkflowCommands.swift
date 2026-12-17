@@ -5,14 +5,67 @@ struct CLIContext {
     let config: RelayboxConfig
     let pool: TaskPool
     var projects: [ProjectEntry]
+    /// What the sync service keeps only online in the pool (counted without opening anything, once per call).
+    var availability = TaskPool.PoolAvailability()
+    /// The pool folder is set to stay on this machine already (`PoolFile.keptLocal`) – asked only when something
+    /// lies only online.
+    var keptLocal: Bool?
+    /// A time limit ran out while the pool was read (the run is `stalled`): the file that didn't answer.
+    var stalledFile: String?
+    /// The project list or the settings lie only online (file name, service): rb can't go on without them.
+    var listNotLocal: (file: String, service: OnDemandService)?
 
     static func load() -> CLIContext? {
         guard let cfg = RelayboxConfig.load() else { return nil }
         let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
+        var stalledFile: String?
         // knock first: a pool that doesn't answer makes the run `stalled` before anything else touches it – every
         // further access then says so at once instead of waiting again
-        try? PoolFile.probe(pool.rootURL)
-        return CLIContext(config: cfg, pool: pool, projects: pool.loadProjects())
+        do {
+            try PoolFile.probe(pool.rootURL)
+        } catch TaskPool.PoolError.timedOut(let file) {
+            stalledFile = file
+        } catch {}
+        var ctx = CLIContext(config: cfg, pool: pool, projects: pool.loadProjects())
+        // the project list and the settings first: without them rb can't tell projects apart
+        for file in ["projects.conf", "organize.json"] where ctx.listNotLocal == nil {
+            do {
+                _ = try PoolFile.exists(pool.rootURL.appendingPathComponent(file), root: pool.rootURL)
+            } catch TaskPool.PoolError.notLocal(_, let service) {
+                ctx.listNotLocal = (file, service)
+            } catch TaskPool.PoolError.timedOut(let name) {
+                if stalledFile == nil { stalledFile = name }
+            } catch {}
+        }
+        if stalledFile == nil, PoolFile.stalled { stalledFile = "projects.conf" }
+        ctx.stalledFile = stalledFile
+        if stalledFile == nil {
+            ctx.availability = pool.availability()
+            if PoolFile.stalled {
+                ctx.stalledFile = pool.rootURL.lastPathComponent  // a file in the pool didn't answer while counting
+            } else if ctx.availability.notLocalCount > 0 {
+                ctx.keptLocal = PoolFile.keptLocal(folder: pool.rootURL)
+            }
+        }
+        return ctx
+    }
+
+    /// Before a command reads or changes the pool: a pool that doesn't answer or a project list (settings) that lies
+    /// only online ends the call (exit 1) – with what helps, on stderr. Files that lie only online elsewhere get the
+    /// warning block (once per call, stderr) and the command goes on: it shows what is there. Nil: go on.
+    func checkPool() -> Int32? {
+        if let file = stalledFile {
+            let location = PoolFile.location(of: pool.rootURL, availability: availability)
+            UI.errBlock(PoolPresenceNotice.stalled(file: file, location: location), mark: "!")
+            return 1
+        }
+        if let list = listNotLocal {
+            UI.errBlock(PoolPresenceNotice.listNotLocal(file: list.file, service: list.service), mark: "✗")
+            return 1
+        }
+        let lines = PoolPresenceNotice.warning(availability: availability, poolPath: config.poolPath, keptLocal: keptLocal)
+        if !lines.isEmpty { UI.errBlock(lines, mark: "!") }
+        return nil
     }
 
     /// Projects a typed name refers to: the exact name (any case), otherwise every project whose name contains it.
@@ -202,7 +255,8 @@ enum WorkflowCommands {
             let st = GitSync.status(of: p, projectsDir: ctx.config.projectsDir)
             let open = scan.items.filter { !$0.isDiscarded && $0.stage != .done }.count
             let row = StatusRow(project: UI.t(p.name), existsLocally: st.existsLocally, branch: UI.t(st.branch), dirtyCount: st.dirtyCount,
-                                aheadCount: st.aheadCount, behindCount: st.behindCount, hasUpstream: st.hasUpstream, openItems: open)
+                                aheadCount: st.aheadCount, behindCount: st.behindCount, hasUpstream: st.hasUpstream, openItems: open,
+                                notLocalItems: scan.notLocal.count)
             let cells: String
             if row.existsLocally {
                 let files = UI.pad(row.files, to: StatusRow.filesWidth)
@@ -213,7 +267,8 @@ enum WorkflowCommands {
                 cells = UI.dim(UI.pad("nicht auf diesem Rechner", to: StatusRow.filesWidth + 1 + StatusRow.stateWidth))
             }
             let project = UI.bold(UI.pad(row.project, to: StatusRow.projectWidth))
-            print("  \(project) \(UI.dim(UI.pad(row.branch, to: StatusRow.branchWidth))) \(cells) \(UI.cyan(row.items))")
+            let notLocal = row.notLocal.map { " · " + UI.yellow($0) } ?? ""
+            print("  \(project) \(UI.dim(UI.pad(row.branch, to: StatusRow.branchWidth))) \(cells) \(UI.cyan(row.items))\(notLocal)")
             let broken = scan.unreadable.count
             if broken > 0 {
                 UI.warn("\(broken == 1 ? "1 Vorhaben-Datei" : "\(broken) Vorhaben-Dateien") nicht lesbar (noch nicht fertig synchronisiert?)")

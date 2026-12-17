@@ -446,6 +446,35 @@ final class PoolFileTests: XCTestCase {
         XCTAssertEqual(looked.count("wartet.json"), 0, "the job that was taken out never ran")
     }
 
+    func testBundledLooksGiveTheSameAnswersAndStopAtAHangingOne() throws {
+        var urls: [URL] = []
+        for n in 1...40 { urls.append(try write("tasks/V-\(n).json")) }
+        try Data().write(to: tmp.appendingPathComponent("tasks/V-41.json.nextcloud"))
+        urls.append(tmp.appendingPathComponent("tasks/V-41.json"))  // only the placeholder is there
+        urls.append(tmp.appendingPathComponent("tasks/fehlt.json"))
+        let onReader = PathLog()
+        PoolFile.presenceOverride = { url in
+            if PoolReader.isCurrentThread { onReader.add("reader") }
+            return url.lastPathComponent == "V-7.json" ? .loading(.box) : nil
+        }
+        let single = try urls.map { try PoolFile.presence(of: $0, root: tmp) }
+        for slice in [0, 0.2] {
+            let bundled = try PoolFile.presences(of: urls, root: tmp, memo: nil, slice: slice)
+            XCTAssertEqual(bundled, single.map { Optional($0) }, "slice \(slice)")
+        }
+        XCTAssertEqual(single[6], .loading(.box))
+        XCTAssertEqual(single[40], .onlineOnly(.nextcloud))
+        XCTAssertEqual(single[41], .missing)
+        XCTAssertEqual(onReader.count("reader"), 3 * urls.count, "every look on the reader thread")
+
+        PoolFile.presenceOverride = { url in
+            if url.lastPathComponent == "V-20.json" { Thread.sleep(forTimeInterval: 2) }
+            return nil
+        }
+        XCTAssertLessThan(seconds { assertTimedOut("V-1.json") { _ = try PoolFile.presences(of: urls, root: tmp, memo: nil, limit: 0.3) } }, 1.5)
+        XCTAssertTrue(PoolFile.stalled)
+    }
+
     func testListAndPresenceGoThroughTheReaderToo() throws {
         let dir = tmp.appendingPathComponent("tasks")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

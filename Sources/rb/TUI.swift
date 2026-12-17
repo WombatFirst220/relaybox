@@ -184,6 +184,16 @@ final class RelayboxTUI {
     private var status: (kind: StatusKind, text: String)?
     /// The pool moved away (`UMGEZOGEN.json`): shown in the head bar instead of branch and machine.
     private var movedNotice: String?
+    /// Files that lie only online (yellow) or a pool that doesn't answer (red): in the bottom line until the next full
+    /// reload (start, `r`, back from outside the cockpit) – whenever no message and no marking takes the line.
+    private var poolNotice: (kind: StatusKind, text: String)?
+    /// The long sentences for `poolNotice` with the service's instructions, at the top of the help (`?`).
+    private var poolHelp: [String] = []
+    /// The project list couldn't be read (the pool doesn't answer, `projects.conf` lies only online): an empty list
+    /// is then no empty pool – the empty state shows `poolHelp` instead of how to add the first project.
+    private var projectListUnreadable = false
+    /// The first full read takes what `CLIContext.load` counted just before (no second walk through the pool).
+    private var countedAtLoad = true
     private var origTermios = termios()
     private var inRawMode = false
     /// The window was resized: wipe the screen before the next frame.
@@ -235,6 +245,7 @@ final class RelayboxTUI {
 
     func run() -> Int32 {
         guard isatty(STDIN_FILENO) != 0, isatty(STDOUT_FILENO) != 0 else {
+            if let code = ctx.checkPool() { return code }
             return WorkflowCommands.status(ctx: ctx)
         }
         TerminalGuard.install()
@@ -389,7 +400,8 @@ final class RelayboxTUI {
                 }
             case .char("r"):
                 PoolFile.resetStall()  // the pool may answer again (a time limit ran out earlier)
-                reloadAll(); say(.ok, "Aktualisiert.")
+                reloadAll()
+                if poolNotice == nil { say(.ok, "Aktualisiert.") }  // otherwise the pool's line shows at once
             case .char("R"):
                 openAIPicker(forRelease: true)
             default: break
@@ -747,14 +759,53 @@ final class RelayboxTUI {
     private func reloadProjects() {
         movedNotice = PoolMigration.movedMarker(in: ctx.config.poolPath)?.terminalNotice
         // the pool first (slow while a sync folder still downloads – the bottom line then says so), git after it
+        let root = ctx.pool.rootURL
+        var stalledFile = countedAtLoad ? ctx.stalledFile : nil
+        var availability = ctx.availability
+        var keptLocal = ctx.keptLocal
+        var listNotLocal = countedAtLoad ? ctx.listNotLocal : nil
         whilePoolLoads {
-            try? PoolFile.probe(ctx.pool.rootURL)  // knock first (see `CLIContext.load`)
+            do {
+                try PoolFile.probe(root)  // knock first (see `CLIContext.load`)
+            } catch TaskPool.PoolError.timedOut(let file) {
+                if stalledFile == nil { stalledFile = file }
+            } catch {}
             ctx.projects = ctx.pool.loadProjects()
             categories = ctx.pool.loadOrganization().categories
             itemCounts = [:]
             for p in ctx.projects {
                 itemCounts[p.name] = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
             }
+            guard !countedAtLoad, !PoolFile.stalled else { return }
+            // what lies only online – counted without opening anything (the same count as in `rb`)
+            for file in ["projects.conf", "organize.json"] where listNotLocal == nil {
+                do {
+                    _ = try PoolFile.exists(root.appendingPathComponent(file), root: root)
+                } catch TaskPool.PoolError.notLocal(_, let service) {
+                    listNotLocal = (file, service)
+                } catch {}
+            }
+            availability = ctx.pool.availability()
+            keptLocal = availability.notLocalCount > 0 && !PoolFile.stalled ? PoolFile.keptLocal(folder: root) : nil
+        }
+        countedAtLoad = false
+        projectListUnreadable = ctx.projects.isEmpty && (PoolFile.stalled || stalledFile != nil || listNotLocal?.file == "projects.conf")
+        if PoolFile.stalled || stalledFile != nil {
+            poolNotice = (.error, PoolPresenceNotice.cockpitNotAnswering)
+            let location = PoolFile.location(of: root, availability: availability)
+            poolHelp = PoolPresenceNotice.stalled(file: stalledFile ?? root.lastPathComponent, location: location)
+                + ["[r] versucht es noch einmal."]
+        } else if let list = listNotLocal {
+            poolNotice = (.hint, PoolPresenceNotice.cockpitListLine(file: list.file, service: list.service))
+            var lines = PoolPresenceNotice.listNotLocal(file: list.file, service: list.service)
+            lines[lines.count - 1] += " Danach [r] drücken."
+            poolHelp = lines
+        } else if let line = PoolPresenceNotice.cockpitLine(availability, keptLocal: keptLocal) {
+            poolNotice = (.hint, line)
+            poolHelp = PoolPresenceNotice.cockpitHelp(availability: availability, poolPath: ctx.config.poolPath, keptLocal: keptLocal)
+        } else {
+            poolNotice = nil
+            poolHelp = []
         }
         localProjects = []
         for p in ctx.projects {
@@ -1043,7 +1094,8 @@ final class RelayboxTUI {
                     return r - 1 < lines.count ? lines[r - 1] : String(repeating: " ", count: leftW)
                 }
                 if ctx.projects.isEmpty {
-                    return r == 1 ? "\(pal.bg)\(pal.muted)\(padPlain("  Noch kein Projekt.", leftW))\(pal.reset)" : String(repeating: " ", count: leftW)
+                    let none = projectListUnreadable ? "  Projektliste fehlt." : "  Noch kein Projekt."
+                    return r == 1 ? "\(pal.bg)\(pal.muted)\(padPlain(none, leftW))\(pal.reset)" : String(repeating: " ", count: leftW)
                 }
                 let idx = projectScroll + r - 1
                 guard idx < pRows.count else { return String(repeating: " ", count: leftW) }
@@ -1097,7 +1149,7 @@ final class RelayboxTUI {
                     return r - 1 < lines.count ? lines[r - 1] : "\(pal.bg)" + String(repeating: " ", count: rightW)
                 }
                 // empty states say what comes next (an empty pool has no preview: its lines may use the whole pane)
-                let empty = emptyLines(ctx.projects.isEmpty ? Self.noProjectLines
+                let empty = emptyLines(ctx.projects.isEmpty ? (projectListUnreadable ? poolHelp.map { "  " + TerminalText.line($0) } : Self.noProjectLines)
                     : (proj != nil && items.isEmpty ? ["  Noch keine Vorhaben. [n] legt das erste an."] : []), width: rightW)
                 if !empty.isEmpty {
                     return r - 1 < empty.count ? "\(pal.bg)\(pal.muted)\(padPlain(empty[r - 1], rightW))\(pal.reset)" : "\(pal.bg)" + String(repeating: " ", count: rightW)
@@ -1168,6 +1220,10 @@ final class RelayboxTUI {
             // as long as items are marked, the line says so (from the state, so it is never out of date)
             let line = "\(markedItemIDs.count) markiert · [x] Löschen · [f] Fertig · [Esc] Aufheben"
             out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc) \(padPlain(line, cols - 1))\(pal.reset)"
+        } else if let poolNotice {
+            let color = poolNotice.kind == .error ? pal.err : pal.warn
+            let line = "\(poolNotice.kind == .error ? "✗" : "!") \(poolNotice.text) · [?] Hilfe"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain(line, cols - 1))\(pal.reset)"
         } else {
             let keys = KeyBar.fit(left: activePane == .projects ? Self.projectKeys : Self.itemKeys, right: Self.alwaysKeys, width: cols)
             out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.text)\(padPlain(keys, cols))\(pal.reset)"
@@ -1282,6 +1338,15 @@ final class RelayboxTUI {
     private func helpView(cols: Int) -> [(heading: Bool, text: String)] {
         let room = Self.wideOverlayWidth(cols: cols) - 4  // frame and one space on each side
         var out: [(heading: Bool, text: String)] = []
+        // files that lie only online / a pool that doesn't answer: what it means and what helps, first
+        if !poolHelp.isEmpty {
+            out.append((true, "Pool"))
+            for text in poolHelp {
+                for (i, part) in TerminalText.wrap(TerminalText.line(text), width: max(10, room - 4)).enumerated() {
+                    out.append((false, (i == 0 ? "  • " : "    ") + part))
+                }
+            }
+        }
         for line in Self.helpLines {
             let heading = !line.hasPrefix(" ")
             guard !heading, TerminalText.width(line) > room, line.count > Self.helpTextColumn else {

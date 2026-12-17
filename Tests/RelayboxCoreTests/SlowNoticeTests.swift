@@ -231,6 +231,40 @@ final class SlowNoticeTests: XCTestCase {
                        "Übernehmen geht erst, wenn der ganze alte Pool auf diesem Rechner liegt – 2 Dateien sind nur online (iCloud Drive).")
     }
 
+    func testAvailabilityLineForRbPool() {
+        XCTAssertEqual(PoolPresenceNotice.availabilityLine(availability()), "Verfügbarkeit: alles lokal")
+        XCTAssertEqual(PoolPresenceNotice.availabilityLine(availability(notLocal: 12, service: .oneDrive)),
+                       "Verfügbarkeit: 12 Dateien nur online (OneDrive)")
+        XCTAssertEqual(PoolPresenceNotice.availabilityLine(availability(notLocal: 1, service: .other(name: nil))),
+                       "Verfügbarkeit: 1 Datei nur online")
+        XCTAssertEqual(PoolPresenceNotice.availabilityLine(availability(loading: 3, service: .iCloud)),
+                       "Verfügbarkeit: 3 Dateien werden gerade geladen (iCloud Drive)")
+        XCTAssertEqual(PoolPresenceNotice.availabilityLine(availability(notLocal: 2, loading: 1, service: .dropbox)),
+                       "Verfügbarkeit: 2 Dateien nur online, 1 wird gerade geladen (Dropbox)")
+        XCTAssertEqual(PoolPresenceNotice.availabilityLine(availability(notLocal: 1, service: .box, poolNotLocal: true)),
+                       "Verfügbarkeit: Pool-Ordner nur online (Box)")
+    }
+
+    func testCockpitLineAndHelp() {
+        XCTAssertNil(PoolPresenceNotice.cockpitLine(availability()))
+        XCTAssertEqual(PoolPresenceNotice.cockpitLine(availability(notLocal: 12, service: .oneDrive)),
+                       "12 Dateien im Pool nur online (OneDrive) – Ordner dauerhaft auf diesen Rechner laden, dann [r]")
+        XCTAssertEqual(PoolPresenceNotice.cockpitLine(availability(notLocal: 2, service: nil)),
+                       "2 Dateien im Pool nur online – Ordner dauerhaft auf diesen Rechner laden, dann [r]")
+        XCTAssertTrue(PoolPresenceNotice.cockpitLine(availability(loading: 1, service: .iCloud))?.hasSuffix("[r] neu laden") == true)
+        XCTAssertTrue(PoolPresenceNotice.cockpitLine(availability(notLocal: 2, service: .kDrive), keptLocal: true)?
+            .contains("in ein paar Minuten [r]") == true)
+        let help = PoolPresenceNotice.cockpitHelp(availability: availability(notLocal: 12, service: .oneDrive), poolPath: "/pool",
+                                                  system: .macOS)
+        XCTAssertEqual(help.first, "12 Dateien im Pool liegen nur online (OneDrive) und sind auf diesem Rechner noch nicht geladen.")
+        XCTAssertEqual(help.last, "Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. Danach [r] drücken.")
+        XCTAssertTrue(PoolPresenceNotice.cockpitNotAnswering.contains("[r]"))
+        XCTAssertEqual(PoolPresenceNotice.cockpitListLine(file: "projects.conf", service: .iCloud),
+                       "Projektliste nur online (iCloud Drive) – Ordner dauerhaft auf diesen Rechner laden, dann [r]")
+        XCTAssertEqual(PoolPresenceNotice.cockpitListLine(file: "organize.json", service: .other(name: nil)),
+                       "Einstellungen nur online – Ordner dauerhaft auf diesen Rechner laden, dann [r]")
+    }
+
     func testNewPoolLoadWords() {
         XCTAssertEqual(PoolLoadNotice.first, "Lese den Pool … Das dauert, wenn der Sync-Ordner langsam antwortet oder Dateien erst herunterlädt.")
     }
