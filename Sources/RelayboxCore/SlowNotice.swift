@@ -292,4 +292,11 @@ public enum PoolPresenceNotice {
     public static func timedOutError(file: String) -> String {
         "„\(file)“ ließ sich in \(limitWords) nicht lesen – es wurde nichts geändert."
     }
+
+    /// `PoolError.writeUnclear`: saving started, but the pool didn't answer in time.
+    public static func writeUnclearError(file: String) -> String {
+        let seconds = Int(PoolFile.writeLimit.rounded())
+        return "„\(file)“: Der Pool hat beim Speichern \(seconds) Sekunden lang nicht geantwortet. Ob gespeichert wurde, ist "
+            + "offen – bitte nach dem nächsten „Neu einlesen“ nachsehen."
+    }
 }

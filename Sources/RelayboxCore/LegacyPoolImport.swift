@@ -53,14 +53,20 @@ public enum LegacyPoolImport {
 
     public static func isLegacyPool(_ path: String) -> Bool {
         let root = URL(fileURLWithPath: RelayboxConfig.expandTilde(path))
-        let fm = FileManager.default
         let projects = root.appendingPathComponent("projects")
         // folders the sync service keeps only online are not listed (that would block)
         let memo = PoolFile.FolderMemo()
         for p in ((try? PoolFile.list(projects, root: root, memo: memo)) ?? []).map(\.lastPathComponent) {
             let tasks = projects.appendingPathComponent(p).appendingPathComponent("tasks")
             for t in ((try? PoolFile.list(tasks, root: root, memo: memo)) ?? []).map(\.lastPathComponent) where !t.hasPrefix(".") {
-                if fm.fileExists(atPath: tasks.appendingPathComponent(t).appendingPathComponent("task.md").path) { return true }
+                let task = tasks.appendingPathComponent(t).appendingPathComponent("task.md")
+                do {
+                    if try PoolFile.exists(task, root: root, memo: memo) { return true }
+                } catch TaskPool.PoolError.notLocal {
+                    return true  // it is there – only not loaded yet
+                } catch {
+                    continue
+                }
             }
         }
         return false

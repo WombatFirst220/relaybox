@@ -293,6 +293,8 @@ final class RelayboxStore {
         DebugStart.slowPoolRead()
         #endif
         let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
+        // knock first: a pool that doesn't answer makes this read `stalled` before anything else touches it
+        try? PoolFile.probe(pool.rootURL)
         let projects = pool.loadProjects()
         let inbox = pool.scanItems(project: nil)
         var unreadable: [String: Int] = ["": inbox.unreadable.count]
@@ -1082,7 +1084,8 @@ final class RelayboxStore {
 
     /// Whether „Öffnen“ may hand an attachment to its app: only images and PDFs, judged by the file a symlink points
     /// to, and only when that file lies inside the item's attachment folder (both paths resolved).
-    func attachmentIsViewable(_ url: URL) -> Bool {
+    /// Resolves links – a look at the pool: call it off the main thread.
+    nonisolated static func attachmentIsViewable(_ url: URL) -> Bool {
         let folder = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
         let target = url.resolvingSymlinksInPath().standardizedFileURL
         guard target.path.hasPrefix(folder + "/") else { return false }

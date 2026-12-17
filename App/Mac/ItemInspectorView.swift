@@ -203,7 +203,7 @@ struct ItemInspectorView: View {
                                     Text(file).font(.caption).lineLimit(1)
                                     Spacer()
                                     if let url = store.pool?.attachmentURL(filename: file, of: item) {
-                                        attachmentButton(url)
+                                        AttachmentButton(url: url)
                                     }
                                 }
                             }
@@ -274,23 +274,6 @@ struct ItemInspectorView: View {
         TaskPool.isViewableAttachment(filename: file) && (file as NSString).pathExtension.lowercased() != "pdf"
     }
 
-    /// „Öffnen“ only for images and PDFs; any other file (it could be a program from the shared pool) is just shown
-    /// in the Finder. Disabled while the file hasn't arrived on this Mac yet.
-    @ViewBuilder
-    private func attachmentButton(_ url: URL) -> some View {
-        let present = FileManager.default.fileExists(atPath: url.path)
-        let viewable = store.attachmentIsViewable(url)
-        Button(viewable ? "Öffnen" : "Im Finder zeigen") {
-            if viewable {
-                NSWorkspace.shared.open(url)
-            } else {
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            }
-        }
-        .controlSize(.mini)
-        .disabled(!present)
-        .help(present ? "" : "Die Datei ist auf diesem Mac noch nicht angekommen.")
-    }
 
     private func load() {
         title = item.title
@@ -354,5 +337,36 @@ struct ItemInspectorView: View {
         let note = ItemNote(machine: store.config?.machineName ?? "Mac", text: t)
         store.mutateItem(item) { $0.notes.append(note) }
         newNote = ""
+    }
+}
+
+/// „Öffnen“ only for images and PDFs; any other file (it could be a program from the shared pool) is just shown in the
+/// Finder. Disabled while the file hasn't arrived on this Mac yet (also while it lies only online). Whether it is there
+/// is asked in the background through `PoolFile` – never while drawing on the main thread.
+private struct AttachmentButton: View {
+    let url: URL
+    /// nil: not known yet.
+    @State private var present: Bool?
+    @State private var viewable = false
+
+    var body: some View {
+        Button(viewable ? "Öffnen" : "Im Finder zeigen") {
+            if viewable {
+                NSWorkspace.shared.open(url)
+            } else {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        }
+        .controlSize(.mini)
+        .disabled(present != true)
+        .help(present == false ? "Die Datei ist auf diesem Mac noch nicht angekommen." : "")
+        .task(id: url) {
+            let url = url
+            let answer = await Task.detached {
+                ((try? PoolFile.exists(url)) ?? false, RelayboxStore.attachmentIsViewable(url))
+            }.value
+            present = answer.0
+            viewable = answer.1
+        }
     }
 }

@@ -83,7 +83,7 @@ public final class TaskPool: Sendable {
             .sorted()
             .map { rootURL.appendingPathComponent($0) }
             .filter { url in
-                if case .found(_, directory: false) = PoolFile.lstatOutcome(url.path) { return true }
+                if case .found(_, directory: false) = try? PoolFile.statOutcome(url) { return true }
                 return false
             }
     }
@@ -195,8 +195,13 @@ public final class TaskPool: Sendable {
         /// Looking at, reading or listing a pool file took longer than allowed, or an earlier access of this run did
         /// (`PoolFile.stalled`) (name) – it counts as there, but not readable, like `notLocal`; nothing was written.
         case timedOut(String)
+        /// Writing, deleting or moving a pool file started but didn't end in time (name): whether it was done is open –
+        /// the run is `stalled`, and there is no second try (the given-up thread may still write).
+        case writeUnclear(String)
         public var errorDescription: String? {
             switch self {
+            case .writeUnclear(let file):
+                PoolPresenceNotice.writeUnclearError(file: file)
             case .notLocal(let file, let service):
                 PoolPresenceNotice.notLocalError(file: file, service: service)
             case .timedOut(let file):
@@ -221,8 +226,14 @@ public final class TaskPool: Sendable {
     /// be based on `readProjects()`, which merged them.
     /// A pool that moved away (`UMGEZOGEN.json`) is only read any more: every write starts with this.
     /// A marker that is there but can't be read (only online, not yet loaded) refuses too – it may say „moved“.
-    func refuseIfMoved() throws {
-        if let marker = try PoolMigration.readMovedMarker(in: rootURL.path) { throw PoolError.moved(folder: marker.folder) }
+    /// After a time limit ran out in this run (`PoolFile.stalled`) every write is refused at once: `PoolError.timedOut`
+    /// with the name of the file to be written (`writing`).
+    func refuseIfMoved(writing file: String? = nil) throws {
+        do {
+            if let marker = try PoolMigration.readMovedMarker(in: rootURL.path) { throw PoolError.moved(folder: marker.folder) }
+        } catch PoolError.timedOut(let name) {
+            throw PoolError.timedOut(file ?? name)
+        }
     }
 
     /// Why nothing can be written to this pool right now (it moved away – `UMGEZOGEN.json`), or nil. Lets a caller
@@ -237,20 +248,20 @@ public final class TaskPool: Sendable {
     }
 
     public func saveProjects(_ projects: [ProjectEntry]) throws {
-        try refuseIfMoved()
+        try refuseIfMoved(writing: "projects.conf")
         // Older tools read `name folder remote` – our layout would scramble every entry for them.
         if LegacyPoolImport.isLegacyPool(rootURL.path) { throw PoolError.legacyPool(rootURL.path) }
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        try PoolFile.makeFolder(rootURL)
         var lines = ["# Relaybox projects: <Name> <Git-Remote> [Local-Path]"]
         for p in projects {
             var parts = [p.name, p.remote.isEmpty ? "-" : p.remote]
             if let rel = p.relativePath, !rel.isEmpty { parts.append(rel) }
             lines.append(parts.joined(separator: "\t"))
         }
-        try (lines.joined(separator: "\n") + "\n").write(to: projectsConfURL, atomically: true, encoding: .utf8)
+        try PoolFile.write(Data((lines.joined(separator: "\n") + "\n").utf8), to: projectsConfURL, root: rootURL)
         // what the readable conflict copies held is in `projects` (it is based on `readProjects()`); unreadable ones stay
         for copy in readableProjectsConflictCopies() {
-            try? FileManager.default.removeItem(at: copy.url)
+            try? PoolFile.remove(copy.url, root: rootURL)
         }
     }
 
@@ -317,7 +328,7 @@ public final class TaskPool: Sendable {
     /// tools (or older versions) also use doesn't lose their settings. Prefer `updateOrganization`, which only
     /// writes what really changed.
     public func saveOrganization(_ org: Organization) throws {
-        try refuseIfMoved()
+        try refuseIfMoved(writing: "organize.json")
         var merged = try readOrganizationRaw()
         let ours = try Self.encoder.encode(org)
         if let fresh = try JSONSerialization.jsonObject(with: ours) as? [String: Any] {
@@ -331,7 +342,7 @@ public final class TaskPool: Sendable {
     /// (e.g. a newer AI name) stays in the file until exactly that role is set anew. Throws without writing when the
     /// file exists but can't be read.
     public func updateOrganization(_ change: (inout Organization) throws -> Void) throws {
-        try refuseIfMoved()
+        try refuseIfMoved(writing: "organize.json")
         var raw = try readOrganizationRaw()
         let before = Self.decodeOrganization(raw)
         var after = before
@@ -363,9 +374,9 @@ public final class TaskPool: Sendable {
     }
 
     private func writeOrganizationRaw(_ raw: [String: Any]) throws {
-        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        try PoolFile.makeFolder(rootURL)
         let data = try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: organizeURL, options: .atomic)
+        try PoolFile.write(data, to: organizeURL, root: rootURL)
     }
 
     // MARK: - What lies only online
@@ -463,7 +474,7 @@ public final class TaskPool: Sendable {
             case .missing:
                 continue
             case .local:
-                guard case .found(_, directory: true) = PoolFile.lstatOutcome(project.standardizedFileURL.path) else { continue }
+                guard case .found(_, directory: true) = try? PoolFile.statOutcome(project) else { continue }
                 lookAtFiles(in: project.appendingPathComponent("tasks"), rel + "/tasks")
                 lookAtFiles(in: project.appendingPathComponent("features"), rel + "/features")
             }
@@ -558,7 +569,7 @@ public final class TaskPool: Sendable {
                 scan.unnumbered.append(name)
                 continue
             }
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let modified = PoolFile.modified(url)
             if var item = Self.decodeItem(data, fileDate: modified) {
                 guard PoolPath.isSafeComponent(item.id) else { continue }
                 item.project = project
@@ -682,13 +693,14 @@ public final class TaskPool: Sendable {
     }
 
     /// Deletes the sync conflict copies of an item (other files in `dir` holding the same id). Only called right
-    /// after `<id>.json` was written from a merged, freshly loaded state.
+    /// after `<id>.json` was written from a merged, freshly loaded state. A copy the sync service keeps only online is
+    /// never opened nor deleted – it stays (and `scanItems` counts it in `notLocal`).
     private func removeConflictCopies(of id: String, in dir: URL) {
         guard let files = try? PoolFile.list(dir, root: rootURL) else { return }
         for url in files where url.pathExtension == "json" && url.lastPathComponent != "\(id).json" && url.lastPathComponent.hasPrefix(id) {
             // ids may be prefixes of other ids (older pools): delete only files that really hold this item
             if let data = try? PoolFile.read(url, root: rootURL), let other = try? Self.decoder.decode(WorkItem.self, from: data), other.id == id {
-                try? FileManager.default.removeItem(at: url)
+                try? PoolFile.remove(url, root: rootURL)
             }
         }
     }
@@ -776,16 +788,16 @@ public final class TaskPool: Sendable {
 
     /// `keepUpdated`: keep the item's own `updated` date (imports) instead of stamping now.
     public func saveItem(_ item: WorkItem, keepUpdated: Bool = false) throws {
-        try refuseIfMoved()
+        try refuseIfMoved(writing: "\(item.id).json")
         try Self.checkName(item.id)
         if let project = item.project { try Self.checkName(project) }
         var copy = item
         if !keepUpdated { copy.updated = Date() }
         let dir = copy.project.map(projectTasksDir) ?? inboxDir
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try PoolFile.makeFolder(dir, root: rootURL)
         let url = dir.appendingPathComponent("\(copy.id).json")
         let data = try Self.encoder.encode(copy)
-        try data.write(to: url, options: .atomic)
+        try PoolFile.write(data, to: url, root: rootURL)
         removeConflictCopies(of: copy.id, in: dir)
     }
 
@@ -822,22 +834,21 @@ public final class TaskPool: Sendable {
     /// item, or nil when it doesn't exist or already is there.
     @discardableResult
     public func moveItem(id: String, from source: String?, to target: String?) throws -> WorkItem? {
-        try refuseIfMoved()
+        try refuseIfMoved(writing: "\(id).json")
         if let target { try Self.checkName(target) }
         guard source != target, var item = loadItem(id: id, project: source) else { return nil }
-        let fm = FileManager.default
         let oldAttachments = attachmentsDir(for: item)
         item.project = target
         item.number = try freeNumber(in: target)
         item.featureID = nil
         let newAttachments = attachmentsDir(for: item)
-        if fm.fileExists(atPath: oldAttachments.path), !fm.fileExists(atPath: newAttachments.path) {
-            try fm.createDirectory(at: newAttachments.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fm.moveItem(at: oldAttachments, to: newAttachments)
+        if try PoolFile.exists(oldAttachments, root: rootURL), !(try PoolFile.exists(newAttachments, root: rootURL)) {
+            try PoolFile.makeFolder(newAttachments.deletingLastPathComponent(), root: rootURL)
+            try PoolFile.move(oldAttachments, to: newAttachments, root: rootURL)
         }
         try saveItem(item)
         let oldDir = source.map(projectTasksDir) ?? inboxDir
-        try? fm.removeItem(at: oldDir.appendingPathComponent("\(id).json"))
+        try? PoolFile.remove(oldDir.appendingPathComponent("\(id).json"), root: rootURL)
         removeConflictCopies(of: id, in: oldDir)
         return item
     }
@@ -966,27 +977,28 @@ public final class TaskPool: Sendable {
     }
 
     public func saveFeature(_ feature: Feature) throws {
-        try refuseIfMoved()
+        try refuseIfMoved(writing: "\(feature.id).json")
         try Self.checkName(feature.id)
         try Self.checkName(feature.project)
         let dir = projectFeaturesDir(feature.project)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try PoolFile.makeFolder(dir, root: rootURL)
         let data = try Self.encoder.encode(feature)
-        try data.write(to: dir.appendingPathComponent("\(feature.id).json"), options: .atomic)
+        try PoolFile.write(data, to: dir.appendingPathComponent("\(feature.id).json"), root: rootURL)
     }
 
     // MARK: - Attachments
 
     @discardableResult
     public func saveAttachment(data: Data, filename: String, to item: WorkItem) throws -> WorkItem {
-        try refuseIfMoved()
+        try refuseIfMoved(writing: filename)
         try Self.checkName(filename)
         try Self.checkName(item.id)
         if let project = item.project, !project.isEmpty { try Self.checkName(project) }
         let dir = attachmentsDir(for: item)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try PoolFile.makeFolder(dir, root: rootURL)
         let url = dir.appendingPathComponent(filename)
-        try data.write(to: url, options: .atomic)
+        // a big picture on a slow drive is no hang: the attachments' limit
+        try PoolFile.write(data, to: url, root: rootURL, limit: max(PoolFile.writeLimit, PoolFile.attachmentLimit))
         let add: (inout WorkItem) -> Void = { if !$0.attachments.contains(filename) { $0.attachments.append(filename) } }
         if let fresh = try update(id: item.id, project: item.project, add) { return fresh }
         var updated = item

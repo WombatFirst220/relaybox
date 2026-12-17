@@ -83,16 +83,16 @@ extension TaskPool {
     }
 
     public func saveArchiveRecord(_ record: ArchiveRecord) throws {
-        try refuseIfMoved()
-        try FileManager.default.createDirectory(at: archiveDir, withIntermediateDirectories: true)
+        try refuseIfMoved(writing: Self.archiveFileName(record.name))
+        try PoolFile.makeFolder(archiveDir, root: rootURL)
         let data = try Self.archiveEncoder.encode(record)
-        try data.write(to: archiveDir.appendingPathComponent(Self.archiveFileName(record.name)), options: .atomic)
+        try PoolFile.write(data, to: archiveDir.appendingPathComponent(Self.archiveFileName(record.name)), root: rootURL)
     }
 
     /// Removes the record of `name`, sync conflict copies included. Throws (and removes nothing) when the archive
     /// folder or the record's own file lies only online or can't be read – the record might stay behind unseen.
     public func removeArchiveRecord(named name: String) throws {
-        try refuseIfMoved()
+        try refuseIfMoved(writing: Self.archiveFileName(name))
         let files: [URL]
         do {
             files = try PoolFile.list(archiveDir, root: rootURL)
@@ -122,7 +122,7 @@ extension TaskPool {
                   rec.name.lowercased() == name.lowercased() else { continue }
             remove.append(url)
         }
-        for url in remove { try FileManager.default.removeItem(at: url) }
+        for url in remove { try PoolFile.remove(url, root: rootURL) }
     }
 
     /// Open Vorhaben (not done, not discarded) a project has in the pool.

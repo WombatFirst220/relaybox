@@ -506,9 +506,10 @@ public struct RelayboxConfig: Equatable, Sendable {
 
     /// True when the pool path is an existing folder. A sync folder that isn't set up (or a drive that isn't
     /// mounted) on this machine must not be taken for an empty pool – nor silently created as a local one.
+    /// Asked on the pool's reader thread (`PoolFile.folderExists`): a pool that doesn't answer in time is not „missing“
+    /// – it counts as there, and the run is `stalled` (every further access says that the pool doesn't answer).
     public var poolFolderExists: Bool {
-        var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: Self.expandTilde(poolPath), isDirectory: &isDir) && isDir.boolValue
+        (try? PoolFile.folderExists(URL(fileURLWithPath: Self.expandTilde(poolPath)))) ?? true
     }
 
     /// `~/.config/relaybox/config` – or the file named by `RELAYBOX_CONFIG` (an absolute path), so tests and scripts

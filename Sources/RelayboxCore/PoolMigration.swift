@@ -89,14 +89,14 @@ public enum PoolMigration {
     }
 
     public static func writeMovedMarker(_ marker: MovedMarker, in poolPath: String) throws {
-        let url = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath)).appendingPathComponent(movedMarkerFileName)
-        try markerEncoder.encode(marker).write(to: url, options: .atomic)
+        let root = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath))
+        try PoolFile.write(markerEncoder.encode(marker), to: root.appendingPathComponent(movedMarkerFileName), root: root)
     }
 
-    /// Uses a marked folder again: the marker goes.
+    /// Uses a marked folder again: the marker goes (never while it lies only online – `PoolError.notLocal`).
     public static func clearMovedMarker(in poolPath: String) throws {
-        let url = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath)).appendingPathComponent(movedMarkerFileName)
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        let root = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath))
+        try PoolFile.remove(root.appendingPathComponent(movedMarkerFileName), root: root)
     }
 
     public enum MigrationError: LocalizedError, Sendable {
@@ -209,7 +209,7 @@ public enum PoolMigration {
         for value in [expanded, projects] where value.contains("\"") || value.contains(where: \.isNewline) {
             throw RelayboxConfig.ConfigError.invalidPath(value)
         }
-        try FileManager.default.createDirectory(atPath: expanded, withIntermediateDirectories: true)
+        try PoolFile.makeFolder(URL(fileURLWithPath: expanded))
         try RelayboxConfig.saveFile(pool: expanded, projects: projects, machine: machine)
     }
 
@@ -260,16 +260,14 @@ public enum PoolMigration {
     static let stagingPrefix = ".relaybox-umzug-"
 
     public static func movePool(from sourcePath: String, to targetPath: String) throws -> MoveReport {
-        let fm = FileManager.default
         let srcURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(sourcePath)).standardizedFileURL
         let dstURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(targetPath)).standardizedFileURL
         // `/tmp` and `/private/tmp` (or any linked folder) are the same place: compare where the paths really lead
-        let srcReal = resolvedPath(srcURL)
-        let dstReal = resolvedPath(dstURL)
+        let srcReal = try resolvedPath(srcURL)
+        let dstReal = try resolvedPath(dstURL)
 
         guard srcReal != dstReal else { throw MigrationError.sameLocation }
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: srcURL.path, isDirectory: &isDir), isDir.boolValue else {
+        guard try PoolFile.folderExists(srcURL) else {
             throw MigrationError.sourceMissing(srcURL.path)
         }
         if dstReal.hasPrefix(srcReal + "/") {
@@ -280,34 +278,34 @@ public enum PoolMigration {
         if let notLocal = try PoolFile.notLocalSummary(below: srcURL) {
             throw MigrationError.notAllLocal(count: notLocal.count, service: notLocal.service)
         }
-        if fm.fileExists(atPath: dstURL.path) {
+        if try PoolFile.exists(dstURL) {
             // what an earlier, broken-off move left behind is no reason to refuse – it goes
             let inTarget = try PoolFile.list(dstURL, root: dstURL).map(\.lastPathComponent)
             for leftover in inTarget where leftover.hasPrefix(stagingPrefix) {
-                try? fm.removeItem(at: dstURL.appendingPathComponent(leftover))
+                try? PoolFile.remove(dstURL.appendingPathComponent(leftover), root: dstURL)
             }
             let existing = try PoolFile.list(dstURL, root: dstURL).map(\.lastPathComponent).filter { $0 != ".DS_Store" }
             if !existing.isEmpty {
                 throw MigrationError.targetNotEmpty(dstURL.path)
             }
         } else {
-            try fm.createDirectory(at: dstURL, withIntermediateDirectories: true)
+            try PoolFile.makeFolder(dstURL)
         }
 
         // an old marker of this folder (it was moved away before and used again) stays behind
-        let srcFiles = listRegularFiles(in: srcURL).filter { $0 != movedMarkerFileName }
+        let srcFiles = try listRegularFiles(in: srcURL).filter { $0 != movedMarkerFileName }
         let staging = dstURL.appendingPathComponent(stagingPrefix + UUID().uuidString)
-        defer { try? fm.removeItem(at: staging) }
+        defer { try? PoolFile.remove(staging, root: dstURL) }
         do {
-            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            try PoolFile.makeFolder(staging, root: dstURL)
         } catch {
             throw MigrationError.copyFailed(file: dstURL.path, reason: error.localizedDescription)
         }
         for rel in srcFiles {
             let toFile = staging.appendingPathComponent(rel)
             do {
-                try fm.createDirectory(at: toFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.copyItem(at: srcURL.appendingPathComponent(rel), to: toFile)
+                try PoolFile.makeFolder(toFile.deletingLastPathComponent(), root: dstURL)
+                try PoolFile.copy(srcURL.appendingPathComponent(rel), to: toFile, root: srcURL)
             } catch {
                 throw MigrationError.copyFailed(file: rel, reason: error.localizedDescription)
             }
@@ -317,19 +315,19 @@ public enum PoolMigration {
         // every file is there: move the top-level entries up into the target
         var moved: [URL] = []
         func undoMove() {
-            for url in moved { try? fm.removeItem(at: url) }
+            for url in moved { try? PoolFile.remove(url, root: dstURL) }
         }
         do {
             for entry in try PoolFile.list(staging, root: dstURL).map(\.lastPathComponent) {
                 let to = dstURL.appendingPathComponent(entry)
-                try fm.moveItem(at: staging.appendingPathComponent(entry), to: to)
+                try PoolFile.move(staging.appendingPathComponent(entry), to: to, root: dstURL)
                 moved.append(to)
             }
         } catch {
             undoMove()
             throw MigrationError.copyFailed(file: dstURL.path, reason: error.localizedDescription)
         }
-        try? fm.removeItem(at: staging)
+        try? PoolFile.remove(staging, root: dstURL)
 
         do {
             try setPool(path: dstURL.path)
@@ -347,41 +345,40 @@ public enum PoolMigration {
 
     /// Every file of `files` (relative paths) must be in `copy` with the size it has in `original`.
     static func verifyCopy(files: [String], from original: URL, to copy: URL) throws {
-        func size(_ url: URL) -> Int64? {
-            ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value
-        }
         for rel in files {
-            let have = size(copy.appendingPathComponent(rel))
-            guard have != nil, have == size(original.appendingPathComponent(rel)) else {
+            let have = PoolFile.size(copy.appendingPathComponent(rel))
+            guard have != nil, have == PoolFile.size(original.appendingPathComponent(rel)) else {
                 throw MigrationError.verificationFailed(file: rel)
             }
         }
     }
 
-    /// Relative paths of all regular files below `root`, hidden ones included – only `.DS_Store` stays behind.
-    static func listRegularFiles(in root: URL) -> [String] {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(atPath: root.path) else { return [] }
-        var out: [String] = []
-        while let rel = enumerator.nextObject() as? String {
-            if (rel as NSString).lastPathComponent == ".DS_Store" { continue }
-            let type = (try? fm.attributesOfItem(atPath: root.appendingPathComponent(rel).path))?[.type] as? FileAttributeType
-            if type == .typeRegular { out.append(rel) }
-        }
-        return out.sorted()
+    /// Relative paths of all regular files below `root`, hidden ones included – only `.DS_Store` stays behind. Through
+    /// `PoolFile` (time limit: `PoolError.timedOut`).
+    static func listRegularFiles(in root: URL) throws -> [String] {
+        try PoolFile.regularFiles(below: root).filter { ($0 as NSString).lastPathComponent != ".DS_Store" }
     }
 
     /// The path with every link resolved, also for a folder that doesn't exist yet (its nearest existing parent is
-    /// resolved).
-    private static func resolvedPath(_ url: URL) -> String {
+    /// resolved). Asked through `PoolFile` (time limit: `PoolError.timedOut`).
+    private static func resolvedPath(_ url: URL) throws -> String {
         var existing = url
         var rest: [String] = []
-        while !FileManager.default.fileExists(atPath: existing.path), existing.pathComponents.count > 1 {
+        while existing.pathComponents.count > 1, try !isThere(existing) {
             rest.insert(existing.lastPathComponent, at: 0)
             existing.deleteLastPathComponent()
         }
-        var resolved = existing.resolvingSymlinksInPath()
+        var resolved = try PoolFile.resolvingLinks(existing)
         for part in rest { resolved.appendPathComponent(part) }
         return resolved.standardizedFileURL.path
+    }
+
+    /// Whether something is at `url` – one the sync service keeps only online is there.
+    private static func isThere(_ url: URL) throws -> Bool {
+        do {
+            return try PoolFile.exists(url)
+        } catch TaskPool.PoolError.notLocal {
+            return true
+        }
     }
 }

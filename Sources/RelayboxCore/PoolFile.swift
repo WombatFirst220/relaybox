@@ -407,7 +407,7 @@ public enum PoolFile {
                 case .missing:
                     continue
                 case .local:
-                    if case .found(_, directory: true) = lstatOutcome(entry.standardizedFileURL.path), !(try walk(entry)) {
+                    if case .found(_, directory: true) = try statOutcome(entry), !(try walk(entry)) {
                         return false
                     }
                 }
@@ -640,6 +640,278 @@ public enum PoolFile {
     }
 }
 
+// MARK: - Knocking first, asking and changing
+
+extension PoolFile {
+    /// How long writing, deleting or moving one pool entry may take (seconds).
+    public static let writeLimit: TimeInterval = 15
+
+    /// Tests only: runs on the reader thread right before a pool file is written (after the looks).
+    nonisolated(unsafe) static var beforeWriteHook: (@Sendable (URL) -> Void)?
+
+    /// The first access of every run (`rb`, the cockpit's start and `r`, the app's „Neu einlesen“): looks at the pool
+    /// folder and lists it on the reader thread. When the pool doesn't answer in `limit` seconds, the run is
+    /// `stalled` before anything else touches the pool (`PoolError.timedOut`). A missing pool folder is no error
+    /// here (as before: whoever reads next finds nothing); a pool folder that lies only online is `notLocal`.
+    public static func probe(_ poolRoot: URL, limit: TimeInterval = PoolFile.limit) throws {
+        let name = poolRoot.lastPathComponent
+        try onReader(name, limit: limit) {
+            switch try presenceNow(of: poolRoot, root: nil, memo: nil) {
+            case .onlineOnly(let service), .loading(let service):
+                throw TaskPool.PoolError.notLocal(name, service)
+            case .missing:
+                return
+            case .local:
+                _ = try listNow(poolRoot, root: poolRoot, memo: nil)
+            }
+        }
+    }
+
+    /// Whether there is something at a pool path – the one place for such questions. `false` only on the clear
+    /// answer of the file system „there is no such file“; something the sync service keeps only online (also
+    /// `<Datei>.nextcloud` in place of the file) throws `PoolError.notLocal`, a time limit `PoolError.timedOut` –
+    /// neither is „not there“ (Relaybox would create a second `projects.conf` or `organize.json` over it).
+    public static func exists(_ url: URL, root: URL? = nil, limit: TimeInterval = PoolFile.limit) throws -> Bool {
+        try exists(url, root: root, memo: nil, limit: limit)
+    }
+
+    static func exists(_ url: URL, root: URL?, memo: FolderMemo?, limit: TimeInterval = PoolFile.limit) throws -> Bool {
+        switch try presence(of: url, root: root, memo: memo, limit: limit) {
+        case .missing: return false
+        case .local: return true
+        case .onlineOnly(let service), .loading(let service):
+            throw TaskPool.PoolError.notLocal(url.lastPathComponent, service)
+        }
+    }
+
+    /// Whether `url` (links followed – a pool folder may be a link into a sync folder) is a folder. A folder that
+    /// lies only online is one; nothing there, a file there: false. Time limit: `PoolError.timedOut`.
+    public static func folderExists(_ url: URL, limit: TimeInterval = PoolFile.limit) throws -> Bool {
+        try onReader(url.lastPathComponent, limit: limit) {
+            if let answer = presenceOverride?(url) {
+                switch answer {
+                case .missing: return false
+                case .onlineOnly, .loading: return true
+                case .local: break
+                }
+            }
+            if debugOnlineOnly(name: url.lastPathComponent) != nil { return true }
+            #if canImport(Darwin) || canImport(Glibc)
+            var info = stat()
+            guard stat(url.path, &info) == 0 else {
+                let code = errno
+                if isDatalessError(code) { return true }
+                if code == ENOENT || code == ENOTDIR { return false }
+                throw TaskPool.PoolError.unreadable(url.lastPathComponent, reason(code))
+            }
+            return UInt32(info.st_mode) & 0o170000 == 0o040000
+            #else
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+            #endif
+        }
+    }
+
+    /// What `lstat` says about a pool path, asked on the reader thread (`PoolError.timedOut` after `limit`).
+    static func statOutcome(_ url: URL, limit: TimeInterval = PoolFile.limit) throws -> StatOutcome {
+        try onReader(url.lastPathComponent, limit: limit) { lstatOutcome(url.standardizedFileURL.path) }
+    }
+
+    /// The path with every link resolved, asked on the reader thread.
+    static func resolvingLinks(_ url: URL, limit: TimeInterval = PoolFile.limit) throws -> URL {
+        try onReader(url.lastPathComponent, limit: limit) { url.resolvingSymlinksInPath() }
+    }
+
+    /// When a pool file was last changed – nil when that can't be found out (also: no answer in time). Never opens it.
+    public static func modified(_ url: URL) -> Date? {
+        (try? onReader(url.lastPathComponent, limit: limit) {
+            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        }) ?? nil
+    }
+
+    /// The size of a pool file in bytes – nil when there is none or it can't be found out in time.
+    static func size(_ url: URL) -> Int64? {
+        (try? onReader(url.lastPathComponent, limit: limit) {
+            ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value
+        }) ?? nil
+    }
+
+    /// Creates a pool folder (and the folders above it that are missing) – the one place for that. Nothing is created
+    /// in a folder that lies only online (`PoolError.notLocal`: creating an entry there would make the service load
+    /// the folder). A folder that is there already is fine.
+    public static func makeFolder(_ url: URL, root: URL? = nil, limit: TimeInterval = PoolFile.limit) throws {
+        try onReader(url.lastPathComponent, limit: limit) {
+            switch try presenceNow(of: url, root: root, memo: nil) {
+            case .onlineOnly(let service), .loading(let service):
+                throw TaskPool.PoolError.notLocal(url.lastPathComponent, service)
+            case .local:
+                if case .found(_, directory: true) = lstatOutcome(url.standardizedFileURL.path) { return }
+            case .missing:
+                break
+            }
+            try refuseIfParentNotLocal(of: url, root: root)
+            do {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            } catch {
+                throw changeError(error, url, root: root)
+            }
+        }
+    }
+
+    /// Writes a pool file atomically – the one place for that. Before: the folder and – when it is there – the file
+    /// are looked at; something that lies only online is never written over (`PoolError.notLocal`, nothing written:
+    /// an older version would replace the one the service still has to hand out, and `X.json` would appear next to
+    /// `X.json.nextcloud`). Runs on the reader thread with `limit`:
+    /// - a write that never started (it waited too long in the queue) is `PoolError.timedOut` – nothing written,
+    ///   nothing stalled;
+    /// - a write that started and doesn't end in time is `PoolError.writeUnclear` and makes the run `stalled` – the
+    ///   given-up thread may still write, so there is no second try in this run.
+    public static func write(_ data: Data, to url: URL, root: URL? = nil, limit: TimeInterval = PoolFile.writeLimit) throws {
+        let name = url.lastPathComponent
+        try onReader(name, limit: limit, overrun: .writeUnclear(name)) {
+            try refuseIfParentNotLocal(of: url, root: root)
+            switch try presenceNow(of: url, root: root, memo: nil) {
+            case .onlineOnly(let service), .loading(let service):
+                throw TaskPool.PoolError.notLocal(name, service)
+            case .local, .missing:
+                break
+            }
+            beforeWriteHook?(url)
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                throw changeError(error, url, root: root)
+            }
+        }
+    }
+
+    /// Deletes a pool file or folder – the one place for that. Something that lies only online is never deleted
+    /// (`PoolError.notLocal`). False when there was nothing to delete. Time limit as with `write`.
+    @discardableResult
+    public static func remove(_ url: URL, root: URL? = nil, limit: TimeInterval = PoolFile.writeLimit) throws -> Bool {
+        let name = url.lastPathComponent
+        return try onReader(name, limit: limit, overrun: .writeUnclear(name)) {
+            switch try presenceNow(of: url, root: root, memo: nil) {
+            case .onlineOnly(let service), .loading(let service):
+                throw TaskPool.PoolError.notLocal(name, service)
+            case .missing:
+                return false
+            case .local:
+                break
+            }
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                if case .missing = lstatOutcome(url.standardizedFileURL.path) { return false }
+                throw changeError(error, url, root: root)
+            }
+            return true
+        }
+    }
+
+    /// Moves a pool file or folder – the one place for that. Neither something that lies only online is moved nor
+    /// anything moved into a folder that lies only online (`PoolError.notLocal`); a missing source throws
+    /// `CocoaError.fileNoSuchFile`. Time limit as with `write`.
+    public static func move(_ from: URL, to: URL, root: URL? = nil, limit: TimeInterval = PoolFile.writeLimit) throws {
+        let name = from.lastPathComponent
+        try onReader(name, limit: limit, overrun: .writeUnclear(name)) {
+            try requireLocal(from, root: root)
+            try refuseIfParentNotLocal(of: to, root: root)
+            switch try presenceNow(of: to, root: root, memo: nil) {
+            case .onlineOnly(let service), .loading(let service):
+                throw TaskPool.PoolError.notLocal(to.lastPathComponent, service)
+            case .local, .missing:
+                break
+            }
+            do {
+                try FileManager.default.moveItem(at: from, to: to)
+            } catch {
+                throw changeError(error, from, root: root)
+            }
+        }
+    }
+
+    /// Copies a pool file (moving the pool) – only a file that lies on this machine, never into a folder that lies
+    /// only online. A big file may take `limit` seconds; time limit otherwise as with `write`.
+    static func copy(_ from: URL, to: URL, root: URL? = nil, limit: TimeInterval = PoolFile.attachmentLimit) throws {
+        let name = from.lastPathComponent
+        try onReader(name, limit: limit, overrun: .writeUnclear(to.lastPathComponent)) {
+            try requireLocal(from, root: root)
+            try refuseIfParentNotLocal(of: to, root: nil)
+            do {
+                try FileManager.default.copyItem(at: from, to: to)
+            } catch {
+                throw changeError(error, from, root: root)
+            }
+        }
+    }
+
+    /// Relative paths of all regular files below `root` (hidden ones included, sorted) – folder by folder through
+    /// `list`, each entry looked at on the reader thread. A folder that lies only online or can't be listed is left
+    /// out (callers check `notLocalSummary` first); a time limit throws.
+    static func regularFiles(below root: URL) throws -> [String] {
+        let rootPath = root.standardizedFileURL.path
+        var out: [String] = []
+        func walk(_ dir: URL) throws {
+            let entries: [URL]
+            do {
+                entries = try list(dir, root: root)
+            } catch let error as TaskPool.PoolError {
+                if case .timedOut = error { throw error }
+                return
+            }
+            for entry in entries {
+                switch try statOutcome(entry) {
+                case .found(_, directory: true):
+                    try walk(entry)
+                case .found(_, directory: false):
+                    let path = entry.standardizedFileURL.path
+                    if path.hasPrefix(rootPath + "/") { out.append(String(path.dropFirst(rootPath.count + 1))) }
+                case .missing, .failed:
+                    continue
+                }
+            }
+        }
+        try walk(root)
+        return out.sorted()
+    }
+
+    // on the reader thread:
+
+    /// Throws `notLocal` unless `url` lies on this machine; a missing one throws `CocoaError.fileNoSuchFile`.
+    private static func requireLocal(_ url: URL, root: URL?) throws {
+        switch try presenceNow(of: url, root: root, memo: nil) {
+        case .onlineOnly(let service), .loading(let service):
+            throw TaskPool.PoolError.notLocal(url.lastPathComponent, service)
+        case .missing:
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
+        case .local:
+            break
+        }
+    }
+
+    /// Throws `notLocal` when the folder `url` goes into lies only online (a missing one is fine – see `makeFolder`).
+    private static func refuseIfParentNotLocal(of url: URL, root: URL?) throws {
+        let parent = url.deletingLastPathComponent()
+        guard parent.standardizedFileURL.path != url.standardizedFileURL.path else { return }
+        switch try presenceNow(of: parent, root: root, memo: nil) {
+        case .onlineOnly(let service), .loading(let service):
+            throw TaskPool.PoolError.notLocal(parent.lastPathComponent, service)
+        case .local, .missing:
+            break
+        }
+    }
+
+    /// A failed change: `EDEADLK` (the system refused to load a dataless entry on the way) is `notLocal`, everything
+    /// else stays as Foundation said it.
+    private static func changeError(_ error: Error, _ url: URL, root: URL?) -> Error {
+        if let code = posixCode(of: error), isDatalessError(code) {
+            return TaskPool.PoolError.notLocal(url.lastPathComponent, datalessService(url, root: root, memo: nil))
+        }
+        return error
+    }
+}
+
 // MARK: - Time limit: one reader thread
 
 extension PoolFile {
@@ -696,7 +968,10 @@ extension PoolFile {
     ///   with `stalls`, the run is `stalled`. Without `stalls` (attachments) a new reader takes over the queue.
     /// - `stalled` already: `PoolError.timedOut` at once.
     /// Called on the reader thread itself (a job that needs another look), `work` just runs.
-    static func onReader<T>(_ name: String, limit: TimeInterval, stalls: Bool = true, _ work: @escaping () throws -> T) throws -> T {
+    /// `overrun`: what a job that started and ran out of time throws instead of `timedOut` (writing: `writeUnclear` –
+    /// the given-up thread may still write; a job taken out of the queue never ran and stays `timedOut`).
+    static func onReader<T>(_ name: String, limit: TimeInterval, stalls: Bool = true, overrun: TaskPool.PoolError? = nil,
+                            _ work: @escaping () throws -> T) throws -> T {
         if PoolReader.isCurrentThread { return try work() }
         let box = ResultBox<T>()
         let job = ReaderJob { box.result = Result { try work() } }
@@ -719,7 +994,7 @@ extension PoolFile {
                     continue
                 }
                 if let reader { ReaderPool.shared.giveUp(reader, stalls: stalls) }
-                throw TaskPool.PoolError.timedOut(name)
+                throw overrun ?? TaskPool.PoolError.timedOut(name)
             case (.done, _), (.takenOut, _):
                 deadline = DispatchTime.now() + max(0, limit)  // the semaphore says so at once
             }

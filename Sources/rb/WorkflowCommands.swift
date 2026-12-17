@@ -9,6 +9,9 @@ struct CLIContext {
     static func load() -> CLIContext? {
         guard let cfg = RelayboxConfig.load() else { return nil }
         let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
+        // knock first: a pool that doesn't answer makes the run `stalled` before anything else touches it – every
+        // further access then says so at once instead of waiting again
+        try? PoolFile.probe(pool.rootURL)
         return CLIContext(config: cfg, pool: pool, projects: pool.loadProjects())
     }
 

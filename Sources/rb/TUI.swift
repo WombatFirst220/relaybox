@@ -748,6 +748,7 @@ final class RelayboxTUI {
         movedNotice = PoolMigration.movedMarker(in: ctx.config.poolPath)?.terminalNotice
         // the pool first (slow while a sync folder still downloads – the bottom line then says so), git after it
         whilePoolLoads {
+            try? PoolFile.probe(ctx.pool.rootURL)  // knock first (see `CLIContext.load`)
             ctx.projects = ctx.pool.loadProjects()
             categories = ctx.pool.loadOrganization().categories
             itemCounts = [:]
