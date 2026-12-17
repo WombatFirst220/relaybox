@@ -183,6 +183,7 @@ enum WorkflowCommands {
                 UI.info(UI.t("\(p.name): \(change.from) war doppelt vergeben (zwei Rechner gleichzeitig) – das jüngere heißt jetzt \(change.to)."))
             }
             BacklogCommands.strayHint(ctx, p)
+            BacklogCommands.offeredHint(ctx, p)
             ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir)
         }
         // over all projects: folders of projects archived on another machine go to the trash once all is saved

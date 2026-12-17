@@ -320,6 +320,7 @@ struct RBMain {
                 try ctx.pool.addProject(entry)
                 ctx.pool.syncBacklogFile(project: entry, projectsDir: ctx.config.projectsDir)
                 UI.ok("Projekt \(UI.bold(name)) hinzugefügt (\(url.path)).")
+                BacklogCommands.offeredHint(ctx, entry)
                 return 0
             } catch {
                 UI.err(UI.t(error.localizedDescription))

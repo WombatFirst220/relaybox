@@ -1799,6 +1799,54 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertFalse(again(pool).loadItems(project: "wetterstation").contains { $0.id == old.id }, "never shown as shared")
     }
 
+    // MARK: - offered by the repository (RF-24)
+
+    func testTheHintToUseASharedBacklogOnlyForPrivateProjectsWhoseRepositoryHasTheBranch() throws {
+        let server = try makeServer()
+        // Anna's project has code on the server, no shared backlog yet
+        let annaFolder = try makeProjectFolder("anna-projekt", user: "Anna", remote: server.path)
+        try "# Wetterstation\n".write(to: annaFolder.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        try git(["add", "-A"], in: annaFolder)
+        try git(["commit", "--quiet", "-m", "Anfang"], in: annaFolder)
+        try git(["push", "--quiet", "origin", "HEAD:refs/heads/main"], in: annaFolder)
+        let benFolder = tmp.appendingPathComponent("ben-projekt")
+        try git(["clone", "--quiet", server.path, benFolder.path], in: tmp)
+        let ben = try privatePool("ben-mac", server: server)
+        XCTAssertFalse(SharedBacklog.isOffered(inProjectFolder: benFolder))
+        XCTAssertNil(SharedBacklog.offeredNotice(project: "wetterstation", pool: ben, projectFolder: benFolder),
+                     "no branch: no hint")
+
+        // Anna moves her backlog into the repository; Ben's folder learns of the branch with the next fetch
+        let anna = try privatePool("anna-mac", server: server)
+        try fill(anna)
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(anna), pool: anna, date: day).ok)
+        XCTAssertFalse(SharedBacklog.isOffered(inProjectFolder: benFolder), "never asks the server itself")
+        try git(["fetch", "--quiet", "origin"], in: benFolder)
+        XCTAssertTrue(SharedBacklog.isOffered(inProjectFolder: benFolder))
+        XCTAssertFalse(SharedBacklog.isOffered(inProjectFolder: benFolder, branch: "team/backlog"))
+        XCTAssertEqual(SharedBacklog.offeredNotice(project: "wetterstation", pool: again(ben), projectFolder: benFolder),
+                       "wetterstation hat ein gemeinsames Backlog im Repo. Verwenden: rb projekt backlog wetterstation gemeinsam")
+        XCTAssertNil(SharedBacklog.offeredNotice(project: "wetterstation", pool: again(ben), projectFolder: nil),
+                     "not cloned here: nothing to look at")
+        XCTAssertNil(SharedBacklog.offeredNotice(project: "wetterstation", pool: again(ben),
+                                                 projectFolder: tmp.appendingPathComponent("gibt-es-nicht")))
+
+        // shared (Anna, and Ben once he uses it): no hint any more
+        XCTAssertNil(SharedBacklog.offeredNotice(project: "wetterstation", pool: again(anna), projectFolder: benFolder))
+        try ben.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+        XCTAssertNil(SharedBacklog.offeredNotice(project: "wetterstation", pool: again(ben), projectFolder: benFolder))
+
+        // settings that can't be read: Relaybox doesn't know where the backlog lies and says nothing about it
+        let other = try privatePool("cara-mac", server: server)
+        try Data("{kaputt".utf8).write(to: other.rootURL.appendingPathComponent("organize.json"))
+        XCTAssertNil(SharedBacklog.offeredNotice(project: "wetterstation", pool: again(other), projectFolder: benFolder))
+    }
+
+    func testTheSentenceToUseASharedBacklogQuotesTheProject() {
+        XCTAssertEqual(SharedBacklog.offeredSentence(project: "Wetter Station"),
+                       "Wetter Station hat ein gemeinsames Backlog im Repo. Verwenden: rb projekt backlog 'Wetter Station' gemeinsam")
+    }
+
     // MARK: - words for switching and showing (RF-23a)
 
     private func adoptPlan(items: Int, features: Int, attachments: Int, branch: String = BacklogSetting.defaultBranch,

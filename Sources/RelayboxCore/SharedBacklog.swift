@@ -903,6 +903,29 @@ extension SharedBacklog {
         let present = r.stdout.split(whereSeparator: \.isNewline).contains { $0.hasSuffix("\trefs/heads/\(branch)") }
         return present ? .present : .absent
     }
+
+    // MARK: Offered by the repository (RF-24)
+
+    /// Whether the project's repository offers a shared backlog: the project folder knows the branch from the server
+    /// (`refs/remotes/origin/<Zweig>`, brought along by cloning and every „Stand holen“). Local git only, no network.
+    public static func isOffered(inProjectFolder folder: URL, branch: String = BacklogSetting.defaultBranch) -> Bool {
+        guard GitSync.isGitProject(at: folder.path), BacklogSetting.isValidBranch(branch) else { return false }
+        return git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(branch)^{commit}"], in: folder).ok
+    }
+
+    /// For `rb projekt add` and `rb sync`: „wetterstation hat ein gemeinsames Backlog im Repo. Verwenden: rb projekt
+    /// backlog wetterstation gemeinsam“ – only when the project is set to private (a setting that can't be read says
+    /// nothing) and its folder here knows the branch. Nil otherwise.
+    public static func offeredNotice(project: String, pool: TaskPool, projectFolder: URL?) -> String? {
+        guard let folder = projectFolder, let setting = pool.knownBacklogSetting(project), !setting.isShared,
+              isOffered(inProjectFolder: folder) else { return nil }
+        return offeredSentence(project: project)
+    }
+
+    /// The sentence of `offeredNotice`.
+    public static func offeredSentence(project: String) -> String {
+        "\(project) hat ein gemeinsames Backlog im Repo. Verwenden: \(sharedCommand(project: project))"
+    }
 }
 #endif
 

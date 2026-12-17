@@ -89,6 +89,14 @@ enum BacklogCommands {
         if let notice = SharedBacklog.strayNotice(project: project.name, count: count) { UI.warn(UI.t(notice)) }
     }
 
+    /// The project's repository offers a shared backlog while it is set to private here: how to use it (RF-24).
+    static func offeredHint(_ ctx: CLIContext, _ project: ProjectEntry) {
+        if let notice = SharedBacklog.offeredNotice(project: project.name, pool: ctx.pool,
+                                                    projectFolder: projectFolder(ctx, project)) {
+            UI.info(UI.t(notice))
+        }
+    }
+
     // MARK: Carrying at fixed moments (RF-23b)
 
     /// `rb sync`: brings the shared backlog of `project` up to date (fetches a copy not here yet, else carries it).
