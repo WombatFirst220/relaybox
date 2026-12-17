@@ -261,7 +261,7 @@ public final class TaskPool: Sendable {
         try PoolFile.write(Data((lines.joined(separator: "\n") + "\n").utf8), to: projectsConfURL, root: rootURL)
         // what the readable conflict copies held is in `projects` (it is based on `readProjects()`); unreadable ones stay
         for copy in readableProjectsConflictCopies() {
-            try? PoolFile.remove(copy.url, root: rootURL)
+            _ = try? PoolFile.remove(copy.url, root: rootURL)
         }
     }
 
@@ -700,7 +700,7 @@ public final class TaskPool: Sendable {
         for url in files where url.pathExtension == "json" && url.lastPathComponent != "\(id).json" && url.lastPathComponent.hasPrefix(id) {
             // ids may be prefixes of other ids (older pools): delete only files that really hold this item
             if let data = try? PoolFile.read(url, root: rootURL), let other = try? Self.decoder.decode(WorkItem.self, from: data), other.id == id {
-                try? PoolFile.remove(url, root: rootURL)
+                _ = try? PoolFile.remove(url, root: rootURL)
             }
         }
     }
@@ -848,7 +848,7 @@ public final class TaskPool: Sendable {
         }
         try saveItem(item)
         let oldDir = source.map(projectTasksDir) ?? inboxDir
-        try? PoolFile.remove(oldDir.appendingPathComponent("\(id).json"), root: rootURL)
+        _ = try? PoolFile.remove(oldDir.appendingPathComponent("\(id).json"), root: rootURL)
         removeConflictCopies(of: id, in: oldDir)
         return item
     }

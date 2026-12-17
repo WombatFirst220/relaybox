@@ -282,7 +282,7 @@ public enum PoolMigration {
             // what an earlier, broken-off move left behind is no reason to refuse – it goes
             let inTarget = try PoolFile.list(dstURL, root: dstURL).map(\.lastPathComponent)
             for leftover in inTarget where leftover.hasPrefix(stagingPrefix) {
-                try? PoolFile.remove(dstURL.appendingPathComponent(leftover), root: dstURL)
+                _ = try? PoolFile.remove(dstURL.appendingPathComponent(leftover), root: dstURL)
             }
             let existing = try PoolFile.list(dstURL, root: dstURL).map(\.lastPathComponent).filter { $0 != ".DS_Store" }
             if !existing.isEmpty {
@@ -295,7 +295,7 @@ public enum PoolMigration {
         // an old marker of this folder (it was moved away before and used again) stays behind
         let srcFiles = try listRegularFiles(in: srcURL).filter { $0 != movedMarkerFileName }
         let staging = dstURL.appendingPathComponent(stagingPrefix + UUID().uuidString)
-        defer { try? PoolFile.remove(staging, root: dstURL) }
+        defer { _ = try? PoolFile.remove(staging, root: dstURL) }
         do {
             try PoolFile.makeFolder(staging, root: dstURL)
         } catch {
@@ -315,7 +315,7 @@ public enum PoolMigration {
         // every file is there: move the top-level entries up into the target
         var moved: [URL] = []
         func undoMove() {
-            for url in moved { try? PoolFile.remove(url, root: dstURL) }
+            for url in moved { _ = try? PoolFile.remove(url, root: dstURL) }
         }
         do {
             for entry in try PoolFile.list(staging, root: dstURL).map(\.lastPathComponent) {
@@ -327,7 +327,7 @@ public enum PoolMigration {
             undoMove()
             throw MigrationError.copyFailed(file: dstURL.path, reason: error.localizedDescription)
         }
-        try? PoolFile.remove(staging, root: dstURL)
+        _ = try? PoolFile.remove(staging, root: dstURL)
 
         do {
             try setPool(path: dstURL.path)
