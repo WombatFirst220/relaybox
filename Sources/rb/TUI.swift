@@ -308,7 +308,7 @@ final class RelayboxTUI {
             if key == .wake { continue }  // a shared backlog was fetched or carried: taken in at the top
             if tooSmall {
                 // nothing to see, so nothing to act on – except quitting
-                if key == .char("q") || key == .ctrlC { return 0 }
+                if key == .char("q") || key == .ctrlC { return quitAfterCarrying() }
                 continue
             }
             status = nil  // a message lasts until the next key press; the key is then handled as usual
@@ -327,14 +327,14 @@ final class RelayboxTUI {
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal {
                 handleInput(key)
-                if quitRequested { return 0 }
+                if quitRequested { return quitAfterCarrying() }
                 continue
             }
 
             switch key {
             case .paste: say(.hint, Self.pasteOutsideField)
             case .char("q"), .ctrlC:
-                return 0
+                return quitAfterCarrying()
             case .escape:
                 if !filterText.isEmpty { changeFilter { $0 = "" } }
                 else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); say(.hint, "Markierung aufgehoben.") }
@@ -841,6 +841,25 @@ final class RelayboxTUI {
     }
 
     /// Shows `text` in the bottom line until the next key press.
+    /// Quitting while the carrier still carries a change (made just before `q`): waits for it – at most
+    /// `quitWaitSeconds`, `q` or Ctrl-C again quits at once – so the change doesn't stay waiting until the next run.
+    /// Nothing is lost either way: the copy keeps it. Fetching only (nothing waits) never holds up quitting.
+    private func quitAfterCarrying() -> Int32 {
+        guard carrier.isBusy, sharedProjects.contains(where: { project in
+            SharedBacklog.pendingCount(in: SharedBacklog.copyDir(project: project, stateDir: ctx.pool.stateDir)) > 0
+        }) else { return 0 }
+        say(.progress, "Übertrage Änderungen am gemeinsamen Backlog … [q] beendet sofort")
+        render()
+        let deadline = Date().addingTimeInterval(Self.quitWaitSeconds)
+        while carrier.isBusy, Date() < deadline {
+            if let byte = Self.readByte(timeoutMs: 200), byte == UInt8(ascii: "q") || byte == 3 { break }
+        }
+        return 0
+    }
+
+    /// How long quitting waits for a carrying still under way (its own time limits end it earlier).
+    private static let quitWaitSeconds: TimeInterval = 30
+
     private func say(_ kind: StatusKind, _ text: String, keepingEnd tail: String? = nil) {
         status = (kind, text)
         statusTail = tail
@@ -2251,6 +2270,15 @@ private final class BacklogCarrier: @unchecked Sendable {
     /// waits (false). Asking again adds no run – that run carries all that waits by then, so many changes without
     /// network don't pile up runs of 20 seconds each; asking to fetch makes it fetch.
     private var waiting: [String: Bool] = [:]
+    /// Runs asked for that haven't ended yet.
+    private var unfinished = 0
+
+    /// A run is waiting or under way.
+    var isBusy: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return unfinished > 0
+    }
 
     init(pool: TaskPool, projectsDir: String) {
         self.pool = pool
@@ -2271,9 +2299,15 @@ private final class BacklogCarrier: @unchecked Sendable {
                 fresh.append(project)
             }
         }
+        if !fresh.isEmpty { unfinished += 1 }
         lock.unlock()
         guard !fresh.isEmpty else { return }
         queue.async { [self, fresh] in
+            defer {
+                lock.lock()
+                unfinished -= 1
+                lock.unlock()
+            }
             lock.lock()
             var fetches: [String: Bool] = [:]
             for project in fresh { fetches[project.name] = waiting.removeValue(forKey: project.name) ?? !afterChange }
