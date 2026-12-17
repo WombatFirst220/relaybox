@@ -566,6 +566,15 @@ public enum AIRunner {
         }
     }
 
+    /// Starts any program (not an AI with a prompt) attached to this terminal and waits for it – for the sign-in of a
+    /// CLI in its own dialog (`rb-dienst anmelden`: `claude auth login`, `gh auth login` …). The program gets the
+    /// terminal as foreground (it may ask and read); `cwd` must be an existing folder. Look the program up with
+    /// `findExecutable`/`findBinary`. 126 when it can't be started.
+    public static func runAttached(executable: String, arguments: [String], cwd: String,
+                                   environment: [String: String] = [:]) -> Int32 {
+        spawnInteractive(executable: executable, args: arguments, cwd: cwd, environment: environment)
+    }
+
     private static func spawnInteractive(executable: String, args: [String], cwd: String,
                                          environment: [String: String] = [:]) -> Int32 {
         // Never start an AI in whatever folder rb was called from: it would edit and commit in the wrong repository.

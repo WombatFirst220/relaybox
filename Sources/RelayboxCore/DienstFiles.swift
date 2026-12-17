@@ -503,6 +503,50 @@ public extension TaskPool {
         return out.sorted { $0.name < $1.name }
     }
 
+    /// Writes the sign of life of one dienst (`<Pool>/dienst/<Name>/status.json`) – only the dienst of that name calls
+    /// this. Throws for a name that isn't clean and when the pool can't be written (moved, only online, no answer).
+    func writeDienstStatus(_ status: DienstStatus) throws {
+        guard DienstMarker.isValidName(status.name) else {
+            throw PoolError.unreadable(DienstStatus.fileName, "kein gültiger Name für einen Dienst")
+        }
+        try refuseIfMoved(writing: DienstStatus.fileName)
+        let dir = rootURL.appendingPathComponent(DienstStatus.folderName).appendingPathComponent(status.name)
+        try PoolFile.makeFolder(dir, root: rootURL)
+        try PoolFile.write(status.encoded(), to: dir.appendingPathComponent(DienstStatus.fileName), root: rootURL)
+    }
+
+    /// Writes the run file of `record` into `project` (`<Projektwurzel>/dienst-laeufe/<VorhabenID>.<Dienst>.json`) –
+    /// only the dienst named in it calls this; under the lock of a shared backlog. Throws for names that aren't safe
+    /// and when the place can't be written.
+    func writeDienstRun(_ record: DienstRunRecord, project: String) throws {
+        guard let name = DienstRunRecord.fileName(itemID: record.itemID, dienst: record.dienst) else {
+            throw PoolError.unreadable(DienstRunRecord.folderName, "kein gültiger Name für eine Lauf-Datei")
+        }
+        try refuseIfMoved(writing: name)
+        try Self.checkName(project)
+        try writing([project]) {
+            let place = place(project)
+            if let problem = place.writeProblem ?? place.readProblem { throw problem }
+            let dir = place.root.appendingPathComponent(DienstRunRecord.folderName)
+            try PoolFile.makeFolder(dir, root: place.fileRoot)
+            try PoolFile.write(record.encoded(), to: dir.appendingPathComponent(name), root: place.fileRoot)
+        }
+    }
+
+    /// Deletes the run file of `itemID` and `dienst` in `project`; true when there was one.
+    @discardableResult
+    func removeDienstRun(itemID: String, dienst: String, project: String) throws -> Bool {
+        guard let name = DienstRunRecord.fileName(itemID: itemID, dienst: dienst) else { return false }
+        try refuseIfMoved(writing: name)
+        try Self.checkName(project)
+        return try writing([project]) {
+            let place = place(project)
+            if let problem = place.writeProblem ?? place.readProblem { throw problem }
+            let url = place.root.appendingPathComponent(DienstRunRecord.folderName).appendingPathComponent(name)
+            return try PoolFile.remove(url, root: place.fileRoot)
+        }
+    }
+
     /// The run files of `project` (`<Projektwurzel>/dienst-laeufe/`), sorted by item and dienst. Files with other names
     /// are left out; one that can't be read is there with `readProblem`. Throws when the project's place or the folder
     /// can't be looked at.
