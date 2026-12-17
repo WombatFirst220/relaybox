@@ -178,6 +178,20 @@ final class DienstOverviewTests: XCTestCase {
                        "Abbruch von V-12 ist angefordert – „bauserver“ sichert den Zwischenstand.")
     }
 
+    /// The web page of a dienst: only its own release or build, and no `rb` commands in the sentences.
+    func testOnlyForOneDienstAndWithoutCommands() {
+        let released = item([DienstMarker.release(dienst: "nachtbau")])
+        let building = item([DienstMarker.start(dienst: "nachtbau", drive: .claude)])
+        XCTAssertEqual(DienstActions.problem(.withdraw, item: released, onlyFor: "bauserver"),
+                       "V-12 ist für „nachtbau“ zum Bauen freigegeben, nicht für „bauserver“.")
+        XCTAssertNil(DienstActions.problem(.withdraw, item: released, onlyFor: "nachtbau"))
+        XCTAssertEqual(DienstActions.problem(.stop, item: building, onlyFor: "bauserver"),
+                       "V-12 wird von „nachtbau“ gebaut, nicht von „bauserver“.")
+        XCTAssertNil(DienstActions.problem(.stop, item: building, onlyFor: "nachtbau"))
+        XCTAssertEqual(DienstActions.problem(.withdraw, item: building, commands: false), "V-12 wird schon gebaut.")
+        XCTAssertEqual(DienstActions.problem(.stop, item: released, commands: false), "V-12 wird noch nicht gebaut.")
+    }
+
     func testActionsWriteOnlyTheMarkerAndNeverTheStage() throws {
         let person = pool
         try person.addProject(ProjectEntry(name: "wetterstation"))

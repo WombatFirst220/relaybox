@@ -62,7 +62,7 @@ public extension DienstState {
     /// One sentence for the detail views (`rb show`, cockpit, app): „Zum Bauen freigegeben für „bauserver““, „Wird von
     /// „bauserver“ gebaut – Abbruch angefordert“, „Fertig gebaut von „bauserver“ – Vorschlag zum Übernehmen: <Adresse>“
     /// …; nil without a dienst.
-    var summary: String? {
+    public var summary: String? {
         switch phase {
         case .keine:
             return nil
@@ -237,8 +237,10 @@ public enum DienstActions {
     }
 
     /// Why `action` doesn't fit `item` as it is now; nil when it does. `machine`-independent – the same check runs
-    /// again on the item as it is read for the change.
-    public static func problem(_ action: DienstItemAction, item: WorkItem) -> String? {
+    /// again on the item as it is read for the change. `onlyFor`: the change must be about this dienst (the web page of
+    /// a dienst takes back and stops only its own); `commands` false leaves out the hints at `rb` commands.
+    public static func problem(_ action: DienstItemAction, item: WorkItem, onlyFor dienst: String? = nil,
+                               commands: Bool = true) -> String? {
         let state = DienstState.of(item)
         switch action {
         case .release:
@@ -251,15 +253,20 @@ public enum DienstActions {
             }
         case .withdraw:
             switch state.phase {
+            case .freigegeben(let d) where dienst != nil && d != dienst:
+                return "\(item.tag) ist für „\(d)“ zum Bauen freigegeben, nicht für „\(dienst ?? "")“."
             case .freigegeben: return nil
-            case .baut: return "\(item.tag) wird schon gebaut – abbrechen: rb dienst abbrechen \(item.tag)"
+            case .baut: return "\(item.tag) wird schon gebaut" + (commands ? " – abbrechen: rb dienst abbrechen \(item.tag)" : ".")
             default: return "\(item.tag) ist nicht zum Bauen freigegeben."
             }
         case .stop:
             switch state.phase {
+            case .baut(let d) where dienst != nil && d != dienst:
+                return "\(item.tag) wird von „\(d)“ gebaut, nicht von „\(dienst ?? "")“."
             case .baut where state.stopRequested: return "Der Abbruch von \(item.tag) ist schon angefordert."
             case .baut: return nil
-            case .freigegeben: return "\(item.tag) wird noch nicht gebaut – Freigabe zurücknehmen: rb freigeben \(item.tag) --zurueck"
+            case .freigegeben:
+                return "\(item.tag) wird noch nicht gebaut" + (commands ? " – Freigabe zurücknehmen: rb freigeben \(item.tag) --zurueck" : ".")
             default: return "\(item.tag) wird gerade nicht vom Relaybox-Dienst gebaut."
             }
         }
@@ -293,12 +300,16 @@ public extension TaskPool {
     /// change (a list may be old). Returns the item afterwards and the dienst the note names; nil when the item is
     /// gone. Throws `DienstSentence` when the action doesn't fit any more, and the pool's errors. The stage never
     /// changes (the dienst sets „Bauen“ when it starts).
+    /// `onlyFor` and `commands` as in `DienstActions.problem` (the web page of a dienst).
     @discardableResult
     func applyDienstAction(_ action: DienstItemAction, id: String, project: String, machine: String,
-                           date: Date = Date()) throws -> (item: WorkItem, dienst: String)? {
+                           date: Date = Date(), onlyFor only: String? = nil,
+                           commands: Bool = true) throws -> (item: WorkItem, dienst: String)? {
         var dienst = ""
         let updated = try update(id: id, project: project) { current in
-            if let problem = DienstActions.problem(action, item: current) { throw DienstSentence(problem) }
+            if let problem = DienstActions.problem(action, item: current, onlyFor: only, commands: commands) {
+                throw DienstSentence(problem)
+            }
             guard let note = DienstActions.note(action, item: current, machine: machine, date: date),
                   case .dienst(_, let name) = note.kind else { throw DienstSentence("\(current.tag) lässt sich gerade nicht ändern.") }
             dienst = name

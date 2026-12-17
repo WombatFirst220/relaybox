@@ -211,23 +211,13 @@ extension DienstWeb {
 
     // MARK: Item
 
-    /// Where the dienst stands with an item, in a sentence for its page; nil when nothing is to be said.
+    /// Where the dienst stands with an item, in a sentence for its page – the sentence rb, the cockpit and the app show
+    /// (`DienstState.summary`); nil when nothing is to be said.
     func stateSentence(_ state: DienstState) -> String? {
-        let me = site.name
-        func who(_ dienst: String) -> String { dienst == me ? "" : " („\(dienst)“)" }
-        var sentence: String?
-        switch state.phase {
-        case .keine: sentence = nil
-        case .freigegeben(let dienst):
-            sentence = dienst == me ? "Zum Bauen freigegeben." : "Zum Bauen freigegeben für „\(dienst)“."
-            if state.pausedNote != nil { sentence! += " Heute ist die Tagesgrenze erreicht – weiter geht es morgen." }
-        case .baut(let dienst): sentence = dienst == me ? "Wird gerade gebaut." : "Wird gerade von „\(dienst)“ gebaut."
-        case .fertig(let dienst, _): sentence = "Fertig gebaut\(who(dienst))."
-        case .fehler(let dienst, let text): sentence = "Fehler beim Bauen\(who(dienst)): \(text)"
-        case .abgebrochen(let dienst): sentence = "Bauen abgebrochen\(who(dienst))."
-        }
-        if state.stopRequested { sentence = (sentence.map { $0 + " " } ?? "") + "Abbruch ist angefordert." }
-        return sentence
+        // the proposal is the link „Vorschlag zum Übernehmen ansehen“ below – not repeated as text
+        if case .fertig(let dienst, _?) = state.phase { return "Fertig gebaut von „\(dienst)“." }
+        guard let summary = state.summary else { return nil }
+        return summary.last.map { ".!?…".contains($0) } == true ? summary : summary + "."
     }
 
     /// True when the item may be released for this dienst now: not discarded, not „Fertig“, and nothing (of any dienst)
@@ -249,10 +239,10 @@ extension DienstWeb {
         if Self.canRelease(item) {
             body += actionForm(base + ["freigeben"], label: "Zum Bauen freigeben", session: session)
         }
-        if state.phase == .freigegeben(site.name) {
+        if DienstActions.problem(.withdraw, item: item, onlyFor: site.name) == nil {
             body += actionForm(base + ["zuruecknehmen"], label: "Freigabe zurücknehmen", session: session)
         }
-        if state.phase == .baut(site.name), !state.stopRequested {
+        if DienstActions.problem(.stop, item: item, onlyFor: site.name) == nil {
             body += "<p><a class=\"knopf\" href=\"\(Self.href(base + ["abbrechen"]))\">Bauen abbrechen</a></p>\n"
         }
         var links: [String] = []
@@ -302,51 +292,28 @@ extension DienstWeb {
         return .html(framed(session, title: "Bauen abbrechen?", body: body))
     }
 
-    /// Why an action doesn't fit the item as it is now.
-    private struct NotNow: Error {
-        var sentence: String
-    }
-
+    /// Writes the marker of `action` – through the same core function as rb, the cockpit and the app
+    /// (`TaskPool.applyDienstAction`: checked again on the item as it is read for the change, a page may be old); this
+    /// page takes back and stops only for its own dienst, and its sentences name no `rb` commands.
     func change(_ item: WorkItem, project: String, action: ItemAction, session: Session, now: Date) -> HTTPResponse {
         let me = site.name
-        let marker: String
-        let done: String
+        let wanted: DienstItemAction
         switch action {
-        case .freigeben:
-            marker = DienstMarker.release(dienst: me)
-            done = "\(item.tag) ist zum Bauen freigegeben."
-        case .zuruecknehmen:
-            marker = DienstMarker.withdraw(dienst: me)
-            done = "Die Freigabe von \(item.tag) ist zurückgenommen."
-        case .abbrechen:
-            marker = DienstMarker.stop(dienst: me)
-            done = "Abbruch von \(item.tag) ist angefordert – „\(me)“ sichert den Zwischenstand."
+        case .freigeben: wanted = .release(dienst: me)
+        case .zuruecknehmen: wanted = .withdraw
+        case .abbrechen: wanted = .stop
         }
-        let note = ItemNote(date: now, machine: me, text: marker)
         let flash: Flash
         do {
-            // checked again on the item as it is read for the change – a page may be old
-            let updated = try site.pool.update(id: item.id, project: project) { current in
-                let state = DienstState.of(current)
-                switch action {
-                case .freigeben:
-                    guard Self.canRelease(current) else { throw NotNow(sentence: "\(current.tag) lässt sich gerade nicht freigeben.") }
-                case .zuruecknehmen:
-                    guard state.phase == .freigegeben(me) else { throw NotNow(sentence: "\(current.tag) ist nicht zum Bauen freigegeben.") }
-                case .abbrechen:
-                    guard state.phase == .baut(me) else { throw NotNow(sentence: "\(current.tag) wird gerade nicht gebaut.") }
-                    guard !state.stopRequested else { throw NotNow(sentence: "Der Abbruch von \(current.tag) ist schon angefordert.") }
-                }
-                current.notes.append(note)
-            }
-            if updated == nil {
-                flash = Flash(text: "Das Vorhaben gibt es nicht mehr.", isError: true)
-            } else {
-                flash = Flash(text: done, isError: false)
+            if let done = try site.pool.applyDienstAction(wanted, id: item.id, project: project, machine: me, date: now,
+                                                          onlyFor: me, commands: false) {
+                flash = Flash(text: DienstActions.doneText(wanted, tag: done.item.tag, dienst: done.dienst), isError: false)
                 site.carry(project)
+            } else {
+                flash = Flash(text: "Das Vorhaben gibt es nicht mehr.", isError: true)
             }
-        } catch let notNow as NotNow {
-            flash = Flash(text: notNow.sentence, isError: true)
+        } catch let refused as DienstSentence {
+            flash = Flash(text: refused.sentence, isError: true)
         } catch {
             flash = Flash(text: "Das ließ sich nicht speichern: \(error.localizedDescription)", isError: true)
         }

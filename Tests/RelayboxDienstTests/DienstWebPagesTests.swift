@@ -289,13 +289,14 @@ final class DienstWebPagesTests: XCTestCase {
         XCTAssertEqual(DienstState.of(stored).phase, .freigegeben("bauserver"))
         XCTAssertEqual(stored.notes.last?.machine, "bauserver")
         page = get(web, path, cookie: session.cookie).text
-        XCTAssertTrue(page.contains("\(item.tag) ist zum Bauen freigegeben."))
+        XCTAssertTrue(page.contains("\(item.tag) ist zum Bauen freigegeben für „bauserver“."), "the sentence of rb and the app")
+        XCTAssertTrue(page.contains("Zum Bauen freigegeben für „bauserver“."), page)
         XCTAssertTrue(page.contains("Freigabe zurücknehmen"))
         XCTAssertTrue(page.contains("Verlauf"))
         XCTAssertTrue(page.contains("Zum Bauen freigegeben für bauserver"))
         // twice: refused, no second note
         answer = post(web, path + "/freigeben", session)
-        XCTAssertTrue(get(web, path, cookie: session.cookie).text.contains("lässt sich gerade nicht freigeben."))
+        XCTAssertTrue(get(web, path, cookie: session.cookie).text.contains("\(item.tag) ist schon zum Bauen freigegeben für „bauserver“."))
         XCTAssertEqual(pool.loadItem(id: item.id, project: "wetterstation")?.notes.count, 1)
 
         answer = post(web, path + "/zuruecknehmen", session)
@@ -305,14 +306,14 @@ final class DienstWebPagesTests: XCTestCase {
 
         // nothing is being built: no stop
         answer = post(web, path + "/abbrechen", session)
-        XCTAssertTrue(get(web, path, cookie: session.cookie).text.contains("wird gerade nicht gebaut."))
+        XCTAssertTrue(get(web, path, cookie: session.cookie).text.contains("\(item.tag) wird gerade nicht vom Relaybox-Dienst gebaut."))
 
         // the dienst builds
         _ = try pool.update(id: item.id, project: "wetterstation") {
             $0.notes.append(ItemNote(date: self.start, machine: "bauserver", text: DienstMarker.start(dienst: "bauserver", drive: .claude)))
         }
         page = get(web, path, cookie: session.cookie).text
-        XCTAssertTrue(page.contains("Wird gerade gebaut."))
+        XCTAssertTrue(page.contains("Wird von „bauserver“ gebaut."), page)
         XCTAssertTrue(page.contains("href=\"\(path)/abbrechen\">Bauen abbrechen</a>"))
         XCTAssertFalse(page.contains("Zum Bauen freigeben</button>"))
         let confirm = get(web, path + "/abbrechen", cookie: session.cookie)
@@ -324,12 +325,28 @@ final class DienstWebPagesTests: XCTestCase {
         XCTAssertTrue(DienstState.of(stored).stopRequested)
         page = get(web, path, cookie: session.cookie).text
         XCTAssertTrue(page.contains("Abbruch von \(item.tag) ist angefordert – „bauserver“ sichert den Zwischenstand."))
-        XCTAssertTrue(page.contains("Abbruch ist angefordert."))
+        XCTAssertTrue(page.contains("Wird von „bauserver“ gebaut – Abbruch angefordert."), page)
         XCTAssertFalse(page.contains("Bauen abbrechen</a>"))
         let notes = stored.notes.count
         _ = post(web, path + "/abbrechen", session)
         XCTAssertEqual(pool.loadItem(id: item.id, project: "wetterstation")?.notes.count, notes)
         XCTAssertEqual(carried.all, ["wetterstation", "wetterstation", "wetterstation"], "carried after each change")
+    }
+
+    /// The page takes back and stops only for its own dienst – through the core function of rb and the app.
+    func testAnotherDienstsReleaseIsNotTakenBackHere() throws {
+        let web = try web()
+        let session = try signIn(web)
+        let foreign = try item("Fremd freigegeben", notes: [DienstMarker.release(dienst: "nachtbau")])
+        let path = "/vorhaben/wetterstation/\(foreign.id)"
+        var page = get(web, path, cookie: session.cookie).text
+        XCTAssertTrue(page.contains("Zum Bauen freigegeben für „nachtbau“."), page)
+        XCTAssertFalse(page.contains("Freigabe zurücknehmen</button>"))
+        _ = post(web, path + "/zuruecknehmen", session)
+        page = get(web, path, cookie: session.cookie).text
+        XCTAssertTrue(page.contains("\(foreign.tag) ist für „nachtbau“ zum Bauen freigegeben, nicht für „bauserver“."), page)
+        XCTAssertEqual(DienstState.of(try XCTUnwrap(pool.loadItem(id: foreign.id, project: "wetterstation"))).phase,
+                       .freigegeben("nachtbau"))
     }
 
     func testProposalLinkAndLogLinkOnTheItem() throws {
@@ -342,7 +359,7 @@ final class DienstWebPagesTests: XCTestCase {
         var page = get(web, "/vorhaben/wetterstation/\(built.id)", cookie: session.cookie).text
         XCTAssertTrue(page.contains("<a href=\"https://example.invalid/pull/7\" rel=\"noreferrer\">Vorschlag zum Übernehmen ansehen</a>"))
         XCTAssertTrue(page.contains("href=\"/protokoll/wetterstation/20270114-100000-\(built.tag)\">Protokoll</a>"))
-        XCTAssertTrue(page.contains("Fertig gebaut."))
+        XCTAssertTrue(page.contains("Fertig gebaut von „bauserver“."), page)
         XCTAssertTrue(page.contains("Zum Bauen freigeben"), "built items may be released again")
 
         let odd = try item("Seltsam", notes: [DienstMarker.finished(dienst: "bauserver", branch: "b", proposal: "javascript:alert(1)")])
