@@ -552,6 +552,13 @@ final class RelayboxCoreTests: XCTestCase {
 }
 
 final class AIRunnerArgumentTests: XCTestCase {
+    private let env = TestEnvironment()
+
+    override func tearDown() {
+        env.restore()
+        super.tearDown()
+    }
+
     /// The app's „Mit KI bearbeiten“ buttons pick from `installedDrives`: only executables in the given folders count.
     func testInstalledDrivesLooksOnlyInTheGivenFolders() throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-drives-\(UUID().uuidString)")
@@ -625,4 +632,118 @@ final class AIRunnerArgumentTests: XCTestCase {
             }
         }
     }
+
+    // MARK: AIRunner – model as a start option of its own (RF-76)
+
+    func testModelArgumentsPerDrive() throws {
+        let opus = try XCTUnwrap(ModelName("opus"))
+        XCTAssertEqual(AIRunner.modelArguments(for: .claude, model: opus), ["--model", "opus"])
+        XCTAssertEqual(AIRunner.modelArguments(for: .agy, model: opus), ["--model", "opus"])
+        XCTAssertEqual(AIRunner.modelArguments(for: .copilot, model: opus), ["--model", "opus"])
+        XCTAssertEqual(AIRunner.modelArguments(for: .codex, model: opus), ["-m", "opus"])
+        for d in DriveKind.allCases {
+            XCTAssertEqual(AIRunner.modelArguments(for: d, model: nil), [], "no model: nothing is passed")
+            XCTAssertTrue(AIRunner.takesModel(d))
+        }
+        XCTAssertNil(ModelName("-x"), "a model that would read as an option can't even be made")
+        XCTAssertEqual(AIRunner.modelNotTakenMessage(.agy),
+                       "Antigravity (Gemini) nimmt kein Modell als Startangabe an – sie läuft mit dem Modell, das dort eingestellt ist.")
+    }
+
+    /// Every AI × interactive with/without prompt and one-shot with/without command rights × with/without model.
+    func testArgumentsWithModelTable() throws {
+        let m = try XCTUnwrap(ModelName("claude-opus-5-5"))
+        typealias Row = (DriveKind, String?, Bool, Bool, [String], [String])  // drive, prompt, interactive, allow, without, with
+        let rows: [Row] = [
+            (.claude, "Baue", true, true, ["Baue"], ["--model", "claude-opus-5-5", "Baue"]),
+            (.claude, nil, true, true, [], ["--model", "claude-opus-5-5"]),
+            (.claude, "Prüfe", false, true, ["-p", "Prüfe", "--allowedTools", "Bash"],
+             ["--model", "claude-opus-5-5", "-p", "Prüfe", "--allowedTools", "Bash"]),
+            (.claude, "Prüfe", false, false, ["-p", "Prüfe"], ["--model", "claude-opus-5-5", "-p", "Prüfe"]),
+            (.codex, "Baue", true, true, ["Baue"], ["-m", "claude-opus-5-5", "Baue"]),
+            (.codex, nil, true, false, [], ["-m", "claude-opus-5-5"]),
+            (.codex, "Prüfe", false, true, ["exec", "Prüfe"], ["exec", "-m", "claude-opus-5-5", "Prüfe"]),
+            (.codex, "Prüfe", false, false, ["exec", "Prüfe"], ["exec", "-m", "claude-opus-5-5", "Prüfe"]),
+            (.agy, "Baue", true, true, ["-i", "Baue"], ["--model", "claude-opus-5-5", "-i", "Baue"]),
+            (.agy, nil, true, true, [], ["--model", "claude-opus-5-5"]),
+            (.agy, "Prüfe", false, true, ["-p", "Prüfe"], ["--model", "claude-opus-5-5", "-p", "Prüfe"]),
+            (.agy, "Prüfe", false, false, ["--mode", "plan", "-p", "Prüfe"],
+             ["--model", "claude-opus-5-5", "--mode", "plan", "-p", "Prüfe"]),
+            (.copilot, "Baue", true, true, ["-i", "Baue"], ["--model", "claude-opus-5-5", "-i", "Baue"]),
+            (.copilot, nil, true, true, [], ["--model", "claude-opus-5-5"]),
+            (.copilot, "Prüfe", false, true, ["-p", "Prüfe"], ["--model", "claude-opus-5-5", "-p", "Prüfe"]),
+            (.copilot, "Prüfe", false, false, ["-p", "Prüfe"], ["--model", "claude-opus-5-5", "-p", "Prüfe"]),
+        ]
+        for (d, prompt, interactive, allow, without, with) in rows {
+            let label = "\(d) prompt=\(prompt ?? "nil") interactive=\(interactive) allow=\(allow)"
+            XCTAssertEqual(AIRunner.arguments(for: d, prompt: prompt, interactive: interactive, allowCommands: allow), without,
+                           label)
+            XCTAssertEqual(AIRunner.arguments(for: d, prompt: prompt, interactive: interactive, allowCommands: allow,
+                                              model: nil), without, label + " – nil model is the same as before")
+            let args = AIRunner.arguments(for: d, prompt: prompt, interactive: interactive, allowCommands: allow, model: m)
+            XCTAssertEqual(args, with, label)
+            // the model is exactly one element right after its option, and it comes before the prompt
+            let option = try XCTUnwrap(args.firstIndex { $0 == "--model" || $0 == "-m" }, label)
+            XCTAssertEqual(args[option + 1], "claude-opus-5-5", label)
+            XCTAssertEqual(args.filter { $0.contains("claude-opus-5-5") }.count, 1, label)
+            if let prompt, let p = args.firstIndex(of: prompt) { XCTAssertLessThan(option, p, label) }
+        }
+    }
+
+    func testAPromptThatLooksLikeTheModelOptionStaysAPrompt() throws {
+        let m = try XCTUnwrap(ModelName("opus"))
+        for d in DriveKind.allCases {
+            for interactive in [true, false] {
+                let args = AIRunner.arguments(for: d, prompt: "--model x", interactive: interactive, model: m)
+                XCTAssertTrue(args.contains(" --model x"), "\(d): \(args)")
+                XCTAssertEqual(args.filter { $0 == "--model" || $0 == "-m" }.count, 1, "\(d): \(args)")
+            }
+        }
+        // Claude Design: --model before "/design …"
+        let design = DesignDrive.claudeDesign
+        XCTAssertEqual(AIRunner.arguments(for: design.cli, prompt: design.firstPrompt(brief: "Startseite"), interactive: true, model: m),
+                       ["--model", "opus", "/design Startseite"])
+    }
+
+    #if !os(Windows)
+    /// With the stubs of scripts/pruef-attrappen/ki first in PATH, claude and codex see the model as separate elements.
+    /// Nothing starts unless `findBinary` finds the stub – never a real AI CLI.
+    func testStubsReceiveTheModelAsSeparateArguments() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let stubs = root.appendingPathComponent("scripts/pruef-attrappen/ki").path
+        let work = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-ki-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let log = work.appendingPathComponent("ki.log")
+        env.set("PATH", stubs)
+        env.set("KI_ATTRAPPE_LOG", log.path)
+        env.set("KI_ATTRAPPE_AUSGABE", nil)
+        env.set("KI_ATTRAPPE_EXIT", nil)
+        for d in [DriveKind.claude, .codex] {
+            guard AIRunner.findBinary(d.binaryName) == stubs + "/" + d.binaryName else {
+                return XCTFail("\(d.binaryName) is not the stub (\(AIRunner.findBinary(d.binaryName) ?? "nicht gefunden")) – nothing started")
+            }
+        }
+        let model = try XCTUnwrap(ModelName("opus"))
+        let claude = AIRunner.runPrompt(drive: .claude, cwd: work.path, prompt: "Prüfe V-1", allowCommands: false, model: model)
+        XCTAssertEqual(claude.exitCode, 0, claude.stderr)
+        let codexModel = try XCTUnwrap(ModelName("gpt-x.1"))
+        let codex = AIRunner.runPrompt(drive: .codex, cwd: work.path, prompt: "Prüfe V-1", model: codexModel)
+        XCTAssertEqual(codex.exitCode, 0, codex.stderr)
+
+        let calls = try String(contentsOf: log, encoding: .utf8).components(separatedBy: "--- ").filter { !$0.isEmpty }
+        func arguments(_ call: String) -> (String, [String]) {
+            let name = String(call.prefix { $0 != "\n" })
+            let rest = call.dropFirst(name.count + 1)
+            var args = rest.components(separatedBy: "\u{0}")
+            args.removeLast()  // the line break after the last NUL
+            return (name, args)
+        }
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(arguments(calls[0]).0, "claude")
+        XCTAssertEqual(arguments(calls[0]).1, ["--model", "opus", "-p", "Prüfe V-1"])
+        XCTAssertEqual(arguments(calls[1]).0, "codex")
+        XCTAssertEqual(arguments(calls[1]).1, ["exec", "-m", "gpt-x.1", "Prüfe V-1"])
+    }
+    #endif
 }

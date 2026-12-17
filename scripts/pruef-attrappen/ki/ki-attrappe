@@ -1,0 +1,25 @@
+#!/bin/bash
+# KI-Attrappe – nur für Tests, nie für echte Arbeit. Steht als claude, codex, agy und copilot (Verweise auf diese
+# Datei) in diesem Ordner; wer ihn vorn in den PATH legt, startet statt der echten KI-CLI nur diese Attrappe.
+# Absichtlich nicht im Ordner darüber: scripts/fensterbild.sh legt nur die gh-Attrappe in den PATH.
+# - Jeder Aufruf wird in KI_ATTRAPPE_LOG protokolliert (Standard: ${TMPDIR:-/tmp}/ki-attrappe.log): eine Zeile
+#   „--- <Programm>“, danach jedes Argument einzeln, abgeschlossen mit einem NUL-Zeichen (Argumente mit
+#   Zeilenumbrüchen bleiben so unterscheidbar).
+# - --version / --help beantwortet sie mit einer festen Zeile.
+# - Sonst gibt sie KI_ATTRAPPE_AUSGABE aus (Standard: „ERGEBNIS: OK Attrappe“) und endet mit KI_ATTRAPPE_EXIT
+#   (Standard 0).
+# Nur Builtins von bash 3.2 – sie läuft auch mit einem PATH, der nur diesen Ordner enthält.
+NAME=${0##*/}
+LOG=${KI_ATTRAPPE_LOG:-${TMPDIR:-/tmp}/ki-attrappe.log}
+{
+  printf -- '--- %s\n' "$NAME"
+  for arg in "$@"; do printf '%s\0' "$arg"; done
+  printf '\n'
+} >> "$LOG" 2>/dev/null || true
+
+case "${1:-}" in
+  --version) echo "0.0.0 ($NAME-Attrappe)"; exit 0 ;;
+  --help|-h) echo "$NAME-Attrappe: nur für Tests."; exit 0 ;;
+esac
+printf '%s\n' "${KI_ATTRAPPE_AUSGABE:-ERGEBNIS: OK Attrappe}"
+exit "${KI_ATTRAPPE_EXIT:-0}"

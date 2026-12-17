@@ -56,6 +56,30 @@ public enum AIRunner {
         return DriveKind.allCases.filter { findBinary($0.binaryName, searchPaths: dirs) != nil }
     }
 
+    /// The start option that hands an AI CLI its model – the one table for it (from `--help`: claude 2.1.349,
+    /// codex 0.178.0, agy 1.5.32; for Copilot only from the vendor's documentation). An AI missing here takes no model
+    /// as a start option: nothing is passed then (`modelArguments` gives nil, the caller says so).
+    static let modelOption: [DriveKind: String] = [.claude: "--model", .codex: "-m", .agy: "--model", .copilot: "--model"]
+
+    /// The arguments that hand `drive` its model, each an element of its own (`["--model", "opus"]`, codex
+    /// `["-m", "<Modell>"]`): `[]` without a model, nil when the AI takes no model as a start option. A `ModelName` can't
+    /// start with `-` or hold spaces, so it is never read as another option.
+    public static func modelArguments(for drive: DriveKind, model: ModelName?) -> [String]? {
+        guard let option = modelOption[drive] else { return nil }
+        guard let model else { return [] }
+        return [option, model.value]
+    }
+
+    /// Whether Relaybox can hand `drive` a model as a start option.
+    public static func takesModel(_ drive: DriveKind) -> Bool {
+        modelOption[drive] != nil
+    }
+
+    /// Said when a model is set but the AI takes none as a start option.
+    public static func modelNotTakenMessage(_ drive: DriveKind) -> String {
+        "\(drive.label) nimmt kein Modell als Startangabe an – sie läuft mit dem Modell, das dort eingestellt ist."
+    }
+
     /// Command-line arguments for each AI CLI.
     /// - interactive: start a session that keeps running, optionally with a first prompt.
     /// - one-shot (`interactive: false`): answer `prompt` and exit (print mode).
@@ -66,23 +90,26 @@ public enum AIRunner {
     /// were tried out are passed: `claude` runs nothing in print mode unless `--allowedTools Bash` follows the prompt
     /// (in front of it the prompt would be taken as its value); `agy` runs commands without asking unless
     /// `--mode plan` comes before `-p`. `codex` and `copilot` stay as they are – their own settings decide.
+    /// `model` (`modelArguments`) comes before everything that carries the prompt – for `codex exec` right after
+    /// `exec`; an interactive start without a prompt carries it alone. Without a model the lists are as before.
     public static func arguments(for drive: DriveKind, prompt: String?, interactive: Bool,
-                                 allowCommands: Bool = true) -> [String] {
+                                 allowCommands: Bool = true, model: ModelName? = nil) -> [String] {
         let raw = prompt ?? ""
         let trimmed = String(raw.drop(while: { $0.isWhitespace }))
         let prompt = trimmed.hasPrefix("-") ? " " + trimmed : raw
+        let m = modelArguments(for: drive, model: model) ?? []
         if interactive {
-            guard !prompt.isEmpty else { return [] }
+            guard !prompt.isEmpty else { return m }
             switch drive {
-            case .claude, .codex: return [prompt]
-            case .agy, .copilot: return ["-i", prompt]
+            case .claude, .codex: return m + [prompt]
+            case .agy, .copilot: return m + ["-i", prompt]
             }
         }
         switch drive {
-        case .claude: return allowCommands ? ["-p", prompt, "--allowedTools", "Bash"] : ["-p", prompt]
-        case .codex: return ["exec", prompt]
-        case .agy: return allowCommands ? ["-p", prompt] : ["--mode", "plan", "-p", prompt]
-        case .copilot: return ["-p", prompt]
+        case .claude: return m + (allowCommands ? ["-p", prompt, "--allowedTools", "Bash"] : ["-p", prompt])
+        case .codex: return ["exec"] + m + [prompt]
+        case .agy: return m + (allowCommands ? ["-p", prompt] : ["--mode", "plan", "-p", prompt])
+        case .copilot: return m + ["-p", prompt]
         }
     }
 
@@ -92,17 +119,21 @@ public enum AIRunner {
     }
 
     /// Launches the AI CLI interactively attached to the current TTY, blocking until exit.
-    public static func launchInteractive(drive: DriveKind, cwd: String, initialPrompt: String? = nil) -> Int32 {
+    /// `model` goes to the AI as its own start option (`arguments`); a design session passes the program of its
+    /// `DesignDrive` (`cli`) and its first prompt – for Claude Design `--model` comes before `"/design …"`.
+    public static func launchInteractive(drive: DriveKind, cwd: String, initialPrompt: String? = nil,
+                                         model: ModelName? = nil) -> Int32 {
         guard let bin = findBinary(drive.binaryName) else {
             Console.writeError("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n")
             return 127
         }
-        let args = arguments(for: drive, prompt: initialPrompt, interactive: true)
+        let args = arguments(for: drive, prompt: initialPrompt, interactive: true, model: model)
         return spawnInteractive(executable: bin, args: args, cwd: cwd)
     }
 
     /// Runs a one-shot non-interactive prompt and captures stdout/stderr.
-    public static func runPrompt(drive: DriveKind, cwd: String, prompt: String, allowCommands: Bool = true) -> GitSync.ShellResult {
+    public static func runPrompt(drive: DriveKind, cwd: String, prompt: String, allowCommands: Bool = true,
+                                 model: ModelName? = nil) -> GitSync.ShellResult {
         guard let bin = findBinary(drive.binaryName) else {
             return GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "`\(drive.binaryName)` nicht gefunden.")
         }
@@ -110,7 +141,7 @@ public enum AIRunner {
         guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
             return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: "Projektordner fehlt auf diesem Rechner: \(cwd)")
         }
-        let args = arguments(for: drive, prompt: prompt, interactive: false, allowCommands: allowCommands)
+        let args = arguments(for: drive, prompt: prompt, interactive: false, allowCommands: allowCommands, model: model)
         // a review takes minutes: Ctrl-C in the terminal must end the AI as well, not only rb
         return Shell.run(executable: bin, arguments: args, cwd: cwd, forwardInterrupt: true)
     }
