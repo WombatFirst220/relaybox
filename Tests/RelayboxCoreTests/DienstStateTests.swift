@@ -47,6 +47,10 @@ final class DienstStateTests: XCTestCase {
         XCTAssertEqual(DienstMarker.withdraw(dienst: "bauserver"), "[dienst:zurueck:bauserver] Freigabe zurückgenommen")
         XCTAssertEqual(DienstMarker.stop(dienst: "bauserver"), "[dienst:stopp:bauserver] Abbruch angefordert")
         XCTAssertEqual(DienstMarker.start(dienst: "bauserver", drive: .codex), "[dienst:start:bauserver] Bau gestartet (ChatGPT (Codex))")
+        XCTAssertEqual(DienstMarker.start(dienst: "bauserver", drive: .claude, model: ModelName("opus")),
+                       "[dienst:start:bauserver] Bau gestartet (Claude Code, Modell opus)")
+        XCTAssertEqual(DienstMarker.start(dienst: "bauserver", drive: .claude, model: nil),
+                       "[dienst:start:bauserver] Bau gestartet (Claude Code)")
         XCTAssertEqual(DienstMarker.finished(dienst: "bauserver", branch: "relaybox/dienst/V-12", proposal: nil),
                        "[dienst:fertig:bauserver] Zweig relaybox/dienst/V-12 hochgeladen.")
         XCTAssertEqual(DienstMarker.paused(dienst: "bauserver", runsToday: 1),

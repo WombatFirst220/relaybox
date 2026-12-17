@@ -18,6 +18,14 @@
 
 Wird mit dem Dienst ausführlich beschrieben. Schon jetzt gilt: Wer Vorhaben in einem erlaubten Projekt schreiben darf, lässt Code auf dem Server laufen. Die KI läuft als Benutzer des Dienstes und kann alles lesen, was dieser Benutzer lesen kann.
 
+**KI und Modell im Dienst.** Der Dienst baut, prüft und dokumentiert mit der KI und dem Modell, die für die Rolle gelten – in dieser Reihenfolge: was beim Projekt für den Dienst eingestellt ist (`dienst.json`), dann die KI-Rollen und Modelle des Projekts im Pool des Dienstes, dann die Einstellung für alle Projekte, sonst der Standard der KI. Copilot baut im Dienst nie, und geprüft wird immer von einer KI eines anderen Herstellers. Weil `dienst.json` bei einem gemeinsamen Backlog jeder mit Schreibrecht ändern kann, legt der Betreiber in der lokalen Konfiguration des Servers fest, welche Modelle der Dienst überhaupt einer KI mitgeben darf:
+
+```
+MODELLE_ERLAUBT="sonnet,opus"    # Komma-Liste genauer Namen; leer = jedes
+```
+
+Steht dort etwas und ist für einen Lauf ein anderes Modell eingestellt, beginnt der Lauf nicht – das Vorhaben bekommt die Notiz „Das Modell „…“ ist auf diesem Dienst nicht erlaubt.“ Ohne eingestelltes Modell läuft die KI mit ihrem eigenen Standard; das ist immer erlaubt.
+
 ## Einrichten
 
 Folgt mit dem Dienst.

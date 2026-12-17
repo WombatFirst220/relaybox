@@ -125,6 +125,20 @@ public struct DienstConfig: Equatable, Sendable {
     /// `UNBELEGTE_KI="ja"` – AIs whose unattended build call isn't confirmed in a real run may build anyway.
     public var allowUnverifiedAI: Bool { Self.yes(value("UNBELEGTE_KI")) }
 
+    /// `MODELLE_ERLAUBT` – the models the dienst may hand an AI (comma list, exact names); empty: any. The server's half
+    /// for the models: `dienst.json` can be written by anyone who may write the project's backlog.
+    public var allowedModels: [String] {
+        (value("MODELLE_ERLAUBT") ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// Whether `model` may run here: always without a list, and always without a model (the AI's own default – the
+    /// server's sign-in decides that one); else only a name in the list.
+    public func allowsModel(_ model: ModelName?) -> Bool {
+        let allowed = allowedModels
+        guard let model, !allowed.isEmpty else { return true }
+        return allowed.contains(model.value)
+    }
+
     /// `PROJEKT.<Name>.AUSLIEFERN` – the deploy command of a project; only ever here, never in the pool.
     public func deployCommand(project: String) -> String? { value("PROJEKT.\(project).AUSLIEFERN") }
 
@@ -236,6 +250,8 @@ public struct DienstConfig: Equatable, Sendable {
         ("GIT_NAME", "", ["Name an den Commits des Dienstes (Pflicht)."]),
         ("GIT_EMAIL", "", ["E-Mail an den Commits des Dienstes (Pflicht) – die noreply-Adresse des Kontos, keine private."]),
         ("UNBELEGTE_KI", "nein", ["\"ja\": auch KIs bauen lassen, deren Bau-Aufruf noch nicht im echten Lauf belegt ist."]),
+        ("MODELLE_ERLAUBT", "", ["Nur diese Modelle darf der Dienst einer KI mitgeben (Komma-Liste, genaue Namen); leer = jedes.",
+                                 "Ohne eingestelltes Modell läuft die KI mit ihrem eigenen Standard."]),
     ]
 }
 

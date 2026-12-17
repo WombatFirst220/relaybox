@@ -36,6 +36,12 @@ import RelayboxCore
 /// again; after the last round the run goes on with the verdict „zurückgegeben“. No allowed reviewer ready, or the
 /// review gave no verdict → `[ungeprueft] …` and `[dienst:fehler:<Dienst>] …`; the run goes on „ungeprüft“ (no proposal,
 /// no deploy – RF-58c/RF-60).
+///
+/// AIs and models (RF-84, `DienstDrives`): the builder and its model come with the claim (`dienst.json` → the project's
+/// AI roles and models in the dienst's pool → all projects → the AI's own default); the reviewer's model follows the
+/// reviewer that really runs. Each goes to its AI as an argument of its own; a broken name or one `MODELLE_ERLAUBT`
+/// doesn't allow never runs (for the reviewer: „ungeprüft“). Run file and journal name both (`bauModell`,
+/// `pruefModell`), the notes carry `(Modell: …)`.
 public final class DienstRun: @unchecked Sendable {
     /// The cancel group of the building AI (`Shell.cancel(group:)` ends it with every helper).
     public static let cancelGroup = "rb-dienst-bau"
@@ -143,7 +149,8 @@ public final class DienstRun: @unchecked Sendable {
         }
         let journal = DienstRunJournal(folder: folder, entry: DienstRunJournal.Entry(
             lauf: runName, projekt: project, vorhaben: item.id, kennung: item.tag, dienst: name, bauKI: claim.drive.cliSlug,
-            versuch: record.attempt, begonnen: started, phase: DienstRunRecord.Phase.vorbereiten.rawValue, schritte: [], notizen: []))
+            bauModell: claim.model?.value, versuch: record.attempt, begonnen: started,
+            phase: DienstRunRecord.Phase.vorbereiten.rawValue, schritte: [], notizen: []))
 
         // checked before anything is cloned: identity for the commits, the AI ready to build
         guard let gitName = config.gitName, let gitEmail = config.gitEmail else {
@@ -230,7 +237,7 @@ public final class DienstRun: @unchecked Sendable {
         while true {
             let item = pool.loadItem(id: claim.item.id, project: claim.project) ?? claim.item
             let sessions = DriveRules.reviewedSessions(recorded: item.developerSessions,
-                                                       session: DeveloperSession(drive: claim.drive),
+                                                       session: DeveloperSession(drive: claim.drive, model: claim.model?.value),
                                                        override: nil, configured: claim.drive)
             journal.begin(DienstRunRecord.Phase.pruefen.rawValue, at: clock())
             record.phaseValue = DienstRunRecord.Phase.pruefen.rawValue
@@ -247,8 +254,22 @@ public final class DienstRun: @unchecked Sendable {
                 reviewer = chosen
             }
             record.reviewDrive = reviewer.cliSlug
+            // the model follows the reviewer that really runs
+            let model: ModelName?
+            switch reviewModel(project: claim.project, reviewer: reviewer) {
+            case .failure(let problem):
+                record.reviewModel = nil
+                writeRecord(record, project: claim.project)
+                return unreviewed(problem.sentence)
+            case .success(let chosen):
+                model = chosen
+            }
+            record.reviewModel = model?.value
             writeRecord(record, project: claim.project)
-            journal.update { $0.pruefKI = reviewer.cliSlug }
+            journal.update {
+                $0.pruefKI = reviewer.cliSlug
+                $0.pruefModell = model?.value
+            }
 
             var devDrives: [DriveKind] = []
             for s in sessions where !devDrives.contains(s.drive) { devDrives.append(s.drive) }
@@ -257,7 +278,7 @@ public final class DienstRun: @unchecked Sendable {
             let timeout = TimeInterval(config.reviewMinutes * 60)
             var raw: GitSync.ShellResult?
             let report = ReviewRun.run(item: item, folder: prepared.folder.path, reviewer: reviewer, developedWith: devDrives,
-                                       model: nil, allowCommands: true, isInstalled: { ready[$0] != nil },
+                                       model: model, allowCommands: true, isInstalled: { ready[$0] != nil },
                                        runner: { drive, folder, prompt, _, model in
                 let arguments = Self.reviewArguments(drive: drive, prompt: prompt, model: model)
                 let result = self.aiRun(path, arguments, folder, self.aiEnvironment(), journal.logURL(log), timeout)
@@ -273,13 +294,13 @@ public final class DienstRun: @unchecked Sendable {
             case .notRun(let reason):
                 return unreviewed(notRunSentence(reviewer, reason, timedOut: raw?.timedOut == true))
             case .passed(let summary):
-                if let verdict = ReviewRun.note(for: report.outcome, reviewer: reviewer, model: nil, machine: name) {
+                if let verdict = ReviewRun.note(for: report.outcome, reviewer: reviewer, model: model, machine: name) {
                     note(verdict.text, claim: claim, journal: journal)
                 }
                 journal.finishStep("bestanden", at: clock())
                 return finish(.passed(reviewer: reviewer, summary: summary))
             case .rejected(let summary):
-                if let verdict = ReviewRun.note(for: report.outcome, reviewer: reviewer, model: nil, machine: name) {
+                if let verdict = ReviewRun.note(for: report.outcome, reviewer: reviewer, model: model, machine: name) {
                     note(verdict.text, claim: claim, journal: journal)
                 }
                 journal.finishStep("zurückgegeben", at: clock())
@@ -311,7 +332,8 @@ public final class DienstRun: @unchecked Sendable {
                         entry.offen = reworked.answer.open
                     }
                     // the new code was built in a session of its own: the cross review counts it
-                    note(WorkItem.sessionNote(drive: claim.drive, machine: name).text, claim: claim, journal: journal)
+                    note(WorkItem.sessionNote(drive: claim.drive, machine: name, model: claim.model).text, claim: claim,
+                         journal: journal)
                 }
             }
         }
@@ -329,21 +351,16 @@ public final class DienstRun: @unchecked Sendable {
     }
 
     /// The reviewer for work built in `sessions`: wished for is `dienst.json › pruefen`, else the reviewer that applies
-    /// to the project in the dienst's pool; one that may not review these sessions or isn't ready here gives way to
-    /// another allowed one that is (`ReviewRun.chooseReviewer`). An AI the project names that this version doesn't
-    /// know is never replaced silently: the sentence for the item.
+    /// to the project in the dienst's pool (`DienstDrives.resolve`); one that may not review these sessions or isn't
+    /// ready here gives way to another allowed one that is (`ReviewRun.chooseReviewer`). An AI the project names that
+    /// this version doesn't know is never replaced silently: the sentence for the item.
     func chooseReviewer(project: String, sessions: [DeveloperSession],
                         ready: [DriveKind: AIRunner.FoundTool]) -> Result<DriveKind, DienstRunProblem> {
-        let invalid = DienstRunProblem("Für Prüfen ist in \(project) eine KI eingetragen, die hier nicht geht.")
         let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
-        let wished: DriveKind
-        if let raw = permission.reviewDrive?.trimmingCharacters(in: .whitespaces), !raw.isEmpty {
-            guard let kind = permission.reviewDriveKind else { return .failure(invalid) }
-            wished = kind
-        } else {
-            let effective = pool.drives(project: project)
-            if effective.problem(.pruefen) != nil { return .failure(invalid) }
-            wished = effective.config.review
+        let wished: DriveKind?
+        switch DienstDrives.resolve(project: project, permission: permission, poolDrives: pool.drives(project: project)).review {
+        case .failure(let problem): return .failure(problem)
+        case .success(let kind): wished = kind
         }
         let none = DienstRunProblem("Keine Prüf-KI eines anderen Herstellers einsatzbereit.")
         switch ReviewRun.chooseReviewer(developerSessions: sessions, configured: wished, installed: ready, explicit: nil) {
@@ -354,6 +371,13 @@ public final class DienstRun: @unchecked Sendable {
         case .failure:
             return .failure(none)
         }
+    }
+
+    /// The model of the reviewer that runs (`DienstDrives.checkedModel`, role `pruefen`).
+    func reviewModel(project: String, reviewer: DriveKind) -> Result<ModelName?, DienstRunProblem> {
+        let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
+        return DienstDrives.checkedModel(role: .pruefen, drive: reviewer, project: project, permission: permission,
+                                         poolModels: pool.loadOrganization().models, config: config)
     }
 
     /// The review call of the dienst: `AIRunner.arguments(…, mode: .answer(allowCommands: true, writableSandbox: true))`
@@ -648,7 +672,8 @@ public final class DienstRun: @unchecked Sendable {
         let prompt = BuildPrompt.text(item: item, unattended: true, reviewFeedback: feedback)
         let arguments = AIRunner.arguments(for: drive, prompt: prompt,
                                            mode: .build(folder: folder.path, timeout: timeout, resultFile: resultFile,
-                                                        maxBudgetUSD: config.maxCostUSD))
+                                                        maxBudgetUSD: config.maxCostUSD),
+                                           model: claim.model)
         do { try PrivateFiles.makeFolder(journal.folder) } catch {
             return .failure(DienstRunProblem("Das Protokoll des Laufs lässt sich nicht anlegen: \(error.localizedDescription)"))
         }

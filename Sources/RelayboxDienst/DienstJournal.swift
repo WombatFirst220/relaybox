@@ -113,6 +113,9 @@ public final class DienstRunJournal: @unchecked Sendable {
         public var kennung: String
         public var dienst: String
         public var bauKI: String
+        /// The models handed to the building AI and the reviewer (nil: the AI's own default).
+        public var bauModell: String?
+        public var pruefModell: String?
         public var versuch: Int
         public var begonnen: Date
         public var phase: String

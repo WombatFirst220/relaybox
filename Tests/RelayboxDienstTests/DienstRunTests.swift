@@ -119,20 +119,30 @@ final class DienstRunTests: XCTestCase {
                   isShared: { _ in false }, carry: { _ in }, environment: dienstEnvironment)
     }
 
-    /// A new item released for the dienst, claimed by it (`[dienst:start]`, run file `wartet`).
-    private func claimed(_ title: String, drive: String = "claude") throws -> DienstQueue.Claim {
+    /// A new item released for the dienst, claimed by it (`[dienst:start]`, run file `wartet`). `drive` goes into
+    /// `dienst.json › bauen` (nil: none – the project's AI in the pool builds).
+    private func claimed(_ title: String, drive: String? = "claude") throws -> DienstQueue.Claim {
+        try XCTUnwrap(claim(title, drive: drive))
+    }
+
+    /// As `claimed`, nil when the dienst doesn't claim it (the item then has its failure note).
+    private func claim(_ title: String, drive: String? = "claude") throws -> DienstQueue.Claim? {
         try pool.updateDienstPermission(project: "wetterstation") { $0.buildDrive = drive }
         let person = scratch.taskPool(machine: "buero-mac")
         let item = try person.createItem(project: "wetterstation", title: title, stage: .ideas)
         let note = ItemNote(date: Date().addingTimeInterval(-60), machine: "buero-mac", text: DienstMarker.release(dienst: "bauserver"))
         _ = try person.update(id: item.id, project: "wetterstation") { $0.notes.append(note) }
+        lastItemID = item.id
         try scratch.writeConfig(scratch.basicConfig(extra: configExtra))
         let config = DienstConfig.load(from: scratch.configURL, environment: [:])!
         let queue = DienstQueue(name: "bauserver", projects: ["wetterstation"], pool: pool, journal: DienstJournal(data: scratch.data),
                                 limit: DienstRunLimit(configURL: scratch.configURL, initial: config), settleSeconds: 0,
-                                sleep: { _ in }, isShared: { _ in false }, carry: { _ in })
-        return try XCTUnwrap(queue.next(now: Date()))
+                                sleep: { _ in }, isShared: { _ in false }, carry: { _ in }, config: config)
+        return queue.next(now: Date())
     }
+
+    /// The item of the last `claim`.
+    private var lastItemID: String?
 
     private var work: URL { scratch.data.appendingPathComponent("arbeit/wetterstation") }
 
@@ -636,6 +646,166 @@ final class DienstRunTests: XCTestCase {
         let result = try built(runner().run(claim))
         XCTAssertEqual(result.review, .unreviewed("Nicht geprüft: ChatGPT (Codex) hat in einem anderen Ordner geprüft (/irgendwo/anders)."))
         XCTAssertEqual(try item(claim).reviewBadge, .unreviewed)
+    }
+
+    // MARK: AI and models in the dienst (RF-84)
+
+    private func setDienstModel(_ model: String?, role: DriveRole, drive: DriveKind) throws {
+        try pool.updateDienstPermission(project: "wetterstation") { XCTAssertTrue($0.setModel(model, role: role, drive: drive)) }
+    }
+
+    private var person: TaskPool { scratch.taskPool(machine: "buero-mac") }
+
+    private func value(after option: String, in arguments: [String]) -> String? {
+        arguments.firstIndex(of: option).flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
+    }
+
+    func testTheDienstsModelsReachBothCallsAsArgumentsOfTheirOwn() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "OK passt"
+        try setDienstModel("opus", role: .bauen, drive: .claude)
+        try setDienstModel("gpt-x.1", role: .pruefen, drive: .codex)
+        // the pool names other models: dienst.json comes first
+        try person.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
+        let claim = try claimed("Regenmesser")
+        XCTAssertEqual(claim.model, ModelName("opus"))
+        XCTAssertEqual(claim.record.buildModel, "opus")
+        let result = try built(runner().run(claim))
+
+        let build = try XCTUnwrap(buildCalls().first)
+        XCTAssertEqual(Array(build.arguments.prefix(3)), ["--model", "opus", "-p"], "the model as an element of its own, before the prompt")
+        let review = try XCTUnwrap(reviewCalls().first)
+        XCTAssertEqual(review.program, "codex")
+        XCTAssertEqual(Array(review.arguments.prefix(5)), ["exec", "-m", "gpt-x.1", "-s", "workspace-write"])
+
+        let texts = notes(claim)
+        XCTAssertTrue(texts.contains("[dienst:start:bauserver] Bau gestartet (Claude Code, Modell opus)"), "\(texts)")
+        XCTAssertTrue(texts.contains("[entwickelt-mit:claude] Sitzung gestartet (Modell: opus)"), "\(texts)")
+        XCTAssertTrue(texts.contains("[pruefung:ok:codex] (Modell: gpt-x.1) passt"), "\(texts)")
+        XCTAssertEqual(try item(claim).reviewBadge, .passed(reviewer: "codex", summary: "passt", model: "gpt-x.1"))
+        let record = try XCTUnwrap(try pool.dienstRuns(project: "wetterstation").first)
+        XCTAssertEqual(record.buildModel, "opus")
+        XCTAssertEqual(record.reviewModel, "gpt-x.1")
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(journal.entry.bauModell, "opus")
+        XCTAssertEqual(journal.entry.pruefModell, "gpt-x.1")
+    }
+
+    func testThePoolsModelsApplyWithoutOnesOfTheDienst() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try person.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
+        try person.setModel("gpt-alle", role: .pruefen, drive: "codex", project: nil)
+        let claim = try claimed("Regenmesser")
+        _ = try built(runner().run(claim))
+        XCTAssertEqual(value(after: "--model", in: try XCTUnwrap(buildCalls().first).arguments), "sonnet")
+        XCTAssertEqual(value(after: "-m", in: try XCTUnwrap(reviewCalls().first).arguments), "gpt-alle")
+    }
+
+    func testWithoutAnyModelNothingIsPassed() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        _ = try built(runner().run(claim))
+        XCTAssertFalse(try XCTUnwrap(buildCalls().first).arguments.contains("--model"))
+        XCTAssertFalse(try XCTUnwrap(reviewCalls().first).arguments.contains("-m"))
+        XCTAssertTrue(notes(claim).contains("[dienst:start:bauserver] Bau gestartet (Claude Code)"))
+    }
+
+    func testAModelTheServerDoesNotAllowStartsNothing() throws {
+        configExtra += "\nMODELLE_ERLAUBT=\"sonnet\""
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try setDienstModel("opus", role: .bauen, drive: .claude)
+        XCTAssertNil(try claim("Regenmesser"), "no start")
+        let id = try XCTUnwrap(lastItemID)
+        let texts = pool.loadItem(id: id, project: "wetterstation")?.notes.map(\.text) ?? []
+        XCTAssertEqual(texts.last, "[dienst:fehler:bauserver] Das Modell „opus“ ist auf diesem Dienst nicht erlaubt.")
+        XCTAssertFalse(texts.contains { $0.hasPrefix("[dienst:start:") })
+        XCTAssertEqual(try pool.dienstRuns(project: "wetterstation"), [])
+        XCTAssertEqual(aiCalls().count, 0)
+        XCTAssertEqual(DienstJournal(data: scratch.data).runsToday(now: Date()), 0, "a run that never began doesn't count")
+
+        // allowed: it runs
+        try setDienstModel("sonnet", role: .bauen, drive: .claude)
+        let allowed = try claimed("Windmesser")
+        XCTAssertEqual(allowed.model, ModelName("sonnet"))
+    }
+
+    func testABrokenModelNameStartsNothing() throws {
+        try pool.updateDienstPermission(project: "wetterstation") { $0.buildDrive = "claude" }
+        let file = scratch.pool.appendingPathComponent("projects/wetterstation/dienst.json")
+        var raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        raw["modelle"] = ["bauen": ["claude": "opus --dangerously-skip-permissions"]]
+        try JSONSerialization.data(withJSONObject: raw).write(to: file)
+        XCTAssertNil(try claim("Regenmesser", drive: nil))
+        let texts = pool.loadItem(id: try XCTUnwrap(lastItemID), project: "wetterstation")?.notes.map(\.text) ?? []
+        XCTAssertEqual(texts.last, "[dienst:fehler:bauserver] Für Bauen ist ein ungültiger Modellname eingestellt.")
+        XCTAssertEqual(aiCalls().count, 0)
+    }
+
+    func testAReviewModelTheServerDoesNotAllowGoesOnUnreviewed() throws {
+        configExtra += "\nMODELLE_ERLAUBT=\"opus\""
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try setDienstModel("gpt-x.1", role: .pruefen, drive: .codex)
+        let claim = try claimed("Regenmesser")
+        XCTAssertNil(claim.model, "building with the AI's own default is always allowed")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(result.review, .unreviewed("Das Modell „gpt-x.1“ ist auf diesem Dienst nicht erlaubt."))
+        XCTAssertEqual(reviewCalls().count, 0)
+    }
+
+    func testTheProjectsAIBuildsWhenTheDienstNamesNone() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        XCTAssertEqual(try person.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: [.claude, .codex, .agy]),
+                       .claude, "the project's reviewer switches with it")
+        try person.setModel("gpt-bau", role: .bauen, drive: "codex", project: "wetterstation")
+        try person.setModel("opus", role: .bauen, drive: "claude", project: "wetterstation")
+        let claim = try claimed("Regenmesser", drive: nil)
+        XCTAssertEqual(claim.drive, .codex)
+        XCTAssertEqual(claim.model, ModelName("gpt-bau"), "the model follows the AI")
+        let result = try built(runner().run(claim))
+        XCTAssertEqual(Array(try XCTUnwrap(buildCalls().first).arguments.prefix(3)), ["exec", "-m", "gpt-bau"])
+        XCTAssertEqual(result.review, .passed(reviewer: .claude, summary: "alles gut"))
+        XCTAssertEqual(value(after: "--model", in: try XCTUnwrap(reviewCalls().first).arguments), nil,
+                       "claude reviews with its model for reviewing – none is set")
+    }
+
+    func testAProjectReviewerOfTheVendorOfTheDienstsBuilderGivesWay() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        // in the pool the project builds with claude and reviews with codex; the dienst builds with codex
+        try person.setProjectDrive("codex", role: .pruefen, project: "wetterstation", installed: [.claude, .codex, .agy])
+        let claim = try claimed("Regenmesser", drive: "codex")
+        let result = try built(runner().run(claim))
+        guard case .passed(let reviewer, _) = result.review else { return XCTFail("\(result.review)") }
+        XCTAssertNotEqual(reviewer, .codex)
+        XCTAssertFalse(reviewCalls().contains { $0.program == "codex" })
+    }
+
+    func testAnInvalidProjectAIWithoutAnEntryOfTheDienstStartsNothing() throws {
+        let file = scratch.pool.appendingPathComponent("organize.json")
+        var raw = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]) ?? [:]
+        raw["kiJeProjekt"] = ["wetterstation": ["bauen": "neue-ki"]]
+        try JSONSerialization.data(withJSONObject: raw).write(to: file)
+        XCTAssertNil(try claim("Regenmesser", drive: nil))
+        let texts = pool.loadItem(id: try XCTUnwrap(lastItemID), project: "wetterstation")?.notes.map(\.text) ?? []
+        XCTAssertEqual(texts.last, "[dienst:fehler:bauserver] Für Bauen ist in wetterstation eine KI eingetragen, die hier nicht geht.")
+    }
+
+    func testCopilotAsTheProjectsBuilderGetsTheSentenceOfTheDienst() throws {
+        try person.setProjectDrive("copilot", role: .bauen, project: "wetterstation", installed: [.claude, .codex, .agy])
+        XCTAssertNil(try claim("Regenmesser", drive: nil))
+        let texts = pool.loadItem(id: try XCTUnwrap(lastItemID), project: "wetterstation")?.notes.map(\.text) ?? []
+        XCTAssertEqual(texts.last, "[dienst:fehler:bauserver] GitHub Copilot kann der Dienst nicht einsetzen – der Hersteller "
+            + "des Modells ist nicht erkennbar.")
+    }
+
+    func testAReworkSessionCarriesTheModel() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen|OK"
+        try setDienstModel("opus", role: .bauen, drive: .claude)
+        let claim = try claimed("Regenmesser")
+        _ = try built(runner().run(claim))
+        XCTAssertEqual(notes(claim).filter { $0.hasPrefix("[entwickelt-mit:") },
+                       ["[entwickelt-mit:claude] Sitzung gestartet (Modell: opus)", "[entwickelt-mit:claude] Sitzung gestartet (Modell: opus)"])
+        XCTAssertEqual(buildCalls().map { value(after: "--model", in: $0.arguments) }, ["opus", "opus"])
     }
 
     func testReviewArguments() {

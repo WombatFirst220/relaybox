@@ -10,7 +10,7 @@ public enum DienstEvent: String, CaseIterable, Equatable, Sendable {
     case zurueck
     /// `[dienst:stopp:<Dienst>] Abbruch angefordert` – a person asked the running build to stop.
     case stopp
-    /// `[dienst:start:<Dienst>] Bau gestartet (<KI-Label>)` – the dienst began building.
+    /// `[dienst:start:<Dienst>] Bau gestartet (<KI-Label>[, Modell <Name>])` – the dienst began building.
     case start
     /// `[dienst:fertig:<Dienst>] Zweig <Name> hochgeladen. Vorschlag zum Übernehmen: <Adresse>` – built, checked, uploaded.
     case fertig
@@ -55,9 +55,10 @@ public enum DienstMarker {
     public static func withdraw(dienst: String) -> String { text(.zurueck, dienst: dienst, "Freigabe zurückgenommen") }
     public static func stop(dienst: String) -> String { text(.stopp, dienst: dienst, "Abbruch angefordert") }
 
-    /// `Bau gestartet (<KI-Label>)`.
-    public static func start(dienst: String, drive: DriveKind) -> String {
-        text(.start, dienst: dienst, "Bau gestartet (\(drive.label))")
+    /// `Bau gestartet (<KI-Label>)`, with the model handed to the AI `Bau gestartet (<KI-Label>, Modell <Name>)`.
+    public static func start(dienst: String, drive: DriveKind, model: ModelName? = nil) -> String {
+        let model = AIRunner.takesModel(drive) ? model : nil
+        return text(.start, dienst: dienst, "Bau gestartet (\(drive.label)\(model.map { ", Modell \($0.value)" } ?? ""))")
     }
 
     /// `Zweig <Name> hochgeladen.` and, when a proposal was opened, `Vorschlag zum Übernehmen: <Adresse>`.

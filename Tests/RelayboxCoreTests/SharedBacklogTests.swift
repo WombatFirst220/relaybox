@@ -1363,6 +1363,37 @@ final class SharedBacklogTests: XCTestCase {
                        "Backlog: dienst.json geändert [skip ci]")
     }
 
+    /// KI and models of a person – for all projects as per project – stay in that person's pool; only `dienst.json` (the
+    /// dienst's AIs and models) and the notes (what was worked with) travel (RF-84).
+    func testAIsAndModelsOfAPersonNeverTravelOnlyThoseOfTheDienst() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        try anna.pool.setModel("persoenlich-fable", role: .planen, drive: "claude", project: nil)
+        try anna.pool.setModel("persoenlich-opus", role: .bauen, drive: "claude", project: "wetterstation")
+        try anna.pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: [.claude, .codex, .agy])
+        try anna.pool.updateDienstPermission(project: "wetterstation") {
+            $0.allow("bauserver", by: "anna-mac")
+            XCTAssertTrue($0.setModel("dienst-sonnet", role: .bauen, drive: .claude))
+        }
+        _ = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let r = sync(anna)
+        XCTAssertTrue(r.ok, r.message)
+
+        var everything = ""
+        for file in try filesOnServer(server) {
+            everything += try git(["show", "\(BacklogSetting.defaultBranch):\(file)"], in: server) + "\n"
+        }
+        for personal in ["persoenlich", "kiJeProjekt", "modelleJeProjekt"] {
+            XCTAssertFalse(everything.contains(personal), personal)
+        }
+        XCTAssertTrue(everything.contains("dienst-sonnet"), "the dienst's model is for everyone to see")
+
+        let ben = try person("ben-mac", server: server)
+        XCTAssertEqual(ben.pool.drives(project: "wetterstation").config.develop, .claude, "Anna's AI for the project stays hers")
+        XCTAssertEqual(ben.pool.loadOrganization().models, ModelSettings())
+        XCTAssertEqual(try ben.pool.dienstPermission(project: "wetterstation").model(role: .bauen, drive: "claude"), "dienst-sonnet")
+    }
+
     func testFeaturesAttachmentsAndUnreadableItemsWhenBothChangedThem() throws {
         let server = try makeServer()
         let anna = try person("anna-mac", server: server, creates: true)

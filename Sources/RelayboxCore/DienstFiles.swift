@@ -78,14 +78,21 @@ public struct DienstPermission: Equatable, Sendable {
     public var reviewDrive: String? { didSet { touchedKeys.insert(Key.pruefen.rawValue) } }
     /// `ziel` as written (nil: not set – `vorschlag`).
     public private(set) var targetValue: String?
+    /// The models of the dienst (`modelle`): role → AI short name → model, the same form as `organize.json › modelle`.
+    /// Kept as written (also a broken name – `ModelName` checks it when the dienst resolves it); `""` means the AI's own
+    /// default, also when the pool has another. Visible to everyone who reads the project – the server's own
+    /// `MODELLE_ERLAUBT` decides what may run.
+    public private(set) var models: [DriveRole: [String: String]] = [:]
 
     /// The file as it was read (nil: there was none) – everything this version doesn't change is taken from it.
     var original: Data?
     /// What was changed since reading: top-level keys and dienst names.
     private(set) var touchedKeys: Set<String> = []
     private(set) var touchedServices: Set<String> = []
+    /// The model entries changed since reading (role word, AI short name).
+    private(set) var touchedModels: Set<[String]> = []
 
-    enum Key: String, CodingKey { case version, dienste, bauen, pruefen, ziel }
+    enum Key: String, CodingKey { case version, dienste, bauen, pruefen, ziel, modelle }
     enum GrantKey: String, CodingKey { case erlaubt, von, am, ausliefern }
 
     public init() {}
@@ -108,6 +115,8 @@ public struct DienstPermission: Equatable, Sendable {
         buildDrive = object.value(String.self, .bauen)
         reviewDrive = object.value(String.self, .pruefen)
         targetValue = object.value(String.self, .ziel)
+        let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        models = ModelSettings(rawGlobal: raw?[Key.modelle.rawValue], rawPerProject: nil).global
         touchedKeys = []
     }
 
@@ -173,8 +182,28 @@ public struct DienstPermission: Equatable, Sendable {
         touchedServices.insert(dienst)
     }
 
+    /// The model the dienst names for `role` when `drive` runs it (`modelle › <Rolle> › <KI>`), as written; nil when
+    /// there is no entry.
+    public func model(role: DriveRole, drive: String) -> String? { models[role]?[drive] }
+
+    /// Sets the model of the dienst for `role` and `drive` (`modelle › <Rolle> › <KI>`): a model name, `""` for the AI's
+    /// own default (also when the dienst's pool names another), nil to remove the entry (then the models of the
+    /// dienst's pool apply). Only this one entry is written – unknown roles, AIs and keys stay. False (nothing changed)
+    /// for text that is no model name.
+    @discardableResult
+    public mutating func setModel(_ model: String?, role: DriveRole, drive: DriveKind) -> Bool {
+        let value = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let value, !value.isEmpty, ModelName(value) == nil { return false }
+        guard models[role]?[drive.cliSlug] != value else { return true }
+        var entries = models[role] ?? [:]
+        entries[drive.cliSlug] = value
+        models[role] = entries.isEmpty ? nil : entries
+        touchedModels.insert([role.rawValue, drive.cliSlug])
+        return true
+    }
+
     /// True when something was changed since reading.
-    public var hasChanges: Bool { !touchedKeys.isEmpty || !touchedServices.isEmpty }
+    public var hasChanges: Bool { !touchedKeys.isEmpty || !touchedServices.isEmpty || !touchedModels.isEmpty }
 
     /// The file to write: the one read, with only what was changed written over it – unknown keys (at the top and in
     /// each dienst's entry) and entries with names this version doesn't take stay as they were.
@@ -197,6 +226,10 @@ public struct DienstPermission: Equatable, Sendable {
         if touchedKeys.contains(Key.bauen.rawValue) { raw[Key.bauen.rawValue] = Self.cleaned(buildDrive) }
         if touchedKeys.contains(Key.pruefen.rawValue) { raw[Key.pruefen.rawValue] = Self.cleaned(reviewDrive) }
         if touchedKeys.contains(Key.ziel.rawValue) { raw[Key.ziel.rawValue] = targetValue }
+        for path in touchedModels.sorted(by: { $0.joined(separator: "/") < $1.joined(separator: "/") }) {
+            guard path.count == 2, let role = DriveRole(rawValue: path[0]) else { continue }
+            TaskPool.setNested(&raw, [Key.modelle.rawValue] + path, models[role]?[path[1]])
+        }
         return (try? JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
     }
 
@@ -207,6 +240,7 @@ public struct DienstPermission: Equatable, Sendable {
 
     public static func == (a: DienstPermission, b: DienstPermission) -> Bool {
         a.services == b.services && a.buildDrive == b.buildDrive && a.reviewDrive == b.reviewDrive && a.targetValue == b.targetValue
+            && a.models == b.models
     }
 }
 
@@ -354,6 +388,10 @@ public struct DienstRunRecord: Equatable, Sendable {
     public var buildDrive: String?
     /// `pruefKI`.
     public var reviewDrive: String?
+    /// `bauModell` – the model handed to the building AI (nil: the AI's own default).
+    public var buildModel: String?
+    /// `pruefModell` – the model handed to the reviewer.
+    public var reviewModel: String?
     /// `runde` – rework rounds so far.
     public var round: Int
     /// `versuch`.
@@ -363,7 +401,8 @@ public struct DienstRunRecord: Equatable, Sendable {
 
     public init(itemID: String, dienst: String, run: String? = nil, phase: Phase? = nil, since: Date? = nil,
                 heartbeat: Date? = nil, branch: String? = nil, buildDrive: String? = nil, reviewDrive: String? = nil,
-                round: Int = 0, attempt: Int = 1, readProblem: String? = nil) {
+                buildModel: String? = nil, reviewModel: String? = nil, round: Int = 0, attempt: Int = 1,
+                readProblem: String? = nil) {
         self.itemID = itemID
         self.dienst = dienst
         self.run = run
@@ -373,6 +412,8 @@ public struct DienstRunRecord: Equatable, Sendable {
         self.branch = branch
         self.buildDrive = buildDrive
         self.reviewDrive = reviewDrive
+        self.buildModel = buildModel
+        self.reviewModel = reviewModel
         self.round = round
         self.attempt = attempt
         self.readProblem = readProblem
@@ -397,7 +438,9 @@ public struct DienstRunRecord: Equatable, Sendable {
         return (itemID, dienst)
     }
 
-    enum Key: String, CodingKey { case lauf, phase, seit, lebenszeichen, zweig, bauKI, pruefKI, runde, versuch }
+    enum Key: String, CodingKey {
+        case lauf, phase, seit, lebenszeichen, zweig, bauKI, pruefKI, bauModell, pruefModell, runde, versuch
+    }
 
     /// Reads a run file; content that is no JSON object gives a record with `readProblem`.
     public init(itemID: String, dienst: String, data: Data) {
@@ -414,6 +457,8 @@ public struct DienstRunRecord: Equatable, Sendable {
         branch = object.value(String.self, .zweig)
         buildDrive = object.value(String.self, .bauKI)
         reviewDrive = object.value(String.self, .pruefKI)
+        buildModel = object.value(String.self, .bauModell)
+        reviewModel = object.value(String.self, .pruefModell)
         round = max(0, object.value(Int.self, .runde) ?? 0)
         attempt = max(1, object.value(Int.self, .versuch) ?? 1)
     }
@@ -428,6 +473,8 @@ public struct DienstRunRecord: Equatable, Sendable {
         raw[Key.zweig.rawValue] = branch
         raw[Key.bauKI.rawValue] = buildDrive
         raw[Key.pruefKI.rawValue] = reviewDrive
+        raw[Key.bauModell.rawValue] = buildModel
+        raw[Key.pruefModell.rawValue] = reviewModel
         return (try? JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
     }
 }

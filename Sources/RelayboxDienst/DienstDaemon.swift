@@ -123,7 +123,7 @@ public final class DienstDaemon: @unchecked Sendable {
     /// The queue of this dienst (claims items; the run is `runner`).
     public func queue(clock: @escaping () -> Date, sleep: @escaping (TimeInterval) -> Void) -> DienstQueue {
         DienstQueue(name: name, projects: config.projects, pool: pool, journal: journal, limit: limit,
-                    settleSeconds: config.settleSeconds, clock: clock, sleep: sleep)
+                    settleSeconds: config.settleSeconds, clock: clock, sleep: sleep, config: config)
     }
 
     /// The build of a claimed item (RF-58a/b: up to the local commit and its review). Not yet called from `run` – a

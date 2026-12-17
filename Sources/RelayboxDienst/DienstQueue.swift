@@ -62,7 +62,17 @@ public final class DienstQueue: @unchecked Sendable {
         public var project: String
         public var item: WorkItem
         public var drive: DriveKind
+        /// The model handed to the building AI (nil: its own default).
+        public var model: ModelName?
         public var record: DienstRunRecord
+
+        public init(project: String, item: WorkItem, drive: DriveKind, model: ModelName? = nil, record: DienstRunRecord) {
+            self.project = project
+            self.item = item
+            self.drive = drive
+            self.model = model
+            self.record = record
+        }
     }
 
     public let name: String
@@ -75,11 +85,13 @@ public final class DienstQueue: @unchecked Sendable {
     let sleep: (TimeInterval) -> Void
     let isShared: (String) -> Bool
     let carry: (String) -> Void
+    /// The local configuration – for `MODELLE_ERLAUBT`.
+    let config: DienstConfig
 
     public init(name: String, projects: [String], pool: TaskPool, journal: DienstJournal, limit: DienstRunLimit,
                 settleSeconds: Int, clock: @escaping () -> Date = Date.init,
                 sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
-                isShared: ((String) -> Bool)? = nil, carry: ((String) -> Void)? = nil) {
+                isShared: ((String) -> Bool)? = nil, carry: ((String) -> Void)? = nil, config: DienstConfig = DienstConfig()) {
         self.name = name
         self.projects = projects
         self.pool = pool
@@ -90,6 +102,7 @@ public final class DienstQueue: @unchecked Sendable {
         self.sleep = sleep
         self.isShared = isShared ?? Self.sharedCheck(pool: pool)
         self.carry = carry ?? Self.carrier(pool: pool)
+        self.config = config
     }
 
     /// Whether `project` keeps its backlog in the project's repository (shared backlog).
@@ -175,27 +188,24 @@ public final class DienstQueue: @unchecked Sendable {
         return nil
     }
 
-    /// The AI that builds in `project`: `dienst.json › bauen`, else the builder that applies to the project in the
-    /// dienst's pool (`TaskPool.drives(project:)`). The sentence for the item when it can't build here.
-    func buildDrive(project: String) -> Result<DriveKind, DienstRunProblem> {
+    /// The AI that builds in `project` and its model (`DienstDrives`): `dienst.json › bauen`, else the builder that
+    /// applies to the project in the dienst's pool; the model `dienst.json › modelle` → the pool's models → the AI's own
+    /// default, only one `MODELLE_ERLAUBT` allows. The sentence for the item when it can't build here (an AI the
+    /// project names that doesn't go here, Copilot, a broken or forbidden model) – whether the AI is installed, signed
+    /// in and confirmed is checked when the run begins.
+    func buildDrive(project: String) -> Result<(drive: DriveKind, model: ModelName?), DienstRunProblem> {
         let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
+        let resolved = DienstDrives.resolve(project: project, permission: permission, poolDrives: pool.drives(project: project))
         let drive: DriveKind
-        if let raw = permission.buildDrive?.trimmingCharacters(in: .whitespaces), !raw.isEmpty {
-            guard let kind = permission.buildDriveKind else {
-                return .failure(DienstRunProblem("Für Bauen ist in \(project) eine KI eingetragen, die hier nicht geht."))
-            }
-            drive = kind
-        } else {
-            let effective = pool.drives(project: project)
-            if effective.problem(.bauen) != nil {
-                return .failure(DienstRunProblem("Für Bauen ist in \(project) eine KI eingetragen, die hier nicht geht."))
-            }
-            drive = effective.config.develop
+        switch resolved.build {
+        case .failure(let problem): return .failure(problem)
+        case .success(let kind): drive = kind
         }
-        // Copilot: its own sentence (the vendor of its model can't be told) – whether the AI is installed, signed in and
-        // confirmed is checked when the run begins
-        if let problem = AIRunner.unattendedBuildProblem(drive) { return .failure(DienstRunProblem(problem)) }
-        return .success(drive)
+        switch DienstDrives.checkedModel(role: .bauen, drive: drive, project: project, permission: permission,
+                                         poolModels: pool.loadOrganization().models, config: config) {
+        case .failure(let problem): return .failure(problem)
+        case .success(let model): return .success((drive, model))
+        }
     }
 
     /// `<JJJJMMTT-HHMMSS>-<V-Nr>` (local time).
@@ -214,18 +224,21 @@ public final class DienstQueue: @unchecked Sendable {
             guard recheck(candidate) != nil else { return nil }
         }
         let drive: DriveKind
+        let model: ModelName?
         switch buildDrive(project: project) {
         case .failure(let problem):
             let note = ItemNote(date: clock(), machine: name, text: DienstMarker.failed(dienst: name, sentence: problem.sentence))
             _ = try? pool.update(id: candidate.item.id, project: project) { $0.notes.append(note) }
             if shared { carry(project) }
             return nil
-        case .success(let kind):
-            drive = kind
+        case .success(let chosen):
+            drive = chosen.drive
+            model = chosen.model
         }
         let started = clock()
         var record = DienstRunRecord(itemID: candidate.item.id, dienst: name, run: Self.runName(started, tag: candidate.item.tag),
-                                     phase: .wartet, since: started, heartbeat: started, buildDrive: drive.cliSlug)
+                                     phase: .wartet, since: started, heartbeat: started, buildDrive: drive.cliSlug,
+                                     buildModel: model?.value)
         do { try pool.writeDienstRun(record, project: project) } catch { return nil }
         if shared { carry(project) } else { sleep(TimeInterval(settleSeconds)) }
         guard recheck(candidate) != nil else {
@@ -233,8 +246,8 @@ public final class DienstQueue: @unchecked Sendable {
             return nil
         }
         let at = clock()
-        let startNote = ItemNote(date: at, machine: name, text: DienstMarker.start(dienst: name, drive: drive))
-        let session = WorkItem.sessionNote(drive: drive, machine: name)
+        let startNote = ItemNote(date: at, machine: name, text: DienstMarker.start(dienst: name, drive: drive, model: model))
+        let session = WorkItem.sessionNote(drive: drive, machine: name, model: AIRunner.takesModel(drive) ? model : nil)
         let sessionNote = ItemNote(id: session.id, date: at, machine: name, text: session.text)
         let updated: WorkItem?
         do {
@@ -254,7 +267,7 @@ public final class DienstQueue: @unchecked Sendable {
         try? journal.recordStart(now: now)
         record.heartbeat = at
         if shared { carry(project) }
-        return Claim(project: project, item: updated, drive: drive, record: record)
+        return Claim(project: project, item: updated, drive: drive, model: model, record: record)
     }
 
     /// The candidate read anew; nil when it is no longer one (released back, stopped, another claim, a person started).

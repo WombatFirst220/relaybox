@@ -131,6 +131,66 @@ final class DienstFilesTests: XCTestCase {
         XCTAssertEqual((services["bau server"] as? [String: Any])?["erlaubt"] as? Bool, true, "an entry not taken stays")
     }
 
+    // MARK: dienst.json – models of the dienst (RF-84)
+
+    func testModelsAreReadTolerantly() throws {
+        try write("""
+        { "dienste": {}, "modelle": { "bauen": { "claude": "opus", "codex": "", "agy": 3 }, "pruefen": { "codex": "gpt-x.1" },
+                                      "spaeter": { "claude": "x" }, "doku": "kaputt" } }
+        """, to: permissionFile)
+        let permission = try pool.dienstPermission(project: "wetterstation")
+        XCTAssertEqual(permission.model(role: .bauen, drive: "claude"), "opus")
+        XCTAssertEqual(permission.model(role: .bauen, drive: "codex"), "", "the AI's own default, said on purpose")
+        XCTAssertNil(permission.model(role: .bauen, drive: "agy"), "no text: no entry")
+        XCTAssertEqual(permission.model(role: .pruefen, drive: "codex"), "gpt-x.1")
+        XCTAssertNil(permission.model(role: .doku, drive: "claude"))
+    }
+
+    func testSetModelChangesOnlyItsOneEntry() throws {
+        try write("""
+        { "version": 1, "bauen": "claude", "neu": [1, 2],
+          "modelle": { "bauen": { "claude": "sonnet", "neue-ki": "m1" }, "pruefen": { "codex": "gpt-x.1" }, "spaeter": { "claude": "x" } },
+          "dienste": { "bauserver": { "erlaubt": true } } }
+        """, to: permissionFile)
+        let before = try json(permissionFile)
+        try pool.updateDienstPermission(project: "wetterstation") {
+            XCTAssertTrue($0.setModel("opus", role: .bauen, drive: .claude))
+        }
+        var after = try json(permissionFile)
+        var models = try XCTUnwrap(after["modelle"] as? [String: [String: Any]])
+        XCTAssertEqual(models["bauen"]?["claude"] as? String, "opus")
+        XCTAssertEqual(models["bauen"]?["neue-ki"] as? String, "m1", "an AI this version doesn't know stays")
+        XCTAssertEqual(models["pruefen"]?["codex"] as? String, "gpt-x.1")
+        XCTAssertEqual(models["spaeter"]?["claude"] as? String, "x", "a role this version doesn't know stays")
+        // everything outside `modelle` exactly as before
+        for key in ["version", "bauen", "neu", "dienste"] {
+            XCTAssertEqual(after[key].map { "\($0)" }, before[key].map { "\($0)" }, key)
+        }
+
+        // the AI's own default on purpose; removing; a level that becomes empty goes
+        try pool.updateDienstPermission(project: "wetterstation") {
+            XCTAssertTrue($0.setModel("", role: .bauen, drive: .claude))
+            XCTAssertTrue($0.setModel(nil, role: .pruefen, drive: .codex))
+        }
+        after = try json(permissionFile)
+        models = try XCTUnwrap(after["modelle"] as? [String: [String: Any]])
+        XCTAssertEqual(models["bauen"]?["claude"] as? String, "")
+        XCTAssertNil(models["pruefen"], "the empty level goes")
+        XCTAssertEqual(try pool.dienstPermission(project: "wetterstation").model(role: .bauen, drive: "claude"), "")
+    }
+
+    func testABrokenModelNameIsNeverWritten() throws {
+        try pool.updateDienstPermission(project: "wetterstation") { $0.allow("bauserver", by: "buero-mac", at: at) }
+        let bytes = try Data(contentsOf: permissionFile)
+        try pool.updateDienstPermission(project: "wetterstation") {
+            for bad in ["--dangerously", "a b", "a;b", "../x", "a\"b"] {
+                XCTAssertFalse($0.setModel(bad, role: .bauen, drive: .claude), bad)
+            }
+            XCTAssertFalse($0.hasChanges)
+        }
+        XCTAssertEqual(try Data(contentsOf: permissionFile), bytes, "nothing written")
+    }
+
     func testForbidKeepsTheEntryAndSwitchesDeployOff() throws {
         try pool.updateDienstPermission(project: "wetterstation") {
             $0.allow("bauserver", by: "buero-mac", at: at)
@@ -308,11 +368,22 @@ final class DienstFilesTests: XCTestCase {
                                                 since: DienstTime.parse("2026-12-16T20:15:02Z"),
                                                 heartbeat: DienstTime.parse("2026-12-16T20:20:02Z"),
                                                 branch: "relaybox/dienst/V-12", buildDrive: "claude", reviewDrive: "codex"))
+        XCTAssertNil(runs[0].buildModel)
         XCTAssertNil(runs[1].phase)
         XCTAssertEqual(runs[1].phaseValue, "neu-in-2.0")
         XCTAssertEqual(runs[1].round, 0)
         XCTAssertEqual(runs[1].attempt, 1)
         XCTAssertNotNil(runs[2].readProblem)
+    }
+
+    func testRunFileCarriesTheModels() throws {
+        let record = DienstRunRecord(itemID: "A1B2", dienst: "bauserver", run: "x", phase: .pruefen, buildDrive: "claude",
+                                     reviewDrive: "codex", buildModel: "opus", reviewModel: "gpt-x.1")
+        try pool.writeDienstRun(record, project: "wetterstation")
+        let raw = try json(poolDir.appendingPathComponent("projects/wetterstation/dienst-laeufe/A1B2.bauserver.json"))
+        XCTAssertEqual(raw["bauModell"] as? String, "opus")
+        XCTAssertEqual(raw["pruefModell"] as? String, "gpt-x.1")
+        XCTAssertEqual(try pool.dienstRuns(project: "wetterstation").first, record)
     }
 
     func testRunFileNames() {
