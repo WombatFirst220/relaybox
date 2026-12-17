@@ -29,11 +29,12 @@ public enum AIRunner {
     }
 
     /// `searchPaths` for the given environment and home folder: the entries of `PATH` (split by
-    /// `PathRules.searchPathEntries`, `:` resp. `;`), then – POSIX – the usual install folders. The fixed folders of
-    /// Windows come with the Windows start of the AI CLIs; until then only `PATH` counts there.
+    /// `PathRules.searchPathEntries`, `:` resp. `;`), then the usual install folders – POSIX `~/.local/bin`, npm, nvm,
+    /// Homebrew, `/usr/local/bin`, `/usr/bin`; Windows `windowsInstallFolders` (a folder whose variable isn't set is
+    /// left out).
     static func searchPaths(environment: [String: String], home: String, style: PathStyle = .current) -> [String] {
         let dirs = PathRules.searchPathEntries(environmentValue("PATH", in: environment, style: style) ?? "", style: style)
-        guard style == .posix else { return dirs }
+        guard style == .posix else { return dirs + windowsInstallFolders(environment: environment, home: home) }
         return dirs + [
             "\(home)/.local/bin",
             "\(home)/.npm-global/bin",
@@ -42,6 +43,26 @@ public enum AIRunner {
             "/usr/local/bin",
             "/usr/bin"
         ]
+    }
+
+    /// The install folders of the AI CLIs, `git` and `gh` under Windows, looked at after `PATH`:
+    /// `%USERPROFILE%\.local\bin` (Claude Code), `%LOCALAPPDATA%\agy\bin`, `%APPDATA%\npm`,
+    /// `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%ProgramFiles%\Git\cmd`, `%ProgramFiles%\GitHub CLI`. `home` stands for
+    /// `%USERPROFILE%` (`RelayboxPaths.home`); only absolute Windows paths count.
+    static func windowsInstallFolders(environment: [String: String], home: String) -> [String] {
+        func below(_ variable: String?, _ relative: String) -> String? {
+            guard let base = variable, PathRules.isAbsolute(base, style: .windows) else { return nil }
+            return PathRules.join(base, relative, style: .windows)
+        }
+        let value = { (name: String) in environmentValue(name, in: environment, style: .windows) }
+        return [
+            below(home, ".local\\bin"),
+            below(value("LOCALAPPDATA"), "agy\\bin"),
+            below(value("APPDATA"), "npm"),
+            below(value("LOCALAPPDATA"), "Microsoft\\WinGet\\Links"),
+            below(value("ProgramFiles"), "Git\\cmd"),
+            below(value("ProgramFiles"), "GitHub CLI")
+        ].compactMap { $0 }
     }
 
     /// The value of the environment variable `name`; under Windows the name is matched without regard to case (there
@@ -156,6 +177,206 @@ public enum AIRunner {
         return DriveKind.allCases.filter { findBinary($0.binaryName, searchPaths: dirs) != nil }
     }
 
+    // MARK: - Starting safely (Windows: script links)
+
+    /// How an AI CLI is started, decided by `launchDecision`.
+    public enum LaunchDecision: Equatable, Sendable {
+        /// Start this program with these arguments (each its own element).
+        case start(executable: String, arguments: [String])
+        /// Don't start; say this sentence.
+        case refuse(String)
+    }
+
+    /// The longest command line Relaybox hands Windows (the system takes 32 767 characters; the rest is room).
+    public static let windowsCommandLineLimit = 32_000
+
+    /// The characters `cmd.exe` interprets on a command line – none of them may reach it in an argument of a script
+    /// link (`&`, `|`, `<`, `>`, `^`, `%`, `!`, `"`, round brackets – and whitespace, which splits arguments there).
+    /// `ModelName` allows none of them (test).
+    public static let cmdInterpretedCharacters: Set<Character> = ["&", "|", "<", ">", "^", "%", "!", "\"", "(", ")"]
+
+    /// True when `text` holds a character `cmd.exe` interprets or whitespace.
+    static func hasCmdInterpretedCharacter(_ text: String) -> Bool {
+        text.contains { cmdInterpretedCharacters.contains($0) || $0.isWhitespace }
+    }
+
+    /// The characters a script link's own path may not hold: what `cmd.exe` interprets (also inside the quotes Windows
+    /// puts around a path with spaces – they then break its quote rule) plus `@ , ; =`, which split the first word when
+    /// the path has no spaces.
+    static let cmdUnsafePathCharacters: Set<Character> = cmdInterpretedCharacters.union(["@", ",", ";", "="])
+
+    /// How to start `tool` with `arguments` – a pure function, the same on every system (`style`).
+    /// - a real program (`.executable`): as it is; under Windows only while the command line stays within
+    ///   `windowsCommandLineLimit`.
+    /// - a script link (`.script`, Windows `.cmd`/`.bat`) without free text: through `interpreter`
+    ///   (`cmd.exe /d /c <Pfad> <Argumente>` – `/d`: no AutoRun commands). Model arguments (`modelArguments`) are no free
+    ///   text and stay (never left out, decision 66) – they hold none of `cmdInterpretedCharacters`; an argument that
+    ///   does is refused like a prompt.
+    /// - a script link with free text (a prompt from the pool) or a path `cmd.exe` would misread: refused – `cmd.exe`
+    ///   follows quoting rules of its own that no program can meet for any text („BatBadBut“).
+    public static func launchDecision(tool: FoundTool, arguments: [String], hasFreeText: Bool,
+                                      style: PathStyle = .current, interpreter: String = "cmd.exe") -> LaunchDecision {
+        guard style == .windows else { return .start(executable: tool.path, arguments: arguments) }
+        let name = toolName(tool.path)
+        var executable = tool.path
+        var args = arguments
+        if tool.kind == .script {
+            if hasFreeText || arguments.contains(where: hasCmdInterpretedCharacter) {
+                return .refuse(scriptOnlyMessage(name: name, file: tool.path))
+            }
+            if tool.path.contains(where: cmdUnsafePathCharacters.contains) {
+                return .refuse(unsafeScriptPathMessage(name: name, file: tool.path))
+            }
+            executable = interpreter
+            args = ["/d", "/c", tool.path] + arguments
+        }
+        let length = windowsCommandLine(executable: executable, arguments: args).utf16.count
+        if length > windowsCommandLineLimit { return .refuse(tooLongMessage(length)) }
+        return .start(executable: executable, arguments: args)
+    }
+
+    /// Whether `tool` can take a prompt: a real program always; a script link under Windows never (`launchDecision`).
+    public static func canTakePrompt(_ tool: FoundTool, style: PathStyle = .current) -> Bool {
+        !(style == .windows && tool.kind == .script)
+    }
+
+    /// The name of the program at `path` without folder and ending (`C:\…\npm\codex.cmd` → `codex`).
+    static func toolName(_ path: String) -> String {
+        let file = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+        guard let dot = file.lastIndex(of: "."), dot != file.startIndex else { return file }
+        return String(file[..<dot])
+    }
+
+    /// The line that says how to get a real program instead of a script link.
+    public static func installProgramHint(names: [String]) -> String {
+        "Bitte \(names.map { "`\($0)`" }.joined(separator: ", ")) über das Installationsprogramm des Herstellers oder über "
+            + "winget installieren"
+    }
+
+    /// Said when a prompt would have to go to a script link.
+    public static func scriptOnlyMessage(name: String, file: String) -> String {
+        "`\(name)` ist auf diesem Rechner nur als Skript-Verknüpfung installiert (\(file)). Damit kann rb keinen Auftragstext "
+            + "sicher übergeben. \(installProgramHint(names: [name])) – oder die Sitzung ohne Auftrag starten (`rb \(name)`)."
+    }
+
+    /// Said when the path of a script link holds characters `cmd.exe` would misread.
+    public static func unsafeScriptPathMessage(name: String, file: String) -> String {
+        "`\(name)` ist auf diesem Rechner nur als Skript-Verknüpfung installiert, in einem Ordner mit Zeichen, die die "
+            + "Eingabeaufforderung deutet (\(file)). Damit kann rb `\(name)` nicht sicher starten. "
+            + "\(installProgramHint(names: [name]))."
+    }
+
+    /// Said when the command line would be too long for Windows.
+    public static func tooLongMessage(_ length: Int) -> String {
+        "Der Auftrag ist für Windows zu lang (\(length) Zeichen, höchstens 32 000). Bitte das Vorhaben kürzen oder die "
+            + "Sitzung ohne Auftrag starten."
+    }
+
+    /// The command line Windows gets for `executable` and `arguments`: each element quoted as the C runtime reads it
+    /// back (`CommandLineToArgvW` – as Foundation's `Process` builds it), separated by a space.
+    static func windowsCommandLine(executable: String, arguments: [String]) -> String {
+        ([executable] + arguments).map(windowsQuoted).joined(separator: " ")
+    }
+
+    /// One argument for a Windows command line: as it is when it holds no space, tab, line break or `"` (and isn't
+    /// empty); otherwise in `"…"` with `"` as `\"` and the backslashes in front of a `"` (or the closing one) doubled.
+    static func windowsQuoted(_ argument: String) -> String {
+        let special: Set<Unicode.Scalar> = [" ", "\t", "\n", "\r", "\u{0B}", "\""]
+        if !argument.isEmpty, !argument.unicodeScalars.contains(where: special.contains) { return argument }
+        var out = "\""
+        var backslashes = 0
+        for scalar in argument.unicodeScalars {
+            if scalar == "\\" {
+                backslashes += 1
+                continue
+            }
+            if scalar == "\"" {
+                out += String(repeating: "\\", count: backslashes * 2 + 1) + "\""
+            } else {
+                out += String(repeating: "\\", count: backslashes) + String(scalar)
+            }
+            backslashes = 0
+        }
+        return out + String(repeating: "\\", count: backslashes * 2) + "\""
+    }
+
+    /// `cmd.exe` of this Windows: `%ComSpec%` when it is an absolute path to a `cmd.exe`, else
+    /// `%SystemRoot%\System32\cmd.exe`, else `C:\Windows\System32\cmd.exe`.
+    static func commandInterpreter(environment: [String: String]) -> String {
+        if let spec = environmentValue("ComSpec", in: environment, style: .windows),
+           PathRules.isAbsolute(spec, style: .windows), spec.lowercased().hasSuffix("cmd.exe") {
+            return spec
+        }
+        let root = environmentValue("SystemRoot", in: environment, style: .windows)
+            .flatMap { PathRules.isAbsolute($0, style: .windows) ? $0 : nil } ?? "C:\\Windows"
+        return PathRules.join(root, "System32\\cmd.exe", style: .windows)
+    }
+
+    /// The decision for this process: `style` of this system, `cmd.exe` from its environment.
+    static func launchDecisionHere(tool: FoundTool, arguments: [String], hasFreeText: Bool) -> LaunchDecision {
+        launchDecision(tool: tool, arguments: arguments, hasFreeText: hasFreeText,
+                       interpreter: commandInterpreter(environment: ProcessInfo.processInfo.environment))
+    }
+
+    /// The AI CLIs found here, each with what was found (`findTool`).
+    public static func foundTools(searchPaths dirs: [String]? = nil) -> [DriveKind: FoundTool] {
+        let dirs = dirs ?? searchPaths
+        var found: [DriveKind: FoundTool] = [:]
+        for drive in DriveKind.allCases {
+            if let tool = findTool(drive.binaryName, searchPaths: dirs) { found[drive] = tool }
+        }
+        return found
+    }
+
+    /// The sentence when `drive` is found here only as a script link and so can't take a prompt; nil when it can (or
+    /// isn't found – that has its own sentence).
+    public static func promptProblem(_ drive: DriveKind, tools: [DriveKind: FoundTool]? = nil,
+                                     style: PathStyle = .current) -> String? {
+        guard let tool = (tools ?? foundTools())[drive], !canTakePrompt(tool, style: style) else { return nil }
+        return scriptOnlyMessage(name: drive.binaryName, file: tool.path)
+    }
+
+    /// The reviewer, chosen by `reviewerPick`.
+    public enum ReviewerPick: Equatable, Sendable {
+        /// This AI reviews.
+        case chosen(DriveKind)
+        /// No AI may review this work (cross-review rule).
+        case noneAllowed
+        /// Every allowed AI that is installed here is only a script link (Windows): none can take the review's prompt.
+        case noneCanTakePrompt(scriptOnly: [DriveKind])
+    }
+
+    /// The reviewer for work built in `sessions`: like `DriveRules.defaultReviewer(forSessions:configured:)` – the
+    /// configured one if it may review, else the first allowed in the usual order. An allowed AI that is found here only
+    /// as a script link (`canTakePrompt` false, Windows) counts as not usable: then only allowed AIs installed as real
+    /// programs are chosen from (the configured one first). On macOS and Linux there are no script links – the choice
+    /// is exactly as before (also when the chosen AI isn't installed: that has its own sentence).
+    public static func reviewerPick(sessions: [DeveloperSession], configured: DriveKind?,
+                                    confirmedCopilotFamily: DriveRules.ProviderFamily? = nil,
+                                    tools: [DriveKind: FoundTool], style: PathStyle = .current) -> ReviewerPick {
+        let allowed = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
+        let scriptOnly = allowed.filter { tools[$0].map { !canTakePrompt($0, style: style) } ?? false }
+        guard !scriptOnly.isEmpty else {
+            return DriveRules.defaultReviewer(forSessions: sessions, configured: configured,
+                                              confirmedCopilotFamily: confirmedCopilotFamily).map(ReviewerPick.chosen) ?? .noneAllowed
+        }
+        let usable = allowed.filter { tools[$0] != nil && !scriptOnly.contains($0) }
+        if let configured, usable.contains(configured) { return .chosen(configured) }
+        if let first = DriveRules.reviewerPreference.first(where: usable.contains) { return .chosen(first) }
+        if let first = usable.first { return .chosen(first) }
+        return .noneCanTakePrompt(scriptOnly: scriptOnly)
+    }
+
+    /// Said when no allowed reviewer can take the prompt (`ReviewerPick.noneCanTakePrompt`): the sentence and the line
+    /// how to install them as programs.
+    public static func noReviewerCanTakePromptMessage(scriptOnly: [DriveKind]) -> (message: String, hint: String) {
+        let names = scriptOnly.map(\.binaryName)
+        let verb = names.count == 1 ? "ist" : "sind"
+        return ("Keine Prüf-KI eines anderen Herstellers kann hier einen Auftrag annehmen (\(names.joined(separator: ", ")) "
+                + "\(verb) nur als Skript-Verknüpfung installiert).",
+                installProgramHint(names: names) + ".")
+    }
+
     /// The start option that hands an AI CLI its model – the one table for it (from `--help`: claude 2.1.349,
     /// codex 0.178.0, agy 1.5.32; for Copilot only from the vendor's documentation). An AI missing here takes no model
     /// as a start option: nothing is passed then (`modelArguments` gives nil, the caller says so).
@@ -222,20 +443,31 @@ public enum AIRunner {
     /// `model` goes to the AI as its own start option (`arguments`); a design session passes the program of its
     /// `DesignDrive` (`cli`) and its first prompt – for Claude Design `--model` comes before `"/design …"`.
     /// `environment`: variables set for the AI (and every `rb` it calls) on top of this process's.
+    /// Under Windows a script link (`.cmd`/`.bat`) gets no prompt (`launchDecision`): the sentence goes to stderr and
+    /// nothing starts (126).
     public static func launchInteractive(drive: DriveKind, cwd: String, initialPrompt: String? = nil,
-                                         model: ModelName? = nil, environment: [String: String] = [:]) -> Int32 {
-        guard let bin = findBinary(drive.binaryName) else {
+                                         model: ModelName? = nil, environment: [String: String] = [:],
+                                         searchPaths dirs: [String]? = nil) -> Int32 {
+        guard let tool = findTool(drive.binaryName, searchPaths: dirs) else {
             Console.writeError("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n")
             return 127
         }
         let args = arguments(for: drive, prompt: initialPrompt, interactive: true, model: model)
-        return spawnInteractive(executable: bin, args: args, cwd: cwd, environment: environment)
+        switch launchDecisionHere(tool: tool, arguments: args, hasFreeText: !(initialPrompt ?? "").isEmpty) {
+        case .refuse(let message):
+            Console.writeError("Fehler: \(message)\n")
+            return 126
+        case .start(let executable, let startArgs):
+            return spawnInteractive(executable: executable, args: startArgs, cwd: cwd, environment: environment)
+        }
     }
 
     /// Runs a one-shot non-interactive prompt and captures stdout/stderr.
+    /// Under Windows a script link (`.cmd`/`.bat`) gets no prompt (`launchDecision`): exit code 126, the sentence in
+    /// `stderr`.
     public static func runPrompt(drive: DriveKind, cwd: String, prompt: String, allowCommands: Bool = true,
-                                 model: ModelName? = nil) -> GitSync.ShellResult {
-        guard let bin = findBinary(drive.binaryName) else {
+                                 model: ModelName? = nil, searchPaths dirs: [String]? = nil) -> GitSync.ShellResult {
+        guard let tool = findTool(drive.binaryName, searchPaths: dirs) else {
             return GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "`\(drive.binaryName)` nicht gefunden.")
         }
         var isDir: ObjCBool = false
@@ -243,8 +475,13 @@ public enum AIRunner {
             return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: "Projektordner fehlt auf diesem Rechner: \(cwd)")
         }
         let args = arguments(for: drive, prompt: prompt, interactive: false, allowCommands: allowCommands, model: model)
-        // a review takes minutes: Ctrl-C in the terminal must end the AI as well, not only rb
-        return Shell.run(executable: bin, arguments: args, cwd: cwd, forwardInterrupt: true)
+        switch launchDecisionHere(tool: tool, arguments: args, hasFreeText: true) {
+        case .refuse(let message):
+            return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: message)
+        case .start(let executable, let startArgs):
+            // a review takes minutes: Ctrl-C in the terminal must end the AI as well, not only rb
+            return Shell.run(executable: executable, arguments: startArgs, cwd: cwd, forwardInterrupt: true)
+        }
     }
 
     private static func spawnInteractive(executable: String, args: [String], cwd: String,
@@ -255,6 +492,25 @@ public enum AIRunner {
             Console.writeError("Projektordner fehlt auf diesem Rechner: \(cwd) – erst `rb sync` für das Projekt ausführen.\n")
             return 126
         }
+        #if os(Windows)
+        // Windows: Foundation's Process in the project folder with rb's standard handles (the console); the console's
+        // code pages and modes are put back afterwards – a session may leave them changed. Ctrl-C goes to the AI (the
+        // console hands it to every program on it); rb keeps waiting meanwhile. [unbelegt – Abnahme RF-47]
+        let consoleBefore = Console.saveState()
+        defer { Console.restore(consoleBefore) }
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: executable)
+        child.arguments = args
+        child.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
+        child.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        do {
+            try child.run()
+        } catch {
+            return 126
+        }
+        ProcessControl.whileChildOwnsConsole { child.waitUntilExit() }
+        return child.terminationStatus
+        #else
         let prevCwd = FileManager.default.currentDirectoryPath
         guard FileManager.default.changeCurrentDirectoryPath(cwd) else {
             Console.writeError("Konnte nicht in den Projektordner wechseln: \(cwd)\n")
@@ -287,6 +543,7 @@ public enum AIRunner {
             return (waitStatus >> 8) & 0xff
         }
         return 1
+        #endif
     }
     #endif
 }

@@ -1065,6 +1065,8 @@ enum WorkflowCommands {
         let devLabels = devDrives.map(\.label).joined(separator: ", ")
 
         let reviewer: DriveKind
+        // what is installed here, and how (Windows: real program or script link) – the reviewer must take a prompt
+        let tools = AIRunner.foundTools()
         if let explicit = reviewerOverride {
             guard DriveRules.canReview(reviewer: explicit, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) else {
                 let allowed = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
@@ -1083,24 +1085,38 @@ enum WorkflowCommands {
                 }
                 return 2
             }
+            // a reviewer found here only as a script link (Windows .cmd/.bat) can't take the prompt: say so before anything
+            if let problem = AIRunner.promptProblem(explicit, tools: tools) {
+                UI.err(UI.t(problem))
+                return 1
+            }
             reviewer = explicit
         } else if !projectDriveUsable(drives, role: .pruefen) {
             return 1
-        } else if let chosen = drives.config.effectiveReview(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) {
-            reviewer = chosen
         } else {
-            let subject = targetItem.map { "Für \($0.tag)" } ?? "Für die letzten Änderungen"
-            let call = (["rb pruefen"] + (targetItem.map { [$0.tag] } ?? []) + ["--entwickelt-mit <ki>"]).joined(separator: " ")
-            UI.err("\(subject) gibt es keinen zulässigen Prüfer: daran haben \(devLabels) gebaut. Kreuz-Prüfung braucht einen anderen Hersteller. Wenn nur der letzte Stand zählt: \(call)")
-            return 2
+            switch AIRunner.reviewerPick(sessions: sessions, configured: drives.config.review,
+                                         confirmedCopilotFamily: confirmedCopilotFamily, tools: tools) {
+            case .chosen(let chosen):
+                reviewer = chosen
+            case .noneCanTakePrompt(let scriptOnly):
+                let said = AIRunner.noReviewerCanTakePromptMessage(scriptOnly: scriptOnly)
+                UI.err(UI.t(said.message))
+                UI.errHint(UI.t(said.hint))
+                return 1
+            case .noneAllowed:
+                let subject = targetItem.map { "Für \($0.tag)" } ?? "Für die letzten Änderungen"
+                let call = (["rb pruefen"] + (targetItem.map { [$0.tag] } ?? []) + ["--entwickelt-mit <ki>"]).joined(separator: " ")
+                UI.err("\(subject) gibt es keinen zulässigen Prüfer: daran haben \(devLabels) gebaut. Kreuz-Prüfung braucht einen anderen Hersteller. Wenn nur der letzte Stand zählt: \(call)")
+                return 2
+            }
         }
 
         guard let cwd = localFolder(ctx, project) else { return 1 }
         guard AIRunner.findBinary(reviewer.binaryName) != nil else {
             var msg = "\(reviewer.label) (`\(reviewer.binaryName)`) ist auf diesem Rechner nicht installiert."
-            let installed = AIRunner.installedDrives()
+            // only AIs that can take the review's prompt here (Windows: no script links)
             let others = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
-                .filter { $0 != reviewer && installed.contains($0) }
+                .filter { $0 != reviewer && tools[$0].map { AIRunner.canTakePrompt($0) } == true }
             if !others.isEmpty {
                 var call = ["rb pruefen"]
                 if let tag = targetItem?.tag { call.append(tag) }

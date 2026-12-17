@@ -90,6 +90,19 @@ enum ProcessControl {
         #endif
     }
 
+    /// Runs `body` – the wait for an interactive AI session on the same console – while Ctrl-C and Ctrl-Break don't end
+    /// this program: under Windows the console hands them to every program on it, the AI decides itself what they mean.
+    /// Afterwards the usual reaction is back. POSIX: just `body` (`AIRunner` ignores SIGINT there itself, as before).
+    static func whileChildOwnsConsole(_ body: () -> Void) {
+        #if os(Windows)
+        let installed = SetConsoleCtrlHandler(windowsKeepRunningHandler, true)
+        body()
+        if installed { _ = SetConsoleCtrlHandler(windowsKeepRunningHandler, false) }
+        #else
+        body()
+        #endif
+    }
+
     #if !os(Windows)
     /// The child Ctrl-C goes to while `withInterruptHandling` runs (negative: its whole process group), and how often
     /// Ctrl-C came. Set before the handler is installed, so the handler only reads plain values.
@@ -186,6 +199,13 @@ final class WindowsInterrupt: @unchecked Sendable {
         child = nil
         return count > 0
     }
+}
+
+/// Ctrl-C and Ctrl-Break during an interactive AI session: this program goes on (TRUE) – the AI got them from the console
+/// as well; closing the window, logging off and shutting down keep the usual reaction (FALSE).
+private func windowsKeepRunningHandler(_ event: DWORD) -> WindowsBool {
+    guard event == DWORD(CTRL_C_EVENT) || event == DWORD(CTRL_BREAK_EVENT) else { return false }
+    return true
 }
 
 /// Ctrl-C and Ctrl-Break while a child runs: counted (TRUE – this program goes on); closing the window, logging off and

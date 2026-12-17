@@ -272,15 +272,15 @@ final class ShellTests: XCTestCase {
         XCTAssertNil(AIRunner.locate("tool", searchPaths: [#"D:\x"#], pathExt: ".EXE", style: .windows, exists: exists))
     }
 
-    /// The search path: `PATH` split by the style's separator (Windows: `Path` in any case), then – POSIX – the fixed
-    /// install folders.
+    /// The search path: `PATH` split by the style's separator (Windows: `Path` in any case), then the fixed install
+    /// folders (Windows: only those whose variable is set – here only the home folder).
     func testSearchPathsPerStyle() {
         let posix = AIRunner.searchPaths(environment: ["PATH": "/usr/bin::/h/bin"], home: "/h", style: .posix)
         XCTAssertEqual(Array(posix.prefix(3)), ["/usr/bin", "/h/bin", "/h/.local/bin"])
         XCTAssertTrue(posix.contains("/opt/homebrew/bin"))
         let windows = AIRunner.searchPaths(environment: ["Path": #"C:\Windows\system32;"C:\Program Files\Git\cmd";"#],
                                            home: #"C:\Users\anna"#, style: .windows)
-        XCTAssertEqual(windows, [#"C:\Windows\system32"#, #"C:\Program Files\Git\cmd"#])
+        XCTAssertEqual(windows, [#"C:\Windows\system32"#, #"C:\Program Files\Git\cmd"#, #"C:\Users\anna\.local\bin"#])
         XCTAssertEqual(AIRunner.environmentValue("PATHEXT", in: ["PathExt": ".EXE"], style: .windows), ".EXE")
         XCTAssertNil(AIRunner.environmentValue("PATHEXT", in: ["PathExt": ".EXE"], style: .posix))
     }
