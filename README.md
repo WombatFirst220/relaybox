@@ -1,12 +1,12 @@
 # Relaybox
 
-**Dein ruhiges Cockpit für KI-Terminals, Projekt-Backlogs und Multi-Rechner-Git-Sync (macOS & Linux).**
+**Dein ruhiges Cockpit für KI-Terminals, Projekt-Backlogs und Multi-Rechner-Git-Sync (macOS, Linux & Windows).**
 
 Webseite: [relaybox.elchkram.de](https://relaybox.elchkram.de) · Releases: [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases)
 
 Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer schlanken Mac-App (1:1 Spiegel der CLI).
 
-- **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive) – oder, je Projekt einstellbar, über einen eigenen Zweig im Projekt-Repo, damit ein Team dasselbe Backlog führt (siehe [Im Team arbeiten](#im-team-arbeiten-gemeinsames-backlog)).
+- **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs, Linux- und Windows-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive) – oder, je Projekt einstellbar, über einen eigenen Zweig im Projekt-Repo, damit ein Team dasselbe Backlog führt (siehe [Im Team arbeiten](#im-team-arbeiten-gemeinsames-backlog)).
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
 - **Harte Qualitäts- & Antriebsregeln:**
   - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot kann je nach Einstellung mit Modellen mehrerer Hersteller laufen (u. a. Anthropic, OpenAI, Google). Relaybox kann das gewählte Modell nicht sehen und behandelt Copilot deshalb vorsichtig: Copilot prüft nie fremde Arbeit, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe, mit welchem Hersteller gebaut wurde (`--entwickelt-mit claude|codex|agy`), bevor es einen Prüfer eines anderen Herstellers zulässt. Hat Relaybox Copilot selbst mit einem Modell gestartet, dessen Hersteller der Name eindeutig nennt (`claude…`, `gpt…`, `o3`, `gemini…`), steht dieser Hersteller an der Notiz: `rb pruefen` schlägt ihn vor und fragt nur, ob das Modell in der Sitzung gewechselt wurde (in Copilot geht das, Relaybox sieht es nicht). Bis dahin – und ohne Terminal – zählt dieser Hersteller zusätzlich zu den vorsichtig angenommenen; ein Gemini-Modell hält so auch Antigravity vom Prüfen ab. Die Kreuz-Prüfung rechnet immer mit den KIs, die im Projekt gelten (siehe [Welche KI, welches Modell?](#welche-ki-welches-modell)). Auch eine Design-Sitzung an einem Vorhaben (`rb design V-3`) zählt dabei als Bauen: Nach einer Sitzung mit Claude Design prüft nicht Claude Code.
@@ -35,6 +35,23 @@ rb pool setzen <dein Sync-Ordner>/Relaybox-Pool
 rb
 ```
 Meldet das Skript, dass `~/.local/bin` nicht im Suchpfad liegt, erst die dort gezeigten Zeilen ausführen (dauerhaft und für dieses Terminal). Projekte erwartet `rb` unter `~/Developer` (dorthin klont `rb sync`); ändern mit `rb pool projekte <Ordner>`. **Aktualisieren:** im Klon `git pull`, dann `./scripts/install-linux.sh` erneut.
+
+### Windows (Terminal-Cockpit `rb`)
+Voraussetzung: Windows 11 oder Windows 10 (22H2), `git` ([Git for Windows](https://git-scm.com/download/win)) und mindestens eine KI-CLI. Optional: `gh` (GitHub CLI) für `rb archivieren`/`rb archiv`. Empfohlen: Windows Terminal.
+
+Installieren (PowerShell):
+```powershell
+irm https://raw.githubusercontent.com/WombatFirst220/relaybox/main/scripts/install-windows.ps1 | iex
+```
+Danach ein neues Terminal öffnen und `rb pool` starten. **Wichtig:** Den Pool-Ordner im Explorer auf „Immer auf diesem Gerät behalten“ stellen (siehe [Pool-Ordner immer lokal halten](#wo-liegt-was)). Eine Windows-App gibt es nicht.
+
+- Das Skript legt `rb.exe` mit den Bibliotheken der Swift-Laufzeit nach `%LOCALAPPDATA%\Programs\Relaybox` und trägt diesen Ordner mit `rb install` in den Suchpfad (PATH) deines Kontos ein. Projekte erwartet `rb` unter `%USERPROFILE%\Developer`; ändern mit `rb pool projekte <Ordner>`.
+- `rb.exe` ist nicht signiert. Das Installationsskript lädt die ZIP selbst – so kommt keine Warnung des Browsers dazwischen.
+- **KI-CLIs als `.exe` installieren** (Installationsprogramm des Herstellers oder winget), nicht per npm: Eine über npm installierte KI liegt nur als Skript-Verknüpfung (`.cmd`) vor, und der kann `rb` keinen Auftrag sicher übergeben – ohne Auftrag startet sie trotzdem.
+- Lange Pfade in git einschalten (einmal): `git config --global core.longpaths true`.
+- **Git Bash** zeigt kein Cockpit (ihr Fenster meldet sich nicht als Terminal) – das Cockpit läuft in Windows Terminal, PowerShell oder der Eingabeaufforderung.
+- Wer in **WSL** arbeitet, nimmt dort das Linux-Programm (siehe oben).
+- **Aktualisieren:** das Installationsskript erneut ausführen (vorher alle Fenster mit `rb` schließen). Aus einem Klon geht es auch ohne Download: `powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -AusQuelle` (braucht Swift 6.2).
 
 ---
 
@@ -100,7 +117,7 @@ rb antriebe modelle [<KI>]      Vorschläge für Modellnamen je KI (agy: auch di
 rb antriebe setzen auto-merge|pruef-befehle an|aus
                                 Nach bestandener Prüfung gleich als Fertig markieren ·
                                 Prüf-KI darf Befehle (z. B. Tests) ausführen
-rb install                      rb nach ~/.local/bin bringen (macOS: Verknüpfung, Linux: Kopie)
+rb install                      rb in den Suchpfad bringen (macOS: Verknüpfung, Linux: Kopie, Windows: PATH-Eintrag)
 rb update                       Nachsehen, ob es eine neuere Fassung gibt
 
 rb archivieren <Projekt> [--ja]
@@ -244,7 +261,8 @@ mit `gh auth login`.
    gemeinsamen Backlog auf die Übertragung, bricht Relaybox vorher ab – erst `rb sync <Projekt>`, dann nochmal.
 4. **Ordner:** Nur auf dem Rechner, der archiviert, kommt der Projektordner in den Papierkorb (macOS) bzw. in den
    freedesktop-Papierkorb (Linux, `~/.local/share/Trash`, auf anderen Laufwerken `.Trash-<uid>` im Wurzelordner
-   des Laufwerks). Gelöscht wird nie. Die Kopie eines gemeinsamen Backlogs auf diesem Rechner (siehe
+   des Laufwerks) bzw. in den Papierkorb des Laufwerks (Windows; auf einem Laufwerk ohne Papierkorb, etwa einem
+   Netzlaufwerk, oder wenn der Ordner für den Papierkorb zu groß ist, bleibt er liegen). Gelöscht wird nie. Die Kopie eines gemeinsamen Backlogs auf diesem Rechner (siehe
    [Wo liegt was?](#wo-liegt-was)) kommt mit in den Papierkorb. Auf den anderen Rechnern räumt das nächste **Stand holen** über alle
    Projekte (`rb sync`, Mac-App: **Stand holen**) den Ordner genauso in den Papierkorb – mit derselben Prüfung wie
    in Schritt 1, vorher mit GitHub abgeglichen. Liegt dort noch etwas Ungesichertes, bleibt der Ordner mit Hinweis
@@ -265,6 +283,14 @@ verbunden und aus dem Projekt-Repo geholt.
 Die Mac-App fragt beim Start einmal bei GitHub (api.github.com) nach der neuesten Fassung – abschaltbar unter
 **Einstellungen › Pool & Rechner › Updates**; dort sucht auch **Nach neuer Fassung suchen** von Hand und sagt das
 Ergebnis. `rb` fragt nur auf `rb update` hin.
+
+`rb install` bringt `rb` je System so in den Suchpfad:
+
+| System | `rb install` |
+|---|---|
+| macOS | Verknüpfung `~/.local/bin/rb` auf das `rb` in der App – App-Updates bringen ein neues `rb` mit. |
+| Linux | Kopie nach `~/.local/bin/rb` – ein späteres Aufräumen im Klon nimmt `rb` nicht weg. |
+| Windows | Der Ordner der laufenden `rb.exe` kommt in den Suchpfad (PATH) deines Kontos; danach ein neues Terminal öffnen. |
 
 ## Im Team arbeiten: gemeinsames Backlog
 
@@ -375,6 +401,9 @@ KI-Sitzungen starten nur auf Tastendruck – Relaybox baut nie von selbst.
   dürfen nicht denselben Namen tragen. Unter Linux liegt die Konfiguration unter `$XDG_CONFIG_HOME/relaybox`, wenn
   `XDG_CONFIG_HOME` gesetzt ist.
 - `~/.config/relaybox/tui-state.json` – zuletzt gewähltes Projekt, zugeklappte Kategorien.
+- **Unter Windows** liegt das alles unter `%LOCALAPPDATA%\Relaybox`: Konfiguration `%LOCALAPPDATA%\Relaybox\config`
+  (und `tui-state.json` daneben), Zustand und Backlog-Kopien `%LOCALAPPDATA%\Relaybox\state`, Projekte standardmäßig
+  unter `%USERPROFILE%\Developer`; `rb.exe` selbst liegt nach der Installation in `%LOCALAPPDATA%\Programs\Relaybox`.
 - `~/.local/state/relaybox/` – Daten nur dieses Rechners, die weder in den Sync-Ordner noch ins Projekt gehören (unter
   Linux `$XDG_STATE_HOME/relaybox`).
 - `~/.local/state/relaybox/backlogs/<Projekt>/` – Kopie des gemeinsamen Backlogs (nur bei Projekten mit gemeinsamem
@@ -422,8 +451,6 @@ Dateien fehlen und bei welchem Dienst. Stell den Pool-Ordner einmal je Rechner s
 | ownCloud | Im Finder: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im ownCloud-Programm die virtuellen Dateien für diesen Ordner abschalten. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im ownCloud-Programm die virtuellen Dateien für diesen Ordner abschalten. |
 | anderer Dienst mit Platzhaltern | Im Finder: Rechtsklick auf den Pool-Ordner und ihn dauerhaft auf diesen Mac laden (bei den meisten Diensten „Immer auf diesem Gerät behalten“ oder „Offline verfügbar machen“). | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. |
 
-Die Spalte Windows gilt für `rb` unter Windows, sobald es diese Fassung gibt.
-
 - **Nextcloud unter Linux:** Im Nextcloud-Programm die virtuellen Dateien für den Pool-Ordner abschalten – unter Linux lädt Nextcloud sie sonst nur auf Anforderung im eigenen Programm. (ownCloud genauso im ownCloud-Programm.)
 - **Syncthing:** nichts zu tun – alle Dateien liegen immer vollständig auf dem Rechner.
 - **Anderer Dienst oder Netzlaufwerk:** Stelle im Sync-Programm ein, dass der Pool-Ordner immer vollständig auf diesem Rechner liegt.
@@ -437,14 +464,16 @@ Die Menü-Wortlaute von kDrive und iCloud Drive unter macOS und von Dropbox stam
 Hersteller; die übrigen sind aus deren englischer Hilfe übertragen und noch nicht am echten Dienst nachgesehen –
 heißt der Eintrag bei dir etwas anders, ist der sinngemäß gleiche gemeint.
 
-**Aktualisieren:** macOS – neue ZIP von den Releases; Linux – `git pull && ./scripts/install-linux.sh`. Ob es eine
-neuere Fassung gibt, zeigt `rb update`. **Entfernen:** App in den Papierkorb, `~/.local/bin/rb` und
-`~/.config/relaybox` löschen; der Pool-Ordner bleibt.
+**Aktualisieren:** macOS – neue ZIP von den Releases; Linux – `git pull && ./scripts/install-linux.sh`; Windows – das
+Installationsskript erneut ausführen. Ob es eine neuere Fassung gibt, zeigt `rb update`. **Entfernen:** App in den
+Papierkorb, `~/.local/bin/rb` und `~/.config/relaybox` löschen; unter Windows `%LOCALAPPDATA%\Programs\Relaybox` und
+`%LOCALAPPDATA%\Relaybox` löschen und den Eintrag im Suchpfad unter „Umgebungsvariablen für dieses Konto bearbeiten“
+entfernen. Der Pool-Ordner bleibt.
 
 ## Aus dem Quellcode bauen
 
 ```bash
-# CLI & Core-Tests (macOS & Linux)
+# CLI & Core-Tests (macOS, Linux & Windows)
 swift test
 swift build -c release --product rb
 
@@ -452,6 +481,11 @@ swift build -c release --product rb
 cd App && xcodegen generate
 xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release build
 ```
+
+Unter Windows braucht es Swift 6.2 ([swift.org/install/windows](https://www.swift.org/install/windows/), mit den
+C++-Werkzeugen von Visual Studio); `swift build -c release --product rb` legt `rb.exe` nach `.build\release`. Ein
+Paket wie in den Releases (mit den Bibliotheken der Swift-Laufzeit) baut `scripts\paket-windows.ps1`, installiert wird
+es mit `scripts\install-windows.ps1 -AusQuelle`.
 
 Das Paket enthält neben `rb` das Programm `rbtestkind` – ein reines Hilfsprogramm für die Tests (`swift test` baut es
 von selbst), das nie ausgeliefert wird; deshalb `--product rb` beim Bauen.
