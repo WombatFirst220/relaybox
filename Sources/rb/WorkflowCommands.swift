@@ -567,8 +567,11 @@ enum WorkflowCommands {
     /// The model `drive` starts with in `role`: `--modell` → the project's entry for this AI → all projects → the AI's
     /// own default. Nil when a stored name is of the wrong form (said on stderr) – then nothing starts, not even with
     /// the AI's default.
+    /// `driveDefault`: the AI's own default was chosen for this one call (the cockpit's model field left empty) – nothing
+    /// is passed, whatever is stored.
     static func startModel(ctx: CLIContext, role: DriveRole, drive: DriveName, project: String,
-                           explicit: ModelName?) -> (model: ModelName?, source: ModelSource)? {
+                           explicit: ModelName?, driveDefault: Bool = false) -> (model: ModelName?, source: ModelSource)? {
+        if explicit == nil, driveDefault { return (nil, .call) }
         let models = ctx.pool.loadOrganization().models
         let resolved = ModelChoice.resolve(role: role, drive: drive.slug, project: project, explicit: explicit, settings: models)
         if case .invalid = resolved.source {
@@ -612,8 +615,9 @@ enum WorkflowCommands {
                                                         project: project)))
     }
 
+    /// `driveDefault`: start with the AI's own model even when one is stored (the cockpit's model field left empty).
     static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil,
-                         askForItem: Bool = true, model explicitModel: ModelName? = nil) -> Int32 {
+                         askForItem: Bool = true, model explicitModel: ModelName? = nil, driveDefault: Bool = false) -> Int32 {
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drives = ctx.pool.drives(project: project.name)
         // a named AI (`rb codex`) goes first; otherwise the project's entry must be usable before anything is asked
@@ -641,7 +645,8 @@ enum WorkflowCommands {
         }
         // the model follows the AI that really runs
         let driveName = DriveName(chosenKind)
-        guard let model = startModel(ctx: ctx, role: .bauen, drive: driveName, project: project.name, explicit: explicitModel)
+        guard let model = startModel(ctx: ctx, role: .bauen, drive: driveName, project: project.name, explicit: explicitModel,
+                                     driveDefault: driveDefault)
         else { return 1 }
         let driveSource = explicitDrive == nil && chosenKind == drives.config.develop ? drives.sources[.bauen] : nil
 
@@ -782,7 +787,7 @@ enum WorkflowCommands {
     // MARK: - Release (Pure AI-Session Handoff)
 
     static func releaseWithAI(ctx: CLIContext, project: ProjectEntry, versionHint: String? = nil, explicitDrive: DriveKind? = nil,
-                              model explicitModel: ModelName? = nil) -> Int32 {
+                              model explicitModel: ModelName? = nil, driveDefault: Bool = false) -> Int32 {
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drives = ctx.pool.drives(project: project.name)
         if explicitDrive == nil, !projectDriveUsable(drives, role: .bauen) { return 1 }
@@ -803,7 +808,8 @@ enum WorkflowCommands {
             }
         }
         let driveName = DriveName(chosen)
-        guard let model = startModel(ctx: ctx, role: .bauen, drive: driveName, project: project.name, explicit: explicitModel)
+        guard let model = startModel(ctx: ctx, role: .bauen, drive: driveName, project: project.name, explicit: explicitModel,
+                                     driveDefault: driveDefault)
         else { return 1 }
         let driveSource = explicitDrive == nil && chosen == drives.config.develop ? drives.sources[.bauen] : nil
 

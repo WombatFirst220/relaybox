@@ -150,8 +150,15 @@ final class RelayboxTUI {
     private var aiPickerDrives: [DriveKind] = []
     private var aiPickerIdx = 0
     private var aiPickerForRelease = false
-    /// The build AI set when the picker opened (shown as „· Standard“, preselected).
+    /// The build AI of the selected project when the picker opened (shown as „Bau-KI“ or „nur <Projekt>“, preselected);
+    /// nil when the project enters one that can't be used.
     private var aiPickerDefault: DriveKind?
+    /// The AIs of the selected project (`TaskPool.drives(project:)`), read when the picker opens and after `f`.
+    private var aiPickerProjectDrives: EffectiveDrives?
+    /// The models per role and AI (`organize.json`), read with `aiPickerProjectDrives`.
+    private var aiPickerModels = ModelSettings()
+    /// `m` in the picker: the model for this one session is being typed (nil = no input open).
+    private var aiPickerModelInput: String?
 
     private var createKindIdx = 0
     private var formTitle = ""
@@ -391,7 +398,7 @@ final class RelayboxTUI {
                 guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
-                    let design = ctx.pool.loadOrganization().cli.effectiveDesign
+                    let design = ctx.pool.drives(project: proj.name).config.effectiveDesign
                     let mode = UI.ask("[1] UI-Entwurf  [2] Bild/Asset  (mit \(design.label))", defaultValue: "1")
                     if mode == "2" {
                         let desc = UI.ask("Beschreibung")
@@ -415,20 +422,72 @@ final class RelayboxTUI {
     // MARK: - Overlays
 
     private func openAIPicker(forRelease: Bool) {
-        guard requireProject() != nil else { return }
+        guard let proj = requireProject() else { return }
         aiPickerDrives = AIRunner.installedDrives()
         guard !aiPickerDrives.isEmpty else { say(.error, "Keine KI-CLI gefunden."); return }
-        let standard = ctx.pool.loadOrganization().cli.develop
-        aiPickerDefault = standard
-        aiPickerIdx = aiPickerDrives.firstIndex(of: standard) ?? 0
+        loadPickerSettings(project: proj.name)
+        // the project's build AI; with an entry that can't be used the first installed one (the choice then starts)
+        aiPickerIdx = aiPickerDefault.flatMap { aiPickerDrives.firstIndex(of: $0) } ?? 0
         aiPickerForRelease = forRelease
+        aiPickerModelInput = nil
         overlay = .aiPicker
+    }
+
+    /// Reads the AIs and models that apply in `project` for the picker.
+    private func loadPickerSettings(project: String) {
+        let drives = ctx.pool.drives(project: project)
+        aiPickerProjectDrives = drives
+        aiPickerModels = ctx.pool.loadOrganization().models
+        if case .invalid? = drives.sources[.bauen] { aiPickerDefault = nil } else { aiPickerDefault = drives.config.develop }
+    }
+
+    /// The model `drive` builds with in the selected project (no call value: project → all projects → the AI's default).
+    private func pickerModel(_ drive: DriveKind) -> (model: ModelName?, source: ModelSource) {
+        ModelChoice.resolve(role: .bauen, drive: drive.cliSlug, project: selectedProject?.name, explicit: nil,
+                            settings: aiPickerModels)
+    }
+
+    /// What the model field (`m`) starts with: the name that applies, a broken stored name as it is, else empty.
+    private func pickerModelPrefill(_ drive: DriveKind) -> String {
+        let resolved = pickerModel(drive)
+        if case .invalid(let stored) = resolved.source { return TerminalText.line(stored) }
+        return resolved.model?.value ?? ""
+    }
+
+    /// `f` in the picker: the marked AI becomes the project's build AI (`kiJeProjekt`), nothing starts. The build AI for
+    /// all projects removes the project's own entry instead.
+    private func rememberPickedDrive() {
+        guard let proj = selectedProject, aiPickerDrives.indices.contains(aiPickerIdx) else { return }
+        let kind = aiPickerDrives[aiPickerIdx]
+        let name = TerminalText.line(proj.name)
+        let global = ctx.pool.drives(project: nil).config.develop
+        let hasEntry = aiPickerProjectDrives?.entries[.bauen] != nil
+        do {
+            if kind == global {
+                if hasEntry {
+                    try ctx.pool.setProjectDrive(nil, role: .bauen, project: proj.name, installed: aiPickerDrives)
+                    say(.ok, "\(name) nutzt für Bauen wieder die KI aller Projekte.")
+                } else {
+                    say(.hint, "\(name) nutzt für Bauen schon die KI aller Projekte (\(kind.label)).")
+                }
+            } else {
+                let switched = try ctx.pool.setProjectDrive(kind.cliSlug, role: .bauen, project: proj.name,
+                                                            installed: aiPickerDrives)
+                var text = "Gemerkt: In \(name) läuft Bauen mit \(kind.label)."
+                if let switched { text += " Prüfen dort jetzt: \(switched.label)." }
+                say(.ok, text)
+            }
+        } catch {
+            say(.error, TerminalText.line(error.localizedDescription))
+        }
+        loadPickerSettings(project: proj.name)
     }
 
     /// Text input is active: a form, the criterion field, the filter or the command line.
     private var acceptsText: Bool {
         switch overlay {
         case .createForm, .editForm, .addCriterion: return true
+        case .aiPicker: return aiPickerModelInput != nil
         case .none: return inputMode != .normal
         default: return false
         }
@@ -439,7 +498,7 @@ final class RelayboxTUI {
     private func handleOverlay(_ key: Key) {
         // (in the delete and save dialogs a paste cancels like any other key)
         if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion, overlay != .confirmDelete,
-           overlay != .confirmPark {
+           overlay != .confirmPark, !(overlay == .aiPicker && aiPickerModelInput != nil) {
             confirmRemoveCriterion = false  // a question is never answered by pasted text
             say(.hint, Self.pasteOutsideField)
             return
@@ -458,6 +517,27 @@ final class RelayboxTUI {
             default: break
             }
         case .aiPicker:
+            if let input = aiPickerModelInput {
+                // the model for this one session (`m`): nothing is saved
+                switch key {
+                case .escape: aiPickerModelInput = nil
+                case .backspace: if !input.isEmpty { aiPickerModelInput = String(input.dropLast()) }
+                case .clearLine: aiPickerModelInput = ""
+                case .paste(let text): aiPickerModelInput = input + TerminalKey.fieldText(text, multiline: false)
+                case .enter:
+                    let k = aiPickerDrives[aiPickerIdx]
+                    if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        aiPickerModelInput = nil; overlay = .none; launchPickedAI(k, driveDefault: true)
+                    } else if let model = ModelName(input) {
+                        aiPickerModelInput = nil; overlay = .none; launchPickedAI(k, model: model)
+                    } else {
+                        say(.error, ModelName.problem(input) ?? "")
+                    }
+                case .char(let c): aiPickerModelInput = input + String(c)
+                default: break
+                }
+                return
+            }
             switch key {
             case .escape, .char("q"): overlay = .none
             case .up, .char("k"): aiPickerIdx = max(0, aiPickerIdx - 1)
@@ -468,6 +548,8 @@ final class RelayboxTUI {
                 if let idx = Int(String(c)), idx >= 1, idx <= aiPickerDrives.count {
                     overlay = .none; launchPickedAI(aiPickerDrives[idx - 1])
                 }
+            case .char("m"), .char("M"): aiPickerModelInput = pickerModelPrefill(aiPickerDrives[aiPickerIdx])
+            case .char("f"), .char("F"): rememberPickedDrive()
             default: break
             }
         case .createType:
@@ -675,13 +757,19 @@ final class RelayboxTUI {
         status = (kind, text)
     }
 
-    private func launchPickedAI(_ kind: DriveKind) {
+    /// Starts `kind` for the project (or the release). `model`/`driveDefault`: the model typed after `m` – for this one
+    /// session, like `--modell`; empty there = the AI's own model.
+    private func launchPickedAI(_ kind: DriveKind, model: ModelName? = nil, driveDefault: Bool = false) {
         guard let proj = selectedProject else { return }
         let isRel = aiPickerForRelease; aiPickerForRelease = false
         let ref = focusedItem?.tag
         leaveTUI()
-        if isRel { _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind) }
-        else { _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false) }
+        if isRel {
+            _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind, model: model, driveDefault: driveDefault)
+        } else {
+            _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false,
+                                          model: model, driveDefault: driveDefault)
+        }
         enterTUI(); reloadAll()
         say(.ok, isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label).")
     }
@@ -1316,6 +1404,8 @@ final class RelayboxTUI {
         "  x              Löschen (mit Rückfrage)",
         "KI-Sitzungen (starten nur auf Tastendruck)",
         "  Enter          KI für Projekt oder gewähltes Vorhaben starten",
+        "  Enter, dann m  Modell nur für diese Sitzung wählen",
+        "  Enter, dann f  Markierte KI als Bau-KI für dieses Projekt merken",
         "  v              Ideen vorschlagen lassen",
         "  a              Vorhaben ausarbeiten lassen",
         "  p              Von einer zweiten KI prüfen lassen",
@@ -1328,6 +1418,8 @@ final class RelayboxTUI {
         "Sonstiges",
         "  :              rb-Befehl für das gewählte Projekt",
         "                 z. B. :archivieren, :archiv, :antriebe",
+        "                 :antriebe modell bauen opus",
+        "                 :antriebe setzen pruefen claude -p <Projekt>",
         "  Strg-U         Eingabefeld leeren",
         "  ?              Diese Hilfe",
         "  q              Beenden",
@@ -1563,20 +1655,80 @@ final class RelayboxTUI {
         return head + (room > 1 ? TerminalText.prefix(title, width: room - 1) + "…" : "") + " "
     }
 
+    /// One row of the AI picker in exactly `width` columns: number, AI, program, its model for building in the selected
+    /// project (dimmed „Standard der KI“, red „Modell ungültig“) and, behind the project's build AI, dimmed „Bau-KI“ –
+    /// or „nur <Projekt>“ when the project enters its own. A long model name (and if need be the mark) is cut with „…“.
+    private func aiPickerRow(_ d: DriveKind, index: Int, width: Int) -> String {
+        let lead = " \(index == aiPickerIdx ? "❯" : " ") [\(index + 1)] "
+        let labelW = aiPickerDrives.map { TerminalText.width($0.label) }.max() ?? 0
+        let slugW = aiPickerDrives.map { TerminalText.width($0.cliSlug) }.max() ?? 0
+        let fixed = TerminalText.width(lead) + labelW + 2 + slugW + 2
+        let model = pickerModelText(d)
+        // the marks line up behind the widest model name (when there is room for it)
+        let modelColW = aiPickerDrives.map { TerminalText.width(pickerModelText($0).text) }.max() ?? 0
+        var mark = ""
+        if d == aiPickerDefault {
+            if case .project? = aiPickerProjectDrives?.sources[.bauen], let name = selectedProject?.name {
+                mark = "nur \(TerminalText.line(name))"
+            } else {
+                mark = "Bau-KI"
+            }
+        }
+        let rest = max(0, width - fixed)
+        var markW = TerminalText.width(mark)
+        let gap = mark.isEmpty ? 0 : 2
+        var modelW = modelColW + gap + markW <= rest ? modelColW : TerminalText.width(model.text)
+        if modelW + gap + markW > rest {
+            // the mark keeps at most half the room, the model takes what is left
+            markW = min(markW, max(0, rest / 2 - gap))
+            modelW = max(0, rest - gap - markW)
+        }
+        var line = "\(pal.text)" + padPlain(lead, TerminalText.width(lead)) + padPlain(d.label, labelW) + "  "
+            + "\(pal.muted)" + padPlain(d.cliSlug, slugW) + "  "
+            + model.color + padPlain(model.text, modelW)
+        if !mark.isEmpty, markW > 0 { line += "\(pal.muted)" + String(repeating: " ", count: gap) + padPlain(mark, markW) }
+        let used = fixed + modelW + (mark.isEmpty || markW == 0 ? 0 : gap + markW)
+        return line + String(repeating: " ", count: max(0, width - used))
+    }
+
+    /// The model column of the AI picker for `d`: the name, dimmed „Standard der KI“ or red „Modell ungültig“.
+    private func pickerModelText(_ d: DriveKind) -> (text: String, color: String) {
+        let resolved = pickerModel(d)
+        if case .invalid = resolved.source { return ("Modell ungültig", pal.err) }
+        return resolved.model.map { ($0.value, pal.text) } ?? (DriveOverview.standardModel, pal.muted)
+    }
+
     private func renderOverlay(cols: Int, rows: Int) -> String {
         var boxLines: [String] = []
         var w = min(cols - 4, 62)
         let iw = w - 2
         switch overlay {
         case .aiPicker:
+            w = Self.wideOverlayWidth(cols: cols)
+            let iw = w - 2
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(aiPickerTitle(width: iw), iw, fill: "─"))╮\(pal.reset)")
+            let project = TerminalText.line(selectedProject?.name ?? "")
+            if aiPickerDefault == nil {
+                let text = "Für Bauen ist in \(project) eine KI eingetragen, die hier nicht geht – bitte eine wählen."
+                for line in TerminalText.wrap(text, width: iw - 2) {
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.err) \(padPlain(line, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                }
+            }
             for (i, d) in aiPickerDrives.enumerated() {
                 let sel = i == aiPickerIdx
-                let line = " \(sel ? "❯" : " ") [\(i + 1)] \(d.label) · \(d.cliSlug)\(d == aiPickerDefault ? " · Standard" : "")"
-                boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(pal.text)\(padPlain(line, iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(aiPickerRow(d, index: i, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            let keys = aiPickerDrives.count == 1 ? "[Enter]" : "[1-\(aiPickerDrives.count)/Enter]"
-            boxLines.append("\(pal.acc)╰\(padPlain("─ \(keys) Start · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
+            if let input = aiPickerModelInput, aiPickerDrives.indices.contains(aiPickerIdx) {
+                let label = "Modell für \(aiPickerDrives[aiPickerIdx].label) in \(project) (leer = Standard der KI):"
+                for line in TerminalText.wrap(label, width: iw - 2) {
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan) \(padPlain(line, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                }
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(fieldView(" › ", input, active: true, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                boxLines.append("\(pal.acc)╰\(padPlain("─ [Enter] Starten · [Esc] Zurück ", iw, fill: "─"))╯\(pal.reset)")
+            } else {
+                let keys = aiPickerDrives.count == 1 ? "[Enter]" : "[1-\(aiPickerDrives.count)/Enter]"
+                boxLines.append("\(pal.acc)╰\(padPlain("─ \(keys) Start · [m] Modell · [f] Merken · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
+            }
         case .createType:
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Neu anlegen ", iw, fill: "─"))╮\(pal.reset)")
             for (i, k) in CreateKind.allCases.enumerated() {
