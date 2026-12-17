@@ -571,12 +571,15 @@ enum WorkflowCommands {
     /// is passed, whatever is stored.
     static func startModel(ctx: CLIContext, role: DriveRole, drive: DriveName, project: String,
                            explicit: ModelName?, driveDefault: Bool = false) -> (model: ModelName?, source: ModelSource)? {
-        if explicit == nil, driveDefault { return (nil, .call) }
+        // nothing is passed: no model line before the start (the field was emptied for this one session)
+        if explicit == nil, driveDefault { return (nil, .driveDefault) }
         let models = ctx.pool.loadOrganization().models
         let resolved = ModelChoice.resolve(role: role, drive: drive.slug, project: project, explicit: explicit, settings: models)
         if case .invalid = resolved.source {
             let inProject = models.perProject[project]?[role]?[drive.slug] != nil
-            UI.err(UI.t(DriveMessages.invalidStoredModel(role: role, drive: drive, project: inProject ? project : nil)))
+            let roleDrive = DriveName.of(role, in: ctx.pool.drives(project: inProject ? project : nil).config).slug
+            UI.err(UI.t(DriveMessages.invalidStoredModel(role: role, drive: drive, project: inProject ? project : nil,
+                                                         roleDrive: roleDrive)))
             return nil
         }
         return resolved
@@ -604,15 +607,19 @@ enum WorkflowCommands {
 
     /// After a start with a model that ended with an error (a one-time answer, or a session within 5 seconds): the AI
     /// may not know the model. Said after the AI's own message; there is no second try.
-    static func hintIfModelRejected(role: DriveRole, drive: DriveName, project: String,
+    static func hintIfModelRejected(ctx: CLIContext, role: DriveRole, drive: DriveName, project: String,
                                     model: (model: ModelName?, source: ModelSource), interactive: Bool, exitCode: Int32,
                                     since start: Date) {
         guard let name = model.model,
               DriveMessages.mayHaveRejectedModel(modelGiven: true, interactive: interactive, exitCode: exitCode,
                                                  seconds: Date().timeIntervalSince(start)) else { return }
+        // the command in the hint writes for the role's AI unless it names `--ki` – in the project only when it says -p
+        let inProject: Bool
+        if case .project = model.source { inProject = true } else { inProject = false }
+        let roleDrive = DriveName.of(role, in: ctx.pool.drives(project: inProject ? project : nil).config).slug
         Console.flush()
         UI.errHint(UI.t(DriveMessages.modelMayBeUnknown(drive: drive, model: name, role: role, source: model.source,
-                                                        project: project)))
+                                                        project: project, roleDrive: roleDrive)))
     }
 
     /// `driveDefault`: start with the AI's own model even when one is stored (the cockpit's model field left empty).
@@ -719,7 +726,7 @@ enum WorkflowCommands {
 
         let started = Date()
         let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt, model: model.model)
-        hintIfModelRejected(role: .bauen, drive: driveName, project: project.name, model: model, interactive: true,
+        hintIfModelRejected(ctx: ctx, role: .bauen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         print()
 
@@ -828,7 +835,7 @@ enum WorkflowCommands {
         print()
         let started = Date()
         let code = AIRunner.launchInteractive(drive: chosen, cwd: cwd, initialPrompt: prompt, model: model.model)
-        hintIfModelRejected(role: .bauen, drive: driveName, project: project.name, model: model, interactive: true,
+        hintIfModelRejected(ctx: ctx, role: .bauen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         return code
     }
@@ -855,7 +862,7 @@ enum WorkflowCommands {
         """
         let started = Date()
         let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model)
-        hintIfModelRejected(role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
+        hintIfModelRejected(ctx: ctx, role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         return code
     }
@@ -885,7 +892,7 @@ enum WorkflowCommands {
         """
         let started = Date()
         let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model)
-        hintIfModelRejected(role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
+        hintIfModelRejected(ctx: ctx, role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         return code
     }
@@ -912,6 +919,14 @@ enum WorkflowCommands {
         if reviewerOverride == .copilot {
             UI.err(copilotCannotReview)
             return 2
+        }
+        // with nothing recorded, the project's builder is assumed: an AI the project enters for Bauen that can't be used
+        // is never replaced silently by the one for all projects (that would also measure the reviewer against it)
+        if developedWithOverride == nil, sessionDrive == nil, (targetItem?.developerSessions ?? []).isEmpty,
+           let line = DriveMessages.invalidProjectDrive(drives, role: .bauen) {
+            let call = (["rb pruefen"] + (targetItem.map { [$0.tag] } ?? []) + ["--entwickelt-mit <ki>"]).joined(separator: " ")
+            UI.err(UI.t(line + " Oder sagen, wer gebaut hat: \(call)"))
+            return 1
         }
         // every session (AI and model) since the last passed review counts – `--entwickelt-mit` replaces the list by one
         // AI; with nothing recorded, the project's builder is assumed
@@ -1054,7 +1069,7 @@ enum WorkflowCommands {
                 .first { !$0.isEmpty }
                 .map { " " + UI.t(String($0.prefix(300))) } ?? ""
             UI.err("Prüfung nicht durchgeführt: \(reviewer.label) ist nicht sauber durchgelaufen (Code \(res.exitCode)).\(firstError)")
-            hintIfModelRejected(role: .pruefen, drive: reviewerName, project: project.name, model: model, interactive: false,
+            hintIfModelRejected(ctx: ctx, role: .pruefen, drive: reviewerName, project: project.name, model: model, interactive: false,
                                 exitCode: res.exitCode, since: started)
             return 1
         }
@@ -1183,7 +1198,7 @@ enum WorkflowCommands {
         }
         let started = Date()
         let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt, model: model.model)
-        hintIfModelRejected(role: .design, drive: driveName, project: project.name, model: model, interactive: true,
+        hintIfModelRejected(ctx: ctx, role: .design, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         // 126/127: the AI never ran – nothing was designed or built, so the note goes again.
         if (code == 126 || code == 127), let picked = item, let sessionNoteID {
@@ -1217,7 +1232,7 @@ enum WorkflowCommands {
         let prompt = drive.firstPrompt(brief: drive.imageBrief(description))
         let started = Date()
         let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt, model: model.model)
-        hintIfModelRejected(role: .design, drive: driveName, project: project.name, model: model, interactive: true,
+        hintIfModelRejected(ctx: ctx, role: .design, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         return code
     }

@@ -332,11 +332,20 @@ public enum DriveMessages {
         return "Modell: \(model?.value ?? DriveOverview.standardModel) (\(from))"
     }
 
+    /// ` --ki <KI>` when `drive` isn't the AI `rb antriebe modell <Rolle>` writes for without it (`roleDrive`: the AI of
+    /// the role – in the project when the command says `-p`, else for all projects); otherwise the model of another AI
+    /// would be set and the entry of `drive` would stay as it is.
+    static func kiOption(drive: DriveName, roleDrive: String?) -> String {
+        guard let roleDrive, roleDrive != drive.slug else { return "" }
+        return " --ki \(drive.slug)"
+    }
+
     /// A stored model name of the wrong form – nothing starts. `project`: the broken entry is the project's.
-    public static func invalidStoredModel(role: DriveRole, drive: DriveName, project: String?) -> String {
+    /// `roleDrive`: see `kiOption`.
+    public static func invalidStoredModel(role: DriveRole, drive: DriveName, project: String?, roleDrive: String? = nil) -> String {
         let p = project.map { " -p \(name($0))" } ?? ""
         return "Für \(role.label) mit \(drive.label) ist ein ungültiger Modellname gespeichert. Neu setzen: rb antriebe modell "
-            + "\(role.rawValue) <Modell>\(p)  (oder: … standard)"
+            + "\(role.rawValue) <Modell>\(kiOption(drive: drive, roleDrive: roleDrive))\(p)  (oder: … standard)"
     }
 
     /// The project names an AI for `role` that can't be used – nothing starts.
@@ -346,13 +355,14 @@ public enum DriveMessages {
     }
 
     /// After a start with a model that ended badly: the AI may not know the model. No second try.
+    /// `roleDrive`: see `kiOption` (the role's AI in the project when the model came from there, else for all projects).
     public static func modelMayBeUnknown(drive: DriveName, model: ModelName, role: DriveRole, source: ModelSource,
-                                         project: String?) -> String {
+                                         project: String?, roleDrive: String? = nil) -> String {
         let from = modelSourceText(role: role, source: source, project: project) ?? "--modell"
         let p: String
         if case .project = source, let project { p = " -p \(name(project))" } else { p = "" }
         return "Hinweis: \(drive.label) wurde mit dem Modell „\(model.value)“ gestartet (\(from)). Kennt \(drive.label) es nicht, "
-            + "ändere es: rb antriebe modell \(role.rawValue) <Modell>\(p)  – oder „standard“."
+            + "ändere es: rb antriebe modell \(role.rawValue) <Modell>\(kiOption(drive: drive, roleDrive: roleDrive))\(p)  – oder „standard“."
     }
 
     /// Whether a start that ended so says `modelMayBeUnknown`: a model was set, the AI ran (not 126/127) and ended with

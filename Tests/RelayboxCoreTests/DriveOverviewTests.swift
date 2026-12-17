@@ -169,6 +169,27 @@ final class DriveOverviewTests: XCTestCase {
                        + "ändere es: rb antriebe modell bauen <Modell>  – oder „standard“.")
     }
 
+    func testFixCommandsNameTheAIWhenItIsNotTheRolesAI() throws {
+        let codex = DriveName(DriveKind.codex)
+        // `rb codex V-1` while Claude Code builds: without --ki the advice would set Claude Code's model
+        XCTAssertEqual(DriveMessages.invalidStoredModel(role: .bauen, drive: codex, project: nil, roleDrive: "claude"),
+                       "Für Bauen mit ChatGPT (Codex) ist ein ungültiger Modellname gespeichert. Neu setzen: rb antriebe modell bauen "
+                       + "<Modell> --ki codex  (oder: … standard)")
+        XCTAssertEqual(DriveMessages.invalidStoredModel(role: .bauen, drive: codex, project: "wetterstation", roleDrive: "claude"),
+                       "Für Bauen mit ChatGPT (Codex) ist ein ungültiger Modellname gespeichert. Neu setzen: rb antriebe modell bauen "
+                       + "<Modell> --ki codex -p wetterstation  (oder: … standard)")
+        // the role's AI itself: no --ki
+        XCTAssertFalse(DriveMessages.invalidStoredModel(role: .bauen, drive: codex, project: nil, roleDrive: "codex").contains("--ki"))
+        let sonnet = try XCTUnwrap(ModelName("sonnet"))
+        XCTAssertEqual(DriveMessages.modelMayBeUnknown(drive: codex, model: sonnet, role: .bauen, source: .project,
+                                                       project: "wetterstation", roleDrive: "claude"),
+                       "Hinweis: ChatGPT (Codex) wurde mit dem Modell „sonnet“ gestartet (eingestellt für Bauen in wetterstation). "
+                       + "Kennt ChatGPT (Codex) es nicht, ändere es: rb antriebe modell bauen <Modell> --ki codex -p wetterstation  "
+                       + "– oder „standard“.")
+        XCTAssertFalse(DriveMessages.modelMayBeUnknown(drive: codex, model: sonnet, role: .bauen, source: .global,
+                                                       project: "w", roleDrive: "codex").contains("--ki"))
+    }
+
     func testWhenTheRejectionHintIsSaid() {
         XCTAssertTrue(DriveMessages.mayHaveRejectedModel(modelGiven: true, interactive: false, exitCode: 1, seconds: 60))
         XCTAssertTrue(DriveMessages.mayHaveRejectedModel(modelGiven: true, interactive: true, exitCode: 1, seconds: 2))
