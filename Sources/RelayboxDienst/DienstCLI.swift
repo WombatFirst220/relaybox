@@ -52,7 +52,9 @@ public enum DienstCLI {
         Command(words: ["einrichten"], usage: "rb-dienst einrichten",
                 summary: "Dienst auf diesem Server einrichten (Name, Pool, Projekte, Tagesgrenze)",
                 help: ["Fragt Name, Pool-Ordner, Daten-Ordner, Projekte, Name und E-Mail für die Commits des Dienstes und",
-                       "die Tagesgrenze. Schreibt dienst.conf (Rechte 600) und erzeugt den Zugangscode der Web-Seite."]),
+                       "die Tagesgrenze. Schreibt dienst.conf (Rechte 600) und erzeugt den Zugangscode der Web-Seite.",
+                       "Pool-Ordner leer lassen: Betrieb ohne Pool – dann fragt es je Projekt die Adresse des Repos, in dem",
+                       "sein gemeinsames Backlog liegt."]),
         Command(words: ["anmelden"], usage: "rb-dienst anmelden [claude|codex|agy|gh]",
                 summary: "Eine KI-CLI oder gh auf diesem Server anmelden",
                 help: ["Startet die eigene Anmeldung des Programms im Terminal und zeigt danach den Stand.",
@@ -187,17 +189,21 @@ public enum DienstCLI {
                 io.line("Bitte einen Namen aus Buchstaben und Ziffern eingeben.")
             }
         }
-        // pool
-        var pool = ""
-        while pool.isEmpty {
+        // pool – empty: without a pool, only at the shared backlogs in the projects' repositories (RF-66)
+        io.dim("Ohne Pool-Ordner (leer lassen) baut der Dienst nur Projekte mit gemeinsamem Backlog im Repo.")
+        var pool: String?
+        while pool == nil {
             guard let answer = io.ask("Pool-Ordner:", default: existing?.values["POOL"] ?? "") else { return abort() }
             let expanded = RelayboxConfig.expandTilde(answer)
-            if PathRules.isAbsolute(expanded), !answer.contains("\""), !answer.contains(where: \.isNewline) {
+            if answer.trimmingCharacters(in: .whitespaces).isEmpty {
+                pool = ""
+            } else if PathRules.isAbsolute(expanded), !answer.contains("\""), !answer.contains(where: \.isNewline) {
                 pool = answer
             } else {
-                io.line("Bitte einen absoluten Pfad eingeben (z. B. /pool).")
+                io.line("Bitte einen absoluten Pfad eingeben (z. B. /pool) – oder leer lassen für den Betrieb ohne Pool.")
             }
         }
+        let withoutPool = (pool ?? "").isEmpty
         // data folder
         let dataDefault = existing?.values["DATEN"]
             ?? env.stateDir.appendingPathComponent("dienst").path
@@ -216,6 +222,24 @@ public enum DienstCLI {
                                           default: existing?.values["PROJEKTE"] ?? "") else { return abort() }
         let projects = projectsAnswer.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && PoolPath.isSafeComponent($0) && !$0.contains("\"") }
+        // without a pool: the repository of each project (its shared backlog lies there)
+        var repositories: [(String, String)] = []
+        if withoutPool {
+            for project in projects {
+                var address = ""
+                while address.isEmpty {
+                    guard let answer = io.ask("Repo-Adresse von \(project) (dort liegt sein gemeinsames Backlog):",
+                                              default: existing?.repository(project: project) ?? "") else { return abort() }
+                    let clean = answer.trimmingCharacters(in: .whitespaces)
+                    if !clean.isEmpty, !clean.hasPrefix("-"), !clean.contains("\""), !clean.contains(where: { $0.isNewline || $0 == " " }) {
+                        address = clean
+                    } else {
+                        io.line("Bitte die Adresse des Repos eingeben (z. B. https://github.com/beispiel/\(project).git).")
+                    }
+                }
+                repositories.append(("PROJEKT.\(project).REPO", address))
+            }
+        }
         // git identity
         guard let gitName = io.ask("Name für die Commits des Dienstes:",
                                    default: existing?.gitName ?? "Relaybox-Dienst \(name)") else { return abort() }
@@ -242,10 +266,10 @@ public enum DienstCLI {
             if limit == nil { io.line("Bitte eine ganze Zahl ab 0 eingeben (0 = keine Grenze).") }
         }
         let answers: [(String, String)] = [
-            ("NAME", name), ("POOL", pool), ("DATEN", data), ("PROJEKTE", projects.joined(separator: ",")),
+            ("NAME", name), ("POOL", pool ?? ""), ("DATEN", data), ("PROJEKTE", projects.joined(separator: ",")),
             ("GIT_NAME", gitName.replacingOccurrences(of: "\"", with: "")), ("GIT_EMAIL", gitEmail),
             ("LAEUFE_PRO_TAG", String(limit ?? DienstConfig.defaultRunsPerDay)),
-        ]
+        ] + repositories
         do {
             try PrivateFiles.makeFolder(url.deletingLastPathComponent())
             if let raw = try? String(contentsOf: url, encoding: .utf8) {
@@ -414,7 +438,8 @@ public enum DienstCLI {
         let io = env.io
         io.line(io.bold("Relaybox-Dienst") + (config.name.map { " „\($0)“" } ?? " (ohne Namen – rb-dienst einrichten)"))
         io.info("Konfiguration: \(url.path)")
-        io.info("Pool-Ordner: \(config.pool ?? "nicht eingetragen")")
+        io.info(config.withoutPool ? "Pool-Ordner: keiner – Betrieb ohne Pool (Projekte aus PROJEKT.<Name>.REPO)"
+                    : "Pool-Ordner: \(config.pool ?? "")")
         io.info("Daten-Ordner: \(config.dataDir ?? "nicht eingetragen")")
         let projects = config.projects.map(TerminalText.line)
         io.info("Projekte: \(projects.isEmpty ? "keine eingetragen" : projects.joined(separator: ", "))")
@@ -433,7 +458,8 @@ public enum DienstCLI {
             }
         }
         var beat = ""
-        if let name = config.name, let path = config.pool,
+        let poolPath = config.pool ?? config.dataDir.map { DienstWithoutPool.poolFolder(data: URL(fileURLWithPath: $0)).path }
+        if let name = config.name, let path = poolPath,
            let status = (try? TaskPool(poolPath: path, machineName: name, stateDir: env.stateDir).dienstStatuses())?
             .first(where: { $0.name == name }), let heartbeat = status.heartbeat {
             let formatter = DateFormatter()
@@ -492,7 +518,8 @@ public enum DienstCLI {
             defer { daemon.stop() }
             // SIGTERM (service manager, docker stop) and Ctrl-C: stop the AI, keep the intermediate state, end with 0
             env.onTermination? { daemon.terminate() }
-            io.ok("Relaybox-Dienst „\(daemon.name)“ läuft (Pool \(config.pool ?? "")). Beenden: Strg-C")
+            io.ok("Relaybox-Dienst „\(daemon.name)“ läuft " + (daemon.withoutPool ? "ohne Pool (gemeinsame Backlogs in den Repos)"
+                : "(Pool \(config.pool ?? ""))") + ". Beenden: Strg-C")
             let web = startWeb(config: config, configURL: url, daemon: daemon, io: io)
             defer { web?.stop() }
             daemon.run(now: env.now, sleep: env.sleep, shouldStop: env.shouldStop, log: { io.warn($0) })

@@ -390,7 +390,8 @@ zusätzlich den **Relaybox-Dienst** (`rb-dienst`) betreiben – ein getrenntes, 
 deiner Wahl (Linux, z. B. im Docker- oder LXC-Container). Er baut nur in Projekten, die es ausdrücklich erlauben, lässt
 jedes Ergebnis von einer KI eines anderen Herstellers prüfen, lädt einen eigenen Zweig hoch und übernimmt nie selbst.
 Aufträge gibt man mit `rb freigeben`, im Cockpit mit `b`, in der Mac-App oder vom Handy über seine kleine Web-Seite
-(nur im eigenen VPN). Einrichten, Sicherheit und Betrieb: [docs/dienst.md](docs/dienst.md).
+(nur im eigenen VPN). Liegt das Backlog eines Projekts gemeinsam im Repo, kommt der Dienst auch ganz ohne Pool aus.
+Einrichten, Sicherheit und Betrieb: [docs/dienst.md](docs/dienst.md).
 
 ## Tasten im Cockpit
 

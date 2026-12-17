@@ -490,7 +490,7 @@ public final class DienstRun: @unchecked Sendable {
                         ready: [DriveKind: AIRunner.FoundTool]) -> Result<DriveKind, DienstRunProblem> {
         let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
         let wished: DriveKind?
-        switch DienstDrives.resolve(project: project, permission: permission, poolDrives: pool.drives(project: project)).review {
+        switch DienstDrives.resolve(project: project, permission: permission, poolDrives: DienstDrives.poolDrives(pool, project: project, withoutPool: config.withoutPool)).review {
         case .failure(let problem): return .failure(problem)
         case .success(let kind): wished = kind
         }
@@ -509,7 +509,7 @@ public final class DienstRun: @unchecked Sendable {
     func reviewModel(project: String, reviewer: DriveKind) -> Result<ModelName?, DienstRunProblem> {
         let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
         return DienstDrives.checkedModel(role: .pruefen, drive: reviewer, project: project, permission: permission,
-                                         poolModels: pool.loadOrganization().models, config: config)
+                                         poolModels: DienstDrives.poolModels(pool, withoutPool: config.withoutPool), config: config)
     }
 
     /// The review call of the dienst: `AIRunner.arguments(…, mode: .answer(allowCommands: true, writableSandbox: true))`

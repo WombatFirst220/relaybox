@@ -8,6 +8,10 @@ import RelayboxCore
 /// foreground until it is ended (`terminate`, SIGTERM): a running build is stopped, its intermediate state kept and the
 /// run file left `wartet` for the next start, which takes it up first (`DienstRun.resume`). While the pool can't be
 /// reached (or was moved) no new run begins.
+///
+/// Shared backlogs are carried every 60 seconds (`syncInterval`), so releases made elsewhere are seen. Without a pool
+/// (`POOL` empty, RF-66) the dienst works at the shared backlogs of its projects only (`DienstWithoutPool`): its pool is
+/// the local folder `DATEN/pool`, where it enters the projects and connects their backlogs itself.
 public final class DienstDaemon: @unchecked Sendable {
     public static let lockFileName = "dienst.lock"
     public static let instanceFileName = "instanz"
@@ -17,6 +21,8 @@ public final class DienstDaemon: @unchecked Sendable {
     public static let loginInterval: TimeInterval = 60 * 60
     /// How often the dienst looks for released items (and catches up owed notes) while it isn't building.
     public static let pollInterval: TimeInterval = 30
+    /// How often shared backlogs are carried (fetched) to see releases made elsewhere.
+    public static let syncInterval: TimeInterval = 60
 
     public let name: String
     public let instance: String
@@ -47,11 +53,18 @@ public final class DienstDaemon: @unchecked Sendable {
     private var activeRunner: DienstRun?
     /// The sentence why the pool can't be used, said once in the log (nil: reachable).
     private var poolProblem: String?
+    /// When shared backlogs were last carried (`syncInterval`).
+    private var lastSync: Date?
+    /// Per project the sentence why its shared backlog couldn't be carried – said once in the log, not every minute.
+    private var syncProblems: [String: String] = [:]
+    /// True without a pool (`POOL` empty): the projects come from `PROJEKT.<Name>.REPO` (RF-66).
+    public var withoutPool: Bool { config.withoutPool }
 
     /// Why the dienst can't start – each with the sentence for the terminal.
     public enum StartProblem: Error, Equatable {
         case noName
-        case noPool
+        /// Without a pool (`POOL` empty) no project of `PROJEKTE` has a repository address.
+        case noRepositoryWithoutPool
         case noData
         case dataFolder(String)
         case poolMissing(String)
@@ -61,7 +74,9 @@ public final class DienstDaemon: @unchecked Sendable {
         public var message: String {
             switch self {
             case .noName: "Der Relaybox-Dienst braucht einen Namen. Einrichten: rb-dienst einrichten"
-            case .noPool: "Es ist kein Pool-Ordner eingetragen (POOL). Einrichten: rb-dienst einrichten"
+            case .noRepositoryWithoutPool:
+                "Ohne Pool-Ordner (POOL ist leer) braucht der Dienst für jedes Projekt eine Repo-Adresse "
+                    + "(PROJEKT.<Name>.REPO in dienst.conf). Einrichten: rb-dienst einrichten"
             case .noData: "Für Arbeitskopien und Protokolle ist kein Ordner eingetragen (DATEN). Einrichten: rb-dienst einrichten"
             case .dataFolder(let why): "Der Daten-Ordner lässt sich nicht benutzen: \(why)"
             case .poolMissing(let path): "Pool-Ordner nicht gefunden: \(path)"
@@ -89,18 +104,30 @@ public final class DienstDaemon: @unchecked Sendable {
 
     /// Checks everything a start needs and takes the lock: a name, a pool that is there, the data folder; no other
     /// process here holds `DATEN/dienst.lock`; no other dienst under this name gave a sign of life in the last
-    /// 15 minutes (`DienstStatus.isAlive`, another `instanz`).
+    /// 15 minutes (`DienstStatus.isAlive`, another `instanz`). Without a pool: at least one project with a repository
+    /// address; the local pool `DATEN/pool` is made and the projects are entered there (`DienstWithoutPool.prepare` –
+    /// the backlogs are fetched by the first round of work, not here).
     public static func prepare(configURL: URL, config: DienstConfig, programs: DienstPrograms, stateDir: URL,
                                now: Date, environment: [String: String] = ProcessInfo.processInfo.environment)
         -> Result<DienstDaemon, StartProblem> {
         guard let name = config.name else { return .failure(.noName) }
-        guard let poolPath = config.pool else { return .failure(.noPool) }
+        if config.withoutPool, !config.projects.contains(where: { DienstWithoutPool.configProblem(project: $0, config: config) == nil }) {
+            return .failure(.noRepositoryWithoutPool)
+        }
         guard let dataPath = config.dataDir else { return .failure(.noData) }
         guard PathRules.isAbsolute(dataPath) else { return .failure(.dataFolder("DATEN muss ein absoluter Pfad sein.")) }
         let data = URL(fileURLWithPath: dataPath)
         do { try PrivateFiles.makeFolder(data) } catch { return .failure(.dataFolder(error.localizedDescription)) }
-        let root = URL(fileURLWithPath: poolPath)
-        guard (try? PoolFile.folderExists(root)) ?? true else { return .failure(.poolMissing(poolPath)) }
+        let poolPath: String
+        if let configured = config.pool {
+            poolPath = configured
+            let root = URL(fileURLWithPath: poolPath)
+            guard (try? PoolFile.folderExists(root)) ?? true else { return .failure(.poolMissing(poolPath)) }
+        } else {
+            let local = DienstWithoutPool.poolFolder(data: data)
+            do { try PrivateFiles.makeFolder(local) } catch { return .failure(.dataFolder(error.localizedDescription)) }
+            poolPath = local.path
+        }
         let lockURL = data.appendingPathComponent(lockFileName)
         let held: FileLock
         do {
@@ -112,6 +139,7 @@ public final class DienstDaemon: @unchecked Sendable {
         let instance: String
         do { instance = try instanceID(data: data) } catch { return .failure(.dataFolder(error.localizedDescription)) }
         let pool = TaskPool(poolPath: poolPath, machineName: name, stateDir: stateDir)
+        if config.withoutPool { DienstWithoutPool.prepare(config: config, pool: pool) }
         if let other = (try? pool.dienstStatuses())?.first(where: { $0.name == name }), other.isAlive(now: now),
            other.instance != nil, other.instance != instance {
             return .failure(.nameTaken(name))
@@ -151,6 +179,7 @@ public final class DienstDaemon: @unchecked Sendable {
         let programs = self.programs
         return DienstQueue(name: name, projects: config.projects, pool: pool, journal: journal, limit: limit,
                            settleSeconds: config.settleSeconds, clock: clock, sleep: sleep, config: config,
+                           withoutPool: config.withoutPool,
                            signedOut: { drive in
                                guard let program = DienstLoginProgram(rawValue: drive.cliSlug) else { return false }
                                if case .loggedOut = program.state(programs: programs) { return true }
@@ -281,6 +310,7 @@ public final class DienstDaemon: @unchecked Sendable {
         if poolProblem != nil, lastError == poolProblem { lastError = nil }
         poolProblem = nil
         stateLock.unlock()
+        syncSharedBacklogs(now: now(), log: log)
         runner.catchUp()
         var ran = false
         for stale in runner.staleRuns(projects: config.projects) where !isTerminating {
@@ -294,6 +324,41 @@ public final class DienstDaemon: @unchecked Sendable {
         log("\(claim.item.tag) (\(claim.project)): Bau beginnt mit \(claim.drive.label).")
         finished(runner.run(claim), tag: claim.item.tag, project: claim.project, now: now, log: log)
         return true
+    }
+
+    /// Carries the shared backlogs of `PROJEKTE` at most every `syncInterval` (a release made elsewhere reaches this
+    /// copy only so); without a pool also enters the projects and fetches backlogs that aren't here yet
+    /// (`DienstWithoutPool.bringUpToDate`). A backlog that can't be carried (no network …) is said once in the log –
+    /// never as a note at an item; nothing is claimed in it meanwhile (`DienstQueue.claimCarry`).
+    func syncSharedBacklogs(now: Date, log: (String) -> Void) {
+        if let last = lastSync, now.timeIntervalSince(last) < Self.syncInterval { return }
+        lastSync = now
+        var problems: [String: String] = [:]
+        if withoutPool {
+            problems = DienstWithoutPool.bringUpToDate(config: config, pool: pool)
+        } else {
+            for project in config.projects where PoolPath.isSafeComponent(project) {
+                let status = SharedBacklog.status(project: project, pool: pool)
+                guard status.isShared else { continue }
+                if status.issue != nil {
+                    if let result = SharedBacklog.bringUpToDate(project: project, pool: pool), !result.ok {
+                        problems[project] = result.message
+                    }
+                    continue
+                }
+                let result = SharedBacklog.sync(project: project, in: SharedBacklog.copyDir(project: project, stateDir: pool.stateDir),
+                                                branch: status.branch, pool: pool)
+                if !result.ok { problems[project] = result.message }
+            }
+            pool.forgetBacklogPlaces()
+        }
+        for (project, sentence) in problems.sorted(by: { $0.key < $1.key }) where syncProblems[project] != sentence {
+            log(TerminalText.line(sentence))
+        }
+        for project in syncProblems.keys where problems[project] == nil {
+            log("\(TerminalText.line(project)): Das gemeinsame Backlog ist wieder abgeglichen.")
+        }
+        syncProblems = problems
     }
 
     /// After a run: the error for the sign of life, the line for the terminal, the sign of life.

@@ -253,6 +253,7 @@ enum DienstCommands {
             print("  \(UI.dim("Für ein Projekt erlauben: rb dienst erlauben <Name> · Vorhaben freigeben: rb freigeben <V-Nr>"))")
             print("  \(UI.dim("Die Tagesgrenze stellt nur der Server ein (rb-dienst laeufe oder seine Web-Seite)."))")
         }
+        print("  \(UI.dim(DienstStatus.withoutPoolHint))")
         print()
         return 0
     }

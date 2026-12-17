@@ -34,6 +34,17 @@ public enum DienstDrives {
                         document: core.document.mapError(problem), sources: core.sources)
     }
 
+    /// What applies to `project` in the dienst's pool (`TaskPool.drives(project:)`) – nil without a pool (RF-66): then
+    /// the AI roles come only from `dienst.json`.
+    public static func poolDrives(_ pool: TaskPool, project: String, withoutPool: Bool) -> EffectiveDrives? {
+        withoutPool ? nil : pool.drives(project: project)
+    }
+
+    /// The models of the dienst's pool (`organize.json › modelle`, `modelleJeProjekt`) – nil without a pool.
+    public static func poolModels(_ pool: TaskPool, withoutPool: Bool) -> ModelSettings? {
+        withoutPool ? nil : pool.loadOrganization().models
+    }
+
     /// `Für <Rolle> ist in <Projekt> eine KI eingetragen, die hier nicht geht.`
     static func invalidDrive(_ role: DriveRole, project: String) -> DienstRunProblem {
         DienstRunProblem(DienstChoice.invalidDrive(role, project: project).sentence)

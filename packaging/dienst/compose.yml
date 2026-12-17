@@ -3,6 +3,7 @@
 # Vorher in einer Datei .env neben dieser Datei (oder in der Umgebung) setzen:
 #   VPN_ADRESSE=<VPN-Adresse dieses Servers>   z. B. seine Tailscale-Adresse – nur dort ist die Web-Seite erreichbar
 #   POOL_ORDNER=/pfad/zum/pool                 der Pool-Ordner, den ein Sync-Programm auf diesem Server abgleicht
+#                                              (Betrieb ohne Pool: die Zeile unter volumes weglassen, docs/dienst.md)
 # Einrichten, anmelden, prüfen, starten:
 #   docker compose run --rm dienst einrichten
 #   docker compose run --rm dienst anmelden claude

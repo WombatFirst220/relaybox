@@ -179,8 +179,8 @@ public final class DienstSite: @unchecked Sendable {
     /// or the sentence why it wouldn't.
     func driveLines(project: String) -> [String] {
         let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
-        let resolved = DienstDrives.resolve(project: project, permission: permission, poolDrives: pool.drives(project: project))
-        let models = pool.loadOrganization().models
+        let resolved = DienstDrives.resolve(project: project, permission: permission, poolDrives: DienstDrives.poolDrives(pool, project: project, withoutPool: config.withoutPool))
+        let models = DienstDrives.poolModels(pool, withoutPool: config.withoutPool)
         func line(_ role: DriveRole, _ drive: DriveKind) -> String {
             switch DienstDrives.checkedModel(role: role, drive: drive, project: project, permission: permission,
                                              poolModels: models, config: config) {

@@ -46,7 +46,7 @@ Der Dienst läuft unter Linux (oder macOS), nicht unter Windows. Er braucht `git
 
 **Erste Schritte** – gleich, wo der Dienst läuft:
 
-1. `rb-dienst einrichten` – fragt Name, Pool-Ordner, Daten-Ordner, Projekte, Name und E-Mail für die Commits und die Tagesgrenze; schreibt `dienst.conf` (Rechte 600) und erzeugt den Zugangscode der Web-Seite (wird einmal angezeigt).
+1. `rb-dienst einrichten` – fragt Name, Pool-Ordner (leer: [ohne Pool](#betrieb-ohne-pool)), Daten-Ordner, Projekte, Name und E-Mail für die Commits und die Tagesgrenze; schreibt `dienst.conf` (Rechte 600) und erzeugt den Zugangscode der Web-Seite (wird einmal angezeigt).
 2. `rb-dienst anmelden claude` (und `codex`, `agy`, `gh` – je nachdem, was installiert ist; siehe [Anmelden](#anmelden)).
 3. `rb-dienst pruefen` – Selbsttest ohne KI-Auftrag: Rechte, Pool, git, KI-CLIs, Erlaubnis je Projekt, Zugriff aufs Repo.
 4. `rb-dienst start` – läuft im Vordergrund; für den Dauerbetrieb über Docker oder systemd (unten).
@@ -111,6 +111,29 @@ Der Dienst ist ein weiterer Rechner am Pool: Er braucht den Pool-Ordner als gew�
 - **Syncthing** läuft ohne Bildschirm und hält alle Dateien immer vollständig vor – der einfachste Weg (auf dem Server oder im Gastrechner des Containers; den Ordner dann nach `/pool` einhängen).
 - **Nextcloud/ownCloud:** mit dem Befehlszeilen-Programm (`nextcloudcmd` bzw. `owncloudcmd`) regelmäßig abgleichen, ohne virtuelle Dateien.
 - **kDrive, iCloud Drive, OneDrive, Dropbox, Google Drive:** Ob und wie ein Abgleich ohne Bildschirm auf einem Linux-Server geht, ist für Relaybox nicht belegt – das wird nicht zugesagt. Platzhalter, die erst bei Bedarf geladen werden, erkennt der Dienst wie `rb` und öffnet sie nicht; damit kann er aber nicht bauen.
+- **Ohne Pool:** Liegt das Backlog des Projekts gemeinsam im Repo, braucht der Dienst den Pool gar nicht – siehe [Betrieb ohne Pool](#betrieb-ohne-pool).
+
+### Betrieb ohne Pool
+
+Hat der Server keinen Zugang zum Pool (der Abgleichdienst hat keinen Client für Linux, oder der Dienst baut für ein Team), arbeitet er nur mit **gemeinsamen Backlogs im Repo**. Dafür bleibt `POOL` leer, und je Projekt steht die Adresse des Repos in `dienst.conf` – das Projekt muss in Relaybox ein gemeinsames Backlog haben (`rb projekt backlog <Projekt> gemeinsam`):
+
+```
+POOL=""
+PROJEKTE="wetterstation"
+PROJEKT.wetterstation.REPO="https://github.com/beispiel/wetterstation.git"
+# nur wenn das Backlog nicht auf dem Standard-Zweig liegt:
+PROJEKT.wetterstation.ZWEIG="relaybox/backlog"
+```
+
+`rb-dienst einrichten` fragt bei leerem Pool-Ordner je Projekt nach dieser Adresse.
+
+- Der Dienst legt sich unter `DATEN/pool` einen eigenen, lokalen Ordner an (wird mit nichts abgeglichen), trägt dort die Projekte ein und holt ihre Backlogs aus dem Repo.
+- **Abgleich alle 60 Sekunden.** Ein Vorhaben belegen heißt: Lauf-Datei schreiben, als Änderung auf den Backlog-Zweig hochladen. Wird das Hochladen abgewiesen, war jemand schneller – der Dienst zieht sich zurück.
+- **Ohne Netz** belegt der Dienst nichts und schreibt nichts ans Vorhaben; im Protokoll steht einmal, dass der Git-Server nicht erreichbar ist, und wieder, sobald es klappt.
+- Das **Lebenszeichen** bleibt lokal auf dem Server – es kommt nie auf den Backlog-Zweig (sonst wüchse dessen Verlauf alle fünf Minuten). Die Lauf-Datei wird nur beim Wechsel der Phase geschrieben. Darum erscheinen Dienste ohne Pool nicht unter `rb dienst`; ihren Zustand zeigen die Notizen am Vorhaben.
+- Die **KI-Rollen** kommen nur aus `dienst.json` des Projekts (`rb dienst ki bauen|pruefen <KI>`); Voreinstellungen aus einem Pool gibt es hier nicht.
+- `rb-dienst pruefen` sieht nach, ob das Repo erreichbar ist und der Backlog-Zweig dort liegt.
+- **Mit Docker** die Zeile mit `POOL_ORDNER` unter `volumes` in `compose.yml` weglassen; der Pool-Ordner wird dann nicht gebraucht.
 
 ## Anmelden
 
@@ -186,7 +209,7 @@ In der Mac-App steht dasselbe im Kontextmenü des Projekts unter „Relaybox-Die
 
 ## Betrieb
 
-`rb-dienst start` läuft im Vordergrund, bis er beendet wird. Alle 30 Sekunden sieht er nach, ob ein Vorhaben für ihn freigegeben ist, und baut immer nur eins zur selben Zeit:
+`rb-dienst start` läuft im Vordergrund, bis er beendet wird. Alle 30 Sekunden sieht er nach, ob ein Vorhaben für ihn freigegeben ist, und baut immer nur eins zur selben Zeit; gemeinsame Backlogs holt er dafür alle 60 Sekunden vom Git-Server:
 
 1. **Vorbereiten:** eigene Arbeitskopie je Projekt unter `DATEN/arbeit/<Projekt>`, neuer Zweig `relaybox/dienst/<V-Nr>` vom Standardzweig.
 2. **Bauen** mit der Bau-KI, ohne Rückfragen; der Dienst prüft danach selbst, ob wirklich etwas geändert und lokal committet wurde.
@@ -224,6 +247,7 @@ Kann der Dienst ein Ergebnis nicht in den Pool schreiben (der Pool ist umgezogen
 - **Doppelt bauen im seltenen Fall:** Belegt der Dienst ein Vorhaben, wartet er die Setzzeit ab (`SETZZEIT_SEK`, Standard 30 Sekunden) und sieht nach, ob jemand anderes schneller war. Braucht der Abgleich des Pools länger als diese Zeit, kann es passieren, dass ein Mensch und der Dienst (oder zwei Dienste) dasselbe Vorhaben bauen. Das kostet Geld, zerstört aber nichts – jeder arbeitet auf seinem eigenen Zweig.
 - **Unbelegte KI-Aufrufe:** siehe [Anmelden](#anmelden) – bis zum Beleg im echten Lauf baut der Dienst nur mit `UNBELEGTE_KI="ja"`.
 - **Claude Design** gibt es im Dienst nicht (braucht eine Sitzung im Terminal); **GitHub Copilot** baut im Dienst nie.
+- **Ohne Pool** sieht niemand das Lebenszeichen des Dienstes; `rb dienst` listet ihn nicht ([Betrieb ohne Pool](#betrieb-ohne-pool)).
 - **Kein Windows:** `rb-dienst` wird unter Windows nicht gebaut.
 
 ## Störungen

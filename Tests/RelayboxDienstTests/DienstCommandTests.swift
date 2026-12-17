@@ -127,6 +127,30 @@ final class DienstCommandTests: XCTestCase {
         XCTAssertEqual(again, text.replacingOccurrences(of: "LAEUFE_PRO_TAG=\"10\"", with: "LAEUFE_PRO_TAG=\"7\""))
     }
 
+    func testSetUpWithoutPoolAsksForTheRepositoryOfEachProject() throws {
+        let scratch = try DienstScratch()
+        try FileManager.default.removeItem(at: scratch.configDir)
+        scratch.answers = ["bauserver", "", "", "wetterstation, garten", "-x", "https://github.com/beispiel/wetterstation.git",
+                           "https://github.com/beispiel/garten.git", "", "bauserver@users.noreply.example", ""]
+        XCTAssertEqual(scratch.run("einrichten"), 0, scratch.errorOutput)
+        let config = try XCTUnwrap(DienstConfig.load(from: scratch.configURL, environment: [:]))
+        XCTAssertTrue(config.withoutPool)
+        XCTAssertEqual(config.repository(project: "wetterstation"), "https://github.com/beispiel/wetterstation.git")
+        XCTAssertEqual(config.repository(project: "garten"), "https://github.com/beispiel/garten.git")
+        XCTAssertEqual(config.backlogBranch(project: "garten"), BacklogSetting.defaultBranch)
+        XCTAssertTrue(scratch.output.contains("Bitte die Adresse des Repos eingeben"), "„-x“ is no address")
+
+        scratch.run("status")
+        XCTAssertTrue(scratch.output.contains("Pool-Ordner: keiner – Betrieb ohne Pool"), scratch.output)
+
+        // a second run offers the addresses as they are
+        scratch.answers = ["", "", "", "", "", "", "", "", ""]
+        XCTAssertEqual(scratch.run("einrichten"), 0, scratch.errorOutput)
+        let again = try XCTUnwrap(DienstConfig.load(from: scratch.configURL, environment: [:]))
+        XCTAssertEqual(again.repository(project: "garten"), "https://github.com/beispiel/garten.git")
+        XCTAssertTrue(again.withoutPool)
+    }
+
     func testSetUpLimitWordsAndRetries() throws {
         let scratch = try DienstScratch()
         scratch.answers = setUpAnswers(limit: "keine")

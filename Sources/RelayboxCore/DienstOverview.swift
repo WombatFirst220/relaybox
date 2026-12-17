@@ -113,6 +113,9 @@ public extension DienstRunRecord {
 }
 
 public extension DienstStatus {
+    /// Under the list of `rb dienst`: a dienst without a pool (RF-66) writes no sign of life anyone else could read.
+    static let withoutPoolHint = "Dienste ohne Pool erscheinen hier nicht – ihren Zustand zeigt das Vorhaben."
+
     /// „seit weniger als einer Minute“, „seit 1 Minute“, „seit 12 Minuten“.
     static func sinceText(_ since: Date, now: Date) -> String {
         let minutes = max(0, Int(now.timeIntervalSince(since) / 60))

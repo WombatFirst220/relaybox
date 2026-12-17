@@ -50,7 +50,8 @@ public final class DienstRunLimit: @unchecked Sendable {
 /// another dienst's claim lies there, a person (another machine) started building after the release, or the release
 /// was taken back or a stop asked for, the dienst withdraws (deletes its file, writes no note). Otherwise
 /// `[dienst:start:<Dienst>]` and `[entwickelt-mit:<KI>]` go into the item in one update, and the stage becomes
-/// „Bauen“. For a shared backlog the copy is carried before and after instead of the waiting time.
+/// „Bauen“. For a shared backlog the copy is carried before and after instead of the waiting time – the claim is a commit
+/// on the backlog branch, and without the server (no network) nothing is claimed and nothing noted (RF-66).
 public final class DienstQueue: @unchecked Sendable {
     /// A released item for this dienst.
     public struct Candidate: Equatable, Sendable {
@@ -88,15 +89,21 @@ public final class DienstQueue: @unchecked Sendable {
     let sleep: (TimeInterval) -> Void
     let isShared: (String) -> Bool
     let carry: (String) -> Void
+    /// Carries a shared backlog for a claim: true only when it reached the server (fetched and – if anything waited –
+    /// uploaded). Without network nothing is claimed: no run, no note (RF-66).
+    let claimCarry: (String) -> Bool
     /// The local configuration – for `MODELLE_ERLAUBT`.
     let config: DienstConfig
+    /// True for a dienst without a pool (RF-66): the AI roles come only from `dienst.json`, never from the local pool.
+    let withoutPool: Bool
     /// True when the AI is installed here but no longer signed in – asked before every claim (RF-59).
     let signedOut: (DriveKind) -> Bool
 
     public init(name: String, projects: [String], pool: TaskPool, journal: DienstJournal, limit: DienstRunLimit,
                 settleSeconds: Int, clock: @escaping () -> Date = Date.init,
                 sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
-                isShared: ((String) -> Bool)? = nil, carry: ((String) -> Void)? = nil, config: DienstConfig = DienstConfig(),
+                isShared: ((String) -> Bool)? = nil, carry: ((String) -> Void)? = nil,
+                claimCarry: ((String) -> Bool)? = nil, config: DienstConfig = DienstConfig(), withoutPool: Bool = false,
                 signedOut: @escaping (DriveKind) -> Bool = { _ in false }) {
         self.name = name
         self.projects = projects
@@ -108,7 +115,16 @@ public final class DienstQueue: @unchecked Sendable {
         self.sleep = sleep
         self.isShared = isShared ?? Self.sharedCheck(pool: pool)
         self.carry = carry ?? Self.carrier(pool: pool)
+        if let claimCarry {
+            self.claimCarry = claimCarry
+        } else if let carry {
+            // a carrying of the caller's (tests): taken as reaching the server
+            self.claimCarry = { carry($0); return true }
+        } else {
+            self.claimCarry = Self.checkedCarrier(pool: pool)
+        }
         self.config = config
+        self.withoutPool = withoutPool
         self.signedOut = signedOut
     }
 
@@ -124,6 +140,16 @@ public final class DienstQueue: @unchecked Sendable {
             guard status.isShared, status.issue == nil else { return }
             _ = SharedBacklog.sync(project: project, in: SharedBacklog.copyDir(project: project, stateDir: pool.stateDir),
                                    branch: status.branch, pool: pool)
+        }
+    }
+
+    /// Carries like `carrier` and says whether the server was reached (the shared backlog is up to date with it).
+    static func checkedCarrier(pool: TaskPool) -> (String) -> Bool {
+        { project in
+            let status = SharedBacklog.status(project: project, pool: pool)
+            guard status.isShared, status.issue == nil else { return false }
+            return SharedBacklog.sync(project: project, in: SharedBacklog.copyDir(project: project, stateDir: pool.stateDir),
+                                      branch: status.branch, pool: pool).ok
         }
     }
 
@@ -202,14 +228,14 @@ public final class DienstQueue: @unchecked Sendable {
     /// in and confirmed is checked when the run begins.
     func buildDrive(project: String) -> Result<(drive: DriveKind, model: ModelName?), DienstRunProblem> {
         let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
-        let resolved = DienstDrives.resolve(project: project, permission: permission, poolDrives: pool.drives(project: project))
+        let resolved = DienstDrives.resolve(project: project, permission: permission, poolDrives: DienstDrives.poolDrives(pool, project: project, withoutPool: withoutPool))
         let drive: DriveKind
         switch resolved.build {
         case .failure(let problem): return .failure(problem)
         case .success(let kind): drive = kind
         }
         switch DienstDrives.checkedModel(role: .bauen, drive: drive, project: project, permission: permission,
-                                         poolModels: pool.loadOrganization().models, config: config) {
+                                         poolModels: DienstDrives.poolModels(pool, withoutPool: withoutPool), config: config) {
         case .failure(let problem): return .failure(problem)
         case .success(let model): return .success((drive, model))
         }
@@ -227,8 +253,8 @@ public final class DienstQueue: @unchecked Sendable {
         let project = candidate.project
         let shared = isShared(project)
         if shared {
-            carry(project)
-            guard recheck(candidate) != nil else { return nil }
+            // the claim is a commit on the backlog branch: without the server nothing is claimed (and nothing noted)
+            guard claimCarry(project), recheck(candidate) != nil else { return nil }
         }
         let drive: DriveKind
         let model: ModelName?
@@ -255,7 +281,16 @@ public final class DienstQueue: @unchecked Sendable {
                                      phase: .wartet, since: started, heartbeat: started, buildDrive: drive.cliSlug,
                                      buildModel: model?.value)
         do { try pool.writeDienstRun(record, project: project) } catch { return nil }
-        if shared { carry(project) } else { sleep(TimeInterval(settleSeconds)) }
+        if shared {
+            // the run file has to reach the server; when it doesn't, someone may have been quicker – or the network
+            // went away: withdraw quietly
+            guard claimCarry(project) else {
+                withdraw(candidate, shared: shared)
+                return nil
+            }
+        } else {
+            sleep(TimeInterval(settleSeconds))
+        }
         guard recheck(candidate) != nil else {
             withdraw(candidate, shared: shared)
             return nil

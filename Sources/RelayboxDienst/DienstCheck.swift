@@ -27,10 +27,17 @@ public enum DienstCheck {
         var lines = rights(configURL: configURL)
         lines += settings(config)
         lines += dataFolder(config)
-        let poolLines = pool(config, stateDir: stateDir)
-        lines += poolLines.lines
-        lines += tools(programs: programs)
-        lines += projects(config, pool: poolLines.pool, programs: programs)
+        if config.withoutPool {
+            lines.append(DienstCheckLine(.ok, "Betrieb ohne Pool: Die Projekte kommen aus PROJEKT.<Name>.REPO, ihre Vorhaben "
+                + "aus dem gemeinsamen Backlog im Repo."))
+            lines += tools(programs: programs)
+            lines += projectsWithoutPool(config, programs: programs, stateDir: stateDir)
+        } else {
+            let poolLines = pool(config, stateDir: stateDir)
+            lines += poolLines.lines
+            lines += tools(programs: programs)
+            lines += projects(config, pool: poolLines.pool, programs: programs)
+        }
         if let rejected = lastRejected(config) {
             lines.append(DienstCheckLine(.warn, "Zuletzt abgewiesen: \(rejected) (nicht in ERLAUBTE_NETZE)"))
         }
@@ -214,7 +221,7 @@ public enum DienstCheck {
                     lines.append(DienstCheckLine(.ok, "\(shown): Bauen ist auf beiden Seiten erlaubt."))
                 } else {
                     lines.append(DienstCheckLine(.fail, "\(shown): Das Projekt erlaubt „\(name)“ das Bauen nicht "
-                        + "(in Relaybox: rb dienst erlauben \(name) -p \(shown))."))
+                        + "(in Relaybox: rb -p \(shown) dienst erlauben \(name))."))
                 }
             } catch {
                 lines.append(DienstCheckLine(.fail, "\(shown): Die Erlaubnis (dienst.json) lässt sich nicht lesen – \(error.localizedDescription)"))
@@ -225,6 +232,61 @@ public enum DienstCheck {
         for entry in entries where !listed.contains(entry.name) {
             guard let permission = try? pool.dienstPermission(project: entry.name), permission.isAllowed(name) else { continue }
             lines.append(DienstCheckLine(.warn, "\(TerminalText.line(entry.name)) erlaubt „\(name)“ das Bauen, steht aber nicht in PROJEKTE."))
+        }
+        return lines
+    }
+
+    /// Without a pool (RF-66): per project of `PROJEKTE` the address from `dienst.conf`, access to the repository, the
+    /// backlog branch on the server and – when the dienst already fetched it (`DATEN/pool`) – the permission in its
+    /// `dienst.json`. Fetches nothing and makes nothing.
+    static func projectsWithoutPool(_ config: DienstConfig, programs: DienstPrograms, stateDir: URL) -> [DienstCheckLine] {
+        var lines: [DienstCheckLine] = []
+        if config.projects.isEmpty {
+            lines.append(DienstCheckLine(.warn, "In PROJEKTE ist noch kein Projekt eingetragen – der Dienst baut nichts."))
+        }
+        let local = config.dataDir.flatMap { data -> TaskPool? in
+            guard PathRules.isAbsolute(data), let name = config.name else { return nil }
+            let folder = DienstWithoutPool.poolFolder(data: URL(fileURLWithPath: data))
+            guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
+            return TaskPool(poolPath: folder.path, machineName: name, stateDir: stateDir)
+        }
+        for project in config.projects {
+            let shown = TerminalText.line(project)
+            if let problem = DienstWithoutPool.configProblem(project: project, config: config) {
+                lines.append(DienstCheckLine(.fail, "\(shown): \(problem)"))
+                continue
+            }
+            let remote = config.repository(project: project) ?? ""
+            let access = repository(ProjectEntry(name: project, remote: remote), config: config, programs: programs)
+            lines += access
+            guard !access.contains(where: { $0.mark == .fail && $0.text.contains("Kein Zugriff") }) else { continue }
+            let branch = config.backlogBranch(project: project)
+            if let listing = programs.run("git", ["ls-remote", "--heads", "--", remote, "refs/heads/\(branch)"], timeout: 30),
+               listing.ok {
+                if listing.stdout.contains("refs/heads/\(branch)") {
+                    lines.append(DienstCheckLine(.ok, "\(shown): Das gemeinsame Backlog (Zweig \(TerminalText.line(branch))) liegt auf dem Server."))
+                } else {
+                    lines.append(DienstCheckLine(.fail, "\(shown): Auf dem Server gibt es kein gemeinsames Backlog (Zweig "
+                        + "\(TerminalText.line(branch))) – in Relaybox: rb projekt backlog \(shown) gemeinsam"))
+                    continue
+                }
+            }
+            guard let local, let name = config.name,
+                  FileManager.default.fileExists(atPath: SharedBacklog.copyDir(project: project, stateDir: stateDir).path) else {
+                lines.append(DienstCheckLine(.warn, "\(shown): Die Erlaubnis (dienst.json) liest der Dienst, sobald er das Backlog "
+                    + "beim Start geholt hat."))
+                continue
+            }
+            do {
+                if try local.dienstPermission(project: project).isAllowed(name) {
+                    lines.append(DienstCheckLine(.ok, "\(shown): Bauen ist auf beiden Seiten erlaubt (Stand des letzten Abgleichs)."))
+                } else {
+                    lines.append(DienstCheckLine(.fail, "\(shown): Das Projekt erlaubt „\(name)“ das Bauen nicht "
+                        + "(in Relaybox: rb dienst erlauben \(name) -p \(shown))."))
+                }
+            } catch {
+                lines.append(DienstCheckLine(.fail, "\(shown): Die Erlaubnis (dienst.json) lässt sich nicht lesen – \(error.localizedDescription)"))
+            }
         }
         return lines
     }

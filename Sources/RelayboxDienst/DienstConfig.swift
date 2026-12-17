@@ -142,6 +142,18 @@ public struct DienstConfig: Equatable, Sendable {
     /// `PROJEKT.<Name>.AUSLIEFERN` – the deploy command of a project; only ever here, never in the pool.
     public func deployCommand(project: String) -> String? { value("PROJEKT.\(project).AUSLIEFERN") }
 
+    /// True when `POOL` is empty (and `RELAYBOX_POOL` isn't set): the dienst runs without a pool, only at the shared
+    /// backlogs in the projects' repositories (RF-66, `DienstWithoutPool`).
+    public var withoutPool: Bool { pool == nil }
+
+    /// `PROJEKT.<Name>.REPO` – without a pool the address of the project's repository (its shared backlog lies there).
+    public func repository(project: String) -> String? { value("PROJEKT.\(project).REPO") }
+
+    /// `PROJEKT.<Name>.ZWEIG` – without a pool the branch of the shared backlog (default `relaybox/backlog`).
+    public func backlogBranch(project: String) -> String {
+        value("PROJEKT.\(project).ZWEIG") ?? BacklogSetting.defaultBranch
+    }
+
     /// The daily limit in force: `LAEUFE_PRO_TAG` when it is a whole number from 0 to 999 999 (0 = none), otherwise 10
     /// – missing, empty or anything else (changed by hand) is never „no limit“.
     public var runsPerDay: Int { Self.runsPerDay(fromLine: values["LAEUFE_PRO_TAG"]) }
@@ -222,16 +234,29 @@ public struct DienstConfig: Equatable, Sendable {
             lines.append(contentsOf: entry.comment.map { "# \($0)" })
             lines.append(ConfigLines.line(entry.key, given[entry.key] ?? entry.value))
         }
+        // answers beyond the template (`PROJEKT.<Name>.REPO` without a pool), in the order given
+        let known = Set(template.map(\.key))
+        let extra = answers.filter { !known.contains($0.0) }
+        if !extra.isEmpty {
+            lines.append("")
+            lines.append("# Repo je Projekt (Betrieb ohne Pool – dort liegt das gemeinsame Backlog).")
+            lines.append(contentsOf: extra.map { ConfigLines.line($0.0, $0.1) })
+        }
         lines.append("")
         lines.append("# Auslieferungs-Befehl je Projekt (nur hier, nie im Pool), z. B.:")
         lines.append("# PROJEKT.wetterstation.AUSLIEFERN=\"./deploy.sh staging\"")
+        lines.append("")
+        lines.append("# Ohne Pool (POOL leer): Repo je Projekt, dort liegt sein gemeinsames Backlog, z. B.:")
+        lines.append("# PROJEKT.wetterstation.REPO=\"https://github.com/beispiel/wetterstation.git\"")
+        lines.append("# PROJEKT.wetterstation.ZWEIG=\"relaybox/backlog\"")
         return lines.joined(separator: "\n") + "\n"
     }
 
     /// Every key of `dienst.conf` with its default and the comment above it.
     static let template: [(key: String, value: String, comment: [String])] = [
         ("NAME", "", ["Name des Dienstes in Markern und im Pool (Pflicht)."]),
-        ("POOL", "", ["Pool-Ordner (wie bei rb; RELAYBOX_POOL überschreibt ihn)."]),
+        ("POOL", "", ["Pool-Ordner (wie bei rb; RELAYBOX_POOL überschreibt ihn). Leer: Betrieb ohne Pool, nur mit",
+                       "gemeinsamen Backlogs in den Repos der Projekte (PROJEKT.<Name>.REPO, siehe unten)."]),
         ("DATEN", "", ["Arbeitskopien, Protokolle und Lauf-Tagebuch."]),
         ("PROJEKTE", "", ["Nur diese Projekte baut der Dienst (Komma-Liste). Das Projekt muss es zusätzlich erlauben."]),
         ("LAUSCHT", defaultListen, ["Adresse und Port der Web-Seite."]),
