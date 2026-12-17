@@ -15,6 +15,9 @@ import Glibc
 /// with socket calls; the dienst isn't built for Windows.
 public final class HTTPServer: @unchecked Sendable {
     public typealias Handler = @Sendable (_ parsed: Result<HTTPRequest, HTTPParseError>, _ peer: String) -> HTTPResponse
+    /// Asked right after `accept`, before anything is read: nil lets the sender in, an answer turns it away at once
+    /// (sent without reading, the connection closed without waiting – it takes no slot).
+    public typealias Admit = @Sendable (_ peer: String) -> HTTPResponse?
 
     public static let maxConnections = 16
     public static let readTimeout: TimeInterval = 10
@@ -35,19 +38,22 @@ public final class HTTPServer: @unchecked Sendable {
     public let port: Int
     private let listenFD: Int32
     private let handler: Handler
+    private let admit: Admit?
     private let lock = NSLock()
     private var stopped = false
     private var active = 0
     private let acceptThreadDone = DispatchSemaphore(value: 0)
 
-    private init(listenFD: Int32, port: Int, handler: @escaping Handler) {
+    private init(listenFD: Int32, port: Int, admit: Admit?, handler: @escaping Handler) {
         self.listenFD = listenFD
         self.port = port
+        self.admit = admit
         self.handler = handler
     }
 
     /// Binds `host:port` (an IP address; port 0: any free one), listens and answers on a thread of its own until `stop`.
-    public static func start(host: String, port: Int, handler: @escaping Handler) throws -> HTTPServer {
+    /// `admit` decides about a sender before its request is read (`DienstWeb.admit`: `ERLAUBTE_NETZE`).
+    public static func start(host: String, port: Int, admit: Admit? = nil, handler: @escaping Handler) throws -> HTTPServer {
         guard let address = IPAddress(host) else { throw StartError.address(host) }
         BrokenPipe.survive()
         let family = address.isIPv4 ? AF_INET : AF_INET6
@@ -101,7 +107,7 @@ public final class HTTPServer: @unchecked Sendable {
             close(fd)
             throw StartError.socket("Lauschen geht nicht: \(why)")
         }
-        let server = HTTPServer(listenFD: fd, port: boundPort(fd) ?? port, handler: handler)
+        let server = HTTPServer(listenFD: fd, port: boundPort(fd) ?? port, admit: admit, handler: handler)
         let thread = Thread { server.acceptLoop() }
         thread.name = "rb-dienst-web"
         thread.start()
@@ -147,6 +153,12 @@ public final class HTTPServer: @unchecked Sendable {
             var timeout = timeval(tv_sec: Int(Self.readTimeout), tv_usec: 0)
             _ = setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             let peer = Self.peerText(storage)
+            if let refused = admit?(peer) {
+                // a sender outside the allowed networks never holds a slot or the accept thread
+                Self.send(client, refused.bytes)
+                Self.closeNow(client)
+                continue
+            }
 
             lock.lock()
             let busy = active >= Self.maxConnections
@@ -154,7 +166,7 @@ public final class HTTPServer: @unchecked Sendable {
             lock.unlock()
             if busy {
                 Self.send(client, HTTPResponse.plain(503, "Zu viele Anfragen gleichzeitig. Bitte gleich noch einmal.").bytes)
-                Self.finish(client)
+                Self.closeNow(client)
                 continue
             }
             let connection = Thread { [self] in
@@ -239,6 +251,12 @@ public final class HTTPServer: @unchecked Sendable {
             guard poll(&waiting, 1, 100) > 0 else { break }
             guard recv(fd, &buffer, buffer.count, 0) > 0 else { break }
         }
+        close(fd)
+    }
+
+    /// Ends writing and closes at once – for an answer sent without reading the request (the accept thread never waits).
+    static func closeNow(_ fd: Int32) {
+        _ = shutdown(fd, Int32(SHUT_WR))
         close(fd)
     }
 

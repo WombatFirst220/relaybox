@@ -132,6 +132,12 @@ public final class DienstWeb: @unchecked Sendable {
         }
     }
 
+    /// Asked by the server right after a connection came in, before anything is read: nil for a sender in
+    /// `ERLAUBTE_NETZE`, else the 403 (logged once, kept as the last turned-away address).
+    public func admit(_ peer: String, now: Date) -> HTTPResponse? {
+        allowedPeer(peer, now: now) ? nil : Self.forbiddenPeer
+    }
+
     /// The answer to `request` from `peer` (an IP address as text) – every check of the protection in its order.
     public func handle(_ request: HTTPRequest, from peer: String, now: Date) -> HTTPResponse {
         guard allowedPeer(peer, now: now) else { return Self.forbiddenPeer }

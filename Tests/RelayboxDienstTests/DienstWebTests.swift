@@ -464,6 +464,25 @@ final class DienstWebTests: XCTestCase {
         XCTAssertTrue(signIn.contains("\r\nSet-Cookie: rbd="), signIn)
     }
 
+    /// A sender outside ERLAUBTE_NETZE is turned away right after the connection came in – before it has sent anything –
+    /// so slow senders of elsewhere can't hold the 16 slots (Stapel-D-Nachprüfung).
+    func testASenderOutsideTheNetworksIsTurnedAwayBeforeAnythingIsRead() throws {
+        let web = web(address: nil, networks: ["100.64.0.0/10"], port: 0)
+        let server = try HTTPServer.start(host: "127.0.0.1", port: 0, admit: { peer in web.admit(peer, now: Date()) }) { parsed, peer in
+            web.respond(parsed, from: peer, now: Date())
+        }
+        defer { server.stop() }
+        let started = Date()
+        var answers: [String] = []
+        for _ in 0..<(HTTPServer.maxConnections + 4) {
+            answers.append(try Self.exchange(port: server.port, pieces: []))
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "nothing waited for a request")
+        for answer in answers {
+            XCTAssertTrue(answer.hasPrefix("HTTP/1.1 403 "), answer)
+        }
+    }
+
     func testOnlyLoopbackWithoutTheSwitchAndTheWebPageStartsWithTheDienst() throws {
         try scratch.writeConfig(scratch.basicConfig(extra: "LAUSCHT=\"0.0.0.0:0\""))
         scratch.run("pruefen")

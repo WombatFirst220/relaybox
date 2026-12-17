@@ -537,7 +537,8 @@ public enum DienstCLI {
         let web = DienstWeb(settings: settings, site: DienstSite.of(daemon), log: { io.warn($0) },
                             accessLog: { accessLog.append($0) })
         do {
-            let server = try HTTPServer.start(host: listen.host, port: listen.port) { parsed, peer in
+            let server = try HTTPServer.start(host: listen.host, port: listen.port,
+                                              admit: { peer in web.admit(peer, now: Date()) }) { parsed, peer in
                 web.respond(parsed, from: peer, now: Date())
             }
             web.setListenPort(server.port)
