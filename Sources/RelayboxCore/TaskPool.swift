@@ -14,12 +14,21 @@ public final class TaskPool: Sendable {
     public let stateDir: URL
     /// Where each project's backlog lies, read once per instance (see `place(_:)`).
     private let placeCache = PlaceCache()
+    /// Who writes into a shared backlog (see `AuthorLookup`); nil: the machine's name.
+    private let authorLookup: AuthorLookup?
+
+    /// The name written as author into a shared backlog: gets the project's name, its entry in `projects.conf` (nil
+    /// when it has none), the copy of its backlog and the machine's name; answers with a name, never an e-mail. Asked
+    /// at most once per project and instance, and only when something is written into a shared project.
+    /// `SharedBacklog.authorLookup(projectsDir:)` asks git (`TaskPool` itself never calls git).
+    public typealias AuthorLookup = @Sendable (_ project: String, _ entry: ProjectEntry?, _ copy: URL, _ machine: String) -> String
 
     public init(poolPath: String, machineName: String = RelayboxConfig.defaultMachineName(),
-                stateDir: URL = RelayboxPaths.stateDir) {
+                stateDir: URL = RelayboxPaths.stateDir, authorLookup: AuthorLookup? = nil) {
         self.rootURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath))
         self.machineName = machineName
         self.stateDir = stateDir
+        self.authorLookup = authorLookup
     }
 
     private var projectsConfURL: URL { rootURL.appendingPathComponent("projects.conf") }
@@ -75,6 +84,29 @@ public final class TaskPool: Sendable {
         var settings: Result<[String: BacklogSetting], PoolError>?
         var remotes: [String: String]?
         var copies: [String: CopyState] = [:]
+        var authors: [String: String] = [:]
+    }
+
+    /// Who writes into the shared backlog of `project` (`authorLookup`, else the machine's name) – asked once per
+    /// project and instance.
+    func author(of project: String) -> String {
+        placeCache.lock.lock()
+        if let known = placeCache.authors[project] {
+            placeCache.lock.unlock()
+            return known
+        }
+        placeCache.lock.unlock()
+        var name = machineName
+        if let authorLookup {
+            let entry = loadProjects().first { $0.name == project }
+            let found = TerminalText.line(authorLookup(project, entry, SharedBacklog.copyDir(project: project, stateDir: stateDir),
+                                                       machineName)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !found.isEmpty { name = found }
+        }
+        placeCache.lock.lock()
+        placeCache.authors[project] = name
+        placeCache.lock.unlock()
+        return name
     }
 
     /// What a copy in the state folder is like.
@@ -1120,6 +1152,7 @@ public final class TaskPool: Sendable {
                 if seen.insert(note.id).inserted { result.notes.append(note) }
             }
             for f in other.attachments where !result.attachments.contains(f) { result.attachments.append(f) }
+            if result.createdBy == nil { result.createdBy = other.createdBy }
         }
         result.notes = result.notes.enumerated()
             .sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }
@@ -1297,7 +1330,7 @@ public final class TaskPool: Sendable {
                                featureID: String?, criteria: [Criterion]) throws -> WorkItem {
         // collisions synced in from other machines: fix before counting on (private projects only, see there)
         try renumberDuplicates(project: project)
-        let item = WorkItem(
+        var item = WorkItem(
             number: try freeNumber(in: project),
             project: project,
             // no control characters in the pool (and in `.relaybox/backlog.md`): they would reach terminals unfiltered
@@ -1308,6 +1341,8 @@ public final class TaskPool: Sendable {
             featureID: featureID,
             criteria: criteria
         )
+        // a shared backlog names who put it there (saving would, too – here the returned item knows it as well)
+        if let project, place(project).isShared { item.createdBy = author(of: project) }
         try saveItem(item)
         return item
     }
@@ -1326,10 +1361,18 @@ public final class TaskPool: Sendable {
             let dir = copy.project == nil ? inboxDir : place.root.appendingPathComponent("tasks")
             try PoolFile.makeFolder(dir, root: place.fileRoot)
             let url = dir.appendingPathComponent("\(copy.id).json")
-            var data = try Self.encoder.encode(copy)
-            if place.isShared {
-                data = Self.overlaid(data, onFileAt: url, root: place.fileRoot, known: WorkItem.codingKeyNames,
+            var data: Data
+            if place.isShared, let project = copy.project {
+                // nil: the file couldn't be read – then nobody can say what is new, and nothing is stamped
+                let before: Data?? = try? PoolFile.readIfPresent(url, root: place.fileRoot)
+                if let before {
+                    Self.stampAuthor(author(of: project), on: &copy, machine: machineName, before: before)
+                }
+                data = try Self.encoder.encode(copy)
+                data = Self.overlaid(data, on: before ?? nil, known: WorkItem.codingKeyNames,
                                      nested: ["notes": ItemNote.codingKeyNames, "criteria": Criterion.codingKeyNames])
+            } else {
+                data = try Self.encoder.encode(copy)
             }
             try PoolFile.write(data, to: url, root: place.fileRoot)
             removeConflictCopies(of: copy.id, in: dir, root: place.fileRoot)
@@ -1342,13 +1385,35 @@ public final class TaskPool: Sendable {
     /// an entry whose `id` the file has as well keeps the keys of that entry this version doesn't know. When nothing
     /// unknown is kept, the bytes are exactly `fresh`.
     static func overlaid(_ fresh: Data, onFileAt url: URL, root: URL, known: [String], nested: [String: [String]]) -> Data {
-        guard let oldData = (try? PoolFile.readIfPresent(url, root: root)) ?? nil,
+        overlaid(fresh, on: (try? PoolFile.readIfPresent(url, root: root)) ?? nil, known: known, nested: nested)
+    }
+
+    /// See `overlaid(_:onFileAt:…)`: with the file's content already read (nil: no file, or not readable).
+    static func overlaid(_ fresh: Data, on oldData: Data?, known: [String], nested: [String: [String]]) -> Data {
+        guard let oldData,
               let old = (try? JSONSerialization.jsonObject(with: oldData)) as? [String: Any],
               let new = (try? JSONSerialization.jsonObject(with: fresh)) as? [String: Any] else { return fresh }
         let merged = overlay(new, on: old, known: known, nested: nested)
         func canonical(_ object: [String: Any]) -> Data? { try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) }
         if let a = canonical(merged), let b = canonical(new), a == b { return fresh }
         return (try? JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])) ?? fresh
+    }
+
+    /// RF-21: writing into a shared backlog names the person. Every note not yet in the file (`before`: its content,
+    /// nil when there is no file yet) that was written on this machine and has no author gets `author`; a new item
+    /// gets `createdBy`. Notes of other machines and automatic ones (merging, without a machine) stay without.
+    static func stampAuthor(_ author: String, on item: inout WorkItem, machine: String, before: Data?) {
+        var known = Set<String>()
+        if let before, let object = (try? JSONSerialization.jsonObject(with: before)) as? [String: Any] {
+            for case let note as [String: Any] in object["notes"] as? [Any] ?? [] {
+                if let id = note["id"] as? String { known.insert(id) }
+            }
+        }
+        for i in item.notes.indices where item.notes[i].author == nil && item.notes[i].machine == machine
+            && !machine.isEmpty && !known.contains(item.notes[i].id) {
+            item.notes[i].author = author
+        }
+        if before == nil, item.createdBy == nil { item.createdBy = author }
     }
 
     /// See `overlaid`: the raw objects.
@@ -1428,6 +1493,7 @@ public final class TaskPool: Sendable {
         item.project = target
         item.number = try freeNumber(in: target)
         item.featureID = nil
+        if let target, to.isShared, item.createdBy == nil { item.createdBy = author(of: target) }
         let newAttachments = try attachmentsDir(for: item)
         var copiedAttachments = false
         if try PoolFile.exists(oldAttachments, root: from.fileRoot), !(try PoolFile.exists(newAttachments, root: to.fileRoot)) {

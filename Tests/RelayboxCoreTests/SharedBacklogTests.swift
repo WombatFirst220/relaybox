@@ -1391,6 +1391,115 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(try pool.renumberDuplicates(project: "privat").map(\.to), ["V-4"])
     }
 
+    // MARK: - who wrote it (RF-21)
+
+    func testPrivateItemsStayWithoutAuthorAndCreator() throws {
+        let pool = TaskPool(poolPath: try sharedPool().rootURL.path, machineName: "buero-mac", stateDir: state,
+                            authorLookup: { _, _, _, _ in "Anna" })
+        let own = try pool.createItem(project: "privat", title: "Eigenes")
+        _ = try pool.update(id: own.id, project: "privat") { $0.notes.append(ItemNote(machine: "buero-mac", text: "Notiz")) }
+        let raw = try String(contentsOf: poolDir.appendingPathComponent("projects/privat/tasks/\(own.id).json"), encoding: .utf8)
+        XCTAssertFalse(raw.contains("author"), raw)
+        XCTAssertFalse(raw.contains("createdBy"), raw)
+        XCTAssertEqual(try TaskPool.encoder.encode(pool.loadItem(id: own.id, project: "privat")!),
+                       try Data(contentsOf: poolDir.appendingPathComponent("projects/privat/tasks/\(own.id).json")),
+                       "byte for byte what the encoder writes without the new fields")
+    }
+
+    func testWritingIntoASharedBacklogNamesThePerson() throws {
+        _ = try sharedPool()
+        let asked = Counter()
+        let expectedCopy = copyDir.path
+        let pool = TaskPool(poolPath: poolDir.path, machineName: "buero-mac", stateDir: state,
+                            authorLookup: { project, entry, copy, machine in
+                                asked.add()
+                                XCTAssertEqual(project, "wetterstation")
+                                XCTAssertEqual(entry?.name, "wetterstation")
+                                XCTAssertEqual(copy.path, expectedCopy)
+                                XCTAssertEqual(machine, "buero-mac")
+                                return "Anna"
+                            })
+        let made = try pool.createItem(project: "wetterstation", title: "Regenmesser")
+        XCTAssertEqual(pool.loadItem(id: made.id, project: "wetterstation")?.createdBy, "Anna")
+        _ = try pool.update(id: made.id, project: "wetterstation") {
+            $0.notes.append(ItemNote(machine: "buero-mac", text: "von hier"))
+            $0.notes.append(ItemNote(machine: "ben-mac", text: "von anderswo"))
+            $0.notes.append(ItemNote(machine: "", text: "automatisch"))
+        }
+        _ = try pool.update(id: made.id, project: "wetterstation") { $0.notes.append(ItemNote(machine: "buero-mac", text: "zweite")) }
+        let notes = try XCTUnwrap(pool.loadItem(id: made.id, project: "wetterstation")).notes
+        XCTAssertEqual(notes.map { $0.author ?? "-" }, ["Anna", "-", "-", "Anna"])
+        XCTAssertEqual(notes.map(\.byline), ["Anna (buero-mac)", "ben-mac", "", "Anna (buero-mac)"])
+        XCTAssertEqual(asked.value, 1, "asked once per project and instance")
+        let raw = try String(contentsOf: copyDir.appendingPathComponent("tasks/\(made.id).json"), encoding: .utf8)
+        XCTAssertFalse(raw.contains("@"), "no e-mail in the file")
+
+        // a note already in the file isn't stamped later by someone else
+        let other = TaskPool(poolPath: poolDir.path, machineName: "buero-mac", stateDir: state,
+                             authorLookup: { _, _, _, _ in "Ben" })
+        _ = try other.update(id: made.id, project: "wetterstation") { $0.title = "Regenmesser (beheizt)" }
+        XCTAssertEqual(try XCTUnwrap(other.loadItem(id: made.id, project: "wetterstation")).notes.compactMap(\.author),
+                       ["Anna", "Anna"])
+        XCTAssertEqual(other.loadItem(id: made.id, project: "wetterstation")?.createdBy, "Anna")
+
+        // without a lookup: the machine's name
+        let plain = TaskPool(poolPath: poolDir.path, machineName: "buero-mac", stateDir: state)
+        XCTAssertEqual(try plain.createItem(project: "wetterstation", title: "ohne git").createdBy, "buero-mac")
+        // moving an item in names the person too
+        let idea = try plain.createItem(project: nil, title: "Idee")
+        XCTAssertNil(idea.createdBy)
+        XCTAssertEqual(try pool.moveItem(id: idea.id, from: nil, to: "wetterstation")?.createdBy, "Anna")
+        XCTAssertEqual(pool.loadItem(id: idea.id, project: "wetterstation")?.createdBy, "Anna")
+    }
+
+    func testMergingKeepsAuthorsAndRenumberingWritesNone() {
+        var a = WorkItem(number: 1, title: "x", updated: Date(timeIntervalSince1970: 10), createdBy: "Anna")
+        a.notes = [ItemNote(id: "n1", machine: "anna-mac", text: "eins", author: "Anna")]
+        var b = WorkItem(id: a.id, number: 1, title: "x", updated: Date(timeIntervalSince1970: 20))
+        b.notes = [ItemNote(id: "n2", machine: "ben-mac", text: "zwei", author: "Ben")]
+        let merged = TaskPool.mergeAll([a, b])
+        XCTAssertEqual(merged.notes.map { $0.author ?? "-" }, ["Anna", "Ben"])
+        XCTAssertEqual(merged.createdBy, "Anna", "taken from the other copy when the newer has none")
+        let renumbered = SharedBacklog.renumber(localNew: [a], server: [WorkItem(number: 1, title: "y")], machine: "anna-mac")
+        XCTAssertNil(renumbered.items[0].notes.last?.author)
+    }
+
+    func testByline() {
+        XCTAssertEqual(ItemNote(machine: "buero-mac", text: "", author: "Anna").byline, "Anna (buero-mac)")
+        XCTAssertEqual(ItemNote(machine: "buero-mac", text: "").byline, "buero-mac")
+        XCTAssertEqual(ItemNote(machine: "buero-mac", text: "", author: "buero-mac").byline, "buero-mac")
+        XCTAssertEqual(ItemNote(machine: "buero-mac", text: "", author: " ").byline, "buero-mac")
+        XCTAssertEqual(ItemNote(machine: "", text: "", author: "Anna").byline, "Anna")
+        XCTAssertEqual(ItemNote(machine: "", text: "").byline, "")
+        let day = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 10, minute: 2))!
+        XCTAssertEqual(ItemNote(date: day, machine: "buero-mac", text: "Regen", author: "Anna").historyLine,
+                       "16.12. 10:02 · Anna (buero-mac): Regen")
+        XCTAssertEqual(ItemNote(date: day, machine: "", text: "Regen").historyLine, "16.12. 10:02: Regen")
+    }
+
+    func testTheAuthorComesFromGitInTheProjectFolderThenTheCopyThenTheMachine() throws {
+        let folder = try makeProjectFolder("projekt", user: "Anna", remote: remote)
+        let copy = tmp.appendingPathComponent("kopie")
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        try git(["init", "--quiet"], in: copy)
+        try git(["config", "user.name", "Ben"], in: copy)
+        XCTAssertEqual(SharedBacklog.authorName(projectFolder: folder, backlogCopy: copy, machine: "buero-mac"), "Anna")
+        // no name of its own in the project folder: git's global one applies there
+        try git(["config", "--unset", "user.name"], in: folder)
+        XCTAssertEqual(SharedBacklog.authorName(projectFolder: folder, backlogCopy: copy, machine: "buero-mac"), "Test")
+        // without a global name: the copy's, then the machine's
+        let empty = tmp.appendingPathComponent("leere-gitconfig")
+        try "".write(to: empty, atomically: true, encoding: .utf8)
+        env.set("GIT_CONFIG_GLOBAL", empty.path)
+        XCTAssertEqual(SharedBacklog.authorName(projectFolder: folder, backlogCopy: copy, machine: "buero-mac"), "Ben")
+        XCTAssertEqual(SharedBacklog.authorName(projectFolder: tmp.appendingPathComponent("fehlt"), backlogCopy: nil,
+                                                machine: "buero-mac"), "buero-mac")
+        let entry = ProjectEntry(name: "projekt")
+        XCTAssertEqual(SharedBacklog.authorLookup(projectsDir: tmp.path)("projekt", entry, copy, "buero-mac"), "Ben")
+        try git(["config", "user.name", "Anna"], in: folder)
+        XCTAssertEqual(SharedBacklog.authorLookup(projectsDir: tmp.path)("projekt", entry, copy, "buero-mac"), "Anna")
+    }
+
 }
 
 /// A counter several threads may add to.

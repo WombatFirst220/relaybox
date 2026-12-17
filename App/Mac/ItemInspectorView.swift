@@ -326,7 +326,7 @@ struct ItemInspectorView: View {
             } else {
                 Text(n.displayText).font(.caption)
             }
-            Text(n.machine.isEmpty ? when : "\(when) · \(n.machine)")
+            Text(n.byline.isEmpty ? when : "\(when) · \(n.byline)")
                 .font(.caption2).foregroundStyle(.tertiary)
         }
     }

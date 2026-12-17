@@ -1673,8 +1673,8 @@ final class RelayboxTUI {
             for n in notes {
                 let day = Calendar.current.dateComponents([.day, .month], from: n.date)
                 let date = String(format: "%02d.%02d.", day.day ?? 0, day.month ?? 0)
-                let who = n.machine.isEmpty ? date : "\(date) \(n.machine)"
-                // the first line carries date and machine, the rest is indented
+                let who = n.byline.isEmpty ? date : "\(date) \(n.byline)"
+                // the first line carries date and who (author and machine), the rest is indented
                 let wrapped = TerminalText.wrap(TerminalText.block("\(who): \(n.displayText)"), width: width - 2)
                 for (i, line) in wrapped.enumerated() {
                     out.append(DetailLine(style: i == 0 ? pal.muted : pal.text, text: (i == 0 ? "" : "  ") + line))

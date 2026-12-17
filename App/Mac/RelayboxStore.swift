@@ -173,7 +173,7 @@ final class RelayboxStore {
     }
 
     var pool: TaskPool? {
-        config.map { TaskPool(poolPath: $0.poolPath, machineName: $0.machineName) }
+        config.map { TaskPool(config: $0) }
     }
 
     /// Sidebar selection value of the „Eingang“ (ideas without a project, e.g. from `rb neu` outside a project).
@@ -410,7 +410,7 @@ final class RelayboxStore {
         #if DEBUG
         DebugStart.slowPoolRead()
         #endif
-        let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
+        let pool = TaskPool(config: cfg)
         // knock first: a pool that doesn't answer makes this read `stalled` before anything else touches it
         try? PoolFile.probe(pool.rootURL)
         var projectsProblemIsPresence = PoolFile.stalled

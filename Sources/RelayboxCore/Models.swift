@@ -89,15 +89,20 @@ public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
     public var date: Date
     public var machine: String
     public var text: String
+    /// Who wrote the note (`git config user.name`, else the machine's name) – only set when it is written into a shared
+    /// backlog (`TaskPool.saveItem`); private items stay without it, byte for byte. Automatic notes (merging,
+    /// renumbering) have none. Never an e-mail address.
+    public var author: String?
 
-    public init(id: String = UUID().uuidString, date: Date = Date(), machine: String, text: String) {
+    public init(id: String = UUID().uuidString, date: Date = Date(), machine: String, text: String, author: String? = nil) {
         self.id = id
         self.date = date
         self.machine = machine
         self.text = text
+        self.author = author
     }
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case id, date, machine, text }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case id, date, machine, text, author }
     /// The keys this version writes (a shared backlog keeps every other key of the file, `TaskPool.overlay`).
     static var codingKeyNames: [String] { CodingKeys.allCases.map(\.stringValue) }
 
@@ -108,8 +113,29 @@ public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
             id: c.lenient(String.self, .id) ?? UUID().uuidString,
             date: c.lenient(Date.self, .date) ?? decoder.fallbackDate,
             machine: c.lenient(String.self, .machine) ?? "",
-            text: c.lenient(String.self, .text) ?? ""
+            text: c.lenient(String.self, .text) ?? "",
+            author: c.lenient(String.self, .author)
         )
+    }
+
+    /// Who and where, for showing a note: „Anna (buero-mac)“, without an author (or when it is just the machine's
+    /// name) „buero-mac“; an author without a machine alone. Names come from the pool or the repository: callers that
+    /// print them filter control characters as for any other text of an item.
+    public var byline: String {
+        let who = (author ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let place = machine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if who.isEmpty || who == place { return place }
+        return place.isEmpty ? who : "\(who) (\(place))"
+    }
+
+    /// One line of an item's history for `rb show`: „16.12. 10:02 · Anna (buero-mac): <Text>“ (`byline`; without
+    /// one only the date). The time is the local one of this machine.
+    public var historyLine: String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "de_DE")
+        df.dateFormat = "dd.MM. HH:mm"
+        let head = byline.isEmpty ? df.string(from: date) : "\(df.string(from: date)) · \(byline)"
+        return "\(head): \(displayText)"
     }
 }
 
@@ -284,6 +310,9 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     public var created: Date
     public var updated: Date
     public var isDiscarded: Bool
+    /// Who put the item into a shared backlog (`git config user.name`, else the machine's name) – set only there
+    /// (`TaskPool.saveItem`); private items stay without it. Never an e-mail address.
+    public var createdBy: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -299,7 +328,8 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
         attachments: [String] = [],
         created: Date = Date(),
         updated: Date = Date(),
-        isDiscarded: Bool = false
+        isDiscarded: Bool = false,
+        createdBy: String? = nil
     ) {
         self.id = id
         self.number = number
@@ -315,10 +345,12 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
         self.created = created
         self.updated = updated
         self.isDiscarded = isDiscarded
+        self.createdBy = createdBy
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case id, number, project, title, details, stage, isBug, featureID, criteria, notes, attachments, created, updated, isDiscarded
+        case createdBy
     }
     /// The keys this version writes (a shared backlog keeps every other key of the file, `TaskPool.overlay`).
     static var codingKeyNames: [String] { CodingKeys.allCases.map(\.stringValue) }
@@ -343,7 +375,8 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
             attachments: c.lenientList(String.self, .attachments),
             created: c.lenient(Date.self, .created) ?? fallback,
             updated: c.lenient(Date.self, .updated) ?? fallback,
-            isDiscarded: c.lenient(Bool.self, .isDiscarded) ?? false
+            isDiscarded: c.lenient(Bool.self, .isDiscarded) ?? false,
+            createdBy: c.lenient(String.self, .createdBy)
         )
     }
 

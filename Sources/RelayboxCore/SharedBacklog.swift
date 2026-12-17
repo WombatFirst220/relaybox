@@ -580,6 +580,31 @@ extension SharedBacklog {
     /// The time limit of a local git call in a copy.
     static let localTimeout: TimeInterval = 120
 
+    // MARK: Who writes (RF-21)
+
+    /// The name written at notes and new items of a shared backlog: `git config user.name` in the project folder
+    /// (which falls back to the global setting), else in the backlog copy, else the machine's name. Never the e-mail.
+    /// Local git only, no network.
+    public static func authorName(projectFolder: URL?, backlogCopy: URL?, machine: String) -> String {
+        for folder in [projectFolder, backlogCopy].compactMap({ $0 }) {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let name = git(["config", "--get", "user.name"], in: folder, timeout: nil).stdout
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        return machine
+    }
+
+    /// `TaskPool.AuthorLookup` asking git (`authorName`): the project folder is the project's folder on this machine
+    /// below `projectsDir`.
+    public static func authorLookup(projectsDir: String) -> TaskPool.AuthorLookup {
+        { _, entry, copy, machine in
+            authorName(projectFolder: entry.map { URL(fileURLWithPath: $0.localPath(projectsDir: projectsDir)) },
+                       backlogCopy: copy, machine: machine)
+        }
+    }
+
     /// The folder holds anything at all.
     static func isNonEmptyFolder(_ dir: URL) -> Bool {
         var isDir: ObjCBool = false
@@ -862,6 +887,17 @@ extension SharedBacklog {
         }
         let present = r.stdout.split(whereSeparator: \.isNewline).contains { $0.hasSuffix("\trefs/heads/\(branch)") }
         return present ? .present : .absent
+    }
+}
+#endif
+
+#if !os(iOS)
+extension TaskPool {
+    /// The pool of `config` as `rb`, Cockpit and app use it for reading and writing: names the person at what is
+    /// written into a shared backlog (`SharedBacklog.authorLookup`).
+    public convenience init(config: RelayboxConfig, stateDir: URL = RelayboxPaths.stateDir) {
+        self.init(poolPath: config.poolPath, machineName: config.machineName, stateDir: stateDir,
+                  authorLookup: SharedBacklog.authorLookup(projectsDir: config.projectsDir))
     }
 }
 #endif

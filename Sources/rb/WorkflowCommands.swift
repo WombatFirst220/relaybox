@@ -17,7 +17,7 @@ struct CLIContext {
 
     static func load() -> CLIContext? {
         guard let cfg = RelayboxConfig.load() else { return nil }
-        let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
+        let pool = TaskPool(config: cfg)
         var stalledFile: String?
         // knock first: a pool that doesn't answer makes the run `stalled` before anything else touches it – every
         // further access then says so at once instead of waiting again
@@ -401,6 +401,19 @@ enum WorkflowCommands {
         if !item.attachments.isEmpty {
             UI.section("Anhänge", count: item.attachments.count)
             for a in item.attachments { print("  \(UI.cyan("•")) \(UI.t(a))") }
+        }
+        // the history, newest first (like the cockpit); the verdict shown above isn't repeated
+        let shownVerdict = item.reviewBadgeNoteID
+        let notes = item.notes.enumerated()
+            .filter { $0.element.id != shownVerdict && !$0.element.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            .sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset > $1.offset }
+            .map(\.element)
+        if !notes.isEmpty {
+            UI.section("Verlauf & Notizen", count: notes.count)
+            for n in notes {
+                let lines = TerminalText.block(n.historyLine).components(separatedBy: .newlines)
+                for (i, line) in lines.enumerated() { print(i == 0 ? "  \(line)" : "    \(line)") }
+            }
         }
         print()
         return 0
