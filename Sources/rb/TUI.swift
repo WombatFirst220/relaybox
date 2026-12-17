@@ -159,6 +159,8 @@ final class RelayboxTUI {
     private var aiPickerModels = ModelSettings()
     /// `m` in the picker: the model for this one session is being typed (nil = no input open).
     private var aiPickerModelInput: String?
+    /// Which suggestion (`ModelSuggestions`) `↑`/`↓` put into the model input last (nil = none yet).
+    private var aiPickerSuggestionIdx: Int?
 
     private var createKindIdx = 0
     private var formTitle = ""
@@ -447,6 +449,11 @@ final class RelayboxTUI {
                             settings: aiPickerModels)
     }
 
+    /// The suggestions for model names of `drive` (`ModelSuggestions`), leafed through with `↑`/`↓` in the model input.
+    private func pickerSuggestions(_ drive: DriveKind) -> [String] {
+        ModelSuggestions.list(for: drive.cliSlug, settings: aiPickerModels)
+    }
+
     /// What the model field (`m`) starts with: the name that applies, a broken stored name as it is, else empty.
     private func pickerModelPrefill(_ drive: DriveKind) -> String {
         let resolved = pickerModel(drive)
@@ -534,6 +541,19 @@ final class RelayboxTUI {
                         say(.error, ModelName.problem(input) ?? "")
                     }
                 case .char(let c): aiPickerModelInput = input + String(c)
+                case .up, .down:
+                    // ↑/↓ leaf through the suggestions – a help: any other name can still be typed
+                    let list = pickerSuggestions(aiPickerDrives[aiPickerIdx])
+                    guard !list.isEmpty else { say(.hint, ModelSuggestions.hint(for: aiPickerDrives[aiPickerIdx].cliSlug) ?? ""); break }
+                    let next: Int
+                    // a name already in the field (prefilled or chosen) is where leafing starts
+                    if let idx = aiPickerSuggestionIdx ?? list.firstIndex(of: input.trimmingCharacters(in: .whitespaces)) {
+                        next = key == .up ? max(0, idx - 1) : min(list.count - 1, idx + 1)
+                    } else {
+                        next = key == .up ? list.count - 1 : 0
+                    }
+                    aiPickerSuggestionIdx = next
+                    aiPickerModelInput = list[next]
                 default: break
                 }
                 return
@@ -548,7 +568,9 @@ final class RelayboxTUI {
                 if let idx = Int(String(c)), idx >= 1, idx <= aiPickerDrives.count {
                     overlay = .none; launchPickedAI(aiPickerDrives[idx - 1])
                 }
-            case .char("m"), .char("M"): aiPickerModelInput = pickerModelPrefill(aiPickerDrives[aiPickerIdx])
+            case .char("m"), .char("M"):
+                aiPickerModelInput = pickerModelPrefill(aiPickerDrives[aiPickerIdx])
+                aiPickerSuggestionIdx = nil
             case .char("f"), .char("F"): rememberPickedDrive()
             default: break
             }
@@ -1404,7 +1426,7 @@ final class RelayboxTUI {
         "  x              Löschen (mit Rückfrage)",
         "KI-Sitzungen (starten nur auf Tastendruck)",
         "  Enter          KI für Projekt oder gewähltes Vorhaben starten",
-        "  Enter, dann m  Modell nur für diese Sitzung wählen",
+        "  Enter, dann m  Modell nur für diese Sitzung wählen (↑/↓: Vorschläge)",
         "  Enter, dann f  Markierte KI als Bau-KI für dieses Projekt merken",
         "  v              Ideen vorschlagen lassen",
         "  a              Vorhaben ausarbeiten lassen",
@@ -1724,7 +1746,17 @@ final class RelayboxTUI {
                     boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan) \(padPlain(line, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
                 }
                 boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(fieldView(" › ", input, active: true, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
-                boxLines.append("\(pal.acc)╰\(padPlain("─ [Enter] Starten · [Esc] Zurück ", iw, fill: "─"))╯\(pal.reset)")
+                // the suggestions (a help, never the only choice) and where the AI shows its names
+                let drive = aiPickerDrives[aiPickerIdx]
+                let suggestions = pickerSuggestions(drive)
+                var notes: [String] = []
+                if !suggestions.isEmpty { notes.append("Vorschläge (↑/↓): " + suggestions.joined(separator: " · ")) }
+                if let hint = ModelSuggestions.hint(for: drive.cliSlug) { notes.append(hint) }
+                for note in notes {
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.muted) \(padPlain(TerminalText.fit(TerminalText.line(note), width: iw - 2), iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                }
+                let footer = suggestions.isEmpty ? "─ [Enter] Starten · [Esc] Zurück " : "─ [Enter] Starten · [↑/↓] Vorschläge · [Esc] Zurück "
+                boxLines.append("\(pal.acc)╰\(padPlain(footer, iw, fill: "─"))╯\(pal.reset)")
             } else {
                 let keys = aiPickerDrives.count == 1 ? "[Enter]" : "[1-\(aiPickerDrives.count)/Enter]"
                 boxLines.append("\(pal.acc)╰\(padPlain("─ \(keys) Start · [m] Modell · [f] Merken · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")

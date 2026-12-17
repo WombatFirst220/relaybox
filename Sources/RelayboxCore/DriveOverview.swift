@@ -257,7 +257,7 @@ public enum DriveMessages {
     }
 
     public static let possibleForms = "Möglich: rb antriebe [-p <Projekt>] · rb antriebe setzen <Rolle> <KI> [-p <Projekt>] · "
-        + "rb antriebe modell <Rolle> <Modell> [-p <Projekt>]"
+        + "rb antriebe modell <Rolle> <Modell> [-p <Projekt>] · rb antriebe modelle [<KI>]"
     public static let changeDriveHint = "KI ändern: rb antriebe setzen <Rolle> <KI> [-p <Projekt>]"
     public static let changeModelHint = "Modell ändern: rb antriebe modell <Rolle> <Modell|standard> [-p <Projekt>]"
 

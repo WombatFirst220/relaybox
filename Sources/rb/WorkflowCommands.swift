@@ -1310,6 +1310,8 @@ enum WorkflowCommands {
             return setDriveCommand(ctx: ctx, words: words, project: project, folderProject: folderProject)
         case "modell"?, "model"?:
             return setModelCommand(ctx: ctx, words: words, kiFlag: kiFlag, project: project)
+        case "modelle"?, "models"?:
+            return modelSuggestionsCommand(ctx: ctx, words: words)
         default:
             UI.err("Unbekannt: „rb antriebe \(UI.t(args.joined(separator: " ")))“. \(DriveMessages.possibleForms)")
             return 2
@@ -1327,6 +1329,7 @@ enum WorkflowCommands {
         }
         print("  \(UI.dim(DriveMessages.changeDriveHint))")
         print("  \(UI.dim(DriveMessages.changeModelHint))")
+        print("  \(UI.dim("Vorschläge für Modellnamen: rb antriebe modelle [<KI>]"))")
         print("  \(UI.dim("Regeln: rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>"))")
         print()
     }
@@ -1506,6 +1509,66 @@ enum WorkflowCommands {
         printDrives(org, project: name)
         print()
         return 0
+    }
+
+    /// `rb antriebe modelle [<KI>]`: per AI the suggestions for model names and where the AI shows its names
+    /// (`ModelSuggestions`). Only when `agy` is named here, `agy models` runs too – its output is shown as it is (made
+    /// harmless), never read.
+    static func modelSuggestionsCommand(ctx: CLIContext, words: [String]) -> Int32 {
+        guard words.count <= 2 else {
+            UI.err("Nutzung: rb antriebe modelle [claude|codex|agy|copilot|claude-design]")
+            return 2
+        }
+        let drives: [DriveName]
+        if words.count == 2 {
+            let raw = words[1]
+            if let design = DesignDrive.fromCLI(raw), design == .claudeDesign {
+                drives = [DriveName(design)]
+            } else if let kind = DriveKind.fromCLI(raw) {
+                drives = [DriveName(kind)]
+            } else {
+                UI.err(UI.t(DriveChoice.unknownDrive(raw)))
+                return 2
+            }
+        } else {
+            drives = DriveKind.allCases.map { DriveName($0) }
+        }
+        let settings = ctx.pool.loadOrganization().models
+        UI.header("Vorschläge für Modelle", subtitle: "Hilfen, keine Prüfliste – jeder Name in der richtigen Form geht")
+        for drive in drives {
+            print("  \(UI.bold(drive.label)) [\(drive.slug)]")
+            let list = ModelSuggestions.list(for: drive.slug, settings: settings)
+            if list.isEmpty {
+                print("    \(UI.dim("Keine Vorschläge – noch kein Modell für diese KI eingetragen."))")
+            } else {
+                for line in TerminalText.wrap(list.map { UI.t($0) }.joined(separator: " · "), width: 74) {
+                    print("    \(line)")
+                }
+            }
+            if let hint = ModelSuggestions.hint(for: drive.slug) { print("    \(UI.dim(hint))") }
+            if words.count == 2, drive.slug == DriveKind.agy.cliSlug { printAgyModels() }
+            print()
+        }
+        print("  \(UI.dim(DriveMessages.changeModelHint))")
+        print()
+        return 0
+    }
+
+    /// The output of `agy models`, below the heading `Das meldet agy selbst:` – or the sentence that it gave none.
+    private static func printAgyModels() {
+        guard let agy = AIRunner.findBinary(DriveKind.agy.binaryName) else {
+            print("    \(UI.yellow("!")) \(DriveKind.agy.label) (`\(DriveKind.agy.binaryName)`) ist auf diesem Rechner nicht installiert.")
+            return
+        }
+        let result = Shell.run(executable: agy, arguments: ["models"], timeout: ModelSuggestions.agyListTimeout,
+                               forwardInterrupt: true)
+        guard let lines = ModelSuggestions.agyListLines(exitCode: result.exitCode, stdout: result.stdout,
+                                                        timedOut: result.timedOut) else {
+            print("    \(UI.yellow("!")) \(ModelSuggestions.agyListFailed)")
+            return
+        }
+        print("    \(ModelSuggestions.agyListHeading)")
+        for line in lines { print("      \(line)") }
     }
 
     /// `rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]`.

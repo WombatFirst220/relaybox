@@ -367,7 +367,9 @@ struct SettingsView: View {
     private func modelField(_ role: DriveRole) -> some View {
         let drive = DriveName.of(role, in: store.globalDrives.config)
         return ModelField(title: "Modell", accessibilityName: "Modell für \(role.label)", driveLabel: drive.label,
-                          stored: store.organization.models.global[role]?[drive.slug] ?? "") { text in
+                          stored: store.organization.models.global[role]?[drive.slug] ?? "",
+                          suggestions: ModelSuggestions.list(for: drive.slug, settings: store.organization.models),
+                          hint: ModelSuggestions.hint(for: drive.slug)) { text in
             await store.setModel(role: role, drive: drive.slug, model: text.isEmpty ? nil : text)
         }
         .id("\(role.rawValue)/\(drive.slug)")

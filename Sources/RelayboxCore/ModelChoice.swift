@@ -359,3 +359,80 @@ extension Organization {
         drives.perProject[project] != nil || models.perProject[project] != nil
     }
 }
+
+// MARK: - Suggestions for model names (RF-83)
+
+/// Suggestions for model names – a help, never the only choice and never a list Relaybox checks against (any name of
+/// the right form goes, `ModelName`). Pure functions: `rb antriebe modelle`, the cockpit and the app show them.
+public enum ModelSuggestions {
+    /// At most this many suggestions.
+    public static let limit = 12
+
+    /// Vorschläge, keine Prüfliste: the short names an AI CLI names itself. `claude --help` (2.1.349) names `fable`,
+    /// `opus` and `sonnet`; `haiku` isn't named there [unbelegt → RF-86]. For `codex`, `agy` and `copilot` nothing is
+    /// built in – their names change too often and aren't documented here.
+    static let builtIn: [String: [String]] = [
+        "claude": ["fable", "opus", "sonnet", "haiku"],
+    ]
+
+    /// The AI whose model names `drive` takes: Claude Design (`claude-design`) runs in `claude`.
+    static func program(_ drive: String) -> String {
+        let slug = drive.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return slug == DesignDrive.claudeDesign.cliSlug ? DriveKind.claude.cliSlug : slug
+    }
+
+    /// The suggestions for `drive` (an AI short name as stored: `claude`, `codex`, `agy`, `copilot`, `claude-design`),
+    /// in this order, without duplicates, at most `limit`: (1) the names already entered for this AI – in `modelle`
+    /// (roles in their order), then in `modelleJeProjekt` (projects by name); a stored name of the wrong form and the
+    /// empty text („Standard der KI“) are left out; Claude Code and Claude Design share their names; (2) the short names
+    /// the AI names in its own help (only `claude`).
+    public static func list(for drive: String, settings: ModelSettings) -> [String] {
+        let program = program(drive)
+        let keys = program == DriveKind.claude.cliSlug ? [DriveKind.claude.cliSlug, DesignDrive.claudeDesign.cliSlug] : [program]
+        var out: [String] = []
+        func add(_ raw: String?) {
+            guard out.count < limit, let raw, let name = ModelName(raw), !out.contains(name.value) else { return }
+            out.append(name.value)
+        }
+        func addUsed(_ roles: [DriveRole: [String: String]]) {
+            for role in DriveRole.allCases {
+                for key in keys { add(roles[role]?[key]) }
+            }
+        }
+        addUsed(settings.global)
+        for project in settings.perProject.keys.sorted() { addUsed(settings.perProject[project] ?? [:]) }
+        for name in builtIn[program] ?? [] { add(name) }
+        return out
+    }
+
+    /// The line under the suggestions: where the AI shows its names. nil for an AI this version doesn't know.
+    public static func hint(for drive: String) -> String? {
+        switch program(drive) {
+        case "claude": "Auch volle Modellnamen gehen."
+        case "codex": "Modellnamen stehen in der Hilfe von Codex."
+        case "agy": "Alle Modelle zeigt: agy models"
+        case "copilot": "Modellnamen zeigt: copilot help"
+        default: nil
+        }
+    }
+
+    /// Heading over the output of `agy models` (shown as it is, never read: its form isn't documented).
+    public static let agyListHeading = "Das meldet agy selbst:"
+    /// Said when `agy models` fails or gives nothing.
+    public static let agyListFailed = "agy hat keine Liste geliefert (angemeldet?)."
+    /// How long `agy models` may take.
+    public static let agyListTimeout: TimeInterval = 15
+
+    /// What `rb antriebe modelle agy` shows from `agy models`: the output with control characters made harmless
+    /// (`TerminalText`), one line each, trailing empty lines cut – or nil when the call failed or gave nothing (the
+    /// caller says `agyListFailed` then).
+    public static func agyListLines(exitCode: Int32, stdout: String, timedOut: Bool = false) -> [String]? {
+        guard exitCode == 0, !timedOut else { return nil }
+        // „\r\n“ is one Character in Swift: unify the line ends before splitting
+        let unified = stdout.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var lines = unified.split(separator: "\n", omittingEmptySubsequences: false).map { TerminalText.line(String($0)) }
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
+        while let first = lines.first, first.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
+        return lines.isEmpty ? nil : lines
+    }
+}

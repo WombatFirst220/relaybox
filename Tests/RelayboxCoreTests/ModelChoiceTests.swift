@@ -316,4 +316,62 @@ final class ModelChoiceTests: XCTestCase {
         XCTAssertEqual(Self.occurrences(in: "org.cli.develop org.cli.reviewMayRunCommands $0.cli.review = x; a.cli.effectiveReview(",
                                         names: ["develop", "review", "effectiveReview"]), 3)
     }
+
+    // MARK: ModelSuggestions (RF-83)
+
+    func testSuggestionsUsedNamesFirstThenShortNames() {
+        let settings = ModelSettings(
+            global: [.planen: ["claude": "fable"], .bauen: ["claude": "claude-opus-5-5", "codex": "gpt-x"]],
+            perProject: ["zebra": [.bauen: ["claude": "eigen-z"]], "anton": [.pruefen: ["claude": "eigen-a"], .bauen: ["claude": ""]]])
+        // roles in their order (bauen before planen), then projects by name, then the short names – fable only once
+        XCTAssertEqual(ModelSuggestions.list(for: "claude", settings: settings),
+                       ["claude-opus-5-5", "fable", "eigen-a", "eigen-z", "opus", "sonnet", "haiku"])
+        XCTAssertEqual(ModelSuggestions.list(for: "codex", settings: settings), ["gpt-x"])
+    }
+
+    func testSuggestionsWithoutUsedNames() {
+        XCTAssertEqual(ModelSuggestions.list(for: "codex", settings: ModelSettings()), [], "nothing built in for codex")
+        XCTAssertEqual(ModelSuggestions.list(for: "agy", settings: ModelSettings()), [])
+        XCTAssertEqual(ModelSuggestions.list(for: "copilot", settings: ModelSettings()), [])
+        XCTAssertEqual(ModelSuggestions.list(for: "claude", settings: ModelSettings()), ["fable", "opus", "sonnet", "haiku"])
+        XCTAssertEqual(ModelSuggestions.list(for: "claude-design", settings: ModelSettings()), ["fable", "opus", "sonnet", "haiku"])
+        XCTAssertEqual(ModelSuggestions.list(for: "unbekannt", settings: ModelSettings()), [])
+    }
+
+    func testSuggestionsLeaveOutBrokenNamesAndStopAtTwelve() {
+        var many: [String: [DriveRole: [String: String]]] = [:]
+        for i in 0..<20 { many[String(format: "p%02d", i)] = [.bauen: ["codex": "m\(i)"]] }
+        let settings = ModelSettings(global: [.bauen: ["codex": "-x"], .planen: ["codex": "a b"], .pruefen: ["codex": " m0 "]],
+                                     perProject: many)
+        let list = ModelSuggestions.list(for: "codex", settings: settings)
+        XCTAssertEqual(list.count, ModelSuggestions.limit)
+        XCTAssertEqual(Set(list).count, list.count, "no duplicates")
+        XCTAssertFalse(list.contains("-x"))
+        XCTAssertFalse(list.contains("a b"))
+        XCTAssertEqual(list.first, "m0", "the trimmed name of all projects comes first, its project twin not again")
+        XCTAssertEqual(Array(list.prefix(3)), ["m0", "m1", "m2"])
+    }
+
+    func testSuggestionsShareClaudeAndClaudeDesign() {
+        let settings = ModelSettings(global: [.design: ["claude-design": "design-modell"], .bauen: ["claude": "opus"]])
+        XCTAssertEqual(ModelSuggestions.list(for: "claude", settings: settings).prefix(2), ["opus", "design-modell"])
+        XCTAssertEqual(ModelSuggestions.list(for: "claude-design", settings: settings).prefix(2), ["opus", "design-modell"])
+    }
+
+    func testSuggestionHints() {
+        XCTAssertEqual(ModelSuggestions.hint(for: "claude"), "Auch volle Modellnamen gehen.")
+        XCTAssertEqual(ModelSuggestions.hint(for: "claude-design"), "Auch volle Modellnamen gehen.")
+        XCTAssertEqual(ModelSuggestions.hint(for: "codex"), "Modellnamen stehen in der Hilfe von Codex.")
+        XCTAssertEqual(ModelSuggestions.hint(for: "agy"), "Alle Modelle zeigt: agy models")
+        XCTAssertEqual(ModelSuggestions.hint(for: "copilot"), "Modellnamen zeigt: copilot help")
+        XCTAssertNil(ModelSuggestions.hint(for: "unbekannt"))
+    }
+
+    func testAgyListIsFilteredAndOnlyShown() {
+        XCTAssertEqual(ModelSuggestions.agyListLines(exitCode: 0, stdout: "\n\u{1B}[31mgemini-x\u{1B}[0m\r\nmodell-2\n\n"),
+                       [" [31mgemini-x [0m", "modell-2"])
+        XCTAssertNil(ModelSuggestions.agyListLines(exitCode: 1, stdout: "Fehler"))
+        XCTAssertNil(ModelSuggestions.agyListLines(exitCode: 0, stdout: " \n\n"))
+        XCTAssertNil(ModelSuggestions.agyListLines(exitCode: 0, stdout: "a", timedOut: true))
+    }
 }

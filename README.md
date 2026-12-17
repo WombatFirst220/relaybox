@@ -226,7 +226,7 @@ R              Neue Fassung             r            Anzeige neu laden
 Esc            Zurück: Filter leeren, Markierung aufheben, zur Projektspalte (beendet nie)
 In den Details: e Bearbeiten · c Kriterium · g Bild aus der Zwischenablage · f Fertig · x Löschen
                 Leertaste Abhaken · - Kriterium entfernen
-In der KI-Auswahl: m Modell nur für diese Sitzung · f als Bau-KI dieses Projekts merken
+In der KI-Auswahl: m Modell nur für diese Sitzung (dort ↑/↓: Vorschläge) · f als Bau-KI dieses Projekts merken
 ```
 
 KI-Sitzungen starten nur auf Tastendruck – Relaybox baut nie von selbst.

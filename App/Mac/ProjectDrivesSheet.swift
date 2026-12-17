@@ -4,6 +4,8 @@ import SwiftUI
 /// The field „Modell“ of one role: shows the stored name (empty: placeholder „Standard der KI“), saves on Return or when
 /// the field is left. A name of the wrong form gets a red frame and the sentence of `ModelName.problem` – nothing is
 /// saved then, the stored value stays. Give it `.id(<AI>)`, so a new AI of the role shows the model entered for it.
+/// Beside it the menu „Vorschläge“ (`ModelSuggestions`, a help – never the only choice): a chosen name is put into the
+/// field and saved; below the names, in grey, where the AI shows its names. The app never runs `agy models`.
 struct ModelField: View {
     let title: String
     /// What VoiceOver calls the field.
@@ -12,6 +14,9 @@ struct ModelField: View {
     let driveLabel: String
     /// The stored name (`""` without one).
     let stored: String
+    /// The suggestions for the AI (`ModelSuggestions.list`) and the grey line under them (`ModelSuggestions.hint`).
+    var suggestions: [String] = []
+    var hint: String?
     /// Saves the trimmed text (`""`: remove the entry); returns why it wasn't saved.
     let save: (String) async -> String?
 
@@ -21,17 +26,38 @@ struct ModelField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            TextField(title, text: $draft, prompt: Text(DriveOverview.standardModel))
-                .focused($focused)
-                .onSubmit { commit() }
-                .onChange(of: focused) { _, now in if !now { commit() } }
-                .help("Das Modell, mit dem \(driveLabel) für diese Rolle startet. Leer: das Modell, das in \(driveLabel) selbst eingestellt ist.")
-                .accessibilityLabel(accessibilityName)
-                .overlay {
-                    if problem != nil {
-                        RoundedRectangle(cornerRadius: 5).stroke(Color.red, lineWidth: 1.5).allowsHitTesting(false)
+            HStack(spacing: 6) {
+                TextField(title, text: $draft, prompt: Text(DriveOverview.standardModel))
+                    .focused($focused)
+                    .onSubmit { commit() }
+                    .onChange(of: focused) { _, now in if !now { commit() } }
+                    .help("Das Modell, mit dem \(driveLabel) für diese Rolle startet. Leer: das Modell, das in \(driveLabel) selbst eingestellt ist.")
+                    .accessibilityLabel(accessibilityName)
+                    .overlay {
+                        if problem != nil {
+                            RoundedRectangle(cornerRadius: 5).stroke(Color.red, lineWidth: 1.5).allowsHitTesting(false)
+                        }
                     }
+                if !suggestions.isEmpty || hint != nil {
+                    Menu("Vorschläge") {
+                        ForEach(suggestions, id: \.self) { name in
+                            Button(name) {
+                                draft = name
+                                commit()
+                            }
+                        }
+                        if let hint {
+                            if !suggestions.isEmpty { Divider() }
+                            // a Text in a menu shows grey and can't be chosen
+                            Text(hint)
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Vorschläge für Modelle von \(driveLabel) – jeder andere Name in der richtigen Form geht auch.")
+                    .accessibilityLabel("Vorschläge für Modelle von \(driveLabel)")
                 }
+            }
             if let problem {
                 Text(problem)
                     .font(.caption).foregroundStyle(.red)
@@ -181,7 +207,9 @@ struct ProjectDrivesSheet: View {
         .accessibilityLabel("Modell für \(role.label) in \(project)")
         if mode == "eigen" {
             ModelField(title: "Eigenes Modell", accessibilityName: "Eigenes Modell für \(role.label) in \(project)",
-                       driveLabel: drive.label, stored: Self.modelMode(stored) == "eigen" ? stored ?? "" : "") { text in
+                       driveLabel: drive.label, stored: Self.modelMode(stored) == "eigen" ? stored ?? "" : "",
+                       suggestions: ModelSuggestions.list(for: drive.slug, settings: store.organization.models),
+                       hint: ModelSuggestions.hint(for: drive.slug)) { text in
                 // an empty field saves nothing: „Wie in allen Projekten“ or „Standard der KI“ say that
                 guard !text.isEmpty else { return nil }
                 let failed = await store.setModel(role: role, drive: drive.slug, model: text, project: project)

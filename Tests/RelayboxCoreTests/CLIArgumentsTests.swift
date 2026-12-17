@@ -101,6 +101,15 @@ final class CLIArgumentsTests: XCTestCase {
         }
     }
 
+    func testDrivesModelSuggestionsSubcommand() throws {
+        let drives = try XCTUnwrap(CLICommands.find("antriebe"))
+        XCTAssertEqual(try CLIArguments.checkOptions(["modelle", "agy"], for: drives, typed: "antriebe").get(), .proceed)
+        XCTAssertEqual(try CLIArguments.checkOptions(["modelle"], for: drives, typed: "antriebe").get(), .proceed)
+        XCTAssertEqual(CLIArguments.positionals(["modelle", "agy"], valueOptions: ["--ki"]), ["modelle", "agy"])
+        XCTAssertTrue(drives.usage.contains("rb antriebe modelle [claude|codex|agy|copilot|claude-design]"))
+        XCTAssertTrue(CLIHelp.body.contains("rb antriebe modelle [<KI>]     Vorschläge für Modellnamen je KI"))
+    }
+
     // MARK: - rb design / rb bild: the design AI
 
     func testDesignFlagNamesAndAliases() throws {

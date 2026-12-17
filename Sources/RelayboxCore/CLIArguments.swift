@@ -330,6 +330,7 @@ public enum CLICommands {
                            "rb antriebe setzen doku claude|codex|agy|bau-ki [-p <Projekt>]",
                            "rb antriebe setzen <Rolle> wie-alle -p <Projekt>",
                            "rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]",
+                           "rb antriebe modelle [claude|codex|agy|copilot|claude-design]",
                            "rb antriebe setzen auto-merge|pruef-befehle an|aus"],
                    summary: "KI und Modell je Rolle und die Regeln anzeigen oder ändern – für alle Projekte oder "
                        + "(nur mit -p) abweichend für eines."),

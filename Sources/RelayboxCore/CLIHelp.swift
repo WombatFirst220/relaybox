@@ -51,6 +51,7 @@ public enum CLIHelp {
                                        design: codex|agy|claude-design · doku: claude|codex|agy|bau-ki
         rb antriebe modell <Rolle> <Modell>
                                        Modell je Rolle (-p: nur für ein Projekt; standard: das der KI)
+        rb antriebe modelle [<KI>]     Vorschläge für Modellnamen je KI (agy: auch die Liste von agy)
         rb antriebe setzen auto-merge|pruef-befehle an|aus
                                        Nach bestandener Prüfung gleich als Fertig markieren ·
                                        Prüf-KI darf Befehle (z. B. Tests) ausführen
