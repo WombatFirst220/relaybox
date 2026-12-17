@@ -100,6 +100,36 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertNil(item([]).lastDeveloperDrive)
     }
 
+    func testADesignSessionCountsForTheCrossReview() {
+        let note = WorkItem.designSessionNote(drive: .claudeDesign, machine: "buero-mac")
+        // the program that runs, so older versions understand the marker
+        XCTAssertEqual(note.text, "[entwickelt-mit:claude] Design-Sitzung gestartet")
+        XCTAssertEqual(note.machine, "buero-mac")
+        XCTAssertEqual(note.kind, .sessionStarted(.claude))
+        XCTAssertEqual(note.displayText, "Design-Sitzung mit Claude Code gestartet")
+        XCTAssertEqual(WorkItem.designSessionNote(drive: .codex, machine: "m").text, "[entwickelt-mit:codex] Design-Sitzung gestartet")
+        XCTAssertEqual(WorkItem.designSessionNote(drive: .agy, machine: "m").text, "[entwickelt-mit:agy] Design-Sitzung gestartet")
+
+        // building with Codex, reviewing with Claude: after a Claude Design session Claude may not review
+        var item = WorkItem(project: "wetterstation", title: "Startseite")
+        item.notes = [note]
+        XCTAssertEqual(item.developerDrives, [.claude])
+        let cli = CLIDriveConfig(develop: .codex, review: .claude)
+        let builders = DriveRules.reviewedBuilders(recorded: item.developerDrives, session: nil, override: nil, configured: cli.develop)
+        XCTAssertEqual(builders, [.claude])
+        XCTAssertNotEqual(cli.effectiveReview(developedWith: builders), .claude)
+        XCTAssertNotNil(cli.effectiveReview(developedWith: builders))
+
+        // an older verdict goes out like after any build session
+        var reviewed = WorkItem(project: "wetterstation", title: "Startseite")
+        reviewed.notes = [ItemNote(machine: "m", text: "[entwickelt-mit:codex] Sitzung gestartet"),
+                          ItemNote(machine: "m", text: "[pruefung:ok:claude] passt")]
+        XCTAssertEqual(reviewed.reviewBadge, .passed(reviewer: "claude", summary: "passt"))
+        reviewed.notes.append(WorkItem.designSessionNote(drive: .claudeDesign, machine: "m"))
+        XCTAssertEqual(reviewed.reviewBadge, .unreviewed)
+        XCTAssertNil(reviewed.reviewBadgeNoteID)
+    }
+
     func testChangingTheBuilderSwitchesAReviewerItRulesOut() {
         let cli = CLIDriveConfig(develop: .claude, review: .codex)
         // installed reviewers first, in the order of allowedReviewDrives

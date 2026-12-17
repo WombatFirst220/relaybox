@@ -136,7 +136,8 @@ public extension ItemNote {
         case .sessionStarted(let drive):
             // an unknown AI keeps the name the marker gives
             let raw = text.dropFirst("[entwickelt-mit:".count).prefix { $0 != "]" }
-            return "Sitzung mit \(drive?.label ?? String(raw)) gestartet"
+            let session = rest.hasPrefix(WorkItem.designSessionText) ? "Design-Sitzung" : "Sitzung"
+            return "\(session) mit \(drive?.label ?? String(raw)) gestartet"
         case .unreviewed: return "Fertig gebaut – noch nicht geprüft"
         case .reviewPassed(let reviewer): return withRest("Prüfung bestanden (\(name(reviewer)))")
         case .reviewRejected(let reviewer): return withRest("Prüfung: zurückgegeben (\(name(reviewer)))")
@@ -247,6 +248,16 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var lastDeveloperDrive: DriveKind? { developerDrives.last }
+
+    /// The note a design session (`rb design` on an item) leaves: in it the AI may also build what it designed, so it
+    /// counts for the cross review like any build session. It names the program that runs (`drive.cli` – `claude`
+    /// for Claude Design), which older versions understand as well.
+    public static func designSessionNote(drive: DesignDrive, machine: String) -> ItemNote {
+        ItemNote(machine: machine, text: "[entwickelt-mit:\(drive.cli.cliSlug)] \(designSessionText)")
+    }
+
+    /// The text after the marker of a design session note (`designSessionNote`).
+    public static let designSessionText = "Design-Sitzung gestartet"
 
     /// The newest review state. A build session started after the last verdict (`[entwickelt-mit:` note)
     /// voids it: the code has changed since, so it counts as unreviewed again.

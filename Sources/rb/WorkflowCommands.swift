@@ -978,7 +978,35 @@ enum WorkflowCommands {
         guard prepareDesignSession(drive, image: false) else { return 1 }
         let subject = item.map { DesignDrive.subject(tag: $0.tag, title: $0.title, details: $0.details) } ?? ref
         let prompt = drive.firstPrompt(brief: drive.brief(for: subject))
-        return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt)
+        // In a design session the AI may also build what it designed: the item notes it like a build session, so the
+        // cross review can't hand the work to the same vendor. A pool that can't be written stops here (as in launchAI).
+        var sessionNoteID: String?
+        if let picked = item {
+            let note = WorkItem.designSessionNote(drive: drive, machine: ctx.config.machineName)
+            do {
+                _ = try ctx.pool.update(id: picked.id, project: picked.project) { $0.notes.append(note) }
+            } catch {
+                UI.err("\(picked.tag): \(UI.t(error.localizedDescription))")
+                return 1
+            }
+            sessionNoteID = note.id
+            ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+        }
+        let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt)
+        // 126/127: the AI never ran – nothing was designed or built, so the note goes again.
+        if (code == 126 || code == 127), let picked = item, let sessionNoteID {
+            do {
+                _ = try ctx.pool.update(id: picked.id, project: picked.project) {
+                    $0.notes.removeAll { $0.id == sessionNoteID }
+                }
+                ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+                UI.err("\(drive.label) konnte nicht gestartet werden – \(picked.tag) bleibt unverändert.")
+            } catch {
+                UI.err("\(drive.label) konnte nicht gestartet werden – \(picked.tag) ließ sich nicht zurücksetzen: "
+                    + UI.t(error.localizedDescription))
+            }
+        }
+        return code
     }
 
     static func runAsset(ctx: CLIContext, project: ProjectEntry, description: String, driveOverride: DesignDrive?) -> Int32 {
