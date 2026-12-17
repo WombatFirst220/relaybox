@@ -50,6 +50,73 @@ enum ProcessControl {
         #endif
     }
 
+    /// The steps `Shell.runLogged` takes to end a child together with every helper it started.
+    enum GroupStep: Sendable {
+        case interrupt, terminate, kill
+    }
+
+    /// The process group `child` leads, right after its start: POSIX its process ID – Foundation starts every child as
+    /// the leader of a group of its own (macOS and Linux) –, nil if it doesn't (then only the child itself is signalled).
+    /// Windows: nil – the job object from `attachToKillGroup` takes the group's place.
+    static func processGroup(of child: Process) -> Int32? {
+        #if os(Windows)
+        return nil
+        #else
+        let pid = child.processIdentifier
+        return getpgid(pid) == pid ? pid : nil
+        #endif
+    }
+
+    /// Sends one step of the end to the child's whole group (`group` from `processGroup(of:)`): SIGINT, SIGTERM or
+    /// SIGKILL to every process in it. Without a group only to the child, as long as it runs. Windows: every step ends
+    /// the job – the child and its helpers – at once; there is no polite request to a job. [Windows unbelegt]
+    static func signalGroup(_ child: Process, group: Int32?, _ step: GroupStep) {
+        #if os(Windows)
+        if !WindowsJobs.shared.terminate(child), child.isRunning { child.terminate() }
+        #else
+        let signalNumber: Int32
+        switch step {
+        case .interrupt: signalNumber = SIGINT
+        case .terminate: signalNumber = SIGTERM
+        case .kill: signalNumber = SIGKILL
+        }
+        if let group {
+            kill(-group, signalNumber)
+        } else if child.isRunning {
+            kill(child.processIdentifier, signalNumber)
+        }
+        #endif
+    }
+
+    /// Whether anything of the group is still running (POSIX: a process with the group's ID exists – the ID isn't given
+    /// to a new process while one does). Without a group: whether the child runs. Windows: whether the child runs.
+    static func groupIsAlive(_ child: Process, group: Int32?) -> Bool {
+        #if os(Windows)
+        return child.isRunning
+        #else
+        if let group { return kill(-group, 0) == 0 || errno == EPERM }
+        return child.isRunning
+        #endif
+    }
+
+    /// Whether `child` has ended – also while a helper it started still holds its output open: under Linux Foundation
+    /// only reports the end once every holder of the pipes is gone. POSIX: asks the system without collecting the
+    /// child (`WNOWAIT` – Foundation still collects it and gets its exit code); already collected counts as ended.
+    static func hasEnded(_ child: Process) -> Bool {
+        #if os(Windows)
+        return !child.isRunning
+        #else
+        let pid = child.processIdentifier
+        var info = siginfo_t()
+        guard waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 else { return errno == ECHILD }
+        #if canImport(Glibc)
+        return info._sifields._sigchld.si_pid == pid
+        #else
+        return info.si_pid == pid
+        #endif
+        #endif
+    }
+
     /// The exit code `Shell.run` reports for a child it gave up waiting for (it was asked to end and didn't say so in
     /// time): POSIX SIGTERM (15), as before; Windows 1 (also the exit code of a job it ended).
     static var gaveUpExitCode: Int32 {

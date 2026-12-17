@@ -60,7 +60,14 @@ public enum Shell {
         do {
             if let cancelGroup {
                 // started and registered in one step: `cancel(group:)` either sees the child or keeps it from starting
-                runID = try CancelRegistry.shared.start(p, flag: cancelled, group: cancelGroup)
+                runID = try CancelRegistry.shared.start(p, flag: cancelled, group: cancelGroup) {
+                    guard p.isRunning else { return }
+                    cancelled.set()
+                    ProcessControl.terminate(p)
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+                        if p.isRunning { ProcessControl.forceKill(p) }
+                    }
+                }
                 if runID == nil {
                     var result = GitSync.ShellResult(exitCode: -1, stdout: "", stderr: "abgebrochen")
                     result.cancelled = true
@@ -144,8 +151,8 @@ public enum Shell {
         return result
     }
 
-    /// Ends every running child started with `cancelGroup: group` (SIGTERM, 3 s later SIGKILL) and keeps later ones
-    /// of the group from starting until `resetCancel(group:)`.
+    /// Ends every running child started with `cancelGroup: group` (`run`: SIGTERM, 3 s later SIGKILL; `runLogged`: its
+    /// whole process group step by step) and keeps later ones of the group from starting until `resetCancel(group:)`.
     public static func cancel(group: String) {
         CancelRegistry.shared.cancel(group: group)
     }
@@ -156,16 +163,18 @@ public enum Shell {
     }
     #endif
 
-    /// The running children of every cancel group, and the groups that were cancelled; under one lock.
-    private final class CancelRegistry: @unchecked Sendable {
+    /// The running children of every cancel group, and the groups that were cancelled; under one lock. Each child
+    /// comes with the way it is ended (`Shell.run`: the child; `Shell.runLogged`: its whole group).
+    final class CancelRegistry: @unchecked Sendable {
         static let shared = CancelRegistry()
         private let lock = NSLock()
-        private var running: [String: [Int: (process: Process, flag: Flag)]] = [:]
+        private var running: [String: [Int: @Sendable () -> Void]] = [:]
         private var cancelled: Set<String> = []
         private var nextID = 0
 
-        /// Starts `p` unless `group` is cancelled; the ID to `finish` it with, nil when it wasn't started.
-        func start(_ p: Process, flag: Flag, group: String) throws -> Int? {
+        /// Starts `p` unless `group` is cancelled (then `flag` is set); the ID to `finish` it with, nil when it wasn't
+        /// started. `stop` ends it on `cancel(group:)` and sets the caller's flag itself, if there was anything to end.
+        func start(_ p: Process, flag: Flag, group: String, stop: @escaping @Sendable () -> Void) throws -> Int? {
             lock.lock()
             defer { lock.unlock() }
             guard !cancelled.contains(group) else {
@@ -174,7 +183,7 @@ public enum Shell {
             }
             try p.run()
             nextID += 1
-            running[group, default: [:]][nextID] = (p, flag)
+            running[group, default: [:]][nextID] = stop
             return nextID
         }
 
@@ -189,13 +198,7 @@ public enum Shell {
             cancelled.insert(group)
             let children = Array((running[group] ?? [:]).values)
             lock.unlock()
-            for child in children where child.process.isRunning {
-                child.flag.set()
-                ProcessControl.terminate(child.process)
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
-                    if child.process.isRunning { ProcessControl.forceKill(child.process) }
-                }
-            }
+            for stop in children { stop() }
         }
 
         func reset(group: String) {
@@ -206,7 +209,7 @@ public enum Shell {
     }
 
     /// Filled by a reader queue; read under the lock (after a time limit the reader may still be running).
-    private final class DataBox: @unchecked Sendable {
+    final class DataBox: @unchecked Sendable {
         private let lock = NSLock()
         private var data = Data()
         func set(_ value: Data) { lock.lock(); data = value; lock.unlock() }
@@ -214,7 +217,7 @@ public enum Shell {
     }
 
     /// Set once from the timer queue (with the time), read while waiting for the child.
-    private final class Flag: @unchecked Sendable {
+    final class Flag: @unchecked Sendable {
         private let lock = NSLock()
         private var value: Date?
         func set() { lock.lock(); if value == nil { value = Date() }; lock.unlock() }

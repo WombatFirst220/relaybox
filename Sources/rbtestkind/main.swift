@@ -4,7 +4,11 @@
 //   rbtestkind schlaf <s> [Datei]               waits s seconds, then creates <Datei> (if given)
 //   rbtestkind laerm <Bytes stdout> <Bytes stderr>  first that many bytes to stderr, then to stdout
 //   rbtestkind enkel <s> [Datei]                starts itself with `schlaf <s> [Datei]` (sharing stdout/stderr) and waits
-//                                               for it – <Datei> appears only if the grandchild wasn't ended before
+//                                               for it – <Datei> appears only if the grandchild wasn't ended before; the
+//                                               grandchild stays in the child's process group (like a shell's helpers)
+//   rbtestkind verlasse <s> [Datei]             like `enkel`, but doesn't wait: ends at once, the grandchild goes on
+//                                               holding stdout/stderr
+//   rbtestkind stur <s>                         like `schlaf`, but SIGINT and SIGTERM don't end it (only SIGKILL)
 //   rbtestkind argumente <…>                    every argument on a line of its own
 //   rbtestkind umgebung <Name>                  the value of the environment variable (exit 1 when it isn't set)
 //   rbtestkind halte <Datei> <s>                opens <Datei> and holds it open s seconds – under Windows like a sync
@@ -57,8 +61,35 @@ func flood(_ handle: FileHandle, _ count: Int) {
     }
 }
 
+/// Starts this program again with `childArguments`, sharing stdout and stderr. POSIX: with `posix_spawn` itself, so the
+/// grandchild stays in this process's group – Foundation would give it a group of its own. Returns a way to wait for it.
+func startSelf(_ childArguments: [String]) -> () -> Void {
+    let me = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    #if os(Windows)
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: me)
+    child.arguments = childArguments
+    do {
+        try child.run()
+    } catch {
+        fail("konnte mich nicht selbst starten: \(error.localizedDescription)")
+    }
+    return { child.waitUntilExit() }
+    #else
+    let argv: [UnsafeMutablePointer<CChar>?] = ([me] + childArguments).map { strdup($0) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    var pid: pid_t = 0
+    let status = posix_spawn(&pid, me, nil, nil, argv, envp)
+    guard status == 0 else { fail("konnte mich nicht selbst starten (\(status))") }
+    return {
+        var code: Int32 = 0
+        while waitpid(pid, &code, 0) == -1, errno == EINTR {}
+    }
+    #endif
+}
+
 guard let command = arguments.first else {
-    fail("Befehl fehlt (echo, schlaf, laerm, enkel, argumente, umgebung, halte)")
+    fail("Befehl fehlt (echo, schlaf, laerm, enkel, verlasse, stur, argumente, umgebung, halte)")
 }
 
 switch command {
@@ -72,17 +103,17 @@ case "laerm":
     flood(FileHandle.standardError, err)
     flood(FileHandle.standardOutput, out)
 case "enkel":
+    let wait = startSelf(["schlaf", String(number(1))] + arguments.dropFirst(2))
+    wait()
+case "verlasse":
+    _ = startSelf(["schlaf", String(number(1))] + arguments.dropFirst(2))
+case "stur":
     let seconds = number(1)
-    let me = Bundle.main.executablePath ?? CommandLine.arguments[0]
-    let child = Process()
-    child.executableURL = URL(fileURLWithPath: me)
-    child.arguments = ["schlaf", String(seconds)] + arguments.dropFirst(2)
-    do {
-        try child.run()
-    } catch {
-        fail("konnte mich nicht selbst starten: \(error.localizedDescription)")
-    }
-    child.waitUntilExit()
+    #if !os(Windows)
+    signal(SIGINT, SIG_IGN)
+    signal(SIGTERM, SIG_IGN)
+    #endif
+    Thread.sleep(forTimeInterval: seconds)
 case "argumente":
     for argument in arguments.dropFirst() {
         write(FileHandle.standardOutput, argument + "\n")
