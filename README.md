@@ -37,6 +37,8 @@ rb
 Meldet das Skript, dass `~/.local/bin` nicht im Suchpfad liegt, erst die dort gezeigten Zeilen ausführen (dauerhaft und für dieses Terminal). Projekte erwartet `rb` unter `~/Developer` (dorthin klont `rb sync`); ändern mit `rb pool projekte <Ordner>`. **Aktualisieren:** im Klon `git pull`, dann `./scripts/install-linux.sh` erneut.
 
 ### Windows (Terminal-Cockpit `rb`)
+> **Kommt mit der nächsten Fassung.** Die erste Fassung für Windows erscheint erst nach der Abnahme am echten Windows. Bis dahin hat kein Release das Paket `rb-windows-x64.zip`, und das Installationsskript meldet, dass sich die ZIP nicht laden ließ.
+
 Voraussetzung: Windows 11 oder Windows 10 (22H2), `git` ([Git for Windows](https://git-scm.com/download/win)) und mindestens eine KI-CLI. Optional: `gh` (GitHub CLI) für `rb archivieren`/`rb archiv`. Empfohlen: Windows Terminal.
 
 Installieren (PowerShell):
@@ -450,6 +452,8 @@ Dateien fehlen und bei welchem Dienst. Stell den Pool-Ordner einmal je Rechner s
 | Nextcloud | Im Finder: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im Nextcloud-Programm die virtuellen Dateien für diesen Ordner abschalten. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im Nextcloud-Programm die virtuellen Dateien für diesen Ordner abschalten. |
 | ownCloud | Im Finder: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im ownCloud-Programm die virtuellen Dateien für diesen Ordner abschalten. | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im ownCloud-Programm die virtuellen Dateien für diesen Ordner abschalten. |
 | anderer Dienst mit Platzhaltern | Im Finder: Rechtsklick auf den Pool-Ordner und ihn dauerhaft auf diesen Mac laden (bei den meisten Diensten „Immer auf diesem Gerät behalten“ oder „Offline verfügbar machen“). | Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. |
+
+Die Spalte Windows gilt für `rb` unter Windows, sobald es diese Fassung gibt.
 
 - **Nextcloud unter Linux:** Im Nextcloud-Programm die virtuellen Dateien für den Pool-Ordner abschalten – unter Linux lädt Nextcloud sie sonst nur auf Anforderung im eigenen Programm. (ownCloud genauso im ownCloud-Programm.)
 - **Syncthing:** nichts zu tun – alle Dateien liegen immer vollständig auf dem Rechner.
