@@ -284,11 +284,20 @@ final class WindowsCloudFilesTests: XCTestCase {
             }
         }
 
-        // a second program holds the file open for writing – reading still gives every byte
+        // a second process holds the file open like a sync program or virus scanner (`rbtestkind halte`: others may
+        // only read) – reading still gives every byte
         let text = "{\"titel\":\"Grüße\"}\n"
         let held = try write("gehalten.json", text)
-        let handle = try FileHandle(forWritingTo: held)
-        defer { try? handle.close() }
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: try TestEnvironment.testChildPath())
+        holder.arguments = ["halte", held.path, "4"]
+        try holder.run()
+        defer { holder.terminate(); holder.waitUntilExit() }
+        let start = Date()
+        while !FileManager.default.fileExists(atPath: held.path + ".offen") {
+            guard Date().timeIntervalSince(start) < 10, holder.isRunning else { return XCTFail("rbtestkind halte hat die Datei nicht geöffnet") }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         XCTAssertEqual(try PoolFile.read(held, root: tmp), Data(text.utf8))
     }
 
