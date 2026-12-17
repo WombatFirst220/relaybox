@@ -58,6 +58,92 @@ final class CLIArgumentsTests: XCTestCase {
                        "Unbekannte KI „V-3“ bei --entwickelt-mit. Erlaubt: claude, codex, agy, copilot.")
     }
 
+    // MARK: - rb design / rb bild: the design AI
+
+    func testDesignFlagNamesAndAliases() throws {
+        XCTAssertNil(try CLIArguments.designFlag("--mit", in: ["V-3"]).get())
+        XCTAssertNil(try CLIArguments.designFlag("--mit", in: ["--", "--mit", "codex"]).get())
+        XCTAssertEqual(try CLIArguments.designFlag("--mit", in: ["V-3", "--mit", "claude-design"]).get(), .claudeDesign)
+        XCTAssertEqual(try CLIArguments.designFlag("--mit", in: ["--mit", "ClaudeDesign", "Logo"]).get(), .claudeDesign)
+        XCTAssertEqual(try CLIArguments.designFlag("--mit", in: ["--mit", "gpt"]).get(), .codex)
+        XCTAssertEqual(try CLIArguments.designFlag("--mit", in: ["--mit", "gemini"]).get(), .agy)
+        XCTAssertEqual(try check(["\"Logo\"", "--mit", "claude-design"], "bild").get(), .proceed)
+        XCTAssertEqual(try check(["V-3", "--mit", "claude-design"], "design").get(), .proceed)
+    }
+
+    func testDesignFlagErrors() {
+        let rule = "Erlaubt: codex (GPT), agy (Gemini) oder claude-design (Claude Design)."
+        XCTAssertEqual(error(CLIArguments.designFlag("--mit", in: ["V-3", "--mit", "claude"])),
+                       "Design-Regel: Claude Code ist für Design und Bilder gesperrt. \(rule)")
+        XCTAssertEqual(error(CLIArguments.designFlag("--mit", in: ["--mit", "claude-code", "V-3"])),
+                       "Design-Regel: Claude Code ist für Design und Bilder gesperrt. \(rule)")
+        XCTAssertEqual(error(CLIArguments.designFlag("--mit", in: ["--mit", "copilot"])),
+                       "Design-Regel: GitHub Copilot ist für Design und Bilder gesperrt. \(rule)")
+        XCTAssertEqual(error(CLIArguments.designFlag("--mit", in: ["--mit", "figma"])),
+                       "Unbekannte Design-KI „figma“. Erlaubt: codex, agy, claude-design.")
+        XCTAssertEqual(error(CLIArguments.designFlag("--mit", in: ["V-3", "--mit"])),
+                       "Nach --mit fehlt die Design-KI. Erlaubt: codex, agy, claude-design.")
+        XCTAssertEqual(error(CLIArguments.designFlag("--mit", in: ["--mit", "--x"])),
+                       "Nach --mit fehlt die Design-KI. Erlaubt: codex, agy, claude-design.")
+    }
+
+    func testHelpAndUsageNameClaudeDesign() {
+        XCTAssertTrue(CLIHelp.body.contains("rb design <V-Nr>               UI-Entwurf erstellen (codex, agy oder claude-design)"))
+        XCTAssertTrue(CLIHelp.body.contains("rb bild \"Beschreibung\"         Bild/Asset erstellen (codex, agy oder claude-design)"))
+        XCTAssertTrue(CLIHelp.body.contains("design und bild: codex|agy|claude-design"))
+        XCTAssertFalse(CLIHelp.body.contains("nur codex"))
+        XCTAssertEqual(CLICommands.find("design")?.usage, ["rb design <V-Nr> [--mit codex|agy|claude-design]"])
+        XCTAssertEqual(CLICommands.find("bild")?.usage, ["rb bild \"Beschreibung\" [--mit codex|agy|claude-design]"])
+        XCTAssertTrue(CLICommands.find("antriebe")?.usage.contains("rb antriebe setzen design codex|agy|claude-design") == true)
+    }
+
+    func testDesignBriefs() {
+        let subject = DesignDrive.subject(tag: "V-3", title: "Startseite", details: "Wetterwerte groß")
+        XCTAssertEqual(subject, "V-3: Startseite (Wetterwerte groß)")
+        XCTAssertEqual(DesignDrive.subject(tag: "V-3", title: "Startseite", details: " \n"), "V-3: Startseite")
+        let claude = DesignDrive.claudeDesign.brief(for: subject)
+        XCTAssertEqual(claude, "UI-Entwurf für V-3: Startseite (Wetterwerte groß) – im Stil dieses Projekts, zwei bis drei Varianten. "
+                       + "Wenn /design hier nicht verfügbar ist, entwirf nichts selbst, sondern sag, was fehlt.")
+        XCTAssertEqual(DesignDrive.claudeDesign.firstPrompt(brief: claude), "/design " + claude)
+        // codex and agy keep their text, without the sentence
+        for drive in [DesignDrive.codex, .agy] {
+            XCTAssertEqual(drive.brief(for: subject),
+                           "Erstelle einen klaren, modernen UI-Entwurf für V-3: Startseite (Wetterwerte groß) im Stil dieses Projekts.")
+            XCTAssertFalse(drive.brief(for: subject).contains("entwirf nichts selbst"))
+            XCTAssertEqual(drive.imageBrief("Logo"), "Erstelle das folgende Bild/Asset und lege es sauber im Projekt ab: Logo")
+            XCTAssertFalse(drive.imageBrief("Logo").contains("entwirf nichts selbst"))
+        }
+        XCTAssertEqual(DesignDrive.claudeDesign.imageBrief("Logo in Blau"),
+                       "Logo in Blau. Wenn /design hier nicht verfügbar ist, entwirf nichts selbst, sondern sag, was fehlt.")
+        XCTAssertEqual(DesignDrive.claudeDesign.imageBrief("Ein Logo!"),
+                       "Ein Logo! Wenn /design hier nicht verfügbar ist, entwirf nichts selbst, sondern sag, was fehlt.")
+        XCTAssertTrue(DesignDrive.claudeDesign.imageBrief("Logo").hasSuffix("sag, was fehlt."))
+    }
+
+    func testClaudeDesignCheckSentences() {
+        let claudeAi = #"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}"#
+        XCTAssertEqual(ClaudeDesignCheck.evaluate(versionOutput: "2.1.349 (Claude Code)", statusOutput: claudeAi, environment: [:]), .ready)
+        XCTAssertEqual(ClaudeDesignCheck.evaluate(versionOutput: "2.1.200 (Claude Code)", statusOutput: claudeAi, environment: [:]),
+                       .blocked("Claude Design braucht Claude Code 2.1.265 oder neuer (installiert: 2.1.200). Aktualisieren: claude update"))
+        XCTAssertEqual(ClaudeDesignCheck.versionProblem(""),
+                       "Claude Design braucht Claude Code 2.1.265 oder neuer (installiert: Fassung nicht erkennbar). Aktualisieren: claude update")
+        XCTAssertNil(ClaudeDesignCheck.versionProblem("2.1.265 (Claude Code)"))
+        XCTAssertEqual(ClaudeDesignCheck.evaluate(versionOutput: "2.1.349", statusOutput: #"{"loggedIn":true,"authMethod":"apiKey"}"#,
+                                                  environment: [:]),
+                       .blocked("Claude Design braucht eine Anmeldung mit claude.ai-Konto – Claude Code ist hier mit API-Schlüssel angemeldet."))
+        XCTAssertEqual(ClaudeDesignCheck.evaluate(versionOutput: "2.1.349", statusOutput: claudeAi, environment: ["ANTHROPIC_API_KEY": "x"]),
+                       .blocked("Claude Design braucht eine Anmeldung mit claude.ai-Konto – Claude Code ist hier mit API-Schlüssel angemeldet."))
+        XCTAssertEqual(ClaudeDesignCheck.evaluate(versionOutput: "2.1.349", statusOutput: #"{"loggedIn":false}"#, environment: [:]),
+                       .blocked("Claude Design braucht eine Anmeldung mit claude.ai-Konto – Claude Code ist hier nicht angemeldet. Anmelden: claude auth login"))
+        XCTAssertEqual(ClaudeDesignCheck.evaluate(versionOutput: "2.1.349", statusOutput: "", environment: [:]),
+                       .unchecked("Die Anmeldeart von Claude Code ließ sich nicht prüfen. Entwirft Claude ohne /design, die Sitzung bitte beenden."))
+        // the version is checked first
+        XCTAssertEqual(ClaudeDesignCheck.evaluate(versionOutput: "2.1.0", statusOutput: "", environment: ["ANTHROPIC_API_KEY": "x"]),
+                       .blocked("Claude Design braucht Claude Code 2.1.265 oder neuer (installiert: 2.1.0). Aktualisieren: claude update"))
+        XCTAssertEqual(ClaudeDesignCheck.notInstalled, "Claude Code (`claude`) ist auf diesem Rechner nicht installiert.")
+        XCTAssertEqual(ClaudeDesignCheck.needsClaudeCode, "Claude Design braucht Claude Code 2.1.265 oder neuer auf diesem Rechner.")
+    }
+
     func testTitleAndDetails() throws {
         let plain = try CLIArguments.titleAndDetails(["A"]).get()
         XCTAssertEqual(plain.title, "A")

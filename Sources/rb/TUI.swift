@@ -389,7 +389,8 @@ final class RelayboxTUI {
                 guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
-                    let mode = UI.ask("[1] UI-Entwurf (GPT/Gemini)  [2] Bild/Asset (GPT/Gemini)", defaultValue: "1")
+                    let design = ctx.pool.loadOrganization().cli.effectiveDesign
+                    let mode = UI.ask("[1] UI-Entwurf  [2] Bild/Asset  (mit \(design.label))", defaultValue: "1")
                     if mode == "2" {
                         let desc = UI.ask("Beschreibung")
                         if !desc.isEmpty { _ = WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: nil) }
@@ -1310,7 +1311,7 @@ final class RelayboxTUI {
         "  v              Ideen vorschlagen lassen",
         "  a              Vorhaben ausarbeiten lassen",
         "  p              Von einer zweiten KI prüfen lassen",
-        "  d              Design oder Bild (nur GPT/Gemini)",
+        "  d              Design oder Bild (GPT, Gemini oder Claude Design)",
         "  R              Neue Fassung veröffentlichen",
         "Stand",
         "  s              Stand holen (rb sync)",

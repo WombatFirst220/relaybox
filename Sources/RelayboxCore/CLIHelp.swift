@@ -41,8 +41,8 @@ public enum CLIHelp {
         rb ausarbeiten <V-Nr>          Idee ausarbeiten, ggf. in Feature + Vorhaben teilen
         rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft die Änderungen
                                        (--auto: bei bestandener Prüfung gleich als Fertig markieren)
-        rb design <V-Nr>               UI-Entwurf erstellen (nur codex oder agy)
-        rb bild "Beschreibung"         Bild/Asset erstellen (nur codex oder agy)
+        rb design <V-Nr>               UI-Entwurf erstellen (codex, agy oder claude-design)
+        rb bild "Beschreibung"         Bild/Asset erstellen (codex, agy oder claude-design)
         rb release [Version]           Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
 
       EINRICHTUNG
@@ -58,7 +58,8 @@ public enum CLIHelp {
         rb rechner [Name]              Namen dieses Rechners zeigen oder ändern
         rb antriebe                    KI-Rollen & Regeln anzeigen
         rb antriebe setzen <Rolle> <KI>
-                                       Rolle: bauen|planen|pruefen|design · KI: claude|codex|agy|copilot
+                                       Rolle: bauen|planen|pruefen · KI: claude|codex|agy|copilot
+                                       Rolle design · KI: codex|agy|claude-design
         rb antriebe setzen auto-merge|pruef-befehle an|aus
                                        Nach bestandener Prüfung gleich als Fertig markieren ·
                                        Prüf-KI darf Befehle (z. B. Tests) ausführen
@@ -79,7 +80,7 @@ public enum CLIHelp {
       OPTIONEN
         -p, --projekt <Name>           Projekt wählen, statt des Ordners, in dem du stehst
         --mit <KI>                     KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design,
-                                       bild, release; design und bild: nur codex|agy)
+                                       bild, release; design und bild: codex|agy|claude-design)
         --entwickelt-mit <KI>          Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
         rb --version                   Fassung anzeigen
 

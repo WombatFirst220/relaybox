@@ -964,12 +964,8 @@ enum WorkflowCommands {
 
     static let copilotCannotReview = "GitHub Copilot kann nicht prüfen: Die Copilot-CLI kann mit Modellen mehrerer Hersteller laufen, und Relaybox sieht nicht, mit welchem. Erlaubt: claude, codex, agy (anderer Hersteller als gebaut)."
 
-    static func runDesign(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DriveKind?) -> Int32 {
-        if let d = driveOverride, !DriveRules.isAllowedForDesign(d) {
-            UI.err("Design-Regel: \(d.label) ist für Design/Assets gesperrt. Erlaubt sind nur GPT (codex) oder Gemini (agy).")
-            return 2
-        }
-        let drive = driveOverride.flatMap { DesignDrive(rawValue: $0.rawValue) } ?? ctx.pool.loadOrganization().cli.effectiveDesign
+    static func runDesign(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DesignDrive?) -> Int32 {
+        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var item: WorkItem?
         switch ctx.pool.lookupItem(ref, in: items) {
@@ -978,21 +974,54 @@ enum WorkflowCommands {
         default: guard resolveItem(ctx, ref, in: items, command: "design") != nil else { return 1 }
         }
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(UI.t(project.name)) · nur GPT/Gemini")
-        let prompt = "Erstelle einen klaren, modernen UI-Entwurf für \(item.map { "\($0.tag): \($0.title) (\($0.details))" } ?? ref) im Stil dieses Projekts."
-        return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: drive.firstPrompt(brief: prompt))
+        UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(UI.t(project.name)) · Claude Design, GPT oder Gemini")
+        guard prepareDesignSession(drive, image: false) else { return 1 }
+        let subject = item.map { DesignDrive.subject(tag: $0.tag, title: $0.title, details: $0.details) } ?? ref
+        let prompt = drive.firstPrompt(brief: drive.brief(for: subject))
+        return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt)
     }
 
-    static func runAsset(ctx: CLIContext, project: ProjectEntry, description: String, driveOverride: DriveKind?) -> Int32 {
-        if let d = driveOverride, !DriveRules.isAllowedForDesign(d) {
-            UI.err("Asset-Regel: \(d.label) ist für Bilder/Assets gesperrt. Erlaubt sind nur GPT (codex) oder Gemini (agy).")
-            return 2
-        }
-        let drive = driveOverride.flatMap { DesignDrive(rawValue: $0.rawValue) } ?? ctx.pool.loadOrganization().cli.effectiveDesign
+    static func runAsset(ctx: CLIContext, project: ProjectEntry, description: String, driveOverride: DesignDrive?) -> Int32 {
+        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
         guard let cwd = localFolder(ctx, project) else { return 1 }
-        UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(UI.t(project.name)) · nur GPT/Gemini")
-        let prompt = "Erstelle das folgende Bild/Asset und lege es sauber im Projekt ab: \(description)"
-        return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: drive.firstPrompt(brief: prompt))
+        UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(UI.t(project.name)) · Claude Design, GPT oder Gemini")
+        guard prepareDesignSession(drive, image: true) else { return 1 }
+        let prompt = drive.firstPrompt(brief: drive.imageBrief(description))
+        return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt)
+    }
+
+    /// Before a Claude Design session: Claude Code must be there, new enough and signed in with a claude.ai account –
+    /// otherwise nothing starts (false, the reason is said). Then the lines on where the design appears. GPT and
+    /// Gemini need nothing of this.
+    static func prepareDesignSession(_ drive: DesignDrive, image: Bool) -> Bool {
+        guard drive == .claudeDesign else { return true }
+        guard let bin = AIRunner.findBinary(DriveKind.claude.binaryName) else {
+            UI.err(ClaudeDesignCheck.notInstalled)
+            return false
+        }
+        let version = Shell.run(executable: bin, arguments: ["--version"], timeout: 5)
+        if let problem = ClaudeDesignCheck.versionProblem(version.stdout + "\n" + version.stderr) {
+            UI.err(problem)
+            return false
+        }
+        // with the environment of this call: an API key there would win over the account
+        let status = Shell.run(executable: bin, arguments: ["auth", "status", "--json"], timeout: 5)
+        let environment = ProcessInfo.processInfo.environment
+        var login = ClaudeLogin.parse(statusJSON: status.stdout, environment: environment)
+        if login == .unknown { login = ClaudeLogin.parse(statusJSON: status.stderr, environment: environment) }
+        var warning: String?
+        switch ClaudeDesignCheck.loginOutcome(login) {
+        case .ready: break
+        case .unchecked(let line): warning = line
+        case .blocked(let line):
+            UI.err(line)
+            return false
+        }
+        for line in ClaudeDesignCheck.infoLines { UI.info(line) }
+        if image { UI.info(ClaudeDesignCheck.imageNote) }
+        if let warning { UI.warn(warning) }
+        print()
+        return true
     }
 
     /// The overview of `rb antriebe`: one row per role word of `rb antriebe setzen`, the AI's name with its
@@ -1011,7 +1040,7 @@ enum WorkflowCommands {
             ("planen", drive(org.cli.plan), "Planen & Aufteilen"),
             ("pruefen", drive(org.cli.effectiveReview(developedWith: org.cli.develop)),
              "Zweit-KI, immer anderer Hersteller als „bauen“"),
-            ("design", design(org.cli.effectiveDesign), "Design & Bilder, nur codex oder agy"),
+            ("design", design(org.cli.effectiveDesign), "Design & Bilder: codex, agy oder claude-design"),
             ("auto-merge", toggle(org.cli.autoMergeAfterGreenReview),
              "Nach bestandener Prüfung automatisch als Fertig markieren"),
             ("pruef-befehle", toggle(org.cli.reviewMayRunCommands),
@@ -1030,7 +1059,8 @@ enum WorkflowCommands {
                 return 2
             }
             guard args.count >= 3 else {
-                UI.err("Nutzung: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>  oder  rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>")
+                UI.err("Nutzung: rb antriebe setzen <bauen|planen|pruefen> <claude|codex|agy|copilot>")
+                UI.errHint("rb antriebe setzen design <codex|agy|claude-design>  oder  rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>")
                 return 2
             }
             let role = args[1].lowercased()
@@ -1039,6 +1069,8 @@ enum WorkflowCommands {
             let change: (inout Organization) -> Void
             // a reviewer the new builder rules out is switched in the same step: (old, new, builder)
             var switched: (DriveKind, DriveKind, DriveKind)?
+            // after setting Claude Design: say so when this machine has no fitting Claude Code
+            var checkClaudeForDesign = false
             if role == "auto-merge" || role == "pruef-befehle" || role == "prüf-befehle" {
                 let on: Bool
                 switch val.lowercased() {
@@ -1053,6 +1085,17 @@ enum WorkflowCommands {
                 } else {
                     change = { $0.cli.reviewMayRunCommands = on }
                 }
+            } else if role == "design" || role == "asset" {
+                guard let design = DesignDrive.fromCLI(val) else {
+                    if let kind = DriveKind.fromCLI(val) {
+                        UI.err("Für Design & Bilder sind GPT (codex), Gemini (agy) oder Claude Design (claude-design) erlaubt – nicht \(kind.label).")
+                    } else {
+                        UI.err(CLIArguments.unknownDesignDrive(UI.t(val)))
+                    }
+                    return 2
+                }
+                change = { $0.cli.design = design }
+                if design == .claudeDesign { checkClaudeForDesign = true }
             } else if DriveKind.fromCLI(val) == nil {
                 UI.err("Unbekannte KI „\(UI.t(val))“. Erlaubt: claude, codex, agy, copilot.")
                 return 2
@@ -1077,13 +1120,6 @@ enum WorkflowCommands {
                         return 2
                     }
                     change = { $0.cli.review = kind }
-                case "design", "asset":
-                    guard DriveRules.isAllowedForDesign(kind) else {
-                        UI.err("Für Design & Bilder sind nur GPT (codex) oder Gemini (agy) erlaubt – niemals Claude.")
-                        return 2
-                    }
-                    guard let design = DesignDrive(rawValue: kind.rawValue) else { return 2 }
-                    change = { $0.cli.design = design }
                 default:
                     UI.err("Unbekannte Rolle „\(UI.t(role))“ (bauen, planen, pruefen, design, auto-merge, pruef-befehle).")
                     return 2
@@ -1104,16 +1140,24 @@ enum WorkflowCommands {
                     UI.warn("\(new.label) ist auf diesem Rechner nicht installiert.")
                 }
             }
+            if checkClaudeForDesign {
+                let version = AIRunner.findBinary(DriveKind.claude.binaryName).map {
+                    let r = Shell.run(executable: $0, arguments: ["--version"], timeout: 5)
+                    return r.stdout + "\n" + r.stderr
+                }
+                if ClaudeDesignCheck.versionProblem(version ?? "") != nil { UI.warn(ClaudeDesignCheck.needsClaudeCode) }
+            }
             print()
             printDrives(ctx.pool.loadOrganization())
             print()
             return 0
         }
 
-        UI.header("KI-Antriebe & Regeln", subtitle: "Kreuz-Prüfung aktiv · Design nur GPT/Gemini")
+        UI.header("KI-Antriebe & Regeln", subtitle: "Kreuz-Prüfung aktiv · Design: GPT, Gemini oder Claude Design")
         printDrives(org)
         print()
-        print("  \(UI.dim("Ändern: rb antriebe setzen <bauen|planen|pruefen|design> <claude|codex|agy|copilot>"))")
+        print("  \(UI.dim("Ändern: rb antriebe setzen <bauen|planen|pruefen> <claude|codex|agy|copilot>"))")
+        print("  \(UI.dim("        rb antriebe setzen design <codex|agy|claude-design>"))")
         print("  \(UI.dim("        rb antriebe setzen <auto-merge|pruef-befehle> <an|aus>"))")
         print()
         return 0

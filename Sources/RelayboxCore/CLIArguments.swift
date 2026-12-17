@@ -31,6 +31,35 @@ public enum CLIArguments {
         return .success(kind)
     }
 
+    /// The design AIs a `--mit` of `rb design`/`rb bild` may name, as listed in error messages.
+    public static let designDriveNames = DesignDrive.allCases.map(\.cliSlug).joined(separator: ", ")
+
+    /// The design AI named after `flag` (`rb design V-3 --mit claude-design`).
+    /// - Flag not given: `nil`.
+    /// - Flag last, or followed by another option: „Nach --mit fehlt die Design-KI.“
+    /// - Claude Code itself or Copilot: the design rule says they are locked.
+    /// - Unknown name: „Unbekannte Design-KI „x“.“
+    public static func designFlag(_ flag: String, in args: [String]) -> Result<DesignDrive?, UsageError> {
+        let options = args.prefix { $0 != endOfOptions }
+        guard let idx = options.firstIndex(of: flag) else { return .success(nil) }
+        guard idx + 1 < options.endIndex, !options[idx + 1].hasPrefix("-") else {
+            return .failure(UsageError("Nach \(flag) fehlt die Design-KI. Erlaubt: \(designDriveNames)."))
+        }
+        let raw = options[idx + 1]
+        if let design = DesignDrive.fromCLI(raw) { return .success(design) }
+        if let kind = DriveKind.fromCLI(raw) { return .failure(UsageError(designRule(kind))) }
+        return .failure(UsageError(unknownDesignDrive(raw)))
+    }
+
+    /// The design rule for an AI that may not design (Claude Code itself, Copilot).
+    public static func designRule(_ kind: DriveKind) -> String {
+        "Design-Regel: \(kind.label) ist für Design und Bilder gesperrt. Erlaubt: codex (GPT), agy (Gemini) oder claude-design (Claude Design)."
+    }
+
+    public static func unknownDesignDrive(_ raw: String) -> String {
+        "Unbekannte Design-KI „\(raw)“. Erlaubt: \(designDriveNames)."
+    }
+
     /// The value after `flag` (e.g. `--projekte ~/code`), before a `--`. Flag not given: `nil`. Flag last, or
     /// followed by another option: „Nach --projekte fehlt <what>.“
     public static func optionValue(_ flag: String, in args: [String], what: String) -> Result<String?, UsageError> {
@@ -271,16 +300,17 @@ public enum CLICommands {
                    usage: ["rb pruefen [V-Nr] [--auto] [--mit <KI>] [--entwickelt-mit <KI>]"],
                    summary: "Zweit-KI eines anderen Herstellers prüft die Änderungen (--auto: bei bestandener Prüfung gleich als Fertig markieren)."),
         CLICommand(["design", "entwurf"], valueOptions: ["--mit"],
-                   usage: ["rb design <V-Nr> [--mit codex|agy]"],
-                   summary: "UI-Entwurf erstellen (nur codex oder agy)."),
+                   usage: ["rb design <V-Nr> [--mit codex|agy|claude-design]"],
+                   summary: "UI-Entwurf erstellen (codex, agy oder claude-design)."),
         CLICommand(["bild", "asset"], valueOptions: ["--mit"],
-                   usage: ["rb bild \"Beschreibung\" [--mit codex|agy]"],
-                   summary: "Bild oder Asset erstellen (nur codex oder agy)."),
+                   usage: ["rb bild \"Beschreibung\" [--mit codex|agy|claude-design]"],
+                   summary: "Bild oder Asset erstellen (codex, agy oder claude-design)."),
         CLICommand(["release", "veroeffentlichen", "veröffentlichen"], valueOptions: ["--mit"],
                    usage: ["rb release [Version] [--mit <KI>]"],
                    summary: "Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)."),
         CLICommand(["antriebe", "drives"],
-                   usage: ["rb antriebe", "rb antriebe setzen bauen|planen|pruefen|design claude|codex|agy|copilot",
+                   usage: ["rb antriebe", "rb antriebe setzen bauen|planen|pruefen claude|codex|agy|copilot",
+                           "rb antriebe setzen design codex|agy|claude-design",
                            "rb antriebe setzen auto-merge|pruef-befehle an|aus"],
                    summary: "KI-Rollen und Regeln anzeigen oder ändern."),
         CLICommand(["archivieren"], options: ["--ja", "-j", "--yes", "-y"],

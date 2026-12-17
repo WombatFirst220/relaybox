@@ -95,6 +95,95 @@ public enum DesignDrive: String, Codable, CaseIterable, Identifiable, Sendable {
         case .codex, .agy: brief
         }
     }
+
+    /// Claude Design without `/design` (an organization that switched the design template off, a plan without it)
+    /// would be plain Claude Code designing on its own – the brief asks it not to.
+    public static let withoutDesignCommand = "Wenn /design hier nicht verfügbar ist, entwirf nichts selbst, sondern sag, was fehlt."
+
+    /// What a design is for: „V-3: Titel (Details)“ – without the brackets when there are no details.
+    public static func subject(tag: String, title: String, details: String) -> String {
+        let details = details.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(tag): \(title)" + (details.isEmpty ? "" : " (\(details))")
+    }
+
+    /// The brief of `rb design` (before `firstPrompt`): `subject` is the item (`subject(tag:title:details:)`) or the
+    /// free description. Only Claude Design gets the sentence that it must not design on its own.
+    public func brief(for subject: String) -> String {
+        switch self {
+        case .claudeDesign:
+            "UI-Entwurf für \(subject) – im Stil dieses Projekts, zwei bis drei Varianten. \(Self.withoutDesignCommand)"
+        case .codex, .agy:
+            "Erstelle einen klaren, modernen UI-Entwurf für \(subject) im Stil dieses Projekts."
+        }
+    }
+
+    /// The brief of `rb bild` (before `firstPrompt`).
+    public func imageBrief(_ description: String) -> String {
+        switch self {
+        case .claudeDesign:
+            let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
+            let closed = text.last.map { ".!?".contains($0) } ?? true
+            return (closed ? text : text + ".") + " " + Self.withoutDesignCommand
+        case .codex, .agy:
+            return "Erstelle das folgende Bild/Asset und lege es sauber im Projekt ab: \(description)"
+        }
+    }
+}
+
+/// What `rb design`, `rb bild` and `rb antriebe` check and say before Claude Design starts – the sentences in one
+/// place. Without a claude.ai account (or with an old Claude Code) `/design` isn't there, and Claude Code would design
+/// on its own: exactly the plain Claude Code session the design rule forbids. So nothing starts then.
+public enum ClaudeDesignCheck {
+    public enum Outcome: Equatable, Sendable {
+        /// Version and sign-in are fine.
+        case ready
+        /// Start, but say this line first (the sign-in couldn't be checked).
+        case unchecked(String)
+        /// Don't start; the line says why.
+        case blocked(String)
+    }
+
+    /// The minimum version as written („2.1.265“).
+    public static var minimumVersion: String { ClaudeVersion.minimumForDesign.map(String.init).joined(separator: ".") }
+
+    public static let notInstalled = "\(DriveKind.claude.label) (`\(DriveKind.claude.binaryName)`) ist auf diesem Rechner nicht installiert."
+
+    /// After `rb antriebe setzen design claude-design` on a machine without a fitting `claude`.
+    public static var needsClaudeCode: String { "Claude Design braucht Claude Code \(minimumVersion) oder neuer auf diesem Rechner." }
+
+    /// Said before a Claude Design session starts (`rb bild` adds `imageNote`).
+    public static let infoLines = [
+        "Claude Design läuft in Claude Code (Befehl /design). Der Entwurf erscheint als Seite bei claude.ai – der Link steht gleich in der Sitzung.",
+        "Dafür muss Claude Code mit einem claude.ai-Konto angemeldet sein (Pro, Max, Ultra, Team oder Enterprise) – mit API-Schlüssel geht es nicht.",
+    ]
+    public static let imageNote = "Claude Design legt keine Bilddatei im Projekt ab. Exportiere den Entwurf im Browser als PNG oder bitte Claude in der Sitzung, ihn ins Projekt zu übernehmen."
+
+    /// The line for a Claude Code too old for `/design` (`versionOutput` from `claude --version`); nil when it is new enough.
+    public static func versionProblem(_ versionOutput: String) -> String? {
+        guard !ClaudeVersion.supportsDesign(versionOutput) else { return nil }
+        let installed = ClaudeVersion.parse(versionOutput).map { $0.map(String.init).joined(separator: ".") }
+            ?? "Fassung nicht erkennbar"
+        return "Claude Design braucht Claude Code \(minimumVersion) oder neuer (installiert: \(installed)). Aktualisieren: claude update"
+    }
+
+    /// The line for the way Claude Code is signed in; nil for a claude.ai account.
+    public static func loginOutcome(_ login: ClaudeLogin) -> Outcome {
+        let needs = "Claude Design braucht eine Anmeldung mit claude.ai-Konto – Claude Code ist hier"
+        switch login {
+        case .claudeAi: return .ready
+        case .other(let how): return .blocked("\(needs) mit \(how) angemeldet.")
+        case .loggedOut: return .blocked("\(needs) nicht angemeldet. Anmelden: claude auth login")
+        case .unknown:
+            return .unchecked("Die Anmeldeart von Claude Code ließ sich nicht prüfen. Entwirft Claude ohne /design, die Sitzung bitte beenden.")
+        }
+    }
+
+    /// Both checks: first the version (`claude --version`), then the sign-in (`claude auth status --json`, with the
+    /// environment Claude Code starts in).
+    public static func evaluate(versionOutput: String, statusOutput: String, environment: [String: String]) -> Outcome {
+        if let problem = versionProblem(versionOutput) { return .blocked(problem) }
+        return loginOutcome(ClaudeLogin.parse(statusJSON: statusOutput, environment: environment))
+    }
 }
 
 /// The version of Claude Code (`claude --version`), as far as Claude Design needs it.

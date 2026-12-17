@@ -187,13 +187,13 @@ struct RBMain {
             return WorkflowCommands.reviewAndMerge(ctx: ctx, project: proj, itemRef: ref, autoMergeFlag: auto, reviewerOverride: reviewer, developedWithOverride: dev)
 
         case "design", "entwurf":
-            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
+            guard let mit = checked(CLIArguments.designFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             guard let ref = firstPositional(in: sub, valueFlags: ["--mit"]) else { return usageError(cmd) }
             return WorkflowCommands.runDesign(ctx: ctx, project: proj, ref: ref, driveOverride: mit)
 
         case "bild", "asset":
-            guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)) else { return 2 }
+            guard let mit = checked(CLIArguments.designFlag("--mit", in: sub)) else { return 2 }
             guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
             let desc = CLIArguments.positionals(sub, valueOptions: ["--mit"]).joined(separator: " ")
             guard !desc.isEmpty else { return usageError(cmd) }
