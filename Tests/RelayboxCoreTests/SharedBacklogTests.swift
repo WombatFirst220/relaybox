@@ -1963,6 +1963,56 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertTrue(try git(["show", "\(BacklogSetting.defaultBranch):tasks/\(before[2].id).json"], in: server).contains("\"zukunft\""))
     }
 
+    func testAPortableNameForAnOldAttachment() {
+        XCTAssertEqual(SharedBacklog.portableAttachmentName("Frage?.png", taken: []), "Frage_.png")
+        XCTAssertEqual(SharedBacklog.portableAttachmentName("a:b<c>|d*\"e.png", taken: []), "a_b_c__d__e.png")
+        XCTAssertEqual(SharedBacklog.portableAttachmentName("NUL.png", taken: []), "_NUL.png")
+        XCTAssertEqual(SharedBacklog.portableAttachmentName("notiz. ", taken: []), "notiz")
+        XCTAssertEqual(SharedBacklog.portableAttachmentName("...", taken: []), "Anhang")
+        // a name the item has already (in any case) gets a number
+        XCTAssertEqual(SharedBacklog.portableAttachmentName("Frage?.png", taken: ["frage_.png"]), "Frage_-2.png")
+        XCTAssertEqual(SharedBacklog.portableAttachmentName("Frage?.png", taken: ["frage_.png", "frage_-2.png"]), "Frage_-3.png")
+        XCTAssertEqual(SharedBacklog.renamedAttachmentNote(from: "Frage?.png", to: "Frage_.png"),
+                       "Der Anhang „Frage?.png“ heißt im gemeinsamen Backlog „Frage_.png“ – den alten Namen kann Windows nicht anlegen.")
+    }
+
+    #if !os(Windows)
+    /// An attachment from before names were checked (`Frage?.png` – Windows can't create it) doesn't stop the move: it
+    /// is taken over under a name every system can create, and its item says so.
+    func testMovingABacklogIntoTheRepositoryRenamesOldAttachmentsWindowsCantCreate() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        let before = try fill(pool)
+        let id = before[1].id
+        _ = try pool.saveAttachment(data: Data("schon da".utf8), filename: "Frage_.png", to: before[1])
+        let folder = pool.rootURL.appendingPathComponent("projects/wetterstation/attachments/\(id)")
+        try Data("frage".utf8).write(to: folder.appendingPathComponent("Frage?.png"))
+        try Data("nul".utf8).write(to: folder.appendingPathComponent("NUL.png"))
+        let file = pool.rootURL.appendingPathComponent("projects/wetterstation/tasks/\(id).json")
+        var raw = try json(file)
+        raw["attachments"] = ["Frage?.png", "Frage_.png", "NUL.png"]
+        try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys]).write(to: file)
+
+        let r = SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day)
+        XCTAssertTrue(r.ok, r.message)
+        let onServer = try filesOnServer(server)
+        XCTAssertTrue(onServer.contains("attachments/\(id)/Frage_-2.png"), "\(onServer)")
+        XCTAssertTrue(onServer.contains("attachments/\(id)/Frage_.png"))
+        XCTAssertTrue(onServer.contains("attachments/\(id)/_NUL.png"))
+        XCTAssertFalse(onServer.contains { $0.hasSuffix("Frage?.png") || $0.hasSuffix("/NUL.png") })
+        XCTAssertEqual(try git(["show", "\(BacklogSetting.defaultBranch):attachments/\(id)/Frage_-2.png"], in: server), "frage")
+        let moved = try XCTUnwrap(again(pool).loadItem(id: id, project: "wetterstation"))
+        XCTAssertEqual(moved.attachments, ["Frage_-2.png", "Frage_.png", "_NUL.png"])
+        XCTAssertEqual(moved.notes.suffix(2).map(\.text), [
+            "Der Anhang „Frage?.png“ heißt im gemeinsamen Backlog „Frage_-2.png“ – den alten Namen kann Windows nicht anlegen.",
+            "Der Anhang „NUL.png“ heißt im gemeinsamen Backlog „_NUL.png“ – den alten Namen kann Windows nicht anlegen.",
+        ])
+        // the pool's files keep their names in the backup folder
+        let backup = try XCTUnwrap(r.backupFolder)
+        XCTAssertEqual(try Data(contentsOf: backup.appendingPathComponent("attachments/\(id)/Frage?.png")), Data("frage".utf8))
+    }
+    #endif
+
     func testAnUploadTheServerRefusesChangesNothing() throws {
         let server = try makeServer()
         let pool = try privatePool("anna-mac", server: server)

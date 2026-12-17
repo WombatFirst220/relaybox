@@ -2159,7 +2159,10 @@ extension SharedBacklog {
         let own: PrivateBacklog
         do {
             // too large attachments stay behind in the backup folder; their items say so in a note
-            own = splitTooLarge(try pool.readPrivateBacklog(project: p), project: p, machine: pool.machineName, date: date).fitting
+            // attachments with a name Windows can't create (from before names were checked) get one it can
+            own = portableAttachmentNames(
+                splitTooLarge(try pool.readPrivateBacklog(project: p), project: p, machine: pool.machineName, date: date).fitting,
+                machine: pool.machineName, date: date)
         } catch {
             return unreadablePool(p, error)
         }
@@ -2252,6 +2255,68 @@ extension SharedBacklog {
             }
         }
         return (fitting, tooLarge)
+    }
+
+    /// Attachments of the private backlog whose name can't be created on every system (`Frage?.png`, `a:b.png`,
+    /// `NUL.png` – allowed before names were checked, refused on the branch by `isBranchName`) are taken over under a
+    /// name that can (`portableAttachmentName`); their item lists the new name and gets a note saying so. The files in
+    /// the pool keep their names (they move to the backup folder as they are).
+    static func portableAttachmentNames(_ own: PrivateBacklog, machine: String = "", date: Date = Date()) -> PrivateBacklog {
+        guard own.attachments.contains(where: { !isBranchName($0.filename) }) else { return own }
+        var out = own
+        var renamed: [String: [(from: String, to: String)]] = [:]
+        for index in out.attachments.indices where !isBranchName(out.attachments[index].filename) {
+            let file = out.attachments[index]
+            let taken = Set(out.attachments.filter { $0.itemID == file.itemID }.map { $0.filename.lowercased() })
+                .union((out.items.first { $0.id == file.itemID }?.attachments ?? []).map { $0.lowercased() })
+            let name = portableAttachmentName(file.filename, taken: taken)
+            out.attachments[index].filename = name
+            renamed[file.itemID, default: []].append((file.filename, name))
+        }
+        let nested = ["notes": ItemNote.codingKeyNames, "criteria": Criterion.codingKeyNames]
+        for index in out.items.indices {
+            guard let mine = renamed[out.items[index].id] else { continue }
+            var item = out.items[index]
+            for change in mine {
+                if let at = item.attachments.firstIndex(of: change.from) {
+                    item.attachments[at] = change.to
+                } else if !item.attachments.contains(change.to) {
+                    item.attachments.append(change.to)
+                }
+                item.notes.append(ItemNote(date: date, machine: machine,
+                                           text: renamedAttachmentNote(from: change.from, to: change.to)))
+            }
+            out.items[index] = item
+            if let fresh = try? TaskPool.encoder.encode(item) {
+                out.itemData[item.id] = overlaid(fresh, newer: out.itemData[item.id].flatMap(jsonObject), older: nil,
+                                                 known: WorkItem.codingKeyNames, nested: nested)
+            }
+        }
+        return out
+    }
+
+    /// A name for an attachment that works on every system: each of `< > : " | ? * / \` and every control character
+    /// becomes `_`, dots and spaces at the end go, a device name of Windows (`NUL.png`) gets a `_` in front; a name
+    /// in `taken` (lower case – Windows doesn't tell `A.png` from `a.png`) gets `-2`, `-3` … before its ending.
+    static func portableAttachmentName(_ name: String, taken: Set<String>) -> String {
+        var base = String(String.UnicodeScalarView(name.unicodeScalars.map { scalar in
+            scalar.value < 0x20 || scalar.value == 0x7F || "<>:\"|?*/\\".unicodeScalars.contains(scalar) ? "_" : scalar
+        }))
+        while let last = base.last, last == "." || last == " " { base.removeLast() }
+        if base.isEmpty || base == "." || base == ".." { base = "Anhang" }
+        if !isBranchName(base) { base = "_" + base }
+        guard taken.contains(base.lowercased()) else { return base }
+        let dot = base.lastIndex(of: ".").flatMap { $0 == base.startIndex ? nil : $0 }
+        let stem = dot.map { String(base[..<$0]) } ?? base
+        let ext = dot.map { String(base[$0...]) } ?? ""
+        var n = 2
+        while taken.contains("\(stem)-\(n)\(ext)".lowercased()) { n += 1 }
+        return "\(stem)-\(n)\(ext)"
+    }
+
+    /// The note at an item whose attachment got another name when its backlog moved into the repository.
+    static func renamedAttachmentNote(from old: String, to new: String) -> String {
+        "Der Anhang „\(old)“ heißt im gemeinsamen Backlog „\(new)“ – den alten Namen kann Windows nicht anlegen."
     }
 
     /// The note at an item whose attachment stayed in the pool when its backlog moved into the repository.
