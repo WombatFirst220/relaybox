@@ -283,9 +283,11 @@ public final class TaskPool: Sendable {
     }
 
     /// Removes the project entry with exactly this name (and its place in the categories).
-    /// Returns false and writes nothing when no entry has this name.
+    /// Returns false and writes nothing when no entry has this name. Its own AIs and models (`kiJeProjekt`,
+    /// `modelleJeProjekt`) go with it – unless `keepSettings` (archiving: a reactivated project has them again). Once the
+    /// entry is gone, a failed cleanup of those settings is not an error: they only apply to a listed project.
     @discardableResult
-    public func removeProject(named name: String) throws -> Bool {
+    public func removeProject(named name: String, keepSettings: Bool = false) throws -> Bool {
         var list = try readProjects()
         _ = try readOrganizationRaw()  // both files must be readable before either is changed
         guard list.contains(where: { $0.name == name }) else { return false }
@@ -296,8 +298,7 @@ public final class TaskPool: Sendable {
                 org.categories[i].projects.removeAll { $0 == name }
             }
         }
-        // its models and AIs go with it (archiving keeps them: a reactivated project has them again)
-        try resetProjectSettings(project: name)
+        if !keepSettings { try? resetProjectSettings(project: name) }
         return true
     }
 

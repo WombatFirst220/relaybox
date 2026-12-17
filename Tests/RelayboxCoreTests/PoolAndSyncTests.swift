@@ -772,6 +772,16 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertNil(json["kiJeProjekt"])
     }
 
+    func testRemovingAProjectKeepingItsSettingsLeavesThemAndTheListEntryGoes() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation")])
+        try pool.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
+        _ = try pool.setProjectDrive("agy", role: .planen, project: "wetterstation", installed: [])
+        XCTAssertTrue(try pool.removeProject(named: "wetterstation", keepSettings: true))
+        XCTAssertTrue(pool.loadProjects().isEmpty)
+        XCTAssertTrue(pool.loadOrganization().hasOwnDrivesOrModels("wetterstation"))
+    }
+
     func testResettingAProjectRemovesOnlyItsEntries() throws {
         let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"modelle":{"bauen":{"claude":"opus"}},"modelleJeProjekt":{"wetterstation":{"bauen":{"codex":"x"},"zaubern":{"a":"b"}},"andere":{"planen":{"claude":""}}},"kiJeProjekt":{"wetterstation":{"bauen":"codex","neu":"y"}}}"#)
         let before = try organizeJSON()

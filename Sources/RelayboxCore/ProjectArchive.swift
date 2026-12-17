@@ -531,7 +531,7 @@ public struct ProjectArchive: Sendable {
         let listed = pool.loadProjects().contains { $0.name == name } || pool.loadOrganization().category(of: name) != nil
         if listed {
             do {
-                try pool.removeProject(named: name)
+                try pool.removeProject(named: name, keepSettings: true)  // a reactivated project has its AIs and models again
             } catch {
                 report.problem("„\(name)“ ließ sich nicht aus der Projektliste nehmen (\(error.localizedDescription)) – der Ordner bleibt deshalb liegen.", cli: retryListed.cli, app: retryListed.app)
                 return report

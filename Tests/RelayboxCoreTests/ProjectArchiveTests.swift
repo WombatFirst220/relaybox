@@ -332,6 +332,21 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(report.lines.joined().contains("kein Ordner"))
     }
 
+    func testArchiveKeepsTheProjectsOwnAIsAndModels() throws {
+        try setUpDemoProject(visibility: "PRIVATE")
+        try pool.setModel("sonnet", role: .bauen, drive: "codex", project: "Demo")
+        _ = try pool.setProjectDrive("codex", role: .bauen, project: "Demo", installed: [])
+        let arch = archiver()
+        let report = try arch.archive(try arch.prepareArchive("Demo"))
+        XCTAssertTrue(report.complete, report.problems.joined(separator: "\n"))
+        XCTAssertFalse(pool.loadProjects().contains { $0.name == "Demo" })
+        // a reactivated project has its AIs and models again
+        let org = pool.loadOrganization()
+        XCTAssertEqual(org.drives.perProject["Demo"]?[.bauen], "codex")
+        XCTAssertEqual(org.models.perProject["Demo"]?[.bauen]?["codex"], "sonnet")
+        XCTAssertEqual(pool.drives(project: "Demo").config.develop, .codex)
+    }
+
     func testArchiveRefusesAndChangesNothing() throws {
         try setUpDemoProject()
         try pool.addProject(ProjectEntry(name: "Lokal", remote: "/srv/git/lokal.git"))
