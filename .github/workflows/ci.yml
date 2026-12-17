@@ -98,6 +98,9 @@ jobs:
       # rb at its real start points with the AI stubs (never a real AI CLI): AI and model per role and project
       - name: AI and model per project with the AI stubs
         run: ./scripts/pruefe-modelle.sh
+      # rb doku with the AI stubs: overview, writing, the questions, an AI that changes files
+      - name: Documentation with the AI stubs
+        run: ./scripts/pruefe-doku.sh
       - name: Build rb release binary
         run: swift build -c release --product rb
       - name: Build Mac app

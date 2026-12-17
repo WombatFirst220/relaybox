@@ -7,7 +7,10 @@
 #   Zeilenumbrüchen bleiben so unterscheidbar).
 # - --version / --help beantwortet sie mit einer festen Zeile.
 # - Sonst gibt sie KI_ATTRAPPE_AUSGABE aus (Standard: „ERGEBNIS: OK Attrappe“) und endet mit KI_ATTRAPPE_EXIT
-#   (Standard 0).
+#   (Standard 0). KI_ATTRAPPE_AUSGABE_<Programm> und KI_ATTRAPPE_EXIT_<Programm> (z. B. KI_ATTRAPPE_EXIT_agy) gehen
+#   für dieses eine Programm vor.
+# - Ist KI_ATTRAPPE_DATEI gesetzt, hängt sie vorher eine Zeile an diese Datei an (legt sie an, wenn sie fehlt) – so
+#   lässt sich eine KI nachstellen, die etwas verändert, obwohl sie nur lesen soll.
 # Nur Builtins von bash 3.2 – sie läuft auch mit einem PATH, der nur diesen Ordner enthält.
 NAME=${0##*/}
 LOG=${KI_ATTRAPPE_LOG:-${TMPDIR:-/tmp}/ki-attrappe.log}
@@ -21,5 +24,10 @@ case "${1:-}" in
   --version) echo "0.0.0 ($NAME-Attrappe)"; exit 0 ;;
   --help|-h) echo "$NAME-Attrappe: nur für Tests."; exit 0 ;;
 esac
-printf '%s\n' "${KI_ATTRAPPE_AUSGABE:-ERGEBNIS: OK Attrappe}"
-exit "${KI_ATTRAPPE_EXIT:-0}"
+if [ -n "${KI_ATTRAPPE_DATEI:-}" ]; then
+  printf '%s\n' "$NAME war hier" >> "$KI_ATTRAPPE_DATEI" 2>/dev/null || true
+fi
+OWN_OUT="KI_ATTRAPPE_AUSGABE_$NAME"
+OWN_EXIT="KI_ATTRAPPE_EXIT_$NAME"
+printf '%s\n' "${!OWN_OUT:-${KI_ATTRAPPE_AUSGABE:-ERGEBNIS: OK Attrappe}}"
+exit "${!OWN_EXIT:-${KI_ATTRAPPE_EXIT:-0}}"

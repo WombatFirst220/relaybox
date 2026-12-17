@@ -44,6 +44,8 @@ public enum CLIHelp {
         rb design <V-Nr>               UI-Entwurf erstellen (codex, agy oder claude-design)
         rb bild "Beschreibung"         Bild/Asset erstellen (codex, agy oder claude-design)
         rb release [Version]           Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
+        rb doku [<V-Nr>]               Doku ansehen oder von der Doku-KI schreiben lassen
+                                       (zeigen <V-Nr> · ordner <Ordner> · wann fragen|immer|nie)
         rb antriebe [-p <Projekt>]     KI und Modell je Rolle anzeigen (-p: was in einem Projekt gilt)
         rb antriebe setzen <Rolle> <KI>
                                        KI je Rolle (-p: nur für ein Projekt; wie-alle: wieder wie alle)
@@ -110,9 +112,9 @@ public enum CLIHelp {
       OPTIONEN
         -p, --projekt <Name>           Projekt wählen, statt des Ordners, in dem du stehst
         --mit <KI>                     KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design,
-                                       bild, release; design und bild: codex|agy|claude-design)
+                                       bild, release, doku; design und bild: codex|agy|claude-design)
         --modell <Modell>              Modell nur für diesen Aufruf (start, claude|codex|agy|copilot,
-                                       vorschlagen, ausarbeiten, pruefen, design, bild, release)
+                                       vorschlagen, ausarbeiten, pruefen, design, bild, release, doku)
         --entwickelt-mit <KI>          Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
         --trotzdem                     Nur rb start und rb claude|codex|agy|copilot: auch starten, wenn
                                        jemand anderes oder der Relaybox-Dienst gerade am Vorhaben baut

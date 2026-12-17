@@ -547,6 +547,74 @@ final class CLIArgumentsTests: XCTestCase {
         }
     }
 
+    // MARK: - rb doku (RF-92)
+
+    private func doku(_ args: [String]) throws -> CLIArguments.DocCall {
+        try CLIArguments.docCall(args).get()
+    }
+
+    private func dokuError(_ args: [String]) -> String? {
+        if case .failure(let e) = CLIArguments.docCall(args) { return e.message }
+        return nil
+    }
+
+    func testDocForms() throws {
+        XCTAssertEqual(try doku([]), .overview)
+        XCTAssertEqual(try doku(["V-12"]), .write(ref: "V-12", drive: nil, model: nil, fresh: false))
+        XCTAssertEqual(try doku(["V-12", "--mit", "agy", "--modell", "sonnet", "--neu"]),
+                       .write(ref: "V-12", drive: .agy, model: ModelName("sonnet"), fresh: true))
+        XCTAssertEqual(try doku(["--neu", "B-4"]), .write(ref: "B-4", drive: nil, model: nil, fresh: true))
+        XCTAssertEqual(try doku(["--mit", "copilot", "V-1"]), .write(ref: "V-1", drive: .copilot, model: nil, fresh: false),
+                       "Copilot is refused when the run is checked, with the sentence of the rule")
+        XCTAssertEqual(try doku(["zeigen", "V-12"]), .show(ref: "V-12"))
+        XCTAssertEqual(try doku(["zeigen", "F-3"]), .show(ref: "F-3"))
+        XCTAssertEqual(try doku(["ordner", "doku/intern"]), .folder("doku/intern"))
+        XCTAssertEqual(try doku(["wann", "immer"]), .when(.immer))
+        XCTAssertEqual(try doku(["wann", "NIE"]), .when(.nie))
+        XCTAssertEqual(try doku(["wann", "fragen"]), .when(.fragen))
+        // the options of rb doku are known, --neu among them
+        let command = try XCTUnwrap(CLICommands.find("doku"))
+        XCTAssertEqual(try CLIArguments.checkOptions(["V-1", "--neu", "--mit", "codex", "--modell", "x"], for: command, typed: "doku").get(),
+                       .proceed)
+        XCTAssertTrue(CLICommands.runsFromCockpit("doku"))
+    }
+
+    func testDocErrors() {
+        XCTAssertEqual(dokuError(["V-1", "--mit"]), "Nach --mit fehlt die KI. Erlaubt: \(CLIArguments.driveNames).")
+        XCTAssertEqual(dokuError(["V-1", "--mit", "quatsch"]), "Unbekannte KI „quatsch“ bei --mit. Erlaubt: \(CLIArguments.driveNames).")
+        XCTAssertEqual(dokuError(["V-1", "--modell"]), "Nach --modell fehlt der Modellname.")
+        XCTAssertNotNil(dokuError(["V-1", "--modell", "a b"]))
+        XCTAssertEqual(dokuError(["V-1", "V-2"]), "Nutzung: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+        XCTAssertEqual(dokuError(["zeigen"]), "Nutzung: rb doku zeigen <V-Nr|F-Nr>")
+        XCTAssertEqual(dokuError(["ordner"]), "Nutzung: rb doku ordner <Ordner>")
+        XCTAssertEqual(dokuError(["ordner", "../x"]),
+                       "Der Doku-Ordner muss im Projekt liegen – bitte einen Ordnernamen ohne „..“ und ohne „/“ am Anfang angeben.")
+        XCTAssertEqual(dokuError(["ordner", ".git"]), "„.git“ geht nicht als Doku-Ordner.")
+        XCTAssertEqual(dokuError(["wann"]), "Nutzung: rb doku wann fragen|immer|nie")
+        XCTAssertEqual(dokuError(["wann", "manchmal"]), "„manchmal“ gibt es bei rb doku wann nicht. Möglich: fragen, immer, nie.")
+        // the switches of writing mean nothing elsewhere – never ignored without a word
+        XCTAssertEqual(dokuError(["--mit", "codex"]),
+                       "--mit gibt es nur beim Schreiben: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+        XCTAssertEqual(dokuError(["zeigen", "V-1", "--neu"]),
+                       "--neu gibt es nur beim Schreiben: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+        XCTAssertEqual(dokuError(["wann", "immer", "--modell", "x"]),
+                       "--modell gibt es nur beim Schreiben: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+    }
+
+    func testDocReadsOnlyWhenItShows() {
+        XCTAssertTrue(CLIArguments.isReadOnly(["doku"]))
+        XCTAssertTrue(CLIArguments.isReadOnly(["doku", "zeigen", "V-1"]))
+        for args in [["doku", "V-1"], ["doku", "ordner", "doku"], ["doku", "wann", "immer"]] {
+            XCTAssertFalse(CLIArguments.isReadOnly(args), "\(args)")
+            XCTAssertTrue(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
+        }
+    }
+
+    func testHelpNamesDoc() {
+        XCTAssertTrue(CLIHelp.body.contains("rb doku [<V-Nr>]               Doku ansehen oder von der Doku-KI schreiben lassen"))
+        XCTAssertTrue(CLIHelp.body.contains("bild, release, doku; design und bild"))
+    }
+
     // MARK: - rb dienst / rb freigeben (RF-63)
 
     private func dienst(_ args: [String]) throws -> CLIArguments.DienstCall {

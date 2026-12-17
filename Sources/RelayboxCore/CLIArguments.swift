@@ -222,7 +222,7 @@ public enum CLIArguments {
     /// Whether a call of `rb` (`args`: after `-p <Projekt>` was taken out) only reads: it never goes on the network
     /// for a shared backlog – `ideen`, `show`, `status`, `hilfe`, `version`, `archiv`, showing settings
     /// (`antriebe` without `setzen`/`modell`, `projekt` without a switch, `pool`/`rechner` without a change, `dienst` and
-    /// `dienst zeigen`),
+    /// `dienst zeigen`, `doku` and `doku zeigen`),
     /// `kriterium <V-Nr>` without a change, and every `--help`. The cockpit (no words) isn't a reading call.
     public static func isReadOnly(_ args: [String]) -> Bool {
         guard let first = args.first?.lowercased() else { return false }
@@ -249,6 +249,9 @@ public enum CLIArguments {
             return words.isEmpty
         case "dienst":
             return words.isEmpty || ["zeigen", "show", "liste", "list"].contains(words[0])
+        case "doku":
+            // the overview and showing a file only read; writing leaves a note, `ordner` writes beside the project
+            return words.isEmpty || ["zeigen", "show"].contains(words[0])
         default:
             return false
         }
@@ -355,6 +358,70 @@ public enum CLIArguments {
         call.restore = restore
         call.reconnect = reconnect
         return .success(call)
+    }
+
+    // MARK: - rb doku (RF-92)
+
+    /// What `rb doku …` asks for.
+    public enum DocCall: Equatable, Sendable {
+        /// `rb doku`: the overview, without an AI.
+        case overview
+        /// `rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]`: let the documenting AI write it.
+        case write(ref: String, drive: DriveKind?, model: ModelName?, fresh: Bool)
+        /// `rb doku zeigen <V-Nr|F-Nr>`: print the file.
+        case show(ref: String)
+        /// `rb doku ordner <Ordner>`: the project's documentation folder (for everyone working on it).
+        case folder(String)
+        /// `rb doku wann fragen|immer|nie`: when `rb` writes after a passed review (only for this person).
+        case when(DocSettings.When)
+    }
+
+    /// The usage of `rb doku`, one form per line.
+    public static let docUsage = [
+        "rb doku [-p <Projekt>]", "rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]", "rb doku zeigen <V-Nr|F-Nr>",
+        "rb doku ordner <Ordner>", "rb doku wann fragen|immer|nie",
+    ]
+
+    /// Reads `rb doku …` (`args`: the words after `doku`). `--mit`, `--modell` and `--neu` only go with writing.
+    public static func docCall(_ args: [String]) -> Result<DocCall, UsageError> {
+        let drive: DriveKind?
+        switch driveFlag("--mit", in: args) {
+        case .failure(let error): return .failure(error)
+        case .success(let value): drive = value
+        }
+        let model: ModelName?
+        switch modelFlag("--modell", in: args) {
+        case .failure(let error): return .failure(error)
+        case .success(let value): model = value
+        }
+        let fresh = has("--neu", in: args)
+        let words = positionals(args, valueOptions: ["--mit", "--modell"])
+        let sub = words.first?.lowercased()
+        let writing = sub.map { !["zeigen", "show", "ordner", "folder", "wann", "when"].contains($0) } ?? false
+        if !writing, let flag = ["--mit", "--modell", "--neu"].first(where: { has($0, in: args) }) {
+            return .failure(UsageError("\(flag) gibt es nur beim Schreiben: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]"))
+        }
+        func usage(_ form: String) -> Result<DocCall, UsageError> { .failure(UsageError("Nutzung: \(form)")) }
+        switch sub {
+        case nil:
+            return .success(.overview)
+        case "zeigen", "show":
+            guard words.count == 2 else { return usage("rb doku zeigen <V-Nr|F-Nr>") }
+            return .success(.show(ref: words[1]))
+        case "ordner", "folder":
+            guard words.count == 2 else { return usage("rb doku ordner <Ordner>") }
+            if let problem = DocPaths.folderProblem(words[1]) { return .failure(UsageError(problem)) }
+            return .success(.folder(words[1]))
+        case "wann", "when":
+            guard words.count == 2 else { return usage("rb doku wann fragen|immer|nie") }
+            guard let when = DocSettings.When(rawValue: words[1].lowercased()) else {
+                return .failure(UsageError("„\(TerminalText.line(words[1]))“ gibt es bei rb doku wann nicht. Möglich: fragen, immer, nie."))
+            }
+            return .success(.when(when))
+        default:
+            guard words.count == 1 else { return usage("rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]") }
+            return .success(.write(ref: words[0], drive: drive, model: model, fresh: fresh))
+        }
     }
 
     // MARK: - rb dienst / rb freigeben (RF-63)
@@ -580,6 +647,11 @@ public enum CLICommands {
         CLICommand(["pruefen", "prüfen", "review"], options: ["--auto"], valueOptions: ["--mit", "--entwickelt-mit", "--modell"],
                    usage: ["rb pruefen [V-Nr] [--auto] [--mit <KI>] [--entwickelt-mit <KI>] [--modell <Modell>]"],
                    summary: "Zweit-KI eines anderen Herstellers prüft die Änderungen (--auto: bei bestandener Prüfung gleich als Fertig markieren)."),
+        CLICommand(["doku"], options: ["--neu"], valueOptions: ["--mit", "--modell"],
+                   usage: CLIArguments.docUsage,
+                   summary: "Doku je Vorhaben im Projekt: Überblick, von der Doku-KI schreiben lassen (nur lesend; die Datei "
+                       + "schreibt Relaybox), ansehen; Doku-Ordner (für alle im Projekt) und wann nach bestandener Prüfung "
+                       + "geschrieben wird (nur für dich)."),
         CLICommand(["design", "entwurf"], valueOptions: ["--mit", "--modell"],
                    usage: ["rb design <V-Nr> [--mit codex|agy|claude-design] [--modell <Modell>]"],
                    summary: "UI-Entwurf erstellen (codex, agy oder claude-design)."),

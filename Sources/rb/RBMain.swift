@@ -257,6 +257,11 @@ struct RBMain {
             let ver = firstPositional(in: sub, valueFlags: ["--mit", "--modell"])
             return WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, versionHint: ver, explicitDrive: override, model: model)
 
+        case "doku":
+            guard let call = checked(CLIArguments.docCall(sub)) else { return 2 }
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            return DocCommands.run(ctx: ctx, call: call, project: proj)
+
         case "antriebe", "drives":
             // only an explicit -p aims at a project; the current folder only adds hints
             return WorkflowCommands.drivesCommand(ctx: ctx, args: sub, project: explicitProject != nil ? active : nil,
