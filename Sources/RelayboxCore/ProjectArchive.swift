@@ -347,6 +347,8 @@ public struct LeftoverCleanup: Sendable {
         case kept(String)
         /// The copy of the shared backlog stays: so many changes in it still wait to be carried.
         case waiting(Int)
+        /// Gone, but not into the trash (`Trash.Outcome.deletedForGood`): why (one sentence).
+        case deletedForGood(String)
     }
 
     public let record: ArchiveRecord
@@ -383,6 +385,8 @@ public struct LeftoverCleanup: Sendable {
                 return "„\(name)“ ist archiviert, die Kopie seines gemeinsamen Backlogs bleibt liegen: \(Self.sentence(why))"
             case .waiting(let n):
                 return ProjectArchive.copyWaitingMessage(name: name, waiting: n)
+            case .deletedForGood(let why):
+                return "„\(name)“ ist archiviert, die Kopie seines gemeinsamen Backlogs ist weg, aber nicht im Papierkorb: \(Self.sentence(why))"
             }
         }
         let folder = ProjectArchive.displayPath(leftover.folder)
@@ -393,12 +397,15 @@ public struct LeftoverCleanup: Sendable {
             return "„\(name)“ ist archiviert, der Ordner \(folder) bleibt liegen: \(Self.sentence(why))"
         case .waiting(let n):
             return "„\(name)“ ist archiviert, der Ordner \(folder) bleibt liegen: \(n == 1 ? "1 Änderung wartet" : "\(n) Änderungen warten") noch."
+        case .deletedForGood(let why):
+            return "„\(name)“ ist archiviert, der Ordner \(folder) ist weg, aber nicht im Papierkorb: \(Self.sentence(why))"
         }
     }
 
     /// What can be done about a kept folder or copy (terminal); nil once it is in the trash.
     public var hint: String? {
         if wasTrashed { return nil }
+        if case .deletedForGood = outcome { return nil }  // nothing left to do
         if let leftover { return leftover.hint }
         if case .waiting = outcome {
             return "Übertragen geht erst wieder, wenn das Projekt aktiv ist: rb reaktivieren \(name)"
@@ -484,6 +491,7 @@ public struct ProjectArchive: Sendable {
             switch trash(URL(fileURLWithPath: leftover.folder)) {
             case .trashed(let path): return LeftoverCleanup(leftover: leftover, outcome: .trashed(path))
             case .left(let why), .leftForGood(let why): return LeftoverCleanup(leftover: leftover, outcome: .kept(why))
+            case .deletedForGood(let why): return LeftoverCleanup(leftover: leftover, outcome: .deletedForGood(why))
             }
         }
         let copies = leftoverBacklogCopies().map { record, copy in
@@ -530,15 +538,20 @@ public struct ProjectArchive: Sendable {
                 switch trash(copy) {
                 case .trashed(let path): return .trashed(path)
                 case .left(let why), .leftForGood(let why): return .kept(why)
+                case .deletedForGood(let why): return .deletedForGood(why)
                 }
             }
         } catch {
             return .kept(error.localizedDescription)
         }
-        if case .trashed = outcome {
+        // the copy is gone (in the trash, or deleted for good by Windows): its files next to it go as well
+        switch outcome {
+        case .trashed, .deletedForGood:
             try? FileManager.default.removeItem(at: SharedBacklog.originFile(copy: copy))
             try? FileManager.default.removeItem(at: SharedBacklog.siblingFile(of: copy, suffix: "lock"))
             pool.forgetBacklogPlaces()
+        case .kept, .waiting:
+            break
         }
         return outcome
     }
@@ -752,6 +765,10 @@ public struct ProjectArchive: Sendable {
                 // Trying again would fail the same way – no "nochmal".
                 let hint = "Selbst wegräumen, wenn er nicht mehr gebraucht wird."
                 report.problem("Der Ordner \(Self.displayPath(plan.localFolder)) blieb liegen: \(why).", cli: hint, app: hint)
+            case .deletedForGood(let why):
+                let hint = "Nichts mehr zu tun – aus dem Papierkorb lässt er sich nicht zurückholen."
+                report.problem("Der Ordner \(Self.displayPath(plan.localFolder)) ist weg, aber nicht im Papierkorb: \(why).",
+                               cli: hint, app: hint)
             }
         } else {
             report.lines.append("Auf diesem Rechner lag kein Ordner – nichts in den Papierkorb.")
@@ -770,6 +787,9 @@ public struct ProjectArchive: Sendable {
             case .kept(let why):
                 let hint = "Selbst in den Papierkorb legen, wenn sie nicht mehr gebraucht wird."
                 report.problem("Die Kopie des gemeinsamen Backlogs (\(Self.displayPath(copy.path))) blieb liegen: \(why).", cli: hint, app: hint)
+            case .deletedForGood(let why):
+                // only a copy: the backlog itself stays in the repository
+                report.lines.append("Die Kopie des gemeinsamen Backlogs ist weg, aber nicht im Papierkorb (\(why)) – das Backlog selbst bleibt im Repo.")
             }
         }
         return report

@@ -13,6 +13,9 @@ public enum Trash {
         case left(String)
         /// Left where it was, with the reason – trying again won't help (no trash can exist on that drive).
         case leftForGood(String)
+        /// Gone, but not into the trash: Windows deleted it for good (only after its own question before deleting for
+        /// good was answered with „Ja“) – with the sentence that says so. Never reported as `.trashed`.
+        case deletedForGood(String)
     }
 
     /// How the drive of a path is found: the device number (`nil` when unknown). Real by default; tests simulate
@@ -42,6 +45,19 @@ public enum Trash {
     public static let noRecycleBin = "auf diesem Laufwerk gibt es keinen Papierkorb"
     /// The recycle bin of the drive is too small for the folder (Windows would delete it for good instead).
     public static let tooLargeForRecycleBin = "der Ordner ist für den Papierkorb zu groß"
+    /// The folder is gone, but the recycle bin holds nothing more than before (`.deletedForGood`).
+    public static let deletedForGoodByWindows = "Windows hat den Ordner endgültig gelöscht statt in den Papierkorb gelegt "
+        + "– er war wohl zu groß dafür, und die Frage von Windows wurde mit „Ja“ beantwortet"
+
+    /// What the recycle bin of a drive holds (`SHQueryRecycleBinW`): entries and bytes.
+    public struct RecycleBinContents: Equatable, Sendable {
+        public var items: Int64
+        public var bytes: Int64
+        public init(items: Int64, bytes: Int64) {
+            self.items = items
+            self.bytes = bytes
+        }
+    }
 
     /// What the shell said to a delete (`SHFileOperationW`): its return code (0 = no error) and whether an operation was
     /// aborted (`fAnyOperationsAborted` – here: the warning that the folder would be deleted for good was answered with
@@ -69,15 +85,19 @@ public enum Trash {
         public var delete: @Sendable (String) -> ShellDeleteResult
         /// The path (still) exists.
         public var exists: @Sendable (String) -> Bool
+        /// What the recycle bin of the drive at that root holds (`SHQueryRecycleBinW`); nil when unknown.
+        public var contents: @Sendable (String) -> RecycleBinContents?
 
         public init(volumeRoot: @escaping @Sendable (String) -> String?, driveType: @escaping @Sendable (String) -> UInt32,
                     hasRecycleBin: @escaping @Sendable (String) -> Bool,
-                    delete: @escaping @Sendable (String) -> ShellDeleteResult, exists: @escaping @Sendable (String) -> Bool) {
+                    delete: @escaping @Sendable (String) -> ShellDeleteResult, exists: @escaping @Sendable (String) -> Bool,
+                    contents: @escaping @Sendable (String) -> RecycleBinContents? = { _ in nil }) {
             self.volumeRoot = volumeRoot
             self.driveType = driveType
             self.hasRecycleBin = hasRecycleBin
             self.delete = delete
             self.exists = exists
+            self.contents = contents
         }
 
         /// `DRIVE_FIXED` – a hard disk or SSD of this machine (also a `subst` drive on one).
@@ -86,9 +106,11 @@ public enum Trash {
 
     /// The flags of the shell delete, written out (no dependence on how the SDK's macros are imported): `FOF_SILENT`
     /// (0x0004, no progress window), `FOF_NOCONFIRMATION` (0x0010, no „Wirklich in den Papierkorb?“), `FOF_ALLOWUNDO`
-    /// (0x0040, into the recycle bin, not deleted), `FOF_WANTNUKEWARNING` (0x4000: if the folder can't go to the
-    /// recycle bin after all – too large –, Windows asks before deleting it for good, despite `FOF_NOCONFIRMATION`).
-    public static let shellDeleteFlags: UInt16 = 0x0004 | 0x0010 | 0x0040 | 0x4000
+    /// (0x0040, into the recycle bin, not deleted), `FOF_NOERRORUI` (0x0400: an error – a file held open by another
+    /// program – comes back as a return code instead of a Wiederholen/Abbrechen window nobody closes during `rb sync`),
+    /// `FOF_WANTNUKEWARNING` (0x4000: if the folder can't go to the recycle bin after all – too large –, Windows asks
+    /// before deleting it for good, despite `FOF_NOCONFIRMATION`).
+    public static let shellDeleteFlags: UInt16 = 0x0004 | 0x0010 | 0x0040 | 0x0400 | 0x4000
     /// `FO_DELETE`.
     public static let shellDeleteFunction: UInt32 = 3
 
@@ -102,13 +124,18 @@ public enum Trash {
     /// 1. Only a fixed drive whose recycle bin answers (`SHQueryRecycleBinW`) – a network drive, a USB stick or a drive
     ///    without bin would delete for good: `.leftForGood(noRecycleBin)`.
     /// 2. `SHFileOperationW` with `FO_DELETE` and `shellDeleteFlags`.
-    /// 3. Afterwards: is the folder gone? Still there after an aborted operation – the folder was too large for the bin
-    ///    and the warning before deleting it for good was declined: `.leftForGood(tooLargeForRecycleBin)`; still there
-    ///    otherwise: `.left` with the code (another program may hold a file in it open – trying again may help).
-    /// Where in the bin the folder lands isn't known (`.trashed(nil)`).
+    /// 3. Afterwards: is the folder gone? Gone, but the bin holds neither more entries nor more bytes than before (both
+    ///    known) – Windows deleted it for good after its question was answered with „Ja“: `.deletedForGood`, never
+    ///    `.trashed`. Still there after an aborted operation – the folder was too large for the bin and the warning
+    ///    before deleting it for good was declined: `.leftForGood(tooLargeForRecycleBin)`; still there otherwise: `.left`
+    ///    with the code (another program may hold a file in it open – trying again may help).
+    /// Where in the bin the folder lands isn't known (`.trashed(nil)`). A bin that throws out old entries to make room
+    /// still grows by the new one in entries or bytes – except in rare cases, which then read as `.deletedForGood`
+    /// (said too cautiously, never the other way round).
     /// [unbelegt – nicht auf Windows gebaut; der Spike (RF-35 (b), (g): `FileManager.trashItem`, `SHFileOperationW` auf
     /// `C:`, einem `subst`- und einem Netzlaufwerk) ist noch nicht gelaufen; Abnahme RF-47. Ob die Warnung vor dem
-    /// endgültigen Löschen trotz `FOF_SILENT` als Fenster erscheint, zeigt erst RF-47.]
+    /// endgültigen Löschen trotz `FOF_SILENT` und `FOF_NOERRORUI` als Fenster erscheint und ob ein offen gehaltener
+    /// Ordner ohne Fenster mit einem Fehlercode zurückkommt, zeigt erst RF-47.]
     public static func moveToWindowsRecycleBin(_ path: String, using bin: WindowsRecycleBin) -> Outcome {
         let native = PathRules.windowsNativePath(path)
         guard bin.exists(native) else { return .left("\(native) gibt es nicht") }
@@ -116,8 +143,14 @@ public enum Trash {
               bin.driveType(root) == WindowsRecycleBin.fixedDrive, bin.hasRecycleBin(root) else {
             return .leftForGood(noRecycleBin)
         }
+        let before = bin.contents(root)
         let result = bin.delete(native)
-        if !bin.exists(native) { return .trashed(nil) }
+        if !bin.exists(native) {
+            if let before, let after = bin.contents(root), after.items <= before.items, after.bytes <= before.bytes {
+                return .deletedForGood(deletedForGoodByWindows)
+            }
+            return .trashed(nil)
+        }
         if result.aborted { return .leftForGood(tooLargeForRecycleBin) }
         let code = "0x" + String(UInt32(bitPattern: result.code), radix: 16)
         return .left("Windows konnte den Ordner nicht in den Papierkorb legen (Fehler \(code)) – vielleicht hält ein "

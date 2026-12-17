@@ -543,6 +543,15 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(done.first?.line).hasSuffix(" bleibt liegen: kein Papierkorb."))
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
 
+        // Windows deleted it for good (too large, its question answered with „Ja“): never reported as in the trash
+        done = archiver(trash: { _ in .deletedForGood(Trash.deletedForGoodByWindows) }).cleanUpLeftoverFolders()
+        XCTAssertEqual(done.first?.outcome, .deletedForGood(Trash.deletedForGoodByWindows))
+        XCTAssertFalse(try XCTUnwrap(done.first).wasTrashed)
+        let gone = try XCTUnwrap(done.first?.line)
+        XCTAssertTrue(gone.contains(" ist weg, aber nicht im Papierkorb: Windows hat den Ordner endgültig gelöscht"), gone)
+        XCTAssertFalse(gone.contains("liegt jetzt im Papierkorb"), gone)
+        XCTAssertNil(done.first?.hint, "nothing left to do")
+
         // once everything is on GitHub it goes
         XCTAssertTrue(try XCTUnwrap(archiver().cleanUpLeftoverFolders().first).wasTrashed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))

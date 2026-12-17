@@ -16,6 +16,9 @@ final class WindowsRecycleBinTests: XCTestCase {
         /// What the shell does: removes the path (into the bin) and answers with this result – or leaves it.
         var removes = true
         var result = Trash.ShellDeleteResult(code: 0, aborted: false)
+        /// What the bin holds before and after the delete (nil: unknown).
+        var binBefore: Trash.RecycleBinContents?
+        var binAfter: Trash.RecycleBinContents?
         private(set) var deleted: [String] = []
         private(set) var askedRoots: [String] = []
 
@@ -34,7 +37,8 @@ final class WindowsRecycleBinTests: XCTestCase {
                     if removes { existing.remove(path) }
                     return result
                 },
-                exists: { [self] path in existing.contains(path) }
+                exists: { [self] path in existing.contains(path) },
+                contents: { [self] _ in deleted.isEmpty ? binBefore : binAfter }
             )
         }
     }
@@ -111,6 +115,27 @@ final class WindowsRecycleBinTests: XCTestCase {
         XCTAssertEqual(Trash.moveToWindowsRecycleBin(folder, using: windows.bin), .trashed(nil))
     }
 
+    func testGoneFolderThatDidNotReachTheBinIsNeverReportedAsTrashed() {
+        // too large for the bin, and the question of Windows was answered with „Ja“: gone for good
+        let windows = FakeWindows(existing: [folder])
+        windows.binBefore = Trash.RecycleBinContents(items: 4, bytes: 1_000)
+        windows.binAfter = Trash.RecycleBinContents(items: 4, bytes: 1_000)
+        XCTAssertEqual(Trash.moveToWindowsRecycleBin(folder, using: windows.bin), .deletedForGood(Trash.deletedForGoodByWindows))
+        XCTAssertEqual(Trash.deletedForGoodByWindows, "Windows hat den Ordner endgültig gelöscht statt in den Papierkorb "
+                       + "gelegt – er war wohl zu groß dafür, und die Frage von Windows wurde mit „Ja“ beantwortet")
+        // one entry more – or old entries thrown out to make room, but more bytes: in the bin
+        for after in [Trash.RecycleBinContents(items: 5, bytes: 1_000), Trash.RecycleBinContents(items: 2, bytes: 1_500)] {
+            let w = FakeWindows(existing: [folder])
+            w.binBefore = Trash.RecycleBinContents(items: 4, bytes: 1_000)
+            w.binAfter = after
+            XCTAssertEqual(Trash.moveToWindowsRecycleBin(folder, using: w.bin), .trashed(nil), "\(after)")
+        }
+        // unknown before or after: as before, in the bin
+        let unknown = FakeWindows(existing: [folder])
+        unknown.binBefore = Trash.RecycleBinContents(items: 4, bytes: 1_000)
+        XCTAssertEqual(Trash.moveToWindowsRecycleBin(folder, using: unknown.bin), .trashed(nil))
+    }
+
     func testMissingFolderIsNotHandedToTheShell() {
         let windows = FakeWindows(existing: [])
         XCTAssertEqual(Trash.moveToWindowsRecycleBin(folder, using: windows.bin), .left("\(folder) gibt es nicht"))
@@ -129,6 +154,8 @@ final class WindowsRecycleBinTests: XCTestCase {
         XCTAssertEqual(Trash.shellDeleteFlags & 0x4000, 0x4000, "FOF_WANTNUKEWARNING")
         XCTAssertEqual(Trash.shellDeleteFlags & 0x0010, 0x0010, "FOF_NOCONFIRMATION")
         XCTAssertEqual(Trash.shellDeleteFlags & 0x0004, 0x0004, "FOF_SILENT")
+        XCTAssertEqual(Trash.shellDeleteFlags & 0x0400, 0x0400, "FOF_NOERRORUI – an error comes back as a code, no window")
+        XCTAssertEqual(Trash.shellDeleteFlags, 0x4454)
         XCTAssertEqual(Trash.shellDeleteFunction, 3, "FO_DELETE")
     }
 

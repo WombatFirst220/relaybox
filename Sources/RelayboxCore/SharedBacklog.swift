@@ -2496,7 +2496,7 @@ extension SharedBacklog {
         var kept: String?
         if FileManager.default.fileExists(atPath: copy.path) {
             switch trash(copy) {
-            case .trashed: break
+            case .trashed, .deletedForGood: break  // gone either way; the backlog itself is in the pool now
             case .left(let why), .leftForGood(let why): kept = why
             }
         }

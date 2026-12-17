@@ -36,16 +36,24 @@ extension Trash.WindowsRecycleBin {
         exists: { path in
             // INVALID_FILE_ATTRIBUTES (0xFFFFFFFF): nothing there
             path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) } != DWORD.max
+        },
+        contents: { root in
+            Trash.WindowsRecycleBin.query(root: root).map { Trash.RecycleBinContents(items: $0.i64NumItems, bytes: $0.i64Size) }
         }
     )
 
     /// How many items the recycle bin of the drive at `root` holds; nil when the drive has none (or it doesn't answer).
     /// Also for the test under Windows: one item more after `moveToTrash`.
     public static func itemCount(root: String) -> Int64? {
+        query(root: root)?.i64NumItems
+    }
+
+    /// `SHQueryRecycleBinW` for the drive at `root`; nil when it doesn't answer.
+    static func query(root: String) -> SHQUERYRBINFO? {
         var info = SHQUERYRBINFO()
         info.cbSize = DWORD(MemoryLayout<SHQUERYRBINFO>.size)
         let result = root.withCString(encodedAs: UTF16.self) { SHQueryRecycleBinW($0, &info) }
-        return result == 0 ? info.i64NumItems : nil  // S_OK
+        return result == 0 ? info : nil  // S_OK
     }
 }
 #endif
