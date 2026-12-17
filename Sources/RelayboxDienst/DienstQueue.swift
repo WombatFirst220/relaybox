@@ -98,13 +98,16 @@ public final class DienstQueue: @unchecked Sendable {
     let withoutPool: Bool
     /// True when the AI is installed here but no longer signed in – asked before every claim (RF-59).
     let signedOut: (DriveKind) -> Bool
+    /// True once the dienst is ending (SIGTERM): the waiting time ends early and a claim not yet started is withdrawn –
+    /// no start note, no run counted for the day.
+    let ending: () -> Bool
 
     public init(name: String, projects: [String], pool: TaskPool, journal: DienstJournal, limit: DienstRunLimit,
                 settleSeconds: Int, clock: @escaping () -> Date = Date.init,
                 sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
                 isShared: ((String) -> Bool)? = nil, carry: ((String) -> Void)? = nil,
                 claimCarry: ((String) -> Bool)? = nil, config: DienstConfig = DienstConfig(), withoutPool: Bool = false,
-                signedOut: @escaping (DriveKind) -> Bool = { _ in false }) {
+                signedOut: @escaping (DriveKind) -> Bool = { _ in false }, ending: @escaping () -> Bool = { false }) {
         self.name = name
         self.projects = projects
         self.pool = pool
@@ -113,6 +116,7 @@ public final class DienstQueue: @unchecked Sendable {
         self.settleSeconds = settleSeconds
         self.clock = clock
         self.sleep = sleep
+        self.ending = ending
         self.isShared = isShared ?? Self.sharedCheck(pool: pool)
         self.carry = carry ?? Self.carrier(pool: pool)
         if let claimCarry {
@@ -289,9 +293,9 @@ public final class DienstQueue: @unchecked Sendable {
                 return nil
             }
         } else {
-            sleep(TimeInterval(settleSeconds))
+            settle()
         }
-        guard recheck(candidate) != nil else {
+        guard !ending(), recheck(candidate) != nil else {
             withdraw(candidate, shared: shared)
             return nil
         }
@@ -318,6 +322,16 @@ public final class DienstQueue: @unchecked Sendable {
         record.heartbeat = at
         if shared { carry(project) }
         return Claim(project: project, item: updated, drive: drive, model: model, record: record)
+    }
+
+    /// Waits `SETZZEIT_SEK` in steps of at most a second; ends early when the dienst is ending.
+    private func settle() {
+        var left = TimeInterval(settleSeconds)
+        while left > 0, !ending() {
+            let step = min(1, left)
+            sleep(step)
+            left -= step
+        }
     }
 
     /// The candidate read anew; nil when it is no longer one (released back, stopped, another claim, a person started).

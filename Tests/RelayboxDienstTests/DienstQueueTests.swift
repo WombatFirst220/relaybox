@@ -44,15 +44,19 @@ final class DienstQueueTests: XCTestCase {
     private lazy var journal = DienstJournal(data: scratch.data, calendar: utc)
 
     private func queue(_ name: String = "bauserver", projects: [String] = ["wetterstation", "garten"],
-                       shared: Bool = false, carried: ((String) -> Void)? = nil) -> DienstQueue {
+                       shared: Bool = false, carried: ((String) -> Void)? = nil,
+                       ending: @escaping () -> Bool = { false }) -> DienstQueue {
         DienstQueue(name: name, projects: projects, pool: scratch.taskPool(machine: name), journal: journal, limit: limit,
                     settleSeconds: 30, clock: { [unowned self] in self.now },
                     sleep: { [unowned self] seconds in
                         self.slept.append(seconds)
                         self.now = self.now.addingTimeInterval(seconds)
-                        self.duringSettle?()
+                        // once per waiting time (it is slept in steps of a second)
+                        let hook = self.duringSettle
+                        self.duringSettle = nil
+                        hook?()
                     },
-                    isShared: { _ in shared }, carry: carried ?? { _ in })
+                    isShared: { _ in shared }, carry: carried ?? { _ in }, ending: ending)
     }
 
     /// A new item in `project`, released for `dienst` by a person `minutesAgo` minutes ago.
@@ -90,7 +94,7 @@ final class DienstQueueTests: XCTestCase {
         let claim = try XCTUnwrap(queue().next(now: now))
         XCTAssertEqual(claim.item.id, v1.id)
         XCTAssertEqual(claim.drive, .claude, "the builder for all projects")
-        XCTAssertEqual(slept, [30], "SETZZEIT_SEK")
+        XCTAssertEqual(slept, Array(repeating: 1, count: 30), "SETZZEIT_SEK, in steps of a second")
         let after = item(v1)
         XCTAssertEqual(after.stage, .build)
         XCTAssertEqual(DienstState.of(after).phase, .baut("bauserver"))
@@ -143,6 +147,23 @@ final class DienstQueueTests: XCTestCase {
         duringSettle = nil
         XCTAssertNil(queue().next(now: now), "a person builds it – the dienst leaves it")
         XCTAssertEqual(journal.runsToday(now: now), 0)
+    }
+
+    /// SIGTERM during the waiting time: the wait ends at once, the claim is withdrawn – no start note, no run counted
+    /// for the day, the item stays released for the next start (Stapel-D-Nachprüfung).
+    func testTheEndOfTheDienstDuringTheWaitingTimeWithdrawsTheClaim() throws {
+        let v1 = try released("Regenmesser")
+        let ending = LineBox()
+        duringSettle = { ending.add("SIGTERM") }
+        XCTAssertNil(queue(ending: { !ending.all.isEmpty }).next(now: now))
+        XCTAssertEqual(slept, [1], "the wait ended after the step in which the dienst was ended")
+        XCTAssertEqual(try pool.dienstRuns(project: "wetterstation"), [], "the claim is withdrawn")
+        XCTAssertEqual(DienstState.of(item(v1)).phase, .freigegeben("bauserver"))
+        XCTAssertEqual(item(v1).notes.count, 1, "no start note")
+        XCTAssertEqual(item(v1).stage, .ideas)
+        XCTAssertEqual(journal.runsToday(now: now), 0)
+        // the next start claims it
+        XCTAssertEqual(try XCTUnwrap(queue().next(now: now)).item.id, v1.id)
     }
 
     func testReleaseTakenBackOrStopDuringTheWaitingTime() throws {

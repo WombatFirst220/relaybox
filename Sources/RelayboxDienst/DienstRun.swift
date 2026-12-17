@@ -289,6 +289,10 @@ public final class DienstRun: @unchecked Sendable {
         case .success(let path): executable = path
         }
 
+        if stopReason == .terminating {
+            // the dienst is ending before anything was done: the run waits for the next start, no attempt used up
+            return interrupt(claim: claim, journal: journal, counted: false)
+        }
         journal.begin(DienstRunRecord.Phase.vorbereiten.rawValue, at: clock())
         record.phaseValue = DienstRunRecord.Phase.vorbereiten.rawValue
         record.run = runName
@@ -1280,14 +1284,14 @@ public final class DienstRun: @unchecked Sendable {
         }
     }
 
-    /// The dienst is being ended: the run file goes back to `wartet` with one attempt more – the next start takes it
-    /// up again (`resume`). Nothing is written to the item.
-    func interrupt(claim: DienstQueue.Claim, journal: DienstRunJournal?) -> Outcome {
+    /// The dienst is being ended: the run file goes back to `wartet` with one attempt more (none when nothing had been
+    /// done yet: `counted` false) – the next start takes it up again (`resume`). Nothing is written to the item.
+    func interrupt(claim: DienstQueue.Claim, journal: DienstRunJournal?, counted: Bool = true) -> Outcome {
         stateLock.lock()
         var record = currentRecord?.record ?? claim.record
         stateLock.unlock()
         record.phaseValue = DienstRunRecord.Phase.wartet.rawValue
-        record.attempt += 1
+        if counted { record.attempt += 1 }
         record.heartbeat = clock()
         writeRecord(record, project: claim.project)
         journal?.finishStep("unterbrochen", at: clock())

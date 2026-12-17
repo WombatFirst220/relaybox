@@ -1294,6 +1294,21 @@ extension DienstRunTests {
         XCTAssertEqual(journal.entry.ergebnis, "fertig")
     }
 
+    /// SIGTERM between the claim and the beginning of the work: nothing is cloned, the run waits for the next start
+    /// without using up an attempt (Stapel-D-Nachprüfung).
+    func testTheEndOfTheDienstBeforeTheWorkBeginsUsesUpNoAttempt() throws {
+        let claim = try claimed("Regenmesser")
+        let run = runner()
+        run.requestStop(.terminating)
+        guard case .interrupted = run.run(claim) else { return XCTFail("expected an interruption") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: work.path), "nothing cloned")
+        XCTAssertTrue(buildCalls().isEmpty, "no AI started")
+        let record = try XCTUnwrap(try runRecord(claim))
+        XCTAssertEqual(record.phase, .wartet)
+        XCTAssertEqual(record.attempt, 1)
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]"])
+    }
+
     /// The run kept an old state in a local branch and builds on: the item reads „baut“, a stop is allowed, and after
     /// SIGTERM the next start takes the run up again (Stapel-D-Nachprüfung).
     func testALocalRescueKeepsTheItemBuildingStoppableAndResumable() throws {

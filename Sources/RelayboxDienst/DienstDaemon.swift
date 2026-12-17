@@ -184,7 +184,8 @@ public final class DienstDaemon: @unchecked Sendable {
                                guard let program = DienstLoginProgram(rawValue: drive.cliSlug) else { return false }
                                if case .loggedOut = program.state(programs: programs) { return true }
                                return false
-                           })
+                           },
+                           ending: { [weak self] in self?.isTerminating ?? true })
     }
 
     /// Ends the dienst cleanly (SIGTERM, Ctrl-C): no new run; a running build stops its AI, keeps the intermediate
