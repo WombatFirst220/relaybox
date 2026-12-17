@@ -93,6 +93,27 @@ public enum DienstCheck {
         } else {
             lines.append(DienstCheckLine(.ok, "Höchstens \(config.runsPerDay) Läufe je Tag."))
         }
+        lines += web(config)
+        return lines
+    }
+
+    /// The web page: where it listens (only on this computer unless `LAUSCHT_UEBERALL="ja"`) and whether every entry
+    /// of `ERLAUBTE_NETZE` is a network.
+    static func web(_ config: DienstConfig) -> [DienstCheckLine] {
+        var lines: [DienstCheckLine] = []
+        switch DienstWebSetup.listen(config) {
+        case .success(let listen):
+            lines.append(DienstCheckLine(.ok, "Die Web-Seite lauscht auf \(listen.display)."))
+        case .failure(let problem):
+            lines.append(DienstCheckLine(.fail, problem.sentence))
+        }
+        let networks = IPNetwork.parseList(config.allowedNetworks)
+        for entry in networks.invalid {
+            lines.append(DienstCheckLine(.fail, DienstWebSetup.invalidNetworkSentence(entry)))
+        }
+        if networks.networks.isEmpty {
+            lines.append(DienstCheckLine(.fail, "In ERLAUBTE_NETZE steht kein Netz – die Web-Seite weist jeden ab."))
+        }
         return lines
     }
 

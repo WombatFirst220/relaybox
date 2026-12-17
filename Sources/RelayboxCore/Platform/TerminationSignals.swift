@@ -47,6 +47,18 @@ public enum TerminationSignals {
     }
 }
 
+/// A connection the other side closed must never end a long-running program (the web page of the Relaybox-Dienst,
+/// RF-61): SIGPIPE gets a handler that does nothing – writing then fails with `EPIPE` instead. A handler, not `SIG_IGN`:
+/// an ignored signal would be inherited by every program the dienst starts (and `yes | head` in a deploy command would
+/// no longer end); a handled one falls back to the default in a started program.
+public enum BrokenPipe {
+    private static let once: Void = { signal(SIGPIPE, brokenPipeHandler) }()
+
+    public static func survive() { _ = once }
+}
+
+private func brokenPipeHandler(_ number: Int32) {}
+
 /// Only async-signal-safe work: one byte into the pipe.
 private func terminationSignalHandler(_ number: Int32) {
     var byte: UInt8 = 1

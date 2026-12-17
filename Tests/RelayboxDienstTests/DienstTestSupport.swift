@@ -101,6 +101,7 @@ final class DienstScratch {
         GIT_NAME="Relaybox-Dienst \(name)"
         GIT_EMAIL="\(name)@users.noreply.example"
         SETZZEIT_SEK="30"
+        LAUSCHT="127.0.0.1:0"
         \(extra)
         """
     }

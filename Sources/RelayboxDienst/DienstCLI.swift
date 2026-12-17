@@ -446,6 +446,39 @@ public enum DienstCLI {
 
     // MARK: start
 
+    /// Starts the web page of the running dienst (RF-61); nil when it can't start – the dienst builds on without it.
+    static func startWeb(config: DienstConfig, configURL: URL, daemon: DienstDaemon, io: DienstIO) -> HTTPServer? {
+        let listen: DienstWebSetup.Listen
+        switch DienstWebSetup.listen(config) {
+        case .success(let value): listen = value
+        case .failure(let problem):
+            io.warn(problem.sentence)
+            return nil
+        }
+        for entry in IPNetwork.parseList(config.allowedNetworks).invalid {
+            io.warn(DienstWebSetup.invalidNetworkSentence(entry))
+        }
+        let settings = DienstWebSetup.settings(config: config, configURL: configURL, data: daemon.data, name: daemon.name,
+                                               listen: listen)
+        let accessLog = AccessLogFile(data: daemon.data)
+        let web = DienstWeb(settings: settings, log: { io.warn($0) }, accessLog: { accessLog.append($0) })
+        do {
+            let server = try HTTPServer.start(host: listen.host, port: listen.port) { parsed, peer in
+                web.respond(parsed, from: peer, now: Date())
+            }
+            web.setListenPort(server.port)
+            let shown = DienstWebSetup.Listen(host: listen.host, port: server.port).display
+            io.info("Web-Seite: http://\(shown)" + (config.address.map { " (aufgerufen als \(TerminalText.line($0)))" } ?? ""))
+            return server
+        } catch let problem as HTTPServer.StartError {
+            io.warn("Die Web-Seite startet nicht: \(problem.sentence)")
+            return nil
+        } catch {
+            io.warn("Die Web-Seite startet nicht: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     static func start(url: URL, env: DienstEnvironment) -> Int32 {
         guard let config = loadConfig(url, env: env) else { return 1 }
         let io = env.io
@@ -459,6 +492,8 @@ public enum DienstCLI {
             // SIGTERM (service manager, docker stop) and Ctrl-C: stop the AI, keep the intermediate state, end with 0
             env.onTermination? { daemon.terminate() }
             io.ok("Relaybox-Dienst „\(daemon.name)“ läuft (Pool \(config.pool ?? "")). Beenden: Strg-C")
+            let web = startWeb(config: config, configURL: url, daemon: daemon, io: io)
+            defer { web?.stop() }
             daemon.run(now: env.now, sleep: env.sleep, shouldStop: env.shouldStop, log: { io.warn($0) })
             if daemon.isTerminating { io.ok("Relaybox-Dienst „\(daemon.name)“ beendet.") }
             return 0

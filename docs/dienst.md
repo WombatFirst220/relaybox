@@ -26,6 +26,19 @@ MODELLE_ERLAUBT="sonnet,opus"    # Komma-Liste genauer Namen; leer = jedes
 
 Steht dort etwas und ist für einen Lauf ein anderes Modell eingestellt, beginnt der Lauf nicht – das Vorhaben bekommt die Notiz „Das Modell „…“ ist auf diesem Dienst nicht erlaubt.“ Ohne eingestelltes Modell läuft die KI mit ihrem eigenen Standard; das ist immer erlaubt.
 
+## Web-Seite
+
+`rb-dienst start` öffnet zusätzlich eine kleine Web-Seite (ohne JavaScript, ohne fremde Dateien), über die man vom Handy aus Aufträge gibt. Sie ist nur für das eigene VPN (z. B. Tailscale) gedacht und so geschützt:
+
+- **Lauschen:** nur auf diesem Rechner (`LAUSCHT="127.0.0.1:8787"`, Standard). Eine andere Adresse – z. B. `0.0.0.0` im Docker-Container – nimmt der Dienst nur mit `LAUSCHT_UEBERALL="ja"`; den Port dann nur auf der VPN-Adresse veröffentlichen.
+- **Netze:** Anfragen kommen nur aus `ERLAUBTE_NETZE` an (Standard: dieser Rechner und die Tailscale-Bereiche `100.64.0.0/10`, `fd7a:115c:a1e0::/48`), sonst Status 403. `X-Forwarded-For` wird nie ausgewertet. Jede abgewiesene Adresse steht einmal im Terminal des Dienstes („Abgewiesen: 172.18.0.1 ist nicht in ERLAUBTE_NETZE“), die letzte zeigt `rb-dienst pruefen` („Zuletzt abgewiesen: …“).
+- **Adresse:** Die Seite antwortet nur unter `ADRESSE`, `localhost` oder der Lausch-Adresse (sonst 421).
+- **Zugangscode:** Anmelden mit dem Zugangscode (`rb-dienst zugangscode neu` erzeugt einen neuen und zeigt ihn einmal). Danach gilt eine Sitzung 12 Stunden (Cookie `rbd`, nur im Speicher des Dienstes). Nach 5 falschen Versuchen kann sich 30 Sekunden lang niemand anmelden, danach doppelt so lange, höchstens 15 Minuten. Ein neuer Zugangscode beendet sofort alle Sitzungen.
+- **Formulare:** Jede Änderung geht nur per `POST`, mit dem versteckten Feld `csrf` der Sitzung, und nur, wenn der Browser die Seite selbst als Herkunft nennt (`Origin`, sonst `Referer`).
+- **Protokoll:** `DATEN/zugriffe.log` – je Anfrage Zeit, Methode, Pfad ohne Abfrage-Teil, Status und Absender. Der Zugangscode und der Inhalt der Anmeldung stehen nie in einem Protokoll.
+
+**Grenzen der Netz-Prüfung:** Hinter Docker mit Benutzer-Proxy, rootless Docker oder Docker Desktop sieht der Dienst als Absender die Adresse der Docker-Brücke (`172.x`) – mit der Vorgabe bekäme dann jeder 403. Dann das Brücken-Netz eintragen (z. B. `ERLAUBTE_NETZE="172.16.0.0/12"`) und den Port nur auf der VPN-Adresse veröffentlichen. Hinter `tailscale serve` ist jeder Absender `127.0.0.1` – die Liste prüft dort nichts; der Schutz sind dann Tailscale und der Zugangscode.
+
 ## Einrichten
 
 Folgt mit dem Dienst.
