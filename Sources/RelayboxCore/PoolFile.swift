@@ -924,12 +924,17 @@ extension PoolFile {
         }
     }
 
-    /// Copies a pool file (moving the pool) – only a file that lies on this machine, never into a folder that lies
-    /// only online. A big file may take `limit` seconds; time limit otherwise as with `write`.
+    /// Copies a pool file (moving the pool) or folder (an item's attachments into a shared backlog) – only what lies on
+    /// this machine, also everything inside a folder (copying a placeholder would make the service load it), never into
+    /// a folder that lies only online. A big file may take `limit` seconds; time limit otherwise as with `write`.
     static func copy(_ from: URL, to: URL, root: URL? = nil, limit: TimeInterval = PoolFile.attachmentLimit) throws {
         let name = from.lastPathComponent
         try onReader(name, limit: limit, overrun: .writeUnclear(to.lastPathComponent)) {
             try requireLocal(from, root: root)
+            if case .found(_, directory: true) = lstatOutcome(from.standardizedFileURL.path),
+               let inside = try firstNotLocal(below: from) {
+                throw TaskPool.PoolError.notLocal(name + "/" + inside.path, inside.service)
+            }
             try refuseIfParentNotLocal(of: to, root: nil)
             do {
                 try FileManager.default.copyItem(at: from, to: to)

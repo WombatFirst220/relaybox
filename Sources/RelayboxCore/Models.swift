@@ -69,7 +69,9 @@ public struct Criterion: Codable, Equatable, Identifiable, Sendable {
         self.checked = checked
     }
 
-    private enum CodingKeys: String, CodingKey { case id, text, checked }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case id, text, checked }
+    /// The keys this version writes (a shared backlog keeps every other key of the file, `TaskPool.overlay`).
+    static var codingKeyNames: [String] { CodingKeys.allCases.map(\.stringValue) }
 
     /// Tolerant (see `WorkItem.init(from:)`): only `text` is required.
     public init(from decoder: Decoder) throws {
@@ -95,7 +97,9 @@ public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
         self.text = text
     }
 
-    private enum CodingKeys: String, CodingKey { case id, date, machine, text }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case id, date, machine, text }
+    /// The keys this version writes (a shared backlog keeps every other key of the file, `TaskPool.overlay`).
+    static var codingKeyNames: [String] { CodingKeys.allCases.map(\.stringValue) }
 
     /// Tolerant (see `WorkItem.init(from:)`): every field has a default.
     public init(from decoder: Decoder) throws {
@@ -313,9 +317,11 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
         self.isDiscarded = isDiscarded
     }
 
-    private enum CodingKeys: String, CodingKey {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case id, number, project, title, details, stage, isBug, featureID, criteria, notes, attachments, created, updated, isDiscarded
     }
+    /// The keys this version writes (a shared backlog keeps every other key of the file, `TaskPool.overlay`).
+    static var codingKeyNames: [String] { CodingKeys.allCases.map(\.stringValue) }
 
     /// Tolerant: only `id` and `title` are required. A missing field or one this version doesn't understand (a newer
     /// version on another machine, a stage like `review` from older pools) gets its default instead of making the
@@ -483,7 +489,9 @@ public struct Feature: Codable, Equatable, Identifiable, Sendable {
         self.isDiscarded = isDiscarded
     }
 
-    private enum CodingKeys: String, CodingKey { case id, number, project, title, details, created, isDiscarded }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case id, number, project, title, details, created, isDiscarded }
+    /// The keys this version writes (a shared backlog keeps every other key of the file, `TaskPool.overlay`).
+    static var codingKeyNames: [String] { CodingKeys.allCases.map(\.stringValue) }
 
     /// Tolerant like `WorkItem`: only `id`, `title` and `project` are required.
     public init(from decoder: Decoder) throws {

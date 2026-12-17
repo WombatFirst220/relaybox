@@ -10,29 +10,203 @@ import Foundation
 public final class TaskPool: Sendable {
     public let rootURL: URL
     public let machineName: String
+    /// The state folder of this machine: copies of shared backlogs lie below it (`SharedBacklog.copyDir`).
+    public let stateDir: URL
+    /// Where each project's backlog lies, read once per instance (see `place(_:)`).
+    private let placeCache = PlaceCache()
 
-    public init(poolPath: String, machineName: String = RelayboxConfig.defaultMachineName()) {
+    public init(poolPath: String, machineName: String = RelayboxConfig.defaultMachineName(),
+                stateDir: URL = RelayboxPaths.stateDir) {
         self.rootURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(poolPath))
         self.machineName = machineName
+        self.stateDir = stateDir
     }
 
     private var projectsConfURL: URL { rootURL.appendingPathComponent("projects.conf") }
     private var organizeURL: URL { rootURL.appendingPathComponent("organize.json") }
     private var inboxDir: URL { rootURL.appendingPathComponent("inbox") }
 
-    private func projectTasksDir(_ project: String) -> URL {
-        rootURL.appendingPathComponent("projects/\(project)/tasks")
+    /// The folder holding `project`'s `tasks/`, `features/` and `attachments/`: shared → the copy in the state folder
+    /// (`<stateDir>/backlogs/<Projekt>`), otherwise `<Pool>/projects/<Projekt>`. Throws when that can't be said or the
+    /// copy can't be used (`backlogSettingUnreadable`, `sharedBacklogMissing`, `sharedBacklogForeign`).
+    public func projectRoot(_ project: String) throws -> URL {
+        let place = place(project)
+        if let problem = place.readProblem { throw problem }
+        return place.root
     }
 
-    private func projectFeaturesDir(_ project: String) -> URL {
-        rootURL.appendingPathComponent("projects/\(project)/features")
+    private func projectTasksDir(_ project: String) throws -> URL {
+        try projectRoot(project).appendingPathComponent("tasks")
     }
 
-    private func attachmentsDir(for item: WorkItem) -> URL {
+    private func projectFeaturesDir(_ project: String) throws -> URL {
+        try projectRoot(project).appendingPathComponent("features")
+    }
+
+    private func attachmentsDir(for item: WorkItem) throws -> URL {
         if let project = item.project, !project.isEmpty {
-            return rootURL.appendingPathComponent("projects/\(project)/attachments/\(item.id)")
+            return try projectRoot(project).appendingPathComponent("attachments/\(item.id)")
         }
         return rootURL.appendingPathComponent("inbox/attachments/\(item.id)")
+    }
+
+    // MARK: - Where a project's backlog lies (private in the pool | shared copy in the state folder)
+
+    /// Where the items of one project (or the inbox) lie and whether they can be read and written there.
+    struct ProjectPlace {
+        /// The folder holding `tasks/`, `features/`, `attachments/` (the inbox: the pool folder, see `inboxDir`).
+        var root: URL
+        /// What `PoolFile` gets as `root:` – the pool folder, or the copy of a shared backlog.
+        var fileRoot: URL
+        var isShared = false
+        /// Why nothing can be read (setting unreadable, no copy, a foreign copy) – nil when it can.
+        var readProblem: PoolError?
+        /// What a scan names as the problem of its folder: `readProblem`, but for an unreadable setting what kept
+        /// `organize.json` from being read (only online, no answer in time …) – so the notices about the pool still fit.
+        var scanProblem: PoolError?
+        /// Why nothing can be written: `readProblem`, or a copy of a newer format or with an unreadable marker.
+        var writeProblem: PoolError?
+    }
+
+    /// What this instance learned once about the backlogs: the setting (one `PoolFile.read` of `organize.json`), the
+    /// projects' addresses and the state of each copy. Forgotten when `organize.json` or `projects.conf` is written.
+    private final class PlaceCache: @unchecked Sendable {
+        let lock = NSLock()
+        var settings: Result<[String: BacklogSetting], PoolError>?
+        var remotes: [String: String]?
+        var copies: [String: CopyState] = [:]
+    }
+
+    /// What a copy in the state folder is like.
+    private struct CopyState {
+        var exists: Bool
+        /// The normalized address in `<Projekt>.herkunft`, nil without one.
+        var origin: String?
+        /// Why it may only be read (newer format, marker unreadable), nil when it may be written.
+        var writeProblem: PoolError?
+    }
+
+    /// Makes the next access read the backlog settings, the project list and the copies again.
+    func forgetBacklogPlaces() {
+        placeCache.lock.lock()
+        placeCache.settings = nil
+        placeCache.remotes = nil
+        placeCache.copies = [:]
+        placeCache.lock.unlock()
+    }
+
+    /// The backlog settings of every project, read once per instance. `organize.json` that is there but can't be read
+    /// is a failure – never „all private“; one that doesn't exist (a new pool) is „all private“.
+    private func backlogSettings() -> Result<[String: BacklogSetting], PoolError> {
+        placeCache.lock.lock()
+        defer { placeCache.lock.unlock() }
+        if let known = placeCache.settings { return known }
+        let result: Result<[String: BacklogSetting], PoolError>
+        do {
+            let raw = try readOrganizationRaw()
+            result = .success(Organization.backlogs(raw: raw[Self.backlogsKey]))
+        } catch let error as PoolError {
+            result = .failure(error)
+        } catch {
+            result = .failure(.unreadable("organize.json", error.localizedDescription))
+        }
+        placeCache.settings = result
+        return result
+    }
+
+    /// The normalized address of `project` in `projects.conf` (empty: none, or the list can't be read).
+    private func normalizedRemote(of project: String) -> String {
+        placeCache.lock.lock()
+        defer { placeCache.lock.unlock() }
+        if placeCache.remotes == nil {
+            var remotes: [String: String] = [:]
+            for entry in loadProjects() where !entry.remote.isEmpty {
+                remotes[entry.name] = SharedBacklog.normalizedRemote(entry.remote)
+            }
+            placeCache.remotes = remotes
+        }
+        return placeCache.remotes?[project] ?? ""
+    }
+
+    private func copyState(_ project: String) -> CopyState {
+        placeCache.lock.lock()
+        defer { placeCache.lock.unlock() }
+        if let known = placeCache.copies[project] { return known }
+        let copy = SharedBacklog.copyDir(project: project, stateDir: stateDir)
+        let backlogs = SharedBacklog.backlogsDir(stateDir: stateDir)
+        var state = CopyState(exists: false)
+        if case .found(_, directory: true) = (try? PoolFile.statOutcome(copy)) ?? .missing {
+            state.exists = true
+            let originURL = SharedBacklog.originFile(project: project, stateDir: stateDir)
+            if let data = (try? PoolFile.readIfPresent(originURL, root: backlogs)) ?? nil {
+                let line = String(decoding: data, as: UTF8.self).components(separatedBy: .newlines).first ?? ""
+                let origin = line.trimmingCharacters(in: .whitespaces)
+                state.origin = origin.isEmpty ? nil : origin
+            }
+            let marker = copy.appendingPathComponent(SharedBacklog.markerFileName)
+            do {
+                if let data = try PoolFile.readIfPresent(marker, root: copy) {
+                    if let format = SharedBacklog.markerFormat(data) {
+                        if format > SharedBacklog.format { state.writeProblem = .sharedBacklogNewer(project) }
+                    } else {
+                        state.writeProblem = .unreadable(SharedBacklog.markerFileName, "kein gültiges JSON")
+                    }
+                }
+            } catch let error as PoolError {
+                state.writeProblem = error
+            } catch {
+                state.writeProblem = .unreadable(SharedBacklog.markerFileName, error.localizedDescription)
+            }
+        }
+        placeCache.copies[project] = state
+        return state
+    }
+
+    /// Where the items of `project` lie (nil: the inbox, always in the pool). Private projects: as before in the pool.
+    /// Shared ones: the copy in the state folder – or, when it can't be used, a problem and never the pool (items of a
+    /// shared project must not silently land there).
+    func place(_ project: String?) -> ProjectPlace {
+        guard let project else { return ProjectPlace(root: rootURL, fileRoot: rootURL) }
+        let pooled = ProjectPlace(root: rootURL.appendingPathComponent("projects/\(project)"), fileRoot: rootURL)
+        let settings: [String: BacklogSetting]
+        switch backlogSettings() {
+        case .success(let all): settings = all
+        case .failure(let cause):
+            var unknown = pooled
+            unknown.readProblem = .backlogSettingUnreadable(project)
+            unknown.writeProblem = unknown.readProblem
+            unknown.scanProblem = cause
+            return unknown
+        }
+        guard settings[project]?.isShared == true else { return pooled }
+        let copy = SharedBacklog.copyDir(project: project, stateDir: stateDir)
+        var place = ProjectPlace(root: copy, fileRoot: copy, isShared: true)
+        let state = copyState(project)
+        if !state.exists {
+            place.readProblem = .sharedBacklogMissing(project)
+        } else if let origin = state.origin, case let expected = normalizedRemote(of: project), !expected.isEmpty,
+                  origin != expected {
+            place.readProblem = .sharedBacklogForeign(project, origin)
+        }
+        place.writeProblem = place.readProblem ?? state.writeProblem
+        return place
+    }
+
+    /// Runs `body` – a way of writing – once every shared project among `projects` may be written and its lock is held
+    /// (in the order of their names, so two of them never wait for each other). Private projects and the inbox: as
+    /// before, no lock. Throws the first `writeProblem` without running `body`.
+    private func writing<T>(_ projects: [String?], _ body: () throws -> T) throws -> T {
+        var shared: [String] = []
+        for project in projects {
+            let place = place(project)
+            if let problem = place.writeProblem { throw problem }
+            if place.isShared, let project, !shared.contains(project) { shared.append(project) }
+        }
+        func locked(_ rest: ArraySlice<String>) throws -> T {
+            guard let first = rest.first else { return try body() }
+            return try SharedBacklog.withLock(project: first, stateDir: stateDir) { try locked(rest.dropFirst()) }
+        }
+        return try locked(shared.sorted()[...])
     }
 
     private static var encoder: JSONEncoder {
@@ -204,8 +378,36 @@ public final class TaskPool: Sendable {
         case invalidModel(String)
         /// A name that can't be the branch of a shared backlog (`BacklogSetting.isValidBranch`) – nothing was written.
         case invalidBranch(String)
+        /// `organize.json` can't be read, so whether the backlog of the project is shared is unknown (project) – nothing
+        /// was read from or written to either place.
+        case backlogSettingUnreadable(String)
+        /// The backlog of the project is shared, but this machine has no copy of it yet (project) – nothing written.
+        case sharedBacklogMissing(String)
+        /// The shared backlog of the project was set up by a newer Relaybox (`format` above `SharedBacklog.format`)
+        /// (project) – it is only read.
+        case sharedBacklogNewer(String)
+        /// The copy on this machine belongs to another repository than the project's (project, normalized address of
+        /// the copy) – a project of the same name from another pool; nothing read or written.
+        case sharedBacklogForeign(String, String)
+        /// Another Relaybox holds the lock of the project's shared backlog longer than `SharedBacklog.lockTimeout`
+        /// (project) – nothing written.
+        case sharedBacklogBusy(String)
+        /// The state folder of this machine can't be used (path, reason) – nothing written.
+        case stateFolder(String, String)
         public var errorDescription: String? {
             switch self {
+            case .backlogSettingUnreadable(let project):
+                "\(project): Die Einstellungen im Pool sind gerade nicht lesbar – Relaybox weiß nicht, wo das Backlog liegt, und hat nichts geändert."
+            case .sharedBacklogMissing(let project):
+                "Das gemeinsame Backlog von „\(project)“ ist auf diesem Rechner noch nicht geholt – erst „Stand holen“ (rb sync \(project))."
+            case .sharedBacklogNewer(let project):
+                "Das gemeinsame Backlog von „\(project)“ wurde mit einer neueren Relaybox angelegt – bitte Relaybox aktualisieren. Es wurde nichts geändert."
+            case .sharedBacklogForeign(let project, let address):
+                "\(project): Die Backlog-Kopie auf diesem Rechner gehört zu einem anderen Repo (\(address)) – es wurde nichts gelesen oder geändert. Neu verbinden: rb projekt backlog \(project) gemeinsam --neu-verbinden"
+            case .sharedBacklogBusy(let project):
+                "\(project): Das gemeinsame Backlog wird gerade von einem anderen Relaybox-Fenster abgeglichen – gleich nochmal."
+            case .stateFolder(let path, let reason):
+                "Der Zustandsordner dieses Rechners (\(path)) lässt sich nicht nutzen (\(reason)) – es wurde nichts geändert."
             case .invalidBranch(let name):
                 "„\(name)“ kann kein Zweig-Name sein (keine Leerzeichen, kein „..“, nicht mit „-“ oder „/“ beginnend) – es wurde nichts geändert."
             case .invalidDrive(let sentence), .invalidModel(let sentence):
@@ -228,6 +430,21 @@ public final class TaskPool: Sendable {
                 "Die Projektliste im Pool lässt sich gerade nicht lesen (\(reason)) – es wurde nichts geändert. Ist der Sync-Ordner fertig geladen? Dann nochmal."
             case .unreadable(let file, let reason):
                 "\(file) im Pool lässt sich gerade nicht lesen (\(reason)) – es wurde nichts geändert. Ist der Sync-Ordner fertig geladen? Dann nochmal."
+            }
+        }
+
+        /// The sentence for the app – without `rb` commands and with „Mac“ for „Rechner“ where the terminal text has
+        /// them; otherwise `errorDescription`.
+        public var appMessage: String {
+            switch self {
+            case .backlogSettingUnreadable:
+                "Die Einstellungen im Pool sind gerade nicht lesbar – Relaybox weiß nicht, wo das Backlog liegt, und hat nichts geändert."
+            case .sharedBacklogMissing(let project):
+                "Das gemeinsame Backlog von „\(project)“ ist auf diesem Mac noch nicht geholt – erst „Stand holen“."
+            case .sharedBacklogForeign(let project, _):
+                "Die Backlog-Kopie von „\(project)“ auf diesem Mac gehört zu einem anderen Projekt gleichen Namens."
+            default:
+                errorDescription ?? ""
             }
         }
     }
@@ -269,6 +486,7 @@ public final class TaskPool: Sendable {
             lines.append(parts.joined(separator: "\t"))
         }
         try PoolFile.write(Data((lines.joined(separator: "\n") + "\n").utf8), to: projectsConfURL, root: rootURL)
+        forgetBacklogPlaces()
         // what the readable conflict copies held is in `projects` (it is based on `readProjects()`); unreadable ones stay
         for copy in readableProjectsConflictCopies() {
             _ = try? PoolFile.remove(copy.url, root: rootURL)
@@ -555,6 +773,7 @@ public final class TaskPool: Sendable {
     private func writeOrganizationRaw(_ raw: [String: Any]) throws {
         try PoolFile.makeFolder(rootURL)
         let data = try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+        defer { forgetBacklogPlaces() }  // also when the write's outcome is unclear
         try PoolFile.write(data, to: organizeURL, root: rootURL)
     }
 
@@ -718,6 +937,12 @@ public final class TaskPool: Sendable {
         public var notLocal: [String] = []
         /// The sync service of the first file in `notLocal`, as far as it could be made out.
         public var service: OnDemandService?
+        /// `organize.json` can't be read, so whether the project's backlog is shared is unknown: nothing was read
+        /// (`folderProblem` is `backlogSettingUnreadable`).
+        public var settingUnreadable = false
+        /// The project's backlog is shared, but this machine has no usable copy (none yet, or one of another repository):
+        /// nothing was read (`folderProblem` says which).
+        public var notConnected = false
         /// Why each file in `notLocal`/`unreadable` couldn't be read; key `""`: the folder itself.
         var problems: [String: PoolError] = [:]
         /// Files in `unreadable` without a number that could still be made out.
@@ -758,11 +983,18 @@ public final class TaskPool: Sendable {
     public func scanItems(project: String?) -> ItemScan {
         var scan = ItemScan(items: [], unreadable: [], looseNumbers: [])
         if let project, !PoolPath.isSafeComponent(project) { return scan }
-        let dir = project.map(projectTasksDir) ?? inboxDir
+        let place = place(project)
+        if let problem = place.readProblem {
+            scan.problems[""] = place.scanProblem ?? problem
+            Self.flag(problem, settingUnreadable: &scan.settingUnreadable, notConnected: &scan.notConnected)
+            return scan
+        }
+        let dir = project == nil ? inboxDir : place.root.appendingPathComponent("tasks")
+        let fileRoot = place.fileRoot
         let memo = PoolFile.FolderMemo()
         let files: [URL]
         do {
-            files = try PoolFile.list(dir, root: rootURL, memo: memo)
+            files = try PoolFile.list(dir, root: fileRoot, memo: memo)
         } catch let error as PoolError {
             Self.note(error, file: dir.lastPathComponent, key: "", in: &scan)
             return scan
@@ -784,7 +1016,7 @@ public final class TaskPool: Sendable {
             guard url.pathExtension == "json" else { continue }
             let data: Data
             do {
-                guard let read = try PoolFile.readIfPresent(url, root: rootURL, memo: memo) else { continue }  // gone meanwhile
+                guard let read = try PoolFile.readIfPresent(url, root: fileRoot, memo: memo) else { continue }  // gone meanwhile
                 data = read
             } catch let error as PoolError {
                 Self.note(error, file: name, key: name, in: &scan)
@@ -808,6 +1040,15 @@ public final class TaskPool: Sendable {
         }
         scan.items = byID.values.map(Self.mergeAll).sorted { ($0.created, $0.id) < ($1.created, $1.id) }
         return scan
+    }
+
+    /// Sets the flag of a scan that read nothing because of where the backlog lies.
+    private static func flag(_ problem: PoolError, settingUnreadable: inout Bool, notConnected: inout Bool) {
+        switch problem {
+        case .backlogSettingUnreadable: settingUnreadable = true
+        case .sharedBacklogMissing, .sharedBacklogForeign: notConnected = true
+        default: break
+        }
     }
 
     /// Files a scan couldn't read: only online → `notLocal` (with the service), anything else → `unreadable`.
@@ -921,12 +1162,12 @@ public final class TaskPool: Sendable {
     /// Deletes the sync conflict copies of an item (other files in `dir` holding the same id). Only called right
     /// after `<id>.json` was written from a merged, freshly loaded state. A copy the sync service keeps only online is
     /// never opened nor deleted – it stays (and `scanItems` counts it in `notLocal`).
-    private func removeConflictCopies(of id: String, in dir: URL) {
-        guard let files = try? PoolFile.list(dir, root: rootURL) else { return }
+    private func removeConflictCopies(of id: String, in dir: URL, root: URL) {
+        guard let files = try? PoolFile.list(dir, root: root) else { return }
         for url in files where url.pathExtension == "json" && url.lastPathComponent != "\(id).json" && url.lastPathComponent.hasPrefix(id) {
             // ids may be prefixes of other ids (older pools): delete only files that really hold this item
-            if let data = try? PoolFile.read(url, root: rootURL), let other = try? Self.decoder.decode(WorkItem.self, from: data), other.id == id {
-                _ = try? PoolFile.remove(url, root: rootURL)
+            if let data = try? PoolFile.read(url, root: root), let other = try? Self.decoder.decode(WorkItem.self, from: data), other.id == id {
+                _ = try? PoolFile.remove(url, root: root)
             }
         }
     }
@@ -1009,6 +1250,10 @@ public final class TaskPool: Sendable {
     /// that could be made out – which item is the older one is unknown then.
     @discardableResult
     public func renumberDuplicates(project: String?) throws -> [(from: String, to: String)] {
+        try writing([project]) { try renumberDuplicatesNow(project: project) }
+    }
+
+    private func renumberDuplicatesNow(project: String?) throws -> [(from: String, to: String)] {
         let scan = scanItems(project: project)
         if let blocker = scan.numberingBlocker { throw blocker }
         let items = scan.items  // oldest first
@@ -1039,6 +1284,14 @@ public final class TaskPool: Sendable {
         featureID: String? = nil,
         criteria: [Criterion] = []
     ) throws -> WorkItem {
+        try writing([project]) {
+            try createItemNow(project: project, title: title, details: details, stage: stage, isBug: isBug,
+                              featureID: featureID, criteria: criteria)
+        }
+    }
+
+    private func createItemNow(project: String?, title: String, details: String, stage: Stage, isBug: Bool,
+                               featureID: String?, criteria: [Criterion]) throws -> WorkItem {
         try renumberDuplicates(project: project)  // collisions synced in from other machines: fix before counting on
         let item = WorkItem(
             number: try freeNumber(in: project),
@@ -1056,18 +1309,63 @@ public final class TaskPool: Sendable {
     }
 
     /// `keepUpdated`: keep the item's own `updated` date (imports) instead of stamping now.
+    /// In a shared project the item's file is written over its raw JSON: keys this version doesn't know stay, also in
+    /// the entries of `notes` and `criteria` (`overlay`) – teams never update all at once. Private projects: as before.
     public func saveItem(_ item: WorkItem, keepUpdated: Bool = false) throws {
         try refuseIfMoved(writing: "\(item.id).json")
         try Self.checkName(item.id)
         if let project = item.project { try Self.checkName(project) }
-        var copy = item
-        if !keepUpdated { copy.updated = Date() }
-        let dir = copy.project.map(projectTasksDir) ?? inboxDir
-        try PoolFile.makeFolder(dir, root: rootURL)
-        let url = dir.appendingPathComponent("\(copy.id).json")
-        let data = try Self.encoder.encode(copy)
-        try PoolFile.write(data, to: url, root: rootURL)
-        removeConflictCopies(of: copy.id, in: dir)
+        try writing([item.project]) {
+            var copy = item
+            if !keepUpdated { copy.updated = Date() }
+            let place = place(copy.project)
+            let dir = copy.project == nil ? inboxDir : place.root.appendingPathComponent("tasks")
+            try PoolFile.makeFolder(dir, root: place.fileRoot)
+            let url = dir.appendingPathComponent("\(copy.id).json")
+            var data = try Self.encoder.encode(copy)
+            if place.isShared {
+                data = Self.overlaid(data, onFileAt: url, root: place.fileRoot, known: WorkItem.codingKeyNames,
+                                     nested: ["notes": ItemNote.codingKeyNames, "criteria": Criterion.codingKeyNames])
+            }
+            try PoolFile.write(data, to: url, root: place.fileRoot)
+            removeConflictCopies(of: copy.id, in: dir, root: place.fileRoot)
+        }
+    }
+
+    /// `fresh` (this version's encoding) laid over the raw JSON of the file at `url`, when there is a readable one: the
+    /// keys this version writes (`known`) come from `fresh` – one it leaves out (an optional that became nil) is
+    /// removed –, every other key of the file stays. The lists named in `nested` are taken from `fresh` in its order;
+    /// an entry whose `id` the file has as well keeps the keys of that entry this version doesn't know. When nothing
+    /// unknown is kept, the bytes are exactly `fresh`.
+    static func overlaid(_ fresh: Data, onFileAt url: URL, root: URL, known: [String], nested: [String: [String]]) -> Data {
+        guard let oldData = (try? PoolFile.readIfPresent(url, root: root)) ?? nil,
+              let old = (try? JSONSerialization.jsonObject(with: oldData)) as? [String: Any],
+              let new = (try? JSONSerialization.jsonObject(with: fresh)) as? [String: Any] else { return fresh }
+        let merged = overlay(new, on: old, known: known, nested: nested)
+        func canonical(_ object: [String: Any]) -> Data? { try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) }
+        if let a = canonical(merged), let b = canonical(new), a == b { return fresh }
+        return (try? JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])) ?? fresh
+    }
+
+    /// See `overlaid`: the raw objects.
+    static func overlay(_ fresh: [String: Any], on old: [String: Any], known: [String], nested: [String: [String]]) -> [String: Any] {
+        var out = old
+        for key in known { out[key] = fresh[key] }
+        for (key, innerKnown) in nested {
+            guard let freshList = fresh[key] as? [Any], let oldList = old[key] as? [Any] else { continue }
+            var oldByID: [String: [String: Any]] = [:]
+            for case let entry as [String: Any] in oldList {
+                if let id = entry["id"] as? String, oldByID[id] == nil { oldByID[id] = entry }
+            }
+            out[key] = freshList.map { element -> Any in
+                guard let entry = element as? [String: Any], let id = entry["id"] as? String, let before = oldByID[id]
+                else { return element }
+                var merged = before
+                for innerKey in innerKnown { merged[innerKey] = entry[innerKey] }
+                return merged
+            }
+        }
+        return out
     }
 
     /// Reads one item fresh from disk (nil if it doesn't exist).
@@ -1081,14 +1379,16 @@ public final class TaskPool: Sendable {
     /// An item whose file lies only online or can't be read throws (`notLocal`/`unreadable`) and stays as it is.
     @discardableResult
     public func update(id: String, project: String?, _ change: (inout WorkItem) throws -> Void) throws -> WorkItem? {
-        let scan = scanItems(project: project)
-        guard var item = scan.items.first(where: { $0.id == id }) else {
-            if let problem = scan.problem(forItem: id) { throw problem }
-            return nil
+        try writing([project]) {
+            let scan = scanItems(project: project)
+            guard var item = scan.items.first(where: { $0.id == id }) else {
+                if let problem = scan.problem(forItem: id) { throw problem }
+                return nil
+            }
+            try change(&item)
+            try saveItem(item)
+            return item
         }
-        try change(&item)
-        try saveItem(item)
-        return item
     }
 
     public enum ItemLookup: Equatable, Sendable {
@@ -1102,29 +1402,44 @@ public final class TaskPool: Sendable {
     /// next free number there; attachments move along, a feature link (per project) is dropped. Returns the moved
     /// item, or nil when it doesn't exist or already is there. An item whose file lies only online or can't be read
     /// throws (`notLocal`/`unreadable`) – that is never „doesn't exist“.
+    /// Between the pool and a shared backlog (or two of them) – folders that may lie on different drives – the item and
+    /// its attachments are copied, and only then the source is deleted.
     @discardableResult
     public func moveItem(id: String, from source: String?, to target: String?) throws -> WorkItem? {
         try refuseIfMoved(writing: "\(id).json")
         if let target { try Self.checkName(target) }
         guard source != target else { return nil }
+        return try writing([source, target]) { try moveItemNow(id: id, from: source, to: target) }
+    }
+
+    private func moveItemNow(id: String, from source: String?, to target: String?) throws -> WorkItem? {
         let scan = scanItems(project: source)
         guard var item = scan.items.first(where: { $0.id == id }) else {
             if let problem = scan.problem(forItem: id) { throw problem }
             return nil
         }
-        let oldAttachments = attachmentsDir(for: item)
+        let from = place(source)
+        let to = place(target)
+        let oldAttachments = try attachmentsDir(for: item)
         item.project = target
         item.number = try freeNumber(in: target)
         item.featureID = nil
-        let newAttachments = attachmentsDir(for: item)
-        if try PoolFile.exists(oldAttachments, root: rootURL), !(try PoolFile.exists(newAttachments, root: rootURL)) {
-            try PoolFile.makeFolder(newAttachments.deletingLastPathComponent(), root: rootURL)
-            try PoolFile.move(oldAttachments, to: newAttachments, root: rootURL)
+        let newAttachments = try attachmentsDir(for: item)
+        var copiedAttachments = false
+        if try PoolFile.exists(oldAttachments, root: from.fileRoot), !(try PoolFile.exists(newAttachments, root: to.fileRoot)) {
+            try PoolFile.makeFolder(newAttachments.deletingLastPathComponent(), root: to.fileRoot)
+            if from.fileRoot == to.fileRoot {
+                try PoolFile.move(oldAttachments, to: newAttachments, root: from.fileRoot)
+            } else {
+                try PoolFile.copy(oldAttachments, to: newAttachments, root: from.fileRoot)
+                copiedAttachments = true
+            }
         }
         try saveItem(item)
-        let oldDir = source.map(projectTasksDir) ?? inboxDir
-        _ = try? PoolFile.remove(oldDir.appendingPathComponent("\(id).json"), root: rootURL)
-        removeConflictCopies(of: id, in: oldDir)
+        let oldDir = source == nil ? inboxDir : from.root.appendingPathComponent("tasks")
+        _ = try? PoolFile.remove(oldDir.appendingPathComponent("\(id).json"), root: from.fileRoot)
+        removeConflictCopies(of: id, in: oldDir, root: from.fileRoot)
+        if copiedAttachments { _ = try? PoolFile.remove(oldAttachments, root: from.fileRoot) }
         return item
     }
 
@@ -1172,6 +1487,10 @@ public final class TaskPool: Sendable {
         public var unreadable: [String] = []
         public var notLocal: [String] = []
         public var service: OnDemandService?
+        /// As `ItemScan.settingUnreadable`.
+        public var settingUnreadable = false
+        /// As `ItemScan.notConnected`.
+        public var notConnected = false
         var looseNumbers: [Int] = []
         /// Why no feature number may be given out right now (see `ItemScan.numberingBlocker`).
         var numberingBlocker: PoolError?
@@ -1185,7 +1504,14 @@ public final class TaskPool: Sendable {
     public func scanFeatures(project: String) -> FeatureScan {
         var scan = FeatureScan()
         guard PoolPath.isSafeComponent(project) else { return scan }
-        let dir = projectFeaturesDir(project)
+        let place = place(project)
+        if let problem = place.readProblem {
+            scan.numberingBlocker = problem
+            Self.flag(problem, settingUnreadable: &scan.settingUnreadable, notConnected: &scan.notConnected)
+            return scan
+        }
+        let dir = place.root.appendingPathComponent("features")
+        let fileRoot = place.fileRoot
         let memo = PoolFile.FolderMemo()
         func note(_ error: PoolError, _ file: String, blocks: Bool) {
             if case .notLocal(_, let service) = error {
@@ -1198,7 +1524,7 @@ public final class TaskPool: Sendable {
         }
         let files: [URL]
         do {
-            files = try PoolFile.list(dir, root: rootURL, memo: memo)
+            files = try PoolFile.list(dir, root: fileRoot, memo: memo)
         } catch {
             note(error as? PoolError ?? .unreadable(dir.lastPathComponent, error.localizedDescription), dir.lastPathComponent, blocks: true)
             return scan
@@ -1217,7 +1543,7 @@ public final class TaskPool: Sendable {
             guard url.pathExtension == "json" else { continue }
             let data: Data
             do {
-                guard let read = try PoolFile.readIfPresent(url, root: rootURL, memo: memo) else { continue }
+                guard let read = try PoolFile.readIfPresent(url, root: fileRoot, memo: memo) else { continue }
                 data = read
             } catch {
                 note(error as? PoolError ?? .unreadable(name, error.localizedDescription), name, blocks: true)
@@ -1243,22 +1569,32 @@ public final class TaskPool: Sendable {
     /// number that could be made out – a new number might be the one it has.
     @discardableResult
     public func createFeature(project: String, title: String, details: String = "") throws -> Feature {
-        let scan = scanFeatures(project: project)
-        if let blocker = scan.numberingBlocker { throw blocker }
-        let existing = scan.features.compactMap(\.number) + scan.looseNumbers
-        let feat = Feature(number: (existing.max() ?? 0) + 1, project: project, title: title, details: details)
-        try saveFeature(feat)
-        return feat
+        try writing([project]) {
+            let scan = scanFeatures(project: project)
+            if let blocker = scan.numberingBlocker { throw blocker }
+            let existing = scan.features.compactMap(\.number) + scan.looseNumbers
+            let feat = Feature(number: (existing.max() ?? 0) + 1, project: project, title: title, details: details)
+            try saveFeature(feat)
+            return feat
+        }
     }
 
+    /// In a shared project over the raw JSON of the file, like `saveItem`.
     public func saveFeature(_ feature: Feature) throws {
         try refuseIfMoved(writing: "\(feature.id).json")
         try Self.checkName(feature.id)
         try Self.checkName(feature.project)
-        let dir = projectFeaturesDir(feature.project)
-        try PoolFile.makeFolder(dir, root: rootURL)
-        let data = try Self.encoder.encode(feature)
-        try PoolFile.write(data, to: dir.appendingPathComponent("\(feature.id).json"), root: rootURL)
+        try writing([feature.project]) {
+            let place = place(feature.project)
+            let dir = place.root.appendingPathComponent("features")
+            try PoolFile.makeFolder(dir, root: place.fileRoot)
+            let url = dir.appendingPathComponent("\(feature.id).json")
+            var data = try Self.encoder.encode(feature)
+            if place.isShared {
+                data = Self.overlaid(data, onFileAt: url, root: place.fileRoot, known: Feature.codingKeyNames, nested: [:])
+            }
+            try PoolFile.write(data, to: url, root: place.fileRoot)
+        }
     }
 
     // MARK: - Attachments
@@ -1269,32 +1605,44 @@ public final class TaskPool: Sendable {
         try Self.checkName(filename)
         try Self.checkName(item.id)
         if let project = item.project, !project.isEmpty { try Self.checkName(project) }
-        let dir = attachmentsDir(for: item)
-        try PoolFile.makeFolder(dir, root: rootURL)
-        let url = dir.appendingPathComponent(filename)
-        // a big picture on a slow drive is no hang: the attachments' limit
-        try PoolFile.write(data, to: url, root: rootURL, limit: max(PoolFile.writeLimit, PoolFile.attachmentLimit))
-        let add: (inout WorkItem) -> Void = { if !$0.attachments.contains(filename) { $0.attachments.append(filename) } }
-        if let fresh = try update(id: item.id, project: item.project, add) { return fresh }
-        var updated = item
-        add(&updated)
-        try saveItem(updated)
-        return updated
+        let project = (item.project ?? "").isEmpty ? nil : item.project
+        return try writing([project]) {
+            let fileRoot = place(project).fileRoot
+            let dir = try attachmentsDir(for: item)
+            try PoolFile.makeFolder(dir, root: fileRoot)
+            let url = dir.appendingPathComponent(filename)
+            // a big picture on a slow drive is no hang: the attachments' limit
+            try PoolFile.write(data, to: url, root: fileRoot, limit: max(PoolFile.writeLimit, PoolFile.attachmentLimit))
+            let add: (inout WorkItem) -> Void = { if !$0.attachments.contains(filename) { $0.attachments.append(filename) } }
+            if let fresh = try update(id: item.id, project: item.project, add) { return fresh }
+            var updated = item
+            add(&updated)
+            try saveItem(updated)
+            return updated
+        }
     }
 
-    /// nil when the file name, the item's id or its project can't be one path part.
+    /// nil when the file name, the item's id or its project can't be one path part, or the project's shared backlog
+    /// can't be used here.
     public func attachmentURL(filename: String, of item: WorkItem) -> URL? {
         guard PoolPath.isSafeComponent(filename), PoolPath.isSafeComponent(item.id),
               (item.project ?? "").isEmpty || PoolPath.isSafeComponent(item.project ?? "") else { return nil }
-        return attachmentsDir(for: item).appendingPathComponent(filename)
+        return (try? attachmentsDir(for: item))?.appendingPathComponent(filename)
+    }
+
+    /// The `root:` for `PoolFile` of an item's attachments.
+    private func attachmentsFileRoot(of item: WorkItem) -> URL {
+        place((item.project ?? "").isEmpty ? nil : item.project).fileRoot
     }
 
     /// The content of an attachment – never opened while the sync service keeps it only online (`PoolError.notLocal`).
     /// It may take `PoolFile.attachmentLimit` seconds (a big picture on a slow drive is no hang); a limit that runs out
     /// throws `PoolError.timedOut` but doesn't make the rest of the run give up.
     public func readAttachment(filename: String, of item: WorkItem) throws -> Data {
-        guard let url = attachmentURL(filename: filename, of: item) else { throw PoolError.invalidName(filename) }
-        return try PoolFile.read(url, root: rootURL, limit: PoolFile.attachmentLimit, stalls: false)
+        guard PoolPath.isSafeComponent(filename), PoolPath.isSafeComponent(item.id),
+              (item.project ?? "").isEmpty || PoolPath.isSafeComponent(item.project ?? "") else { throw PoolError.invalidName(filename) }
+        let url = try attachmentsDir(for: item).appendingPathComponent(filename)
+        return try PoolFile.read(url, root: attachmentsFileRoot(of: item), limit: PoolFile.attachmentLimit, stalls: false)
     }
 
     /// The attachment files of an item in its folder (sorted, no hidden files) – a folder the sync service keeps only
@@ -1303,7 +1651,7 @@ public final class TaskPool: Sendable {
         guard PoolPath.isSafeComponent(item.id), (item.project ?? "").isEmpty || PoolPath.isSafeComponent(item.project ?? "") else {
             throw PoolError.invalidName(item.id)
         }
-        return try PoolFile.list(attachmentsDir(for: item), root: rootURL).map(\.lastPathComponent)
+        return try PoolFile.list(attachmentsDir(for: item), root: attachmentsFileRoot(of: item)).map(\.lastPathComponent)
             .filter { !$0.hasPrefix(".") }.sorted()
     }
 
@@ -1337,7 +1685,7 @@ public final class TaskPool: Sendable {
         // is; single files that can't be read are named in it
         let itemScan = scanItems(project: project.name)
         let featureScan = scanFeatures(project: project.name)
-        guard itemScan.problems[""] == nil,
+        guard itemScan.problems[""] == nil, !featureScan.settingUnreadable, !featureScan.notConnected,
               !(featureScan.notLocal + featureScan.unreadable).contains("features") else { return }
         let missingItems = itemScan.notLocal.count + itemScan.unreadable.count
         let missingFeatures = featureScan.notLocal.count + featureScan.unreadable.count
