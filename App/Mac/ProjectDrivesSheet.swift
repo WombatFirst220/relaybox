@@ -205,20 +205,25 @@ struct ProjectDrivesSheet: View {
             Text("Eigenes Modell:").tag("eigen")
         }
         .accessibilityLabel("Modell für \(role.label) in \(project)")
+        .onChange(of: stored) { _, _ in storedModelChanged(role) }
         if mode == "eigen" {
             ModelField(title: "Eigenes Modell", accessibilityName: "Eigenes Modell für \(role.label) in \(project)",
                        driveLabel: drive.label, stored: Self.modelMode(stored) == "eigen" ? stored ?? "" : "",
                        suggestions: ModelSuggestions.list(for: drive.slug, settings: store.organization.models),
                        hint: ModelSuggestions.hint(for: drive.slug)) { text in
-                // an empty field saves nothing: „Wie in allen Projekten“ or „Standard der KI“ say that
-                guard !text.isEmpty else { return nil }
+                // an emptied field means what its placeholder says: „Standard der KI“ (stored as "" for the project)
                 let failed = await store.setModel(role: role, drive: drive.slug, model: text, project: project)
-                if failed == nil { customRoles.remove(role) }
                 error = failed
                 return failed
             }
             .id("\(role.rawValue)/\(drive.slug)")
         }
+    }
+
+    /// The stored model of `role` changed (saved here, reset, or from elsewhere): the selection follows it again. Not
+    /// right after saving – the reload of `organize.json` comes later, and until then the field must stay where it is.
+    private func storedModelChanged(_ role: DriveRole) {
+        customRoles.remove(role)
     }
 
     private static func modelMode(_ stored: String?) -> String {
