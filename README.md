@@ -9,7 +9,7 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 - **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
 - **Harte Qualitäts- & Antriebsregeln:**
-  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot kann je nach Einstellung mit Modellen mehrerer Hersteller laufen (u. a. Anthropic, OpenAI, Google). Relaybox kann das gewählte Modell nicht sehen und behandelt Copilot deshalb vorsichtig: Copilot prüft nie fremde Arbeit, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe, mit welchem Hersteller gebaut wurde (`--entwickelt-mit claude|codex|agy`), bevor es einen Prüfer eines anderen Herstellers zulässt. Auch eine Design-Sitzung an einem Vorhaben (`rb design V-3`) zählt dabei als Bauen: Nach einer Sitzung mit Claude Design prüft nicht Claude Code.
+  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot kann je nach Einstellung mit Modellen mehrerer Hersteller laufen (u. a. Anthropic, OpenAI, Google). Relaybox kann das gewählte Modell nicht sehen und behandelt Copilot deshalb vorsichtig: Copilot prüft nie fremde Arbeit, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe, mit welchem Hersteller gebaut wurde (`--entwickelt-mit claude|codex|agy`), bevor es einen Prüfer eines anderen Herstellers zulässt. Hat Relaybox Copilot selbst mit einem Modell gestartet, dessen Hersteller der Name eindeutig nennt (`claude…`, `gpt…`, `o3`, `gemini…`), steht dieser Hersteller an der Notiz: `rb pruefen` schlägt ihn vor und fragt nur, ob das Modell in der Sitzung gewechselt wurde (in Copilot geht das, Relaybox sieht es nicht). Bis dahin – und ohne Terminal – zählt dieser Hersteller zusätzlich zu den vorsichtig angenommenen; ein Gemini-Modell hält so auch Antigravity vom Prüfen ab. Die Kreuz-Prüfung rechnet immer mit den KIs, die im Projekt gelten (siehe [Welche KI, welches Modell?](#welche-ki-welches-modell)). Auch eine Design-Sitzung an einem Vorhaben (`rb design V-3`) zählt dabei als Bauen: Nach einer Sitzung mit Claude Design prüft nicht Claude Code.
   - **Design & Bilder:** UI-Entwürfe und Bilder laufen über GPT (Codex), Gemini (Antigravity) oder Claude Design (der Befehl `/design` in Claude Code) – nie über eine gewöhnliche Claude-Code-Sitzung (siehe [Claude Design – Voraussetzungen](#claude-design--voraussetzungen)).
 - **Veröffentlichen per KI-Übergabe:** `rb release [Version]` (oder `R` im Cockpit / Knopf in der Mac-App) übergibt den gesamten Release-Prozess direkt an deine gewählte KI-Sitzung im Projektordner.
 
@@ -83,9 +83,14 @@ rb pool umziehen <Zielpfad>     Pool in einen neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
 rb pool laden                   Dateien laden lassen, die nur online liegen (je Datei ein eigener Lesevorgang)
 rb rechner [Name]               Namen dieses Rechners zeigen oder ändern (gesicherte Stände ziehen mit um)
-rb antriebe                     KI-Rollen & Regeln anzeigen
-rb antriebe setzen <Rolle> <KI> Rolle: bauen|planen|pruefen · KI: claude|codex|agy|copilot
-                                Rolle design · KI: codex|agy|claude-design
+rb antriebe [-p <Projekt>]      KI und Modell je Rolle & Regeln anzeigen (-p: was in einem Projekt gilt)
+rb antriebe setzen <Rolle> <KI> [-p <Projekt>]
+                                KI je Rolle (-p: nur für ein Projekt; wie-alle: dort wieder wie alle)
+                                Rolle: bauen|planen|pruefen · KI: claude|codex|agy|copilot
+                                design: codex|agy|claude-design · doku: claude|codex|agy|bau-ki
+rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]
+                                Modell je Rolle (standard: das Modell, das in der KI eingestellt ist)
+rb antriebe modelle [<KI>]      Vorschläge für Modellnamen je KI (agy: auch die Liste von agy selbst)
 rb antriebe setzen auto-merge|pruef-befehle an|aus
                                 Nach bestandener Prüfung gleich als Fertig markieren ·
                                 Prüf-KI darf Befehle (z. B. Tests) ausführen
@@ -102,6 +107,8 @@ Optionen:
 -p, --projekt <Name>            Projekt wählen, statt des Ordners, in dem du stehst
 --mit <KI>                      KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design, bild, release;
                                 design und bild: codex|agy|claude-design)
+--modell <Modell>               Modell nur für diesen Aufruf (start, claude|codex|agy|copilot, vorschlagen,
+                                ausarbeiten, pruefen, design, bild, release)
 --entwickelt-mit <KI>           Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
 rb --version                    Fassung anzeigen
 ```
@@ -116,6 +123,43 @@ Rechner**.
 **Farben:** Das Cockpit nutzt seine vollen Farben nur, wenn das Terminal `COLORTERM=truecolor` (oder `24bit`) meldet,
 sonst die 16 Grundfarben – das ist über SSH oft der Fall, weil `COLORTERM` dort meist nicht mitkommt. Mit
 `NO_COLOR=1` oder `TERM=dumb` bleiben `rb` und das Cockpit ganz ohne Farbe; die gewählte Zeile trägt immer ein „›“.
+
+### Welche KI, welches Modell?
+
+Jede Rolle hat ihre KI: **Bauen**, **Planen & Ausarbeiten**, **Prüfen**, **Design & Bilder** und **Dokumentieren**
+(ohne eigene Wahl dokumentiert die Bau-KI; Copilot dokumentiert nicht, solange Relaybox ihn nicht auf „nur lesen“
+stellen kann). `rb antriebe` zeigt, was gilt.
+
+**Welches Modell?** Je Rolle – Bauen, Planen, Prüfen, Design, Dokumentieren – legst du neben der KI auch das Modell
+fest: `rb antriebe modell planen fable`, `rb antriebe modell bauen opus`, für ein einzelnes Projekt mit `-p`, für
+einen einzelnen Aufruf mit `--modell`. Ohne Angabe läuft das Modell, das in der KI selbst eingestellt ist. Relaybox
+gibt den Namen nur weiter; ob es das Modell gibt und was es kostet, entscheidet die KI und dein Vertrag dort.
+Vorschläge für Namen zeigt `rb antriebe modelle` (im Cockpit `↑`/`↓` in der Modell-Eingabe, in der App der Knopf
+„Vorschläge“) – das sind Hilfen, jeder andere Name geht auch.
+
+**In einem Projekt anders?** Auch die KI einer Rolle kann in einem einzelnen Projekt eine andere sein:
+`rb antriebe setzen bauen codex -p wetterstation` (zurück: `… wie-alle`), ansehen mit `rb antriebe -p wetterstation`.
+Das Modell gehört immer zur KI – wechselt im Projekt die KI, gilt das Modell, das du für diese KI eingetragen hast.
+Die Kreuz-Prüfung gilt je Projekt weiter: Stellst du dort „Bauen“ um, stellt Relaybox den Prüfer mit um und sagt es.
+Für einen einzelnen Aufruf bleibt `--mit`. Diese Einstellungen gehören dir (sie liegen in deinem Pool), nicht dem
+Team; Rechner mit einer älteren Relaybox-Fassung kennen sie nicht und starten dort die KI aller Projekte.
+
+```text
+rb antriebe -p wetterstation                        Was in wetterstation gilt (und was davon abweicht)
+rb antriebe setzen bauen codex -p wetterstation     Dort baut Codex (der Prüfer wird mit umgestellt)
+rb antriebe setzen pruefen agy -p wetterstation     … und Antigravity prüft
+rb antriebe modell bauen gpt-x -p wetterstation     … Codex baut dort mit diesem Modell
+rb antriebe modell bauen standard -p wetterstation  … dort mit dem Modell, das in Codex eingestellt ist
+rb antriebe setzen bauen wie-alle -p wetterstation  Dort wieder die Bau-KI aller Projekte
+rb antriebe modell bauen gpt-x --ki codex           Modell für Codex vormerken (für rb codex …)
+rb claude V-3 --modell haiku                        Nur diese Sitzung mit einem anderen Modell
+```
+
+In der Mac-App: **Einstellungen › KI & Terminal** (für alle Projekte) und Rechtsklick auf ein Projekt › **KI und
+Modelle für dieses Projekt …**. Welche KI und welches Modell gearbeitet haben, steht am Vorhaben
+(`… Sitzung gestartet (Modell: opus)`). Die Startangaben (`claude --model`, `codex -m`, `agy --model`,
+`copilot --model`) stammen aus der Hilfe der KI-Programme bzw. für Copilot aus der Hersteller-Doku und sind noch nicht
+im echten Lauf belegt.
 
 ### Prüf-KI: Tests ausführen
 
