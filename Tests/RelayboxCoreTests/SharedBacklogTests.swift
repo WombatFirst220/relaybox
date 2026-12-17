@@ -604,14 +604,51 @@ final class SharedBacklogTests: XCTestCase {
         try git(["config", "http.emptyAuth", "true"], in: project)
         try git(["config", "user.signingkey", "ABC"], in: project)
         let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: tmp.appendingPathComponent("state-zwei"))
+        // every git started on the way notes its arguments: a value (it may carry a token) never stands on a command
+        // line, where the process list shows it to every user of the machine
+        let realGit = try XCTUnwrap(["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) })
+        let bin = tmp.appendingPathComponent("bin")
+        let calls = tmp.appendingPathComponent("git-aufrufe.txt")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        try "#!/bin/sh\necho \"$*\" >> '\(calls.path)'\nexec '\(realGit)' \"$@\"\n"
+            .write(to: bin.appendingPathComponent("git"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent("git").path)
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+        env.set("PATH", bin.path + ":" + path)
         let r = SharedBacklog.connect(remote: address, into: copy, configFrom: project)
+        env.set("PATH", path)
         XCTAssertTrue(r.ok, r.message)
+        let logged = try String(contentsOf: calls, encoding: .utf8)
+        XCTAssertTrue(logged.contains("fetch"), logged)
+        XCTAssertFalse(logged.contains("X-Eins") || logged.contains("X-Zwei") || logged.contains(" -c "), logged)
         XCTAssertEqual(try git(["config", "--local", "--get-all", "http.https://tfs.example/.extraheader"], in: copy), "X-Eins: 1\nX-Zwei: 2")
         XCTAssertEqual(try git(["config", "--local", "http.emptyauth"], in: copy), "true")
         XCTAssertEqual(try git(["config", "--local", "url.\(server.path).insteadof"], in: copy), address)
         XCTAssertFalse(GitSync.runGit(["config", "--local", "user.signingkey"], cwd: copy.path).ok, "not a setting for login or connection")
         XCTAssertFalse(r.message.contains("X-Eins"), "values of settings never stand in a message")
         XCTAssertEqual(try String(contentsOf: SharedBacklog.originFile(copy: copy), encoding: .utf8), "tfs.example/sammlung/_git/wetter\n")
+    }
+
+    func testSettingsGoIntoTheCopysConfigFileAsGitReadsThem() throws {
+        let settings: [(key: String, value: String)] = [
+            ("http.https://tfs.example/.extraheader", "AUTHORIZATION: bearer \"x\\y\""),
+            ("http.https://tfs.example/.extraheader", "X-Zwei: 2"),
+            ("url./srv/git \"a\"/.insteadof", "https://tfs.example/"),
+            ("core.autocrlf", "false"),
+            ("user.name", "Anna\tBeispiel"),
+            ("kaputt", "weg"),
+        ]
+        let copy = tmp.appendingPathComponent("kopie")
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        try git(["init", "--quiet"], in: copy)
+        XCTAssertTrue(SharedBacklog.addLocalConfig(settings, in: copy))
+        XCTAssertEqual(try git(["config", "--local", "--get-all", "http.https://tfs.example/.extraheader"], in: copy),
+                       "AUTHORIZATION: bearer \"x\\y\"\nX-Zwei: 2")
+        XCTAssertEqual(try git(["config", "--local", "url./srv/git \"a\"/.insteadof"], in: copy), "https://tfs.example/")
+        XCTAssertEqual(try git(["config", "--local", "core.autocrlf"], in: copy), "false")
+        XCTAssertEqual(try git(["config", "--local", "user.name"], in: copy), "Anna\tBeispiel")
+        XCTAssertFalse(SharedBacklog.configFileText(settings).contains("kaputt"))
     }
 
     func testWhichGitSettingsACopyTakesOver() {

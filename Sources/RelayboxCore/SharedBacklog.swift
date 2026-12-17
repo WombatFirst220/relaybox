@@ -583,6 +583,59 @@ extension SharedBacklog {
         return out
     }
 
+    /// `settings` in the text of a git config file (`[http "https://tfs.example/"]` / `\textraheader = "…"`), to be
+    /// appended to `.git/config` of a copy – so no value (it may carry a token) ever stands on a command line, where the
+    /// process list shows it to every user of the machine. A key without section and name, or with a line break in
+    /// its subsection, is left out.
+    static func configFileText(_ settings: [(key: String, value: String)]) -> String {
+        func quoted(_ text: String, valueEscapes: Bool) -> String {
+            var out = ""
+            for c in text {
+                switch c {
+                case "\\": out += "\\\\"
+                case "\"": out += "\\\""
+                case "\n" where valueEscapes: out += "\\n"
+                case "\t" where valueEscapes: out += "\\t"
+                default: out.append(c)
+                }
+            }
+            return "\"" + out + "\""
+        }
+        var text = ""
+        for (key, value) in settings {
+            guard let first = key.firstIndex(of: "."), let last = key.lastIndex(of: "."), first > key.startIndex,
+                  key.index(after: last) < key.endIndex else { continue }
+            let section = String(key[..<first])
+            let name = String(key[key.index(after: last)...])
+            guard section.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }),
+                  name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { continue }
+            if first == last {
+                text += "[\(section)]\n"
+            } else {
+                let subsection = String(key[key.index(after: first)..<last])
+                guard !subsection.contains("\n"), !subsection.contains("\0") else { continue }
+                text += "[\(section) \(quoted(subsection, valueEscapes: false))]\n"
+            }
+            text += "\t\(name) = \(quoted(value, valueEscapes: true))\n"
+        }
+        return text
+    }
+
+    /// Appends `settings` to `.git/config` of `copy` (`configFileText`); false when that couldn't be written.
+    @discardableResult
+    static func addLocalConfig(_ settings: [(key: String, value: String)], in copy: URL) -> Bool {
+        let file = copy.appendingPathComponent(".git/config")
+        guard let handle = try? FileHandle(forWritingTo: file) else { return false }
+        defer { try? handle.close() }
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(("\n" + configFileText(settings)).utf8))
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // MARK: Small helpers
 
     /// git in `dir`; `environment` is added for this one call (`GIT_INDEX_FILE`). A call that talks to the server
@@ -677,9 +730,12 @@ extension SharedBacklog {
 
     // MARK: Connecting, creating, asking
 
-    /// Fetches the backlog branch into a new copy at `copy` (`git clone --single-branch --branch <Zweig>`), taking over
-    /// the git settings of the project folder (`settingsForCopy`) – already for the clone itself, so an
-    /// `url.<…>.insteadOf` or a login setting that stands only in the project folder works. Writes the origin
+    /// Fetches the backlog branch into a new copy at `copy` (like `git clone --single-branch --branch <Zweig>`), taking
+    /// over the git settings of the project folder (`settingsForCopy`) – already for fetching, so an
+    /// `url.<…>.insteadOf` or a login setting that stands only in the project folder works. Done in steps (`init`, the
+    /// settings with `git config --local --add`, `remote add -t`, `fetch`, `checkout`) instead of `clone -c key=value`:
+    /// a value may carry a token (`http.<…>.extraHeader`) and must never stand on a command line, where every user of
+    /// the machine sees it in the process list. Writes the origin
     /// (`<Projekt>.herkunft`: `origin`, else `remote` – see `herkunft(entry:address:)`). The folder holding the copy
     /// gets the rights 0700. `project` names the project in the messages (default: the copy's folder name). Takes
     /// neither a `ProjectEntry` nor a pool, so the service can use it.
@@ -689,13 +745,28 @@ extension SharedBacklog {
         let name = project ?? copy.lastPathComponent
         let folder = copy.deletingLastPathComponent()
         if let refused = refuseToMake(copy, branch: branch, project: name) { return refused }
-        let settings = settingsForCopy(from: projectFolder, fallbackFolder: folder)
-        var args = ["clone", "--quiet", "--single-branch", "--no-tags", "--branch", branch]
-        // `-c` takes `key=value` – a key holding „=“ (an address with a query) is set right after the clone instead
-        let later = settings.filter { $0.key.contains("=") }
-        for (key, value) in settings where !key.contains("=") { args += ["-c", "\(key)=\(value)"] }
-        args += ["--", remote, copy.path]
-        let clone = git(args, in: folder, timeout: connectTimeout)
+        func local(_ what: String, _ r: GitSync.ShellResult? = nil) -> BacklogSyncResult {
+            removeHalfCopy(copy)
+            let reason = r.map { GitSync.errorReason($0.stderr, exitCode: $0.exitCode) } ?? what
+            return otherResult("\(name): Das gemeinsame Backlog ließ sich nicht holen (\(reason)).",
+                               app: "Das gemeinsame Backlog ließ sich nicht holen.",
+                               short: "Backlog nicht geholt – Näheres: rb sync \(name)", reason: reason)
+        }
+        do {
+            try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        } catch {
+            return local(error.localizedDescription)
+        }
+        let initialize = git(["init", "--quiet"], in: copy)
+        guard initialize.ok else { return local("git init", initialize) }
+        _ = git(["symbolic-ref", "HEAD", "refs/heads/\(branch)"], in: copy)
+        guard addLocalConfig(settingsForCopy(from: projectFolder, fallbackFolder: folder), in: copy) else {
+            return local("git config")
+        }
+        let addRemote = git(["remote", "add", "-t", branch, "--", "origin", remote], in: copy)
+        guard addRemote.ok else { return local("git remote", addRemote) }
+        let clone = git(["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/\(branch):refs/remotes/origin/\(branch)"],
+                        in: copy, timeout: connectTimeout)
         guard clone.ok else {
             removeHalfCopy(copy)
             if clone.cancelled {
@@ -715,7 +786,10 @@ extension SharedBacklog {
             }
             return result(issue, project: name, branch: branch, remote: remote, reason: reason, limit: connectTimeout)
         }
-        for (key, value) in later { _ = git(["config", "--local", "--add", key, value], in: copy) }
+        let checkout = git(["checkout", "--quiet", "-B", branch, "refs/remotes/origin/\(branch)"], in: copy)
+        guard checkout.ok else { return local("git checkout", checkout) }
+        _ = git(["config", "--local", "branch.\(branch).remote", "origin"], in: copy)
+        _ = git(["config", "--local", "branch.\(branch).merge", "refs/heads/\(branch)"], in: copy)
         do {
             try writeOrigin(origin ?? remote, copy: copy)
         } catch {
@@ -785,8 +859,8 @@ extension SharedBacklog {
         let initialize = git(["init", "--quiet"], in: copy)
         guard initialize.ok else { return fail("git init", initialize) }
         _ = git(["symbolic-ref", "HEAD", "refs/heads/\(branch)"], in: copy)
-        for (key, value) in settingsForCopy(from: projectFolder, fallbackFolder: folder) {
-            _ = git(["config", "--local", "--add", key, value], in: copy)
+        guard addLocalConfig(settingsForCopy(from: projectFolder, fallbackFolder: folder), in: copy) else {
+            return fail("git config")
         }
         let addRemote = git(["remote", "add", "-t", branch, "--", "origin", remote], in: copy)
         guard addRemote.ok else { return fail("git remote", addRemote) }
