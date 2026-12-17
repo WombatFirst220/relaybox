@@ -1,7 +1,8 @@
 import Foundation
 
 /// What the pool remembers about an archived project (`archive/<Name>.json`), so every machine sees it and
-/// „Wieder aktivieren“ can put it back where it was. The project's backlog stays in `projects/<Name>/` meanwhile.
+/// „Wieder aktivieren“ can put it back where it was. The project's backlog stays in `projects/<Name>/` meanwhile – or,
+/// when it is shared, on its branch in the project's repository (`backlog`; read-only while the repository is archived).
 public struct ArchiveRecord: Codable, Equatable, Sendable {
     public var name: String
     public var remote: String
@@ -13,6 +14,10 @@ public struct ArchiveRecord: Codable, Equatable, Sendable {
     public var previousVisibility: String
     public var archivedAt: Date
     public var machine: String
+    /// Where the backlog lay when it was archived – only for a shared one (nil: private, or a record of an older
+    /// version). Archiving keeps it here so „Wieder aktivieren“ and „Stand holen“ on the other machines know that a copy
+    /// of the shared backlog belongs to the project. Read tolerantly: a broken entry is nil, never a lost record.
+    public var backlog: BacklogSetting?
 
     public init(
         name: String,
@@ -22,7 +27,8 @@ public struct ArchiveRecord: Codable, Equatable, Sendable {
         category: String? = nil,
         previousVisibility: String,
         archivedAt: Date = Date(),
-        machine: String
+        machine: String,
+        backlog: BacklogSetting? = nil
     ) {
         self.name = name
         self.remote = remote
@@ -32,6 +38,25 @@ public struct ArchiveRecord: Codable, Equatable, Sendable {
         self.previousVisibility = previousVisibility
         self.archivedAt = archivedAt
         self.machine = machine
+        self.backlog = backlog
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, remote, slug, relativePath, category, previousVisibility, archivedAt, machine, backlog
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        remote = try c.decode(String.self, forKey: .remote)
+        slug = try c.decode(String.self, forKey: .slug)
+        relativePath = try c.decodeIfPresent(String.self, forKey: .relativePath)
+        category = try c.decodeIfPresent(String.self, forKey: .category)
+        previousVisibility = try c.decode(String.self, forKey: .previousVisibility)
+        archivedAt = try c.decode(Date.self, forKey: .archivedAt)
+        machine = try c.decode(String.self, forKey: .machine)
+        // written by other machines and versions: what can't be read is „not shared“, the record stays
+        backlog = (try? c.decodeIfPresent(BacklogSetting.self, forKey: .backlog)) ?? nil
     }
 
     public var githubSlug: GitHubSlug? { GitHubSlug.parse(input: slug) }
@@ -146,8 +171,24 @@ public struct ArchivePlan: Sendable {
     public let openItems: Int
     /// False when an earlier run already took the project out of the project list (finishing that run).
     public let isInRelaybox: Bool
+    /// The project's backlog is shared (it stays on its branch in the repository); nil: private in the pool.
+    public let backlog: BacklogSetting?
+    /// The copy of the shared backlog on this machine that goes to the trash with the folder (nil: none here).
+    public let backlogCopy: String?
 
     public var wasPublic: Bool { previousVisibility.uppercased() == "PUBLIC" }
+    public var isSharedBacklog: Bool { backlog?.isShared == true }
+
+    /// Where the backlog stays, for the lines of `rb` and the app: „sein Backlog bleibt im Pool erhalten“ /
+    /// „seine 2 offenen Vorhaben bleiben im Repo (nur noch lesbar)“.
+    static func backlogStays(openItems: Int, shared: Bool) -> String {
+        let place = shared ? "im Repo (nur noch lesbar)" : "im Pool erhalten"
+        switch openItems {
+        case 0: return "sein Backlog bleibt \(place)"
+        case 1: return "sein offenes Vorhaben bleibt \(place)"
+        default: return "seine \(openItems) offenen Vorhaben bleiben \(place)"
+        }
+    }
 
     /// Already archived and public on GitHub (archived outside Relaybox): it stays public – an archived repository
     /// can't change its visibility any more.
@@ -177,7 +218,7 @@ public struct ArchivePlan: Sendable {
         var out: [String] = ["GitHub: \(githubText)"]
         if isInRelaybox {
             let cat = category.map { " (Kategorie \($0))" } ?? ""
-            let items = openItems == 0 ? "sein Backlog bleibt im Pool erhalten" : "\(openItems == 1 ? "sein offenes Vorhaben bleibt" : "seine \(openItems) offenen Vorhaben bleiben") im Pool erhalten"
+            let items = Self.backlogStays(openItems: openItems, shared: isSharedBacklog)
             out.append("Relaybox: „\(project.name)“ verschwindet aus der Projektliste\(cat) – \(items).")
         } else {
             out.append("Relaybox: „\(project.name)“ ist schon aus der Projektliste genommen.")
@@ -186,6 +227,11 @@ public struct ArchivePlan: Sendable {
             out.append("Ordner: \(ProjectArchive.displayPath(localFolder)) kommt auf diesem Rechner in den Papierkorb; auf anderen Rechnern beim nächsten „Stand holen“, sobald dort alles gesichert ist.")
         } else {
             out.append("Ordner: liegt auf diesem Rechner nicht vor – hier kommt nichts in den Papierkorb.")
+        }
+        if isSharedBacklog {
+            out.append(backlogCopy != nil
+                ? "Backlog: Die Kopie des gemeinsamen Backlogs kommt auf diesem Rechner in den Papierkorb; auf anderen Rechnern beim nächsten „Stand holen“, sobald dort nichts mehr auf die Übertragung wartet."
+                : "Backlog: Auf diesem Rechner liegt keine Kopie des gemeinsamen Backlogs; auf anderen Rechnern kommt sie beim nächsten „Stand holen“ in den Papierkorb, sobald dort nichts mehr auf die Übertragung wartet.")
         }
         out.append("Zurückholen: jederzeit mit „Wieder aktivieren“ (rb reaktivieren \(project.name)) – Relaybox ändert dabei die Sichtbarkeit nicht, das Repo bleibt dann \(GitHubCLI.visibilityLabel(visibilityAfterwards)).")
         return out
@@ -242,6 +288,8 @@ public struct ArchiveEntry: Identifiable, Sendable {
     public var id: String { slug.full.lowercased() }
     public var name: String { record?.name ?? slug.repo }
     public var isRelayboxProject: Bool { record != nil }
+    /// Its backlog was shared: it stays on its branch in the repository, not in the pool (`openItems` isn't known then).
+    public var isSharedBacklog: Bool { record?.backlog?.isShared == true }
     /// Relaybox switched it from public to private (not shown while it is public anyway).
     public var wasPublic: Bool { (record?.wasPublic ?? false) && repo?.isPublic != true }
     /// Archiving can be finished from the archive (repeating it picks up where it stopped).
@@ -289,34 +337,74 @@ public struct LeftoverFolder: Sendable {
     }
 }
 
-/// What „Stand holen“ did with the leftover folder of a project archived on another machine.
+/// What „Stand holen“ did with the leftover folder of a project archived on another machine – or with the copy of its
+/// shared backlog on this machine (`backlogCopy`).
 public struct LeftoverCleanup: Sendable {
     public enum Outcome: Equatable, Sendable {
         /// In the trash (the new location, when known).
         case trashed(String?)
         /// Left where it was: why (one sentence).
         case kept(String)
+        /// The copy of the shared backlog stays: so many changes in it still wait to be carried.
+        case waiting(Int)
     }
 
-    public let leftover: LeftoverFolder
+    public let record: ArchiveRecord
+    /// The folder of the project; nil when this is about the copy of its shared backlog.
+    public let leftover: LeftoverFolder?
+    /// The copy of the shared backlog (`SharedBacklog.copyDir`); nil when this is about the folder.
+    public let backlogCopy: String?
     public let outcome: Outcome
 
-    public var name: String { leftover.record.name }
+    public init(leftover: LeftoverFolder, outcome: Outcome) {
+        self.record = leftover.record
+        self.leftover = leftover
+        self.backlogCopy = nil
+        self.outcome = outcome
+    }
+
+    public init(record: ArchiveRecord, backlogCopy: String, outcome: Outcome) {
+        self.record = record
+        self.leftover = nil
+        self.backlogCopy = backlogCopy
+        self.outcome = outcome
+    }
+
+    public var name: String { record.name }
     public var wasTrashed: Bool { if case .trashed = outcome { return true } else { return false } }
 
     /// The line `rb sync` and the app show for it.
     public var line: String {
+        guard let leftover else {
+            switch outcome {
+            case .trashed:
+                return "„\(name)“ ist archiviert (auf \(record.machine)) – die Kopie seines gemeinsamen Backlogs liegt jetzt im Papierkorb."
+            case .kept(let why):
+                return "„\(name)“ ist archiviert, die Kopie seines gemeinsamen Backlogs bleibt liegen: \(Self.sentence(why))"
+            case .waiting(let n):
+                return ProjectArchive.copyWaitingMessage(name: name, waiting: n)
+            }
+        }
         let folder = ProjectArchive.displayPath(leftover.folder)
         switch outcome {
         case .trashed:
             return "„\(name)“ ist archiviert (auf \(leftover.record.machine)) – der Ordner \(folder) liegt jetzt im Papierkorb."
         case .kept(let why):
             return "„\(name)“ ist archiviert, der Ordner \(folder) bleibt liegen: \(Self.sentence(why))"
+        case .waiting(let n):
+            return "„\(name)“ ist archiviert, der Ordner \(folder) bleibt liegen: \(n == 1 ? "1 Änderung wartet" : "\(n) Änderungen warten") noch."
         }
     }
 
-    /// What can be done about a kept folder (terminal); nil once it is in the trash.
-    public var hint: String? { wasTrashed ? nil : leftover.hint }
+    /// What can be done about a kept folder or copy (terminal); nil once it is in the trash.
+    public var hint: String? {
+        if wasTrashed { return nil }
+        if let leftover { return leftover.hint }
+        if case .waiting = outcome {
+            return "Übertragen geht erst wieder, wenn das Projekt aktiv ist: rb reaktivieren \(name)"
+        }
+        return "Selbst in den Papierkorb legen, wenn sie nicht mehr gebraucht wird: \(ProjectArchive.displayPath(backlogCopy ?? ""))"
+    }
 
     private static func sentence(_ text: String) -> String {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -383,8 +471,10 @@ public struct ProjectArchive: Sendable {
     /// leftover folder goes to the trash – only after the same check as archiving itself (fetched from GitHub first:
     /// no open or set-aside changes, every commit on GitHub). A folder with anything unsaved stays where it is, with
     /// the reason. Never deletes: the trash only.
+    /// The copy of a shared backlog goes the same way (`leftoverBacklogCopies`) – unless changes in it still wait to be
+    /// carried: then it stays, with the number.
     public func cleanUpLeftoverFolders() -> [LeftoverCleanup] {
-        leftoverFolders().map { leftover in
+        let folders = leftoverFolders().map { leftover in
             let name = leftover.record.name
             if let problem = Self.localSafetyProblem(folder: leftover.folder, name: name, slug: leftover.record.githubSlug, fetch: true, repoIsArchived: true) {
                 return LeftoverCleanup(leftover: leftover, outcome: .kept(problem.message))
@@ -394,6 +484,99 @@ public struct ProjectArchive: Sendable {
             case .left(let why), .leftForGood(let why): return LeftoverCleanup(leftover: leftover, outcome: .kept(why))
             }
         }
+        let copies = leftoverBacklogCopies().map { record, copy in
+            LeftoverCleanup(record: record, backlogCopy: copy.path, outcome: trashBacklogCopy(copy))
+        }
+        return folders + copies
+    }
+
+    /// Archived projects whose backlog was shared (`ArchiveRecord.backlog`) and whose copy of it still lies in this
+    /// machine's state folder although the project is out of the list. A copy of another repository under the same
+    /// name (a project of another pool) is left alone. No network.
+    func leftoverBacklogCopies() -> [(record: ArchiveRecord, copy: URL)] {
+        let records = pool.loadArchiveRecords().filter { $0.backlog?.isShared == true }
+        guard !records.isEmpty, let projects = try? pool.readProjects() else { return [] }
+        let listed = Set(projects.map { $0.name.lowercased() })
+        return records.compactMap { record in
+            guard !listed.contains(record.name.lowercased()) else { return nil }
+            let copy = SharedBacklog.copyDir(project: record.name, stateDir: pool.stateDir)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: copy.path, isDirectory: &isDir), isDir.boolValue,
+                  Self.copyBelongs(copy, to: record) else { return nil }
+            return (record, copy)
+        }
+    }
+
+    /// The copy was made for the repository of `record`: its `<Projekt>.herkunft` (else its `origin`) names the same
+    /// address – or its `origin` is an SSH alias of this machine for the same GitHub repository.
+    static func copyBelongs(_ copy: URL, to record: ArchiveRecord) -> Bool {
+        let expected = SharedBacklog.normalizedRemote(record.remote)
+        if !expected.isEmpty, SharedBacklog.foreignAddress(of: copy) == expected { return true }
+        let origin = SharedBacklog.originURL(of: copy)
+        guard let slug = record.githubSlug, !origin.isEmpty else { return false }
+        return GitHubSlug.parseResolvingAliases(remote: origin)?.sameRepo(as: slug) == true
+    }
+
+    /// Takes the copy of a shared backlog to the trash – under its lock and only when nothing in it waits to be carried
+    /// – and removes its `<Projekt>.herkunft` and `<Projekt>.lock`. Never deletes the copy itself.
+    func trashBacklogCopy(_ copy: URL) -> LeftoverCleanup.Outcome {
+        let outcome: LeftoverCleanup.Outcome
+        do {
+            outcome = try SharedBacklog.withLock(copy: copy) { () -> LeftoverCleanup.Outcome in
+                let waiting = SharedBacklog.pendingCount(in: copy)
+                if waiting > 0 { return .waiting(waiting) }
+                switch trash(copy) {
+                case .trashed(let path): return .trashed(path)
+                case .left(let why), .leftForGood(let why): return .kept(why)
+                }
+            }
+        } catch {
+            return .kept(error.localizedDescription)
+        }
+        if case .trashed = outcome {
+            try? FileManager.default.removeItem(at: SharedBacklog.originFile(copy: copy))
+            try? FileManager.default.removeItem(at: SharedBacklog.siblingFile(of: copy, suffix: "lock"))
+            pool.forgetBacklogPlaces()
+        }
+        return outcome
+    }
+
+    /// „Am gemeinsamen Backlog von „wetterstation“ warten auf diesem Rechner noch 2 Änderungen – die Kopie bleibt liegen.“
+    static func copyWaitingMessage(name: String, waiting n: Int) -> String {
+        "Am gemeinsamen Backlog von „\(name)“ \(n == 1 ? "wartet" : "warten") auf diesem Rechner noch "
+            + "\(n == 1 ? "1 Änderung" : "\(n) Änderungen") – die Kopie bleibt liegen."
+    }
+
+    /// „Am gemeinsamen Backlog von „wetterstation“ warten noch 2 Änderungen auf die Übertragung – erst „Stand holen“, dann
+    /// nochmal.“ – what keeps archiving from going ahead.
+    static func pendingBacklogError(name: String, waiting n: Int) -> ArchiveError {
+        ArchiveError(
+            "Am gemeinsamen Backlog von „\(name)“ \(n == 1 ? "wartet" : "warten") noch \(n == 1 ? "1 Änderung" : "\(n) Änderungen") "
+                + "auf die Übertragung – erst „Stand holen“, dann nochmal.",
+            hint: "Stand holen: rb sync \(name)",
+            appHint: ""
+        )
+    }
+
+    /// The shared backlog of `name` as archiving sees it: its setting (nil: private) and the copy on this machine that
+    /// goes to the trash (nil: none, or a copy of another repository – that one isn't touched). Throws when the setting
+    /// can't be read (whether the backlog is shared is unknown then) or changes in the copy still wait to be carried.
+    func sharedBacklogForArchive(_ name: String) throws -> (setting: BacklogSetting?, copy: URL?) {
+        let setting: BacklogSetting
+        do {
+            setting = try pool.backlogSetting(of: name)
+        } catch {
+            throw ArchiveError(
+                "Die Einstellungen im Pool sind gerade nicht lesbar – Relaybox weiß nicht, wo das Backlog von „\(name)“ liegt, und hat nichts geändert.",
+                hint: "Ist der Sync-Ordner erreichbar? Dann nochmal."
+            )
+        }
+        guard setting.isShared else { return (nil, nil) }
+        let place = pool.place(name)
+        guard place.readProblem == nil, place.isShared else { return (setting, nil) }
+        let waiting = SharedBacklog.pendingCount(in: place.root)
+        if waiting > 0 { throw Self.pendingBacklogError(name: name, waiting: waiting) }
+        return (setting, place.root)
     }
 
     // MARK: Archive
@@ -440,6 +623,7 @@ public struct ProjectArchive: Sendable {
         if let problem = gh.readinessProblem() { throw problem.nothingChanged }
         let state = try gh.repoState(slug).get()
         if let problem = Self.localSafetyProblem(folder: folder, name: entry.name, slug: slug, fetch: true, repoIsArchived: state.isArchived) { throw problem }
+        let backlog = try sharedBacklogForArchive(entry.name)
         return ArchivePlan(
             project: entry,
             slug: slug,
@@ -449,7 +633,9 @@ public struct ProjectArchive: Sendable {
             localFolder: folder,
             folderExists: folderExists,
             openItems: pool.openItemCount(project: entry.name),
-            isInRelaybox: inRelaybox
+            isInRelaybox: inRelaybox,
+            backlog: backlog.setting ?? record?.backlog,
+            backlogCopy: backlog.copy?.path
         )
     }
 
@@ -472,6 +658,8 @@ public struct ProjectArchive: Sendable {
         var report = ArchiveReport(name: name, slug: slug)
         // someone may have worked in the folder while the confirmation was open
         if let problem = Self.localSafetyProblem(folder: plan.localFolder, name: name, slug: slug, fetch: false, repoIsArchived: plan.github.isArchived) { throw problem }
+        // … or changed the shared backlog
+        let backlog = try sharedBacklogForArchive(name)
         let existing = pool.loadArchiveRecord(named: name)
         if let problem = Self.recordClash(existing, name: name, slug: slug) { throw problem }
         let retryListed = (cli: "Nochmal: rb archivieren \(name)", app: "Nochmal über „Archivieren …“ im Kontextmenü des Projekts.")
@@ -485,7 +673,9 @@ public struct ProjectArchive: Sendable {
             relativePath: plan.project.relativePath,
             category: plan.category,
             previousVisibility: plan.previousVisibility,
-            machine: machine
+            machine: machine,
+            // before the project leaves the list: reactivating and the other machines need to know it was shared
+            backlog: backlog.setting ?? existing?.backlog ?? plan.backlog
         )
         do {
             try pool.saveArchiveRecord(record)
@@ -527,7 +717,7 @@ public struct ProjectArchive: Sendable {
             report.lines.append(madePrivate ? "Auf GitHub privat geschaltet und archiviert: \(slug.full)." : "Auf GitHub archiviert: \(slug.full) (war schon \(GitHubCLI.visibilityLabel(state.visibility))).")
         }
 
-        // 3. Out of the project list and its category; the backlog stays in the pool.
+        // 3. Out of the project list and its category; the backlog stays in the pool (or on its branch in the repository).
         let listed = pool.loadProjects().contains { $0.name == name } || pool.loadOrganization().category(of: name) != nil
         if listed {
             do {
@@ -537,7 +727,9 @@ public struct ProjectArchive: Sendable {
                 return report
             }
         }
-        let items = plan.openItems == 0 ? "das Backlog bleibt im Pool" : "\(plan.openItems == 1 ? "1 offenes Vorhaben bleibt" : "\(plan.openItems) offene Vorhaben bleiben") im Pool"
+        let shared = record.backlog?.isShared == true
+        let place = shared ? "im Repo (nur noch lesbar)" : "im Pool"
+        let items = plan.openItems == 0 ? "das Backlog bleibt \(place)" : "\(plan.openItems == 1 ? "1 offenes Vorhaben bleibt" : "\(plan.openItems) offene Vorhaben bleiben") \(place)"
         report.lines.append("„\(name)“ ist aus Relaybox genommen – \(items).")
 
         // 4. The folder, only on this machine, and only to the trash.
@@ -560,6 +752,22 @@ public struct ProjectArchive: Sendable {
             }
         } else {
             report.lines.append("Auf diesem Rechner lag kein Ordner – nichts in den Papierkorb.")
+        }
+
+        // 5. The copy of the shared backlog on this machine, only to the trash – the backlog itself stays in the repository.
+        if let copy = backlog.copy, FileManager.default.fileExists(atPath: copy.path) {
+            switch trashBacklogCopy(copy) {
+            case .trashed:
+                report.lines.append("Die Kopie des gemeinsamen Backlogs liegt im Papierkorb.")
+            case .waiting(let n):
+                // written into meanwhile: kept, the changes would be lost otherwise
+                let text = Self.copyWaitingMessage(name: name, waiting: n)
+                report.problem(text, cli: "Übertragen geht erst wieder nach dem Wieder-Aktivieren (rb reaktivieren \(name)).",
+                               app: "Übertragen geht erst wieder nach dem Wieder-Aktivieren.")
+            case .kept(let why):
+                let hint = "Selbst in den Papierkorb legen, wenn sie nicht mehr gebraucht wird."
+                report.problem("Die Kopie des gemeinsamen Backlogs (\(Self.displayPath(copy.path))) blieb liegen: \(why).", cli: hint, app: hint)
+            }
         }
         return report
     }
@@ -758,7 +966,18 @@ public struct ProjectArchive: Sendable {
                 report.problem("Die Kategorie „\(cat)“ ließ sich nicht wiederherstellen (\(error.localizedDescription)) – bitte von Hand zuordnen.", cli: "", app: "")
             }
         }
-        let open = pool.openItemCount(project: entry.name)
+        // a shared backlog: the setting back first (it went into the record before the project left the list)
+        if let kept = record?.backlog, kept.isShared {
+            do {
+                try pool.setBacklogSetting(kept, for: entry.name)
+            } catch {
+                report.problem("Das gemeinsame Backlog ließ sich nicht wieder einstellen (\(error.localizedDescription)).",
+                               cli: "Von Hand: \(SharedBacklog.sharedCommand(project: entry.name, branch: kept.branch))",
+                               app: "Bitte im Kontextmenü des Projekts unter „Backlog“ wieder „Gemeinsam im Projekt-Repo …“ wählen.")
+            }
+        }
+        let shared = (try? pool.backlogSetting(of: entry.name))?.isShared == true
+        let open = shared ? 0 : pool.openItemCount(project: entry.name)
         let items = open == 0 ? "." : (open == 1 ? " – 1 offenes Vorhaben ist wieder da." : " – \(open) offene Vorhaben sind wieder da.")
         report.lines.append("„\(entry.name)“ ist wieder in Relaybox\(categoryNote)\(items)")
         if let record {
@@ -793,6 +1012,20 @@ public struct ProjectArchive: Sendable {
                 report.lines.append("Geholt nach \(Self.displayPath(folder)).")
             } else {
                 report.problem("Holen ging nicht: \(res.message)", cli: "Später nochmal mit „Stand holen“ (rb sync \(entry.name)).", app: "Später nochmal mit „Stand holen“.")
+            }
+        }
+        // the shared backlog: fetched anew (or, when its copy stayed here, carried); without the server the setting
+        // stays and „Stand holen“ fetches it later
+        if shared {
+            let projectFolder = FileManager.default.fileExists(atPath: folder) && !folderMismatch ? URL(fileURLWithPath: folder) : nil
+            if let fetched = SharedBacklog.bringUpToDate(project: entry.name, pool: pool, projectFolder: projectFolder), !fetched.ok {
+                let missing = SharedBacklog.result(.notConnected, project: entry.name)
+                report.problems.append(missing.message)
+                report.appProblems.append(missing.appMessage)
+            } else {
+                let back = pool.openItemCount(project: entry.name)
+                let items = back == 0 ? "" : (back == 1 ? " – 1 offenes Vorhaben ist wieder da" : " – \(back) offene Vorhaben sind wieder da")
+                report.lines.append("Das gemeinsame Backlog ist wieder verbunden\(items).")
             }
         }
         pool.syncBacklogFile(project: entry, projectsDir: projectsDir)

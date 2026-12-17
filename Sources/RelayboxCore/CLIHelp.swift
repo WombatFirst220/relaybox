@@ -79,7 +79,8 @@ public enum CLIHelp {
       ARCHIV (braucht gh, die GitHub CLI)
         rb archivieren <Projekt> [--ja]
                                        Projekt archivieren: auf GitHub privat schalten und archivieren,
-                                       aus Relaybox nehmen (Backlog bleibt im Pool),
+                                       aus Relaybox nehmen (Backlog bleibt im Pool
+                                       bzw. im Projekt-Repo, nur noch lesbar),
                                        Ordner in den Papierkorb
         rb archiv                      Archivierte GitHub-Repos anzeigen (Relaybox-Projekte markiert)
         rb reaktivieren <Name|owner/repo>

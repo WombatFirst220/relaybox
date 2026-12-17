@@ -58,7 +58,8 @@ enum ArchiveCommands {
                 var facts: [String] = []
                 if let repo = e.repo { facts.append(GitHubCLI.visibilityLabel(repo.visibility)) }
                 if e.wasPublic { facts.append(UI.yellow("war öffentlich")) }
-                facts.append(e.openItems == 1 ? "1 offenes Vorhaben im Pool" : "\(e.openItems) offene Vorhaben im Pool")
+                facts.append(e.isSharedBacklog ? "gemeinsames Backlog im Repo"
+                             : e.openItems == 1 ? "1 offenes Vorhaben im Pool" : "\(e.openItems) offene Vorhaben im Pool")
                 if let rec = e.record {
                     facts.append("archiviert \(df.string(from: rec.archivedAt)) auf \(UI.t(rec.machine))")
                     if let cat = rec.category { facts.append("Kategorie \(UI.t(cat))") }
