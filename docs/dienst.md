@@ -36,7 +36,17 @@ Folgt mit dem Dienst.
 
 ## Betrieb
 
-Folgt mit dem Dienst.
+`rb-dienst start` läuft im Vordergrund, bis er beendet wird. Alle 30 Sekunden sieht er nach, ob ein Vorhaben für ihn freigegeben ist, und baut immer nur eins zur selben Zeit:
+
+1. **Vorbereiten:** eigene Arbeitskopie je Projekt unter `DATEN/arbeit/<Projekt>`, neuer Zweig `relaybox/dienst/<V-Nr>` vom Standardzweig.
+2. **Bauen** mit der Bau-KI, ohne Rückfragen; der Dienst prüft danach selbst, ob wirklich etwas geändert und lokal committet wurde.
+3. **Prüfen** mit einer KI eines anderen Herstellers; gibt sie das Ergebnis zurück, bessert die Bau-KI nach (`NACHBESSERN`, Standard 1 Runde).
+4. **Hochladen:** nur der eigene Zweig `relaybox/dienst/…`, nie mit `--force`, nie der Standardzweig. Bei bestandener Prüfung, einem GitHub-Repo, `ziel: vorschlag` in `dienst.json` und angemeldetem `gh` legt der Dienst einen **Vorschlag zum Übernehmen** an (Titel `<V-Nr>: <Titel>`, darin Beschreibung, Abnahmekriterien und die Zusammenfassung der Prüfung). Sonst bleibt es beim Zweig – für TFS/Azure DevOps Server genügt das.
+5. **Abschluss:** `[dienst:fertig:<Dienst>] Zweig … hochgeladen.` am Vorhaben, die Lauf-Datei im Pool verschwindet, die Arbeitskopie geht zurück auf den Standardzweig. Das Vorhaben bleibt in „Bauen“ – übernehmen und „Fertig“ setzen tut ein Mensch.
+
+Kann der Dienst ein Ergebnis nicht in den Pool schreiben (der Pool ist umgezogen oder gerade nicht lesbar), merkt er es sich im Lauf-Tagebuch und trägt es beim nächsten Durchgang nach – mit der Zeit, zu der es geschah.
+
+**Protokolle** bleiben auf dem Server, nie im Pool: `DATEN/protokolle/<Projekt>/<Lauf>/` mit `lauf.json` (Tagebuch des Laufs), `bauen.log` und `pruefen.log` (bei Nachbesserungen `bauen-2.log` …). Was davon in Notizen, im Vorschlag zum Übernehmen oder im Tagebuch landet, wird vorher **geschwärzt**: bekannte Schlüsselmuster (`sk-…`, `sk-ant-…`, `ghp_…` und die anderen GitHub-Token, `github_pat_…`, `AIza…`), die Werte von Umgebungsvariablen des Dienstes, deren Name ein Geheimnis nennt (`…KEY`, `…TOKEN`, `…SECRET`, `…PASSWORD` – also auch die aus der Umgebungsdatei des Dienstes), und der Zugangscode; Steuerzeichen fallen weg. Die ganzen Protokolle selbst werden nicht geschwärzt – sie liegen nur im Daten-Ordner (Rechte 0700). Protokolle älter als 30 Tage räumt der Dienst weg, ebenso die ältesten, sobald alle zusammen mehr als 500 MB belegen.
 
 ## Störungen
 

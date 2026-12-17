@@ -119,7 +119,7 @@ public final class DienstRunJournal: @unchecked Sendable {
         public var versuch: Int
         public var begonnen: Date
         public var phase: String
-        /// `ok` (built, the next phase may follow) or `fehler` once the run has ended.
+        /// `ok` (built, the next phase may follow); once the run has ended `fertig`, `fehler` or `abgebrochen`.
         public var ergebnis: String?
         /// The sentence of `[dienst:fehler]` when the run ended with one.
         public var fehler: String?
@@ -130,10 +130,17 @@ public final class DienstRunJournal: @unchecked Sendable {
         public var commit: String?
         /// Where an old intermediate state of the working folder went (park ref on the server or local branch).
         public var rettung: String?
-        /// The reviewer (`pruefKI`), the verdict (`bestanden`, `zurückgegeben`, `ungeprüft`) and the rework rounds made.
+        /// The reviewer (`pruefKI`), the verdict (`bestanden`, `zurückgegeben`, `ungeprüft`), its summary (blackened)
+        /// and the rework rounds made.
         public var pruefKI: String?
         public var pruefung: String?
+        public var pruefSatz: String?
         public var runde: Int?
+        /// The branch once it is on the server, and the address of the proposal to take it over.
+        public var hochgeladen: String?
+        public var vorschlag: String?
+        /// True while the run has ended but its run file couldn't be taken out of the pool yet (caught up later).
+        public var laufDateiOffen: Bool?
         /// `ORDNER:`, `FERTIG:` and `OFFEN:` of the AI's answer (the newest build).
         public var ordner: String?
         public var fertig: String?
@@ -161,6 +168,79 @@ public final class DienstRunJournal: @unchecked Sendable {
 
     /// The log of a step (`bauen.log` …) in the run's folder.
     public func logURL(_ step: String) -> URL { folder.appendingPathComponent("\(step).log") }
+
+    /// Every run journal below `DATEN/protokolle`, oldest start first.
+    public static func all(data: URL) -> [DienstRunJournal] {
+        runFolders(data: data).compactMap(load(folder:)).sorted { ($0.entry.begonnen, $0.folder.path) < ($1.entry.begonnen, $1.folder.path) }
+    }
+
+    /// The folders of the runs (`DATEN/protokolle/<Projekt>/<Lauf>`).
+    static func runFolders(data: URL) -> [URL] {
+        let fm = FileManager.default
+        let root = data.appendingPathComponent(folderName)
+        var out: [URL] = []
+        for project in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: project.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            for run in (try? fm.contentsOfDirectory(at: project, includingPropertiesForKeys: nil)) ?? [] {
+                guard fm.fileExists(atPath: run.path, isDirectory: &isDir), isDir.boolValue else { continue }
+                out.append(run)
+            }
+        }
+        return out
+    }
+
+    /// Logs older than this go (`cleanUp`).
+    public static let maxAge: TimeInterval = 30 * 24 * 3600
+    /// When all logs together are larger than this, the oldest go until they fit (`cleanUp`).
+    public static let maxBytes: Int64 = 500 * 1024 * 1024
+
+    /// Tidies `DATEN/protokolle`: a run whose last change lies more than `maxAge` back goes; then, while everything
+    /// together is larger than `maxBytes`, the oldest runs go. Never the run in `keeping`, and – below the age limit –
+    /// never a run that still owes the pool something (notes, the removal of its run file). Gives the number removed.
+    @discardableResult
+    public static func cleanUp(data: URL, now: Date, maxAge: TimeInterval = DienstRunJournal.maxAge,
+                               maxBytes: Int64 = DienstRunJournal.maxBytes, keeping: URL? = nil) -> Int {
+        let fm = FileManager.default
+        struct Run { var folder: URL; var changed: Date; var bytes: Int64; var owes: Bool; var current: Bool }
+        var runs: [Run] = []
+        let kept = keeping?.resolvingSymlinksInPath().standardizedFileURL.path
+        for folder in runFolders(data: data) {
+            var changed = Date.distantPast
+            var bytes: Int64 = 0
+            for file in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+                let attributes = (try? fm.attributesOfItem(atPath: file.path)) ?? [:]
+                if let date = attributes[.modificationDate] as? Date, date > changed { changed = date }
+                bytes += (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            }
+            let entry = load(folder: folder)?.entry
+            let owes = entry.map { $0.notizen.contains { !$0.geschrieben } || $0.laufDateiOffen == true } ?? false
+            let current = folder.resolvingSymlinksInPath().standardizedFileURL.path == kept
+            runs.append(Run(folder: folder, changed: changed, bytes: bytes, owes: owes, current: current))
+        }
+        runs.sort { ($0.changed, $0.folder.path) < ($1.changed, $1.folder.path) }
+        var removed = 0
+        var left: [Run] = []
+        for run in runs {
+            if !run.current, now.timeIntervalSince(run.changed) > maxAge, (try? fm.removeItem(at: run.folder)) != nil {
+                removed += 1
+            } else {
+                left.append(run)
+            }
+        }
+        var total = left.reduce(Int64(0)) { $0 + $1.bytes }
+        for run in left where total > maxBytes && !run.owes && !run.current {
+            guard (try? fm.removeItem(at: run.folder)) != nil else { continue }
+            total -= run.bytes
+            removed += 1
+        }
+        // project folders left empty go too
+        for project in (try? fm.contentsOfDirectory(at: data.appendingPathComponent(folderName), includingPropertiesForKeys: nil)) ?? []
+        where ((try? fm.contentsOfDirectory(atPath: project.path)) ?? ["x"]).isEmpty {
+            try? fm.removeItem(at: project)
+        }
+        return removed
+    }
 
     /// Reads the `lauf.json` in `folder`; nil when there is none or it can't be read.
     public static func load(folder: URL) -> DienstRunJournal? {

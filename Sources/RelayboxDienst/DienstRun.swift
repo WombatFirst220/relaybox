@@ -1,16 +1,19 @@
 import Foundation
 import RelayboxCore
 
-/// One build of the dienst for a claimed item (RF-58a/b): prepare the working copy, let the AI build without questions,
-/// check the result itself, commit it locally on the branch `relaybox/dienst/<V-Nr>`, then let an AI of another vendor
-/// review it and – when the review gives it back – let the building AI rework it (`NACHBESSERN` rounds). Uploading
-/// follows (RF-58c); until then a run ends with that local branch and the verdict.
+/// One build of the dienst for a claimed item (RF-58a–c): prepare the working copy, let the AI build without questions,
+/// check the result itself, commit it locally on the branch `relaybox/dienst/<V-Nr>`, let an AI of another vendor
+/// review it and – when the review gives it back – let the building AI rework it (`NACHBESSERN` rounds); then upload the
+/// branch, open a proposal to take it over (GitHub, only after a passed review) and close the run with
+/// `[dienst:fertig:<Dienst>] …`. The dienst never takes anything over itself – „Fertig“ sets a person.
 ///
-/// Every program goes through exchangeable runners – git and the status calls of the CLIs through `DienstPrograms`,
+/// Every program goes through exchangeable runners – git, gh and the status calls of the CLIs through `DienstPrograms`,
 /// the build itself through `aiRun` (`Shell.runLogged`, log `bauen.log`) – so tests use stubs and local bare
 /// repositories and never reach a real AI CLI. What happened is written into the run's journal
 /// (`DATEN/protokolle/<Projekt>/<Lauf>/lauf.json`); the item gets `[dienst:fehler:<Dienst>] …` when the run can't go on
-/// (then the run file in the pool is removed – the run has ended).
+/// (then the run file in the pool is removed – the run has ended). Every note goes through `LogRedaction` first. A note
+/// or the removal of the run file that can't be written into the pool (moved away, not readable) stays owed in the
+/// journal and is caught up at the next round (`catchUp`).
 ///
 /// Preparing: one fixed working copy per project (`DATEN/arbeit/<Projekt>`, cloned once), the dienst's identity for
 /// commits set locally in it (`GIT_NAME`/`GIT_EMAIL`), `git fetch`, the base is the default branch of `origin`, a new
@@ -35,7 +38,14 @@ import RelayboxCore
 /// (`BuildPrompt.text(…, reviewFeedback:)`), its new commit brings a new `[entwickelt-mit:…]` note, and the review runs
 /// again; after the last round the run goes on with the verdict „zurückgegeben“. No allowed reviewer ready, or the
 /// review gave no verdict → `[ungeprueft] …` and `[dienst:fehler:<Dienst>] …`; the run goes on „ungeprüft“ (no proposal,
-/// no deploy – RF-58c/RF-60).
+/// no deploy).
+///
+/// Uploading (RF-58c): `git push origin <Zweig>` – never `--force`, and only a branch below `relaybox/dienst/` (checked
+/// right before the push; never the default branch, never a rescue branch). A proposal to take it over only when
+/// `dienst.json › ziel` is `vorschlag`, the project's address is a GitHub repository, `gh` is installed and signed in
+/// here and the review passed (`GitHubCLI.createPullRequest`, title `<V-Nr>: <Titel>`, body: description, criteria,
+/// the review's summary); otherwise only the branch (enough for TFS/Azure DevOps Server). Closing: `[dienst:fertig:…]`,
+/// the run file goes, the working copy goes back to the base.
 ///
 /// AIs and models (RF-84, `DienstDrives`): the builder and its model come with the claim (`dienst.json` → the project's
 /// AI roles and models in the dienst's pool → all projects → the AI's own default); the reviewer's model follows the
@@ -45,7 +55,7 @@ import RelayboxCore
 public final class DienstRun: @unchecked Sendable {
     /// The cancel group of the building AI (`Shell.cancel(group:)` ends it with every helper).
     public static let cancelGroup = "rb-dienst-bau"
-    /// Every branch of the dienst starts with this (uploads go nowhere else – RF-58c).
+    /// Every branch of the dienst starts with this (uploads go nowhere else).
     public static let branchPrefix = "relaybox/dienst/"
     /// Local branches holding a rescued intermediate state.
     public static let rescuePrefix = "relaybox/dienst/rettung-"
@@ -74,11 +84,13 @@ public final class DienstRun: @unchecked Sendable {
         case unreviewed(String)
     }
 
-    /// A run that ended with a local commit and a verdict – uploading may follow (RF-58c).
+    /// A run that ended with a local commit and a verdict (`buildAndReview`), or that was uploaded too (`run`).
     public struct Built: Equatable, Sendable {
         public var project: String
         public var item: WorkItem
         public var drive: DriveKind
+        /// The address of the project's repository (`origin` of the working copy).
+        public var remote: String
         /// The working copy (`DATEN/arbeit/<Projekt>`).
         public var folder: String
         /// The default branch of `origin` and its commit the build started from.
@@ -97,6 +109,10 @@ public final class DienstRun: @unchecked Sendable {
         public var review: Review
         /// Rework rounds made after „zurückgegeben“.
         public var rounds: Int
+        /// True once the branch is on the server and the run closed with `[dienst:fertig:…]`.
+        public var uploaded = false
+        /// The address of the proposal to take it over, when one was opened.
+        public var proposal: String?
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -117,11 +133,19 @@ public final class DienstRun: @unchecked Sendable {
     /// The environment of the dienst itself – the AI gets it without `RELAYBOX_DIENST_*`.
     let environment: [String: String]
     let calendar: Calendar
+    /// What `LogRedaction` blackens besides the known key patterns: values of secret variables, the access code.
+    let secrets: [String]
+    /// `gh` for the proposal to take a branch over; nil: the `gh` of `programs`.
+    let gitHubCLI: GitHubCLI?
+    /// Told at every change of phase (nil: the run has ended) – the daemon writes its sign of life then.
+    let phaseChanged: (DienstStatus.Running?) -> Void
 
     public init(name: String, config: DienstConfig, pool: TaskPool, data: URL, programs: DienstPrograms,
                 clock: @escaping () -> Date = Date.init, isShared: ((String) -> Bool)? = nil,
                 carry: ((String) -> Void)? = nil, aiRun: @escaping AIRun = DienstRun.loggedAIRun,
-                environment: [String: String] = ProcessInfo.processInfo.environment, calendar: Calendar = .current) {
+                environment: [String: String] = ProcessInfo.processInfo.environment, calendar: Calendar = .current,
+                accessCode: String? = nil, gitHub: GitHubCLI? = nil,
+                phaseChanged: @escaping (DienstStatus.Running?) -> Void = { _ in }) {
         self.name = name
         self.config = config
         self.pool = pool
@@ -133,12 +157,24 @@ public final class DienstRun: @unchecked Sendable {
         self.aiRun = aiRun
         self.environment = environment
         self.calendar = calendar
+        self.secrets = LogRedaction.secretValues(environment: environment.merging(programs.environment) { _, new in new },
+                                                 accessCode: accessCode)
+        self.gitHubCLI = gitHub
+        self.phaseChanged = phaseChanged
     }
 
     // MARK: The run
 
-    /// Runs the build of `claim` up to the local commit.
+    /// The whole run of `claim`: build, review, upload, close (`[dienst:fertig:…]`, run file gone, working copy on the
+    /// base) – or the failure note.
     public func run(_ claim: DienstQueue.Claim) -> Outcome {
+        let outcome = buildAndReview(claim)
+        guard case .built(let built) = outcome else { return outcome }
+        return upload(built, claim: claim)
+    }
+
+    /// The build of `claim` up to the local commit and its review – nothing is uploaded, the run file stays.
+    public func buildAndReview(_ claim: DienstQueue.Claim) -> Outcome {
         let project = claim.project
         let item = claim.item
         var record = claim.record
@@ -214,13 +250,18 @@ public final class DienstRun: @unchecked Sendable {
                 entry.ergebnis = "ok"
                 entry.runde = round
                 switch review {
-                case .passed: entry.pruefung = "bestanden"
-                case .rejected: entry.pruefung = "zurückgegeben"
+                case .passed(_, let summary):
+                    entry.pruefung = "bestanden"
+                    entry.pruefSatz = LogRedaction.clean(summary, secrets: self.secrets)
+                case .rejected(_, let summary):
+                    entry.pruefung = "zurückgegeben"
+                    entry.pruefSatz = LogRedaction.clean(summary, secrets: self.secrets)
                 case .unreviewed: entry.pruefung = "ungeprüft"
                 }
             }
             let current = pool.loadItem(id: claim.item.id, project: claim.project) ?? claim.item
-            return .built(Built(project: claim.project, item: current, drive: claim.drive, folder: prepared.folder.path,
+            return .built(Built(project: claim.project, item: current, drive: claim.drive, remote: prepared.remote,
+                                folder: prepared.folder.path,
                                 base: prepared.base, baseCommit: prepared.baseCommit, branch: prepared.branch,
                                 head: result.head, answer: result.answer, record: record, journal: journal.folder,
                                 review: review, rounds: round))
@@ -458,6 +499,7 @@ public final class DienstRun: @unchecked Sendable {
 
     struct Prepared: Equatable {
         var folder: URL
+        var remote: String
         var base: String
         var baseCommit: String
         var branch: String
@@ -548,7 +590,8 @@ public final class DienstRun: @unchecked Sendable {
             entry.basisCommit = baseCommit
             entry.zweig = branch
         }
-        return .success(Prepared(folder: folder, base: base, baseCommit: baseCommit, branch: branch, rescue: rescue))
+        return .success(Prepared(folder: folder, remote: remote, base: base, baseCommit: baseCommit, branch: branch,
+                                 rescue: rescue))
     }
 
     /// The default branch of `origin`: what the server names as its `HEAD`, else what the clone remembers.
@@ -808,6 +851,175 @@ public final class DienstRun: @unchecked Sendable {
         journal.update { $0.rettung = push.ok && !push.timedOut ? ref : branch }
     }
 
+    // MARK: Uploading and closing (RF-58c)
+
+    /// True for a branch the dienst may upload: below `relaybox/dienst/`, not a rescue branch, not the base, a name git
+    /// takes as it is (no `..`, no blanks, no `:`) – checked right before every push.
+    static func mayUpload(_ branch: String, base: String) -> Bool {
+        guard branch.hasPrefix(branchPrefix), !branch.hasPrefix(rescuePrefix), branch != base,
+              branch.count > branchPrefix.count, !branch.contains(".."), !branch.hasSuffix("/"), !branch.hasSuffix(".lock") else {
+            return false
+        }
+        let forbidden = CharacterSet(charactersIn: " ~^:?*[\\").union(.whitespacesAndNewlines).union(.controlCharacters)
+        return branch.unicodeScalars.allSatisfy { !forbidden.contains($0) } && !branch.contains("@{")
+    }
+
+    /// Uploads the branch of `built`, opens the proposal to take it over when everything for it is there, and closes
+    /// the run.
+    func upload(_ built: Built, claim: DienstQueue.Claim) -> Outcome {
+        let journal = DienstRunJournal.load(folder: built.journal) ?? DienstRunJournal(folder: built.journal, entry:
+            DienstRunJournal.Entry(lauf: built.record.run ?? built.journal.lastPathComponent, projekt: built.project,
+                                   vorhaben: built.item.id, kennung: built.item.tag, dienst: name, bauKI: built.drive.cliSlug,
+                                   versuch: built.record.attempt, begonnen: clock(), phase: "", schritte: [], notizen: []))
+        var record = built.record
+        journal.begin(DienstRunRecord.Phase.hochladen.rawValue, at: clock())
+        record.phaseValue = DienstRunRecord.Phase.hochladen.rawValue
+        record.heartbeat = clock()
+        writeRecord(record, project: built.project)
+
+        let branch = built.branch
+        guard Self.mayUpload(branch, base: built.base) else {
+            return fail("Der Zweig \(TerminalText.line(branch)) liegt nicht unter \(Self.branchPrefix) – der Dienst lädt ihn nicht hoch.",
+                        claim: claim, journal: journal)
+        }
+        let folder = URL(fileURLWithPath: built.folder)
+        let push = git(["push", "-q", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], in: folder, timeout: 300)
+        guard push.ok, !push.timedOut else {
+            return fail("Der Zweig \(branch) ließ sich nicht hochladen (\(reasonText(push))). Er liegt nur im Arbeitsordner auf „\(name)“.",
+                        claim: claim, journal: journal)
+        }
+        journal.update { $0.hochgeladen = branch }
+
+        var proposal: String?
+        if case .passed(let reviewer, let summary) = built.review {
+            switch openProposal(built, reviewer: reviewer, summary: summary, reviewModel: record.reviewModel) {
+            case .none: break
+            case .opened(let url):
+                proposal = url
+                journal.update { $0.vorschlag = url }
+            case .notOpened(let sentence):
+                note(DienstMarker.failed(dienst: name, sentence: sentence), claim: claim, journal: journal)
+            }
+        }
+        journal.finishStep("ok", at: clock())
+        note(DienstMarker.finished(dienst: name, branch: branch, proposal: proposal), claim: claim, journal: journal)
+        journal.update { entry in
+            entry.ergebnis = "fertig"
+            entry.phase = "fertig"
+        }
+        removeRunFile(claim: claim, journal: journal)
+        // the working copy goes back to the base; the branch stays (a repeat gets the next free name)
+        _ = git(["checkout", "-q", "-f", "--detach", built.baseCommit], in: folder)
+
+        var done = built
+        done.uploaded = true
+        done.proposal = proposal
+        done.record = record
+        done.item = pool.loadItem(id: claim.item.id, project: claim.project) ?? built.item
+        return .built(done)
+    }
+
+    enum Proposal: Equatable {
+        /// Not asked for, not passed, no GitHub repository: only the branch, without a word.
+        case none
+        case opened(String)
+        /// Asked for and possible, but it didn't work: the sentence for the item.
+        case notOpened(String)
+    }
+
+    /// The proposal to take `built` over (`GitHubCLI.createPullRequest`): only when `dienst.json › ziel` is `vorschlag`
+    /// and the project's address is a GitHub repository; `gh` must be installed and signed in here.
+    func openProposal(_ built: Built, reviewer: DriveKind, summary: String, reviewModel: String?) -> Proposal {
+        let permission = (try? pool.dienstPermission(project: built.project)) ?? DienstPermission()
+        guard permission.target == .vorschlag, let slug = GitHubSlug.parse(remote: built.remote) else { return .none }
+        let onlyBranch = " Hochgeladen ist nur der Zweig."
+        switch DienstLoginProgram.gh.state(programs: programs) {
+        case .notInstalled:
+            return .notOpened("Auf „\(name)“ fehlt das Programm für GitHub – der Vorschlag zum Übernehmen ließ sich nicht anlegen."
+                + onlyBranch)
+        case .loggedOut:
+            return .notOpened("Auf „\(name)“ ist niemand bei GitHub angemeldet (rb-dienst anmelden gh) – der Vorschlag zum "
+                + "Übernehmen ließ sich nicht anlegen." + onlyBranch)
+        case .loggedIn:
+            break
+        }
+        let title = LogRedaction.clean(Self.commitMessage(built.item), secrets: secrets)
+        let body = LogRedaction.clean(Self.proposalBody(item: built.item, dienst: name, drive: built.drive,
+                                                        model: built.record.buildModel, reviewer: reviewer,
+                                                        reviewModel: reviewModel, summary: summary), secrets: secrets)
+        switch gitHub().createPullRequest(slug: slug, head: built.branch, base: built.base, title: title, body: body) {
+        case .success(let url): return .opened(url)
+        case .failure(let problem): return .notOpened(problem.appMessage + onlyBranch)
+        }
+    }
+
+    /// The body of the proposal: description, criteria, the review's summary – and who built it.
+    static func proposalBody(item: WorkItem, dienst: String, drive: DriveKind, model: String?, reviewer: DriveKind,
+                             reviewModel: String?, summary: String) -> String {
+        var parts: [String] = []
+        let details = TerminalText.block(item.details).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !details.isEmpty { parts.append(details) }
+        if !item.criteria.isEmpty {
+            parts.append("**Abnahmekriterien**\n\n" + item.criteria.map { "- \(TerminalText.line($0.text))" }.joined(separator: "\n"))
+        }
+        let reviewWho = reviewer.label + (reviewModel.map { ", Modell \($0)" } ?? "")
+        let said = TerminalText.block(summary).trimmingCharacters(in: .whitespacesAndNewlines)
+        parts.append("**Prüfung** (\(reviewWho)): bestanden" + (said.isEmpty ? "" : "\n\n\(said)"))
+        let buildWho = drive.label + (model.map { ", Modell \($0)" } ?? "")
+        parts.append("Gebaut vom Relaybox-Dienst „\(dienst)“ mit \(buildWho) (\(item.tag)). Übernehmen entscheidet ein Mensch.")
+        return parts.joined(separator: "\n\n") + "\n"
+    }
+
+    /// `gh` of this server through the dienst's programs (prompts off, no colours); the injected one in tests.
+    func gitHub() -> GitHubCLI {
+        if let gitHubCLI { return gitHubCLI }
+        guard let gh = programs.find("gh") else {
+            return GitHubCLI(isInstalled: false) { _ in GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "gh nicht gefunden") }
+        }
+        var env = programs.environment
+        env["GH_PROMPT_DISABLED"] = "1"
+        env["NO_COLOR"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        let environment = env
+        return GitHubCLI { args, input in
+            Shell.run(executable: gh, arguments: args, timeout: 120, environment: environment,
+                      stdin: input.map { .data($0) } ?? .closed)
+        }
+    }
+
+    // MARK: Catching up what the pool didn't take
+
+    /// Writes the notes that runs of this dienst couldn't write into the pool (moved away, not readable), in their
+    /// order and with their time, and removes run files that are still owed. Gives the number of notes written.
+    @discardableResult
+    public func catchUp() -> Int {
+        guard pool.writeProblem() == nil else { return 0 }
+        var count = 0
+        for journal in DienstRunJournal.all(data: data) where journal.entry.dienst == name {
+            let entry = journal.entry
+            guard entry.notizen.contains(where: { !$0.geschrieben }) || entry.laufDateiOffen == true else { continue }
+            var stuck = false
+            for (index, owed) in entry.notizen.enumerated() where !owed.geschrieben {
+                let note = ItemNote(date: owed.am, machine: name, text: owed.text)
+                do {
+                    _ = try pool.update(id: entry.vorhaben, project: entry.projekt) { $0.notes.append(note) }
+                } catch {
+                    stuck = true
+                    break
+                }
+                journal.update { $0.notizen[index].geschrieben = true }
+                count += 1
+            }
+            if stuck { continue }
+            if journal.entry.laufDateiOffen == true {
+                guard (try? pool.removeDienstRun(itemID: entry.vorhaben, dienst: name, project: entry.projekt)) != nil else { continue }
+                journal.update { $0.laufDateiOffen = nil }
+            }
+            if isShared(entry.projekt) { carry(entry.projekt) }
+        }
+        return count
+    }
+
     // MARK: Helpers
 
     /// `git add -A` without the backlog mirror (as `GitSync.stageAllExceptBacklog`, through the dienst's runner).
@@ -840,6 +1052,7 @@ public final class DienstRun: @unchecked Sendable {
     }
 
     private func writeRecord(_ record: DienstRunRecord, project: String) {
+        phaseChanged(DienstStatus.Running(project: project, item: record.itemID, phase: record.phaseValue ?? ""))
         do {
             try pool.writeDienstRun(record, project: project)
             if isShared(project) { carry(project) }
@@ -848,19 +1061,35 @@ public final class DienstRun: @unchecked Sendable {
         }
     }
 
-    /// Appends `text` to the item; kept in the journal as owed when the pool can't be written.
+    /// Appends `text` (blackened by `LogRedaction`) to the item; kept in the journal as owed when the pool can't be
+    /// written – and so is every later note of the run, so they reach the item in their order (`catchUp`).
     private func note(_ text: String, claim: DienstQueue.Claim, journal: DienstRunJournal?) {
         let date = clock()
-        let note = ItemNote(date: date, machine: name, text: text)
-        let written = (try? pool.update(id: claim.item.id, project: claim.project) { $0.notes.append(note) }) != nil
-        if written, isShared(claim.project) { carry(claim.project) }
-        journal?.update { $0.notizen.append(DienstRunJournal.Note(text: text, am: date, geschrieben: written)) }
+        let clean = LogRedaction.clean(text, secrets: secrets)
+        let owedBefore = journal?.entry.notizen.contains { !$0.geschrieben } ?? false
+        var written = false
+        if !owedBefore {
+            let note = ItemNote(date: date, machine: name, text: clean)
+            written = (try? pool.update(id: claim.item.id, project: claim.project) { $0.notes.append(note) }) != nil
+            if written, isShared(claim.project) { carry(claim.project) }
+        }
+        journal?.update { $0.notizen.append(DienstRunJournal.Note(text: clean, am: date, geschrieben: written)) }
+    }
+
+    /// Takes the run file out of the pool; when that doesn't work (moved away, not readable) the journal keeps it owed.
+    private func removeRunFile(claim: DienstQueue.Claim, journal: DienstRunJournal?) {
+        let owedNotes = journal?.entry.notizen.contains { !$0.geschrieben } ?? false
+        let removed = !owedNotes && (try? pool.removeDienstRun(itemID: claim.item.id, dienst: name, project: claim.project)) != nil
+        journal?.update { $0.laufDateiOffen = removed ? nil : true }
+        if removed, isShared(claim.project) { carry(claim.project) }
+        phaseChanged(nil)
     }
 
     /// Ends the run: `[dienst:fehler:<Dienst>] <sentence>` into the item, the run file out of the pool.
     /// A run that was stopped from outside (`Shell.cancel(group:)`) gets `[dienst:abgebrochen:<Dienst>] …` instead.
     private func fail(_ sentence: String, claim: DienstQueue.Claim, journal: DienstRunJournal?,
                       cancelled: Bool = false) -> Outcome {
+        let sentence = LogRedaction.clean(sentence, secrets: secrets)
         journal?.finishStep(sentence, at: clock())
         journal?.update { entry in
             entry.ergebnis = cancelled ? "abgebrochen" : "fehler"
@@ -868,8 +1097,7 @@ public final class DienstRun: @unchecked Sendable {
         }
         note(cancelled ? DienstMarker.cancelled(dienst: name) : DienstMarker.failed(dienst: name, sentence: sentence),
              claim: claim, journal: journal)
-        _ = try? pool.removeDienstRun(itemID: claim.item.id, dienst: name, project: claim.project)
-        if isShared(claim.project) { carry(claim.project) }
+        removeRunFile(claim: claim, journal: journal)
         return .failed(sentence)
     }
 }

@@ -68,7 +68,9 @@ public enum DienstCLI {
                 help: ["Zeigt Name, Pool, Daten-Ordner, Projekte, Tagesgrenze und ob der Dienst gerade läuft."]),
         Command(words: ["start"], usage: "rb-dienst start",
                 summary: "Dienst im Vordergrund starten (läuft, bis er beendet wird)",
-                help: ["Hält die Sperre des Dienstes und schreibt alle 5 Minuten ein Lebenszeichen in den Pool."]),
+                help: ["Baut freigegebene Vorhaben der erlaubten Projekte, eins nach dem anderen: Zweig hochladen und – bei",
+                       "bestandener Prüfung auf GitHub – einen Vorschlag zum Übernehmen anlegen. Übernimmt nie selbst.",
+                       "Schreibt alle 5 Minuten und bei jedem Schritt ein Lebenszeichen in den Pool."]),
     ]
 
     static func find(_ word: String) -> Command? {
@@ -441,7 +443,8 @@ public enum DienstCLI {
     static func start(url: URL, env: DienstEnvironment) -> Int32 {
         guard let config = loadConfig(url, env: env) else { return 1 }
         let io = env.io
-        switch DienstDaemon.prepare(configURL: url, config: config, programs: env.programs, stateDir: env.stateDir, now: env.now()) {
+        switch DienstDaemon.prepare(configURL: url, config: config, programs: env.programs, stateDir: env.stateDir, now: env.now(),
+                                    environment: env.environment) {
         case .failure(let problem):
             io.error(problem.message)
             return 1

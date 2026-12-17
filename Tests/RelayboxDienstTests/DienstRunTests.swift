@@ -20,6 +20,7 @@ final class DienstRunTests: XCTestCase {
         aiLog = scratch.root.appendingPathComponent("ki-aufrufe.log")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         for name in ["claude", "codex", "agy"] { try writeStub(name) }
+        try writeGitHubStub()
         // git sees an empty global configuration: no identity, settings or signing of the machine running the tests
         let emptyConfig = scratch.root.appendingPathComponent("gitconfig-leer")
         try Data().write(to: emptyConfig)
@@ -114,9 +115,32 @@ final class DienstRunTests: XCTestCase {
 
     private var pool: TaskPool { scratch.taskPool(machine: "bauserver") }
 
-    private func runner() -> DienstRun {
+    private func runner(aiRun: DienstRun.AIRun? = nil, accessCode: String? = nil) -> DienstRun {
         DienstRun(name: "bauserver", config: config, pool: pool, data: scratch.data, programs: programs,
-                  isShared: { _ in false }, carry: { _ in }, environment: dienstEnvironment)
+                  isShared: { _ in false }, carry: { _ in }, aiRun: aiRun ?? DienstRun.loggedAIRun,
+                  environment: dienstEnvironment, accessCode: accessCode)
+    }
+
+    /// A stub of `gh`: logs like the AI stubs; `--version` and `auth status` answer (signed out with
+    /// `GH_TEST_ABGEMELDET=ja`); `pr create` keeps its body (stdin) in `<log>.pr-rumpf` and answers with an address – or
+    /// with `GH_TEST_PR_FEHLER` on stderr and exit 1.
+    private func writeGitHubStub() throws {
+        let script = """
+        #!/bin/bash
+        { printf -- '--- gh\\n'; for a in "$@"; do printf '%s\\0' "$a"; done; printf '\\n'; } >> "$KI_TEST_LOG"
+        case "$1" in
+          --version) echo "gh version 2.0.0 (Testattrappe)"; exit 0 ;;
+          auth) if [ "$GH_TEST_ABGEMELDET" = ja ]; then echo "You are not logged into any GitHub hosts. To log in, run: gh auth login" >&2; exit 1; fi
+                echo "Logged in to github.com"; exit 0 ;;
+          pr) cat > "$KI_TEST_LOG.pr-rumpf"
+              if [ -n "$GH_TEST_PR_FEHLER" ]; then echo "$GH_TEST_PR_FEHLER" >&2; exit 1; fi
+              echo "https://github.com/beispiel/wetterstation/pull/7"; exit 0 ;;
+        esac
+        exit 1
+        """
+        let url = bin.appendingPathComponent("gh")
+        try Data(script.utf8).write(to: url)
+        try PrivateFiles.setRights(0o755, of: url)
     }
 
     /// A new item released for the dienst, claimed by it (`[dienst:start]`, run file `wartet`). `drive` goes into
@@ -201,7 +225,7 @@ final class DienstRunTests: XCTestCase {
         let envDump = scratch.root.appendingPathComponent("ki-umgebung.txt")
         stubEnvironment["KI_TEST_UMGEBUNG"] = envDump.path
         let claim = try claimed("Regenmesser anbinden")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
 
         XCTAssertEqual(result.branch, "relaybox/dienst/\(claim.item.tag)")
         XCTAssertEqual(result.base, "main")
@@ -261,7 +285,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         stubEnvironment["KI_TEST_COMMIT"] = "ja"
         let claim = try claimed("Regenmesser", drive: "codex")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(git(["log", "-1", "--format=%s"], in: work), "KI: Regenmesser", "no second commit when nothing is left")
         XCTAssertEqual(git(["log", "-1", "--format=%an <%ae>"], in: work), "Relaybox-Dienst bauserver <bauserver@users.noreply.example>")
         XCTAssertEqual(result.answer.folder.map { ReviewVerdict.sameFolder($0, work.path) }, true, "read from codex' -o file")
@@ -278,7 +302,7 @@ final class DienstRunTests: XCTestCase {
         let other = scratch.root.appendingPathComponent("andere")
         DienstScratch.git(["clone", "-q", remote.path, other.path], in: scratch.root)
         DienstScratch.git(["push", "-q", "origin", "HEAD:refs/heads/relaybox/dienst/\(tag)"], in: other)
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.branch, "relaybox/dienst/\(tag)-2")
     }
 
@@ -287,7 +311,7 @@ final class DienstRunTests: XCTestCase {
     func testNothingChangedEndsTheRun() throws {
         // agy ends with exit 0 also when it changed nothing (refused actions are dropped quietly)
         let claim = try claimed("Regenmesser", drive: "agy")
-        guard case .failed(let sentence) = runner().run(claim) else { return XCTFail("expected a failure") }
+        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertEqual(sentence, "Die KI hat nichts geändert.")
         XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] Die KI hat nichts geändert."])
         XCTAssertEqual(try pool.dienstRuns(project: "wetterstation"), [], "the run has ended")
@@ -301,7 +325,7 @@ final class DienstRunTests: XCTestCase {
     func testWorkInAnotherFolderEndsTheRun() throws {
         stubEnvironment["KI_TEST_ORDNER"] = "/irgendwo/anders"
         let claim = try claimed("Regenmesser")
-        guard case .failed(let sentence) = runner().run(claim) else { return XCTFail("expected a failure") }
+        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertEqual(sentence, "Die KI hat in einem anderen Ordner gearbeitet (/irgendwo/anders).")
         XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] \(sentence)"])
     }
@@ -310,7 +334,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "halb.txt"
         stubEnvironment["KI_TEST_EXIT"] = "3"
         let claim = try claimed("Regenmesser")
-        guard case .failed(let sentence) = runner().run(claim) else { return XCTFail("expected a failure") }
+        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertEqual(sentence, "Claude Code hat das Bauen mit Code 3 beendet. Der Zwischenstand ist gesichert.")
         let parked = git(["ls-remote", remote.path, "refs/relaybox/bauserver/*"], in: scratch.root)
         XCTAssertTrue(parked.contains("refs/relaybox/bauserver/relaybox%2Fdienst%2F\(claim.item.tag)"), parked)
@@ -322,7 +346,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "halb.txt"
         stubEnvironment["KI_TEST_SUBTYPE"] = "error_max_budget_usd"
         let claim = try claimed("Regenmesser")
-        guard case .failed(let sentence) = runner().run(claim) else { return XCTFail("expected a failure") }
+        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertEqual(sentence, "Die Kostengrenze von 5 USD wurde erreicht. Der Zwischenstand ist gesichert.")
         let call = try XCTUnwrap(buildCalls().first)
         let budget = try XCTUnwrap(call.arguments.firstIndex(of: "--max-budget-usd"))
@@ -336,7 +360,7 @@ final class DienstRunTests: XCTestCase {
         let noIdentity = DienstConfig.parse("NAME=\"bauserver\"\nDATEN=\"\(scratch.data.path)\"\nUNBELEGTE_KI=\"ja\"\n")
         let run = DienstRun(name: "bauserver", config: noIdentity, pool: pool, data: scratch.data, programs: programs,
                             isShared: { _ in false }, carry: { _ in }, environment: dienstEnvironment)
-        guard case .failed(let sentence) = run.run(claim) else { return XCTFail("expected a failure") }
+        guard case .failed(let sentence) = run.buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertEqual(sentence, "Auf „bauserver“ fehlen Name und E-Mail für Commits (rb-dienst einrichten).")
         XCTAssertFalse(FileManager.default.fileExists(atPath: work.path), "nothing cloned")
         XCTAssertEqual(buildCalls().count, 0)
@@ -346,7 +370,7 @@ final class DienstRunTests: XCTestCase {
     func testAnUnconfirmedCallNeedsTheSwitch() throws {
         configExtra = ""
         let claim = try claimed("Regenmesser")
-        guard case .failed(let sentence) = runner().run(claim) else { return XCTFail("expected a failure") }
+        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertEqual(sentence, "Claude Code ist auf „bauserver“ nicht einsatzbereit: Der Aufruf ohne Rückfragen ist noch nicht "
             + "im echten Lauf erprobt (freischalten: UNBELEGTE_KI=\"ja\").")
         XCTAssertEqual(buildCalls().count, 0)
@@ -356,7 +380,7 @@ final class DienstRunTests: XCTestCase {
     func testAnAIThatIsNotInstalledIsNotReady() throws {
         try FileManager.default.removeItem(at: bin.appendingPathComponent("codex"))
         let claim = try claimed("Regenmesser", drive: "codex")
-        guard case .failed(let sentence) = runner().run(claim) else { return XCTFail("expected a failure") }
+        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertEqual(sentence, "ChatGPT (Codex) ist auf „bauserver“ nicht einsatzbereit: nicht installiert.")
     }
 
@@ -365,7 +389,7 @@ final class DienstRunTests: XCTestCase {
     /// Builds once (so the working copy exists), then leaves a changed and an untracked file in it.
     private func dirtyWorkingCopy() throws {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
-        _ = try built(runner().run(try claimed("Erster Lauf")))
+        _ = try built(runner().buildAndReview(try claimed("Erster Lauf")))
         try Data("geändert\n".utf8).write(to: work.appendingPathComponent("README.md"))
         try Data("liegen geblieben\n".utf8).write(to: work.appendingPathComponent("rest.txt"))
         stubEnvironment["KI_TEST_DATEI"] = "wind.txt"
@@ -375,7 +399,7 @@ final class DienstRunTests: XCTestCase {
         try dirtyWorkingCopy()
         let first = git(["symbolic-ref", "--short", "HEAD"], in: work)
         let claim = try claimed("Windmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
 
         let ref = GitSync.parkRef(machine: "bauserver", branch: first)
         let parked = git(["ls-remote", remote.path, ref], in: scratch.root)
@@ -398,7 +422,7 @@ final class DienstRunTests: XCTestCase {
             .write(to: hook)
         try PrivateFiles.setRights(0o755, of: hook)
         let claim = try claimed("Windmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
 
         XCTAssertEqual(git(["ls-remote", remote.path, "refs/relaybox/*"], in: scratch.root), "", "nothing on the server")
         let rescue = git(["for-each-ref", "--format=%(refname:short)", "refs/heads/relaybox/dienst/rettung-*"], in: work)
@@ -416,7 +440,7 @@ final class DienstRunTests: XCTestCase {
         // another git process holds the index: neither `git add` nor a commit is possible
         try Data().write(to: work.appendingPathComponent(".git/index.lock"))
         let claim = try claimed("Windmesser")
-        guard case .failed(let sentence) = runner().run(claim) else { return XCTFail("expected a failure") }
+        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertTrue(sentence.hasPrefix("Im Arbeitsordner lag ein alter Zwischenstand, der sich nicht sichern ließ ("), sentence)
         XCTAssertTrue(sentence.hasSuffix("). Der Arbeitsordner bleibt, wie er ist."), sentence)
         XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] \(sentence)"])
@@ -428,14 +452,14 @@ final class DienstRunTests: XCTestCase {
 
     func testOldRescueBranchesAreRemoved() throws {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
-        _ = try built(runner().run(try claimed("Erster Lauf")))
+        _ = try built(runner().buildAndReview(try claimed("Erster Lauf")))
         let formatter = DienstRun.stampFormatter(.current)
         let old = "relaybox/dienst/rettung-" + formatter.string(from: Date().addingTimeInterval(-31 * 24 * 3600))
         let young = "relaybox/dienst/rettung-" + formatter.string(from: Date().addingTimeInterval(-29 * 24 * 3600))
         DienstScratch.git(["branch", old], in: work)
         DienstScratch.git(["branch", young], in: work)
         stubEnvironment["KI_TEST_DATEI"] = "wind.txt"
-        _ = try built(runner().run(try claimed("Windmesser")))
+        _ = try built(runner().buildAndReview(try claimed("Windmesser")))
         let branches = git(["for-each-ref", "--format=%(refname:short)", "refs/heads/relaybox/dienst/"], in: work)
         XCTAssertFalse(branches.contains(old), branches)
         XCTAssertTrue(branches.contains(young), branches)
@@ -459,7 +483,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         stubEnvironment["KI_TEST_URTEILE"] = "OK Tests grün"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
 
         XCTAssertEqual(result.review, .passed(reviewer: .codex, summary: "Tests grün"))
         XCTAssertEqual(result.rounds, 0)
@@ -487,7 +511,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "claude" }
         let claim = try claimed("Regenmesser", drive: "codex")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.review, .passed(reviewer: .claude, summary: "alles gut"))
         let call = try XCTUnwrap(reviewCalls().first)
         XCTAssertEqual(call.program, "claude")
@@ -499,7 +523,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen.|OK jetzt mit Tests"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
 
         XCTAssertEqual(result.review, .passed(reviewer: .codex, summary: "jetzt mit Tests"))
         XCTAssertEqual(result.rounds, 1)
@@ -531,7 +555,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen|ZURUECK immer noch rot"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
 
         XCTAssertEqual(result.review, .rejected(reviewer: .codex, summary: "immer noch rot"))
         XCTAssertEqual(result.rounds, 1, "NACHBESSERN defaults to 1")
@@ -548,7 +572,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.review, .rejected(reviewer: .codex, summary: "Tests fehlen"))
         XCTAssertEqual(result.rounds, 0)
         XCTAssertEqual(buildCalls().count, 1)
@@ -560,7 +584,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_NACHBESSERN"] = "nichts"
         stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen|OK"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.review, .rejected(reviewer: .codex, summary: "Tests fehlen"))
         XCTAssertEqual(reviewCalls().count, 1, "nothing new to review")
         XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:zurueck:codex]"])
@@ -572,7 +596,7 @@ final class DienstRunTests: XCTestCase {
         for name in ["codex", "agy"] { try FileManager.default.removeItem(at: bin.appendingPathComponent(name)) }
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
 
         XCTAssertEqual(result.review, .unreviewed("Keine Prüf-KI eines anderen Herstellers einsatzbereit."))
         XCTAssertEqual(reviewCalls().count, 0)
@@ -588,7 +612,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_ABGEMELDET"] = "codex"
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.review, .passed(reviewer: .agy, summary: "alles gut"), "codex is signed out: agy reviews")
         XCTAssertEqual(reviewCalls().map(\.program), ["agy"])
     }
@@ -597,7 +621,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "agy" }
         let claim = try claimed("Regenmesser")
-        XCTAssertEqual(try built(runner().run(claim)).review, .passed(reviewer: .agy, summary: "alles gut"))
+        XCTAssertEqual(try built(runner().buildAndReview(claim)).review, .passed(reviewer: .agy, summary: "alles gut"))
     }
 
     func testAWishedReviewerThatIsNotReadyGivesWay() throws {
@@ -605,14 +629,14 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "agy" }
         let claim = try claimed("Regenmesser")
-        XCTAssertEqual(try built(runner().run(claim)).review, .passed(reviewer: .codex, summary: "alles gut"))
+        XCTAssertEqual(try built(runner().buildAndReview(claim)).review, .passed(reviewer: .codex, summary: "alles gut"))
     }
 
     func testAReviewerOfTheBuildersVendorIsNeverTaken() throws {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "codex" }
         let claim = try claimed("Regenmesser", drive: "codex")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         guard case .passed(let reviewer, _) = result.review else { return XCTFail("\(result.review)") }
         XCTAssertNotEqual(reviewer, .codex)
         XCTAssertFalse(reviewCalls().contains { $0.program == "codex" })
@@ -622,7 +646,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         try pool.updateDienstPermission(project: "wetterstation") { $0.reviewDrive = "neue-ki" }
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.review, .unreviewed("Für Prüfen ist in wetterstation eine KI eingetragen, die hier nicht geht."))
         XCTAssertEqual(reviewCalls().count, 0)
     }
@@ -631,7 +655,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         stubEnvironment["KI_TEST_PRUEF_EXIT"] = "3"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.review, .unreviewed("Nicht geprüft: ChatGPT (Codex) hat das Prüfen mit Code 3 beendet."))
         XCTAssertEqual(try item(claim).reviewBadge, .unreviewed)
         XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[ungeprueft]",
@@ -643,7 +667,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         stubEnvironment["KI_TEST_PRUEF_ORDNER"] = "/irgendwo/anders"
         let claim = try claimed("Regenmesser")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.review, .unreviewed("Nicht geprüft: ChatGPT (Codex) hat in einem anderen Ordner geprüft (/irgendwo/anders)."))
         XCTAssertEqual(try item(claim).reviewBadge, .unreviewed)
     }
@@ -670,7 +694,7 @@ final class DienstRunTests: XCTestCase {
         let claim = try claimed("Regenmesser")
         XCTAssertEqual(claim.model, ModelName("opus"))
         XCTAssertEqual(claim.record.buildModel, "opus")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
 
         let build = try XCTUnwrap(buildCalls().first)
         XCTAssertEqual(Array(build.arguments.prefix(3)), ["--model", "opus", "-p"], "the model as an element of its own, before the prompt")
@@ -696,7 +720,7 @@ final class DienstRunTests: XCTestCase {
         try person.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
         try person.setModel("gpt-alle", role: .pruefen, drive: "codex", project: nil)
         let claim = try claimed("Regenmesser")
-        _ = try built(runner().run(claim))
+        _ = try built(runner().buildAndReview(claim))
         XCTAssertEqual(value(after: "--model", in: try XCTUnwrap(buildCalls().first).arguments), "sonnet")
         XCTAssertEqual(value(after: "-m", in: try XCTUnwrap(reviewCalls().first).arguments), "gpt-alle")
     }
@@ -704,7 +728,7 @@ final class DienstRunTests: XCTestCase {
     func testWithoutAnyModelNothingIsPassed() throws {
         stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
         let claim = try claimed("Regenmesser")
-        _ = try built(runner().run(claim))
+        _ = try built(runner().buildAndReview(claim))
         XCTAssertFalse(try XCTUnwrap(buildCalls().first).arguments.contains("--model"))
         XCTAssertFalse(try XCTUnwrap(reviewCalls().first).arguments.contains("-m"))
         XCTAssertTrue(notes(claim).contains("[dienst:start:bauserver] Bau gestartet (Claude Code)"))
@@ -747,7 +771,7 @@ final class DienstRunTests: XCTestCase {
         try setDienstModel("gpt-x.1", role: .pruefen, drive: .codex)
         let claim = try claimed("Regenmesser")
         XCTAssertNil(claim.model, "building with the AI's own default is always allowed")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(result.review, .unreviewed("Das Modell „gpt-x.1“ ist auf diesem Dienst nicht erlaubt."))
         XCTAssertEqual(reviewCalls().count, 0)
     }
@@ -761,7 +785,7 @@ final class DienstRunTests: XCTestCase {
         let claim = try claimed("Regenmesser", drive: nil)
         XCTAssertEqual(claim.drive, .codex)
         XCTAssertEqual(claim.model, ModelName("gpt-bau"), "the model follows the AI")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         XCTAssertEqual(Array(try XCTUnwrap(buildCalls().first).arguments.prefix(3)), ["exec", "-m", "gpt-bau"])
         XCTAssertEqual(result.review, .passed(reviewer: .claude, summary: "alles gut"))
         XCTAssertEqual(value(after: "--model", in: try XCTUnwrap(reviewCalls().first).arguments), nil,
@@ -773,7 +797,7 @@ final class DienstRunTests: XCTestCase {
         // in the pool the project builds with claude and reviews with codex; the dienst builds with codex
         try person.setProjectDrive("codex", role: .pruefen, project: "wetterstation", installed: [.claude, .codex, .agy])
         let claim = try claimed("Regenmesser", drive: "codex")
-        let result = try built(runner().run(claim))
+        let result = try built(runner().buildAndReview(claim))
         guard case .passed(let reviewer, _) = result.review else { return XCTFail("\(result.review)") }
         XCTAssertNotEqual(reviewer, .codex)
         XCTAssertFalse(reviewCalls().contains { $0.program == "codex" })
@@ -802,7 +826,7 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen|OK"
         try setDienstModel("opus", role: .bauen, drive: .claude)
         let claim = try claimed("Regenmesser")
-        _ = try built(runner().run(claim))
+        _ = try built(runner().buildAndReview(claim))
         XCTAssertEqual(notes(claim).filter { $0.hasPrefix("[entwickelt-mit:") },
                        ["[entwickelt-mit:claude] Sitzung gestartet (Modell: opus)", "[entwickelt-mit:claude] Sitzung gestartet (Modell: opus)"])
         XCTAssertEqual(buildCalls().map { value(after: "--model", in: $0.arguments) }, ["opus", "opus"])
@@ -849,5 +873,275 @@ final class DienstRunTests: XCTestCase {
         XCTAssertNil(DienstRun.symrefBranch("abc123\tHEAD\n"))
         let item = WorkItem(number: 7, project: "wetterstation", title: "Regen\nmesser")
         XCTAssertEqual(DienstRun.commitMessage(item), "V-7: Regen messer")
+    }
+
+    // MARK: Uploading and closing (RF-58c)
+
+    /// The project's address becomes a GitHub repository; git reaches the local bare repository in its place.
+    private func useGitHubAddress() throws {
+        let person = scratch.taskPool(machine: "buero-mac")
+        let projects = try person.readProjects().map { entry -> ProjectEntry in
+            var entry = entry
+            if entry.name == "wetterstation" { entry.remote = "https://github.com/beispiel/wetterstation.git" }
+            return entry
+        }
+        try person.saveProjects(projects)
+        stubEnvironment["GIT_CONFIG_COUNT"] = "1"
+        stubEnvironment["GIT_CONFIG_KEY_0"] = "url.\(remote.path).insteadOf"
+        stubEnvironment["GIT_CONFIG_VALUE_0"] = "https://github.com/beispiel/wetterstation.git"
+    }
+
+    private func gitHubCalls() -> [[String]] {
+        aiCalls().filter { $0.program == "gh" }.map(\.arguments)
+    }
+
+    private func proposalCalls() -> [[String]] {
+        gitHubCalls().filter { $0.first == "pr" }
+    }
+
+    private func serverBranch(_ branch: String) -> String {
+        String(git(["ls-remote", remote.path, "refs/heads/\(branch)"], in: scratch.root).prefix(40))
+    }
+
+    func testAFullRunUploadsTheBranchOpensAProposalAndCloses() throws {
+        try useGitHubAddress()
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "OK Tests grün"
+        let claim = try claimed("Regenmesser")
+        _ = try pool.update(id: claim.item.id, project: "wetterstation") { item in
+            item.details = "Der Regenmesser soll jede Stunde melden."
+            item.criteria = [Criterion(text: "Meldet stündlich")]
+        }
+        let result = try built(runner().run(claim))
+
+        let address = "https://github.com/beispiel/wetterstation/pull/7"
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(result.proposal, address)
+        XCTAssertEqual(serverBranch(result.branch), result.head, "the branch is on the server")
+        XCTAssertEqual(git(["ls-remote", "--heads", remote.path], in: scratch.root).components(separatedBy: "\n").count, 2,
+                       "main and the dienst's branch – nothing else")
+
+        let call = try XCTUnwrap(proposalCalls().first)
+        XCTAssertEqual(call, ["pr", "create", "--repo=beispiel/wetterstation", "--head=\(result.branch)", "--base=main",
+                              "--title=\(claim.item.tag): Regenmesser", "--body-file=-"])
+        let body = try String(contentsOf: URL(fileURLWithPath: aiLog.path + ".pr-rumpf"), encoding: .utf8)
+        for part in ["Der Regenmesser soll jede Stunde melden.", "- Meldet stündlich", "**Prüfung** (ChatGPT (Codex)): bestanden",
+                     "Tests grün", "Gebaut vom Relaybox-Dienst „bauserver“ mit Claude Code (\(claim.item.tag)). Übernehmen entscheidet ein Mensch."] {
+            XCTAssertTrue(body.contains(part), "\(part) in \(body)")
+        }
+
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:ok:codex]",
+                                        "[dienst:fertig:bauserver]"])
+        XCTAssertEqual(notes(claim).last, DienstMarker.finished(dienst: "bauserver", branch: result.branch, proposal: address))
+        let current = try item(claim)
+        XCTAssertEqual(DienstState.of(current).phase, .fertig("bauserver", adresse: address))
+        XCTAssertEqual(current.stage, .build, "„Fertig“ sets a person – the dienst never takes anything over")
+        XCTAssertEqual(try pool.dienstRuns(project: "wetterstation"), [], "the run file is gone")
+        XCTAssertEqual(git(["rev-parse", "HEAD"], in: work), result.baseCommit, "the working copy is back on the base")
+        XCTAssertEqual(git(["status", "--porcelain"], in: work), "")
+
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(journal.entry.ergebnis, "fertig")
+        XCTAssertEqual(journal.entry.hochgeladen, result.branch)
+        XCTAssertEqual(journal.entry.vorschlag, address)
+        XCTAssertEqual(journal.entry.pruefSatz, "Tests grün")
+        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "hochladen"])
+        XCTAssertNil(journal.entry.laufDateiOffen)
+        XCTAssertTrue(journal.entry.notizen.allSatisfy(\.geschrieben))
+    }
+
+    func testRejectedOrUnreviewedUploadsOnlyTheBranch() throws {
+        try useGitHubAddress()
+        configExtra += "\nNACHBESSERN=\"0\""
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen"
+        let rejected = try claimed("Regenmesser")
+        let first = try built(runner().run(rejected))
+        XCTAssertEqual(first.review, .rejected(reviewer: .codex, summary: "Tests fehlen"))
+        XCTAssertTrue(first.uploaded)
+        XCTAssertNil(first.proposal)
+        XCTAssertEqual(serverBranch(first.branch), first.head)
+        XCTAssertEqual(notes(rejected).last, DienstMarker.finished(dienst: "bauserver", branch: first.branch, proposal: nil))
+
+        stubEnvironment["KI_TEST_ABGEMELDET"] = "codex,agy"
+        stubEnvironment["KI_TEST_DATEI"] = "wind.txt"
+        let unreviewed = try claimed("Windmesser")
+        let second = try built(runner().run(unreviewed))
+        XCTAssertEqual(second.review, .unreviewed("Keine Prüf-KI eines anderen Herstellers einsatzbereit."))
+        XCTAssertTrue(second.uploaded)
+        XCTAssertNil(second.proposal)
+        XCTAssertEqual(serverBranch(second.branch), second.head)
+        XCTAssertEqual(markers(unreviewed), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[ungeprueft]",
+                                             "[dienst:fehler:bauserver]", "[dienst:fertig:bauserver]"])
+        XCTAssertEqual(proposalCalls().count, 0, "no proposal without a passed review")
+    }
+
+    func testOnlyTheBranchWhenTheProjectAsksForItOrTheRepositoryIsNotOnGitHub() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let local = try claimed("Regenmesser")
+        let first = try built(runner().run(local))
+        XCTAssertNil(first.proposal, "a local repository is no GitHub repository")
+        XCTAssertEqual(failureNotes(local), [], "without a word")
+
+        try useGitHubAddress()
+        try pool.updateDienstPermission(project: "wetterstation") { $0.target = .zweig }
+        stubEnvironment["KI_TEST_DATEI"] = "wind.txt"
+        let branchOnly = try claimed("Windmesser")
+        let second = try built(runner().run(branchOnly))
+        XCTAssertNil(second.proposal)
+        XCTAssertEqual(serverBranch(second.branch), second.head)
+        XCTAssertEqual(failureNotes(branchOnly), [])
+        XCTAssertEqual(proposalCalls().count, 0)
+    }
+
+    func testWithoutGitHubSignInOnlyTheBranchAndTheItemSaysWhy() throws {
+        try useGitHubAddress()
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["GH_TEST_ABGEMELDET"] = "ja"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+        XCTAssertNil(result.proposal)
+        XCTAssertEqual(serverBranch(result.branch), result.head)
+        XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] Auf „bauserver“ ist niemand bei GitHub angemeldet "
+            + "(rb-dienst anmelden gh) – der Vorschlag zum Übernehmen ließ sich nicht anlegen. Hochgeladen ist nur der Zweig."])
+        XCTAssertEqual(DienstState.of(try item(claim)).phase, .fertig("bauserver", adresse: nil), "the closing note comes last")
+        XCTAssertEqual(proposalCalls().count, 0)
+    }
+
+    func testARefusedProposalLeavesTheUploadedBranch() throws {
+        try useGitHubAddress()
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["GH_TEST_PR_FEHLER"] = "pull request create failed: GraphQL: Resource not accessible by integration"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+        XCTAssertNil(result.proposal)
+        XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] GitHub hat den Vorschlag zum Übernehmen nicht angelegt. "
+            + "Hochgeladen ist nur der Zweig."])
+        XCTAssertEqual(markers(claim).last, "[dienst:fertig:bauserver]")
+    }
+
+    func testARefusedPushEndsWithTheReasonAndKeepsTheBranchLocal() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let hook = remote.appendingPathComponent("hooks/update")
+        try Data("#!/bin/sh\ncase \"$1\" in refs/heads/relaybox/*) echo \"Zweige des Dienstes sind gesperrt\" >&2; exit 1 ;; esac\nexit 0\n".utf8)
+            .write(to: hook)
+        try PrivateFiles.setRights(0o755, of: hook)
+        let claim = try claimed("Regenmesser")
+        guard case .failed(let sentence) = runner().run(claim) else { return XCTFail("expected a failure") }
+        let branch = "relaybox/dienst/\(claim.item.tag)"
+        XCTAssertTrue(sentence.hasPrefix("Der Zweig \(branch) ließ sich nicht hochladen ("), sentence)
+        XCTAssertTrue(sentence.hasSuffix("). Er liegt nur im Arbeitsordner auf „bauserver“."), sentence)
+        XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] \(sentence)"])
+        XCTAssertEqual(serverBranch(branch), "")
+        XCTAssertFalse(git(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"], in: work).isEmpty, "the branch stays here")
+        XCTAssertEqual(try pool.dienstRuns(project: "wetterstation"), [])
+        XCTAssertEqual(proposalCalls().count, 0)
+    }
+
+    func testNeverUploadsOutsideTheDienstsBranches() throws {
+        XCTAssertTrue(DienstRun.mayUpload("relaybox/dienst/V-12", base: "main"))
+        XCTAssertTrue(DienstRun.mayUpload("relaybox/dienst/V-12-2", base: "main"))
+        for branch in ["main", "relaybox/dienst/", "relaybox/dienst/rettung-20261216-201502", "relaybox/backlog",
+                       "feature/relaybox/dienst/V-1", "relaybox/dienst/../main", "relaybox/dienst/V 1", "relaybox/dienst/V:1",
+                       "relaybox/dienst/V-1.lock", "relaybox/dienst/V-1@{0}"] {
+            XCTAssertFalse(DienstRun.mayUpload(branch, base: "main"), branch)
+        }
+        XCTAssertFalse(DienstRun.mayUpload("relaybox/dienst/x", base: "relaybox/dienst/x"), "never the base")
+
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        var result = try built(runner().buildAndReview(claim))
+        let mainBefore = serverBranch("main")
+        result.branch = "main"
+        guard case .failed(let sentence) = runner().upload(result, claim: claim) else { return XCTFail("expected a failure") }
+        XCTAssertEqual(sentence, "Der Zweig main liegt nicht unter relaybox/dienst/ – der Dienst lädt ihn nicht hoch.")
+        XCTAssertEqual(serverBranch("main"), mainBefore, "the default branch is untouched")
+        XCTAssertEqual(git(["ls-remote", "--heads", remote.path], in: scratch.root).components(separatedBy: "\n").count, 1)
+    }
+
+    func testAMovedPoolKeepsTheResultInTheJournalAndItIsCaughtUpLater() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        let poolPath = scratch.pool.path
+        // right after the build the pool moves away: nothing more can be written into it
+        let moving: DienstRun.AIRun = { executable, arguments, cwd, environment, log, timeout in
+            let result = DienstRun.loggedAIRun(executable, arguments, cwd, environment, log, timeout)
+            if log.lastPathComponent == "bauen.log" {
+                try? PoolMigration.writeMovedMarker(PoolMigration.MovedMarker(machine: "buero-mac", folder: "/anderswo"), in: poolPath)
+            }
+            return result
+        }
+        let result = try built(runner(aiRun: moving).run(claim))
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(serverBranch(result.branch), result.head, "uploading needs no pool")
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]"], "nothing reached the item")
+        XCTAssertEqual(try pool.dienstRuns(project: "wetterstation").map(\.itemID), [claim.item.id])
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(journal.entry.notizen.filter { !$0.geschrieben }.map(\.text),
+                       ["[pruefung:ok:codex] alles gut",
+                        DienstMarker.finished(dienst: "bauserver", branch: result.branch, proposal: nil)])
+        XCTAssertEqual(journal.entry.laufDateiOffen, true)
+
+        // still moved: nothing is caught up
+        XCTAssertEqual(runner().catchUp(), 0)
+        try PoolMigration.clearMovedMarker(in: poolPath)
+        XCTAssertEqual(runner().catchUp(), 2)
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:ok:codex]",
+                                        "[dienst:fertig:bauserver]"])
+        let fertig = try XCTUnwrap(try item(claim).notes.last)
+        XCTAssertEqual(fertig.date, journal.entry.notizen.last?.am, "with the time it happened")
+        XCTAssertEqual(try pool.dienstRuns(project: "wetterstation"), [])
+        XCTAssertNil(DienstRunJournal.load(folder: result.journal)?.entry.laufDateiOffen)
+        XCTAssertEqual(runner().catchUp(), 0, "nothing twice")
+    }
+
+    func testSecretsAreBlackenedInNotesAndInTheProposal() throws {
+        try useGitHubAddress()
+        dienstEnvironment["GH_TOKEN"] = "gho-geheim-0815-abc"
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "OK gut, aber sk-ant-api03-abcdefghijklmnop und gho-geheim-0815-abc und zugang0123456789 liegen offen"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner(accessCode: "zugang0123456789").run(claim))
+        let verdict = try XCTUnwrap(notes(claim).first { $0.hasPrefix("[pruefung:ok:codex]") })
+        XCTAssertEqual(verdict, "[pruefung:ok:codex] gut, aber [geschwärzt] und [geschwärzt] und [geschwärzt] liegen offen")
+        let body = try String(contentsOf: URL(fileURLWithPath: aiLog.path + ".pr-rumpf"), encoding: .utf8)
+        XCTAssertTrue(body.contains("gut, aber [geschwärzt] und [geschwärzt] und [geschwärzt] liegen offen"), body)
+        for secret in ["sk-ant-api03", "gho-geheim", "zugang0123456789"] {
+            XCTAssertFalse(body.contains(secret), secret)
+            XCTAssertFalse(notes(claim).joined().contains(secret), secret)
+            XCTAssertFalse(try String(contentsOf: result.journal.appendingPathComponent("lauf.json"), encoding: .utf8).contains(secret), secret)
+        }
+    }
+
+    func testTheDaemonBuildsAReleasedItemToTheEnd() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try scratch.writeConfig(scratch.basicConfig(extra: configExtra))
+        let person = scratch.taskPool(machine: "buero-mac")
+        let item = try person.createItem(project: "wetterstation", title: "Regenmesser", stage: .ideas)
+        let release = ItemNote(date: Date().addingTimeInterval(-60), machine: "buero-mac", text: DienstMarker.release(dienst: "bauserver"))
+        _ = try person.update(id: item.id, project: "wetterstation") { $0.notes.append(release) }
+        try pool.updateDienstPermission(project: "wetterstation") { $0.buildDrive = "claude" }
+
+        let config = try XCTUnwrap(DienstConfig.load(from: scratch.configURL, environment: [:]))
+        guard case .success(let daemon) = DienstDaemon.prepare(configURL: scratch.configURL, config: config, programs: programs,
+                                                                stateDir: scratch.state, now: Date(),
+                                                                environment: dienstEnvironment) else {
+            return XCTFail("the dienst doesn't start")
+        }
+        defer { daemon.stop() }
+        var lines: [String] = []
+        let runner = daemon.runner(clock: Date.init)
+        XCTAssertTrue(daemon.work(queue: daemon.queue(clock: Date.init, sleep: { _ in }), runner: runner, now: Date.init,
+                                  log: { lines.append($0) }))
+        XCTAssertEqual(lines.first, "\(item.tag) (wetterstation): Bau beginnt mit Claude Code.")
+        XCTAssertEqual(lines.last, "\(item.tag) (wetterstation): Zweig relaybox/dienst/\(item.tag) hochgeladen.")
+        let notes = pool.loadItem(id: item.id, project: "wetterstation")?.notes.map(\.text) ?? []
+        XCTAssertEqual(notes.last, DienstMarker.finished(dienst: "bauserver", branch: "relaybox/dienst/\(item.tag)", proposal: nil))
+        let status = try XCTUnwrap(try pool.dienstStatuses().first { $0.name == "bauserver" })
+        XCTAssertNil(status.running, "the run has ended")
+        XCTAssertNil(status.lastError)
+        XCTAssertEqual(status.runsToday, 1)
+        XCTAssertFalse(daemon.work(queue: daemon.queue(clock: Date.init, sleep: { _ in }), runner: runner, now: Date.init,
+                                   log: { lines.append($0) }), "nothing left to build")
     }
 }
