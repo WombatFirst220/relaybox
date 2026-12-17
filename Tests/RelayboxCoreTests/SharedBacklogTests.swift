@@ -1466,6 +1466,54 @@ final class SharedBacklogTests: XCTestCase {
         try assertNoMergeCommits(server)
     }
 
+    func testBothCreateF1AndTheSecondToCarryGetsF2() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let ben = try person("ben-mac", server: server)
+        let annas = try anna.pool.createFeature(project: "wetterstation", title: "Messwerte")
+        let bens = try ben.pool.createFeature(project: "wetterstation", title: "Anzeige")
+        XCTAssertEqual([annas.tag, bens.tag], ["F-1", "F-1"])
+        XCTAssertTrue(sync(anna).ok)
+        let r = sync(ben)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.renumbered.map { "\($0.from)→\($0.to)" }, ["F-1→F-2"])
+        XCTAssertEqual(SharedBacklog.renumberedMessage(project: "wetterstation", from: "F-1", to: "F-2"),
+                       "wetterstation: F-1 war schon vergeben (jemand war schneller) – dein Feature heißt jetzt F-2.")
+        func tags(_ p: Person) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: p.pool.loadFeatures(project: "wetterstation").map { ($0.id, $0.tag) })
+        }
+        XCTAssertEqual(tags(ben), [annas.id: "F-1", bens.id: "F-2"])
+        XCTAssertTrue(sync(anna).ok)
+        XCTAssertEqual(tags(anna), [annas.id: "F-1", bens.id: "F-2"], "what lay on the server keeps its number")
+        XCTAssertTrue(try git(["log", "-1", "--format=%s", BacklogSetting.defaultBranch], in: server).contains("F-2"))
+        try assertNoMergeCommits(server)
+    }
+
+    func testAddingOwnFeaturesToABranchThereGivesThemFreeNumbers() throws {
+        let server = try makeServer()
+        let anna = try privatePool("anna-mac", server: server)
+        _ = try anna.createFeature(project: "wetterstation", title: "von Anna")
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(anna), pool: anna, date: day).ok)
+        let ben = try privatePool("ben-mac", server: server)
+        let mine = try ben.createFeature(project: "wetterstation", title: "von Ben")
+        _ = try ben.createItem(project: "wetterstation", title: "Vorhaben von Ben")
+        let r = SharedBacklog.adopt(plan: try plan(ben), pool: ben, date: day)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertTrue(r.renumbered.contains { $0.from == "F-1" && $0.to == "F-2" }, "\(r.renumbered)")
+        XCTAssertEqual(again(ben).loadFeatures(project: "wetterstation").first { $0.id == mine.id }?.tag, "F-2")
+    }
+
+    func testRenumberingFeaturesKeepsTheServersNumbers() {
+        let created = Date(timeIntervalSince1970: 1_797_000_000)
+        let server = [Feature(id: "s1", number: 1, project: "p", title: "s1"), Feature(id: "s2", number: 2, project: "p", title: "s2")]
+        let mine = [Feature(id: "b", number: 2, project: "p", title: "b", created: created.addingTimeInterval(1)),
+                    Feature(id: "a", number: 2, project: "p", title: "a", created: created),
+                    Feature(id: "c", number: 3, project: "p", title: "c", created: created)]
+        let (out, changes) = SharedBacklog.renumberFeatures(localNew: mine, server: server, date: created)
+        XCTAssertEqual(out.map(\.tag), ["F-5", "F-4", "F-3"])
+        XCTAssertEqual(changes.map { "\($0.from)→\($0.to)" }, ["F-2→F-4", "F-2→F-5"])
+    }
+
     func testThreePeopleCreatingTheSameNumber() throws {
         let server = try makeServer()
         let anna = try person("anna-mac", server: server, creates: true)

@@ -1002,9 +1002,36 @@ extension SharedBacklog {
         return (out, changes)
     }
 
-    /// The terminal line for one item of this machine that got a new number while carrying (`renumbered`).
+    /// `renumber` for features (F-n, a counter of their own): every feature new only here whose number a feature on
+    /// the server already carries gets the next free one (order `created`, then `id`). Features have no notes – the
+    /// change shows in `renumbered` and in the commit message.
+    public static func renumberFeatures(localNew: [Feature], server: [Feature],
+                                        date: Date = Date()) -> (features: [Feature], changes: [(from: String, to: String)]) {
+        var taken = Set(server.compactMap(\.number))
+        var next = ((server.compactMap(\.number) + localNew.compactMap(\.number)).max() ?? 0) + 1
+        var out = localNew
+        var changes: [(from: String, to: String)] = []
+        let order = localNew.indices.sorted {
+            let a = localNew[$0], b = localNew[$1]
+            return a.created != b.created ? a.created < b.created : a.id < b.id
+        }
+        for i in order {
+            guard let number = out[i].number else { continue }
+            if taken.insert(number).inserted { continue }
+            let old = out[i].tag
+            out[i].number = next
+            taken.insert(next)
+            next += 1
+            out[i].updated = date
+            changes.append((old, out[i].tag))
+        }
+        return (out, changes)
+    }
+
+    /// The terminal line for one item or feature of this machine that got a new number while carrying (`renumbered`).
     public static func renumberedMessage(project: String, from: String, to: String) -> String {
-        "\(project): \(from) war schon vergeben (jemand war schneller) – dein Vorhaben heißt jetzt \(to)."
+        let what = from.hasPrefix("F-") ? "dein Feature" : "dein Vorhaben"
+        return "\(project): \(from) war schon vergeben (jemand war schneller) – \(what) heißt jetzt \(to)."
     }
 
     /// Adds `more` to `changes`, joining chains (V-7 → V-9 in one round, V-9 → V-10 in the next gives V-7 → V-10).
@@ -1440,6 +1467,7 @@ extension SharedBacklog {
             plan.mergeBoth(path: path, base: b, ours: l, theirs: r, in: copy)
         }
         plan.renumberNewItems(base: base, mine: mine, server: server, in: copy)
+        plan.renumberNewFeatures(base: base, mine: mine, server: server, in: copy)
         plan.addRenamedAttachments(in: copy)
 
         // (b) objects for the new files
@@ -1702,7 +1730,40 @@ extension SharedBacklog {
                                                        nested: ["notes": ItemNote.codingKeyNames,
                                                                 "criteria": Criterion.codingKeyNames])
             }
-            renumbered = changes
+            renumbered += changes
+        }
+
+        /// The same for features (`SharedBacklog.renumberFeatures`): a feature added here that the server doesn't have
+        /// keeps its number unless a feature on the server carries it already.
+        mutating func renumberNewFeatures(base: [String: TreeEntry], mine: [String: TreeEntry], server: [String: TreeEntry],
+                                          in copy: URL) {
+            let newPaths = mine.keys.filter { SharedBacklog.isFeatureFile($0) && base[$0] == nil && server[$0] == nil }.sorted()
+            guard !newPaths.isEmpty else { return }
+            func data(_ path: String, _ entry: TreeEntry) -> Data? {
+                if let made = newData[path] { return made }
+                if mine[path] == entry, let onDisk = try? Data(contentsOf: copy.appendingPathComponent(path)) { return onDisk }
+                return SharedBacklog.blobData(entry.oid, in: copy)
+            }
+            func decode(_ bytes: Data) -> Feature? { try? TaskPool.decoder.decode(Feature.self, from: bytes) }
+            let theirs = server.keys.filter(SharedBacklog.isFeatureFile).sorted().compactMap { path in
+                data(path, server[path]!).flatMap(decode)
+            }
+            var raw: [String: Data] = [:]
+            var ours: [(path: String, feature: Feature)] = []
+            for path in newPaths {
+                guard let entry = result[path], let bytes = data(path, entry), let feature = decode(bytes) else { continue }
+                raw[path] = bytes
+                ours.append((path, feature))
+            }
+            let (features, changes) = SharedBacklog.renumberFeatures(localNew: ours.map(\.feature), server: theirs)
+            guard !changes.isEmpty else { return }
+            for (index, feature) in features.enumerated() where feature.number != ours[index].feature.number {
+                let path = ours[index].path
+                guard let fresh = try? TaskPool.encoder.encode(feature) else { continue }
+                newData[path] = SharedBacklog.overlaid(fresh, newer: raw[path].flatMap(SharedBacklog.jsonObject), older: nil,
+                                                       known: Feature.codingKeyNames, nested: [:])
+            }
+            renumbered += changes
         }
 
         /// Adds the renamed attachments to their items (in the merged or the server's file).
@@ -1760,6 +1821,11 @@ extension SharedBacklog {
     }
 
     /// `tasks/<id>.json` – the file of an item (not a conflict file next to it).
+    static func isFeatureFile(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts[0] == "features" && parts[1].hasSuffix(".json") && !parts[1].contains(".konflikt-")
+    }
+
     static func isItemFile(_ path: String) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         return parts.count == 2 && parts[0] == "tasks" && parts[1].hasSuffix(".json") && !parts[1].contains(".konflikt-")
@@ -2166,13 +2232,27 @@ extension SharedBacklog {
             merged.number = there.number
             try TaskPool.encoder.encode(merged).write(to: tasks.appendingPathComponent("\(try checked(item.id)).json"))
         }
+        var featureChanges: [(from: String, to: String)] = []
         if !own.features.isEmpty {
             let dir = copy.appendingPathComponent("features")
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            for feature in own.features {
+            var there: [Feature] = []
+            for name in ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []) where name.hasSuffix(".json") && !name.contains(".konflikt-") {
+                if let data = try? Data(contentsOf: dir.appendingPathComponent(name)),
+                   let feature = try? TaskPool.decoder.decode(Feature.self, from: data) { there.append(feature) }
+            }
+            let thereIDs = Set(there.map(\.id))
+            let freshFeatures = own.features.filter { !thereIDs.contains($0.id) }
+            let renumberedFeatures: [Feature]
+            (renumberedFeatures, featureChanges) = renumberFeatures(localNew: freshFeatures, server: there)
+            for (index, feature) in renumberedFeatures.enumerated() {
                 let file = dir.appendingPathComponent("\(try checked(feature.id)).json")
                 guard !fm.fileExists(atPath: file.path) else { continue }
-                try (own.featureData[feature.id] ?? TaskPool.encoder.encode(feature)).write(to: file)
+                let raw = own.featureData[feature.id]
+                let data = feature.number == freshFeatures[index].number && raw != nil ? raw!
+                    : overlaid(try TaskPool.encoder.encode(feature), newer: raw.flatMap(jsonObject), older: nil,
+                               known: Feature.codingKeyNames, nested: [:])
+                try data.write(to: file)
             }
         }
         for attachment in own.attachments {
@@ -2182,7 +2262,7 @@ extension SharedBacklog {
             guard !fm.fileExists(atPath: file.path) else { continue }
             try attachment.data.write(to: file)
         }
-        return changes
+        return changes + featureChanges
     }
 
     /// After a failed `adopt` with own items: the copy back to `head` (what it was after planning) – or gone, when
