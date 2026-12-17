@@ -48,7 +48,7 @@ struct InboxView: View {
         }
         .sheet(isPresented: $creating) {
             NewItemSheet(kindTitle: "Neue Idee", projectName: nil) { title, details, _ in
-                store.createItem(project: nil, title: title, details: details, isBug: false) != nil
+                await store.createItem(project: nil, title: title, details: details, isBug: false) != nil
             }
         }
         #if DEBUG

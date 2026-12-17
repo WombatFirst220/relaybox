@@ -2,7 +2,8 @@ import SwiftUI
 
 /// The sheet for a new idea, bug or feature – in a project's board and in the „Eingang“ (`projectName` nil).
 /// `onCreate` gets title, description and – with `allowsFeature` – whether the AI should split it afterwards; it
-/// returns false when nothing was saved: then the sheet (and the typed text) stays open, the store says why.
+/// returns false when nothing was saved: then the sheet (and the typed text) stays open, the store says why. It
+/// saves in the background: the sheet stays usable (and „Anlegen“ off) until it answers.
 ///
 /// Keys: Return creates (the highlighted default button; nothing while the title is empty), Esc cancels. In the
 /// description Return adds a line; ⌘Return creates from there.
@@ -10,13 +11,14 @@ struct NewItemSheet: View {
     let kindTitle: String
     let projectName: String?
     var allowsFeature = false
-    let onCreate: (_ title: String, _ details: String, _ splitWithAI: Bool) -> Bool
+    let onCreate: (_ title: String, _ details: String, _ splitWithAI: Bool) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var details = ""
     @State private var splitWithAI = true
-    /// Set once „Anlegen“ saved: a second Return before the sheet is gone must not create the item twice.
+    /// Set once „Anlegen“ was pressed: a second Return before the sheet is gone (or while saving) must not create
+    /// the item twice. Back to false when nothing was saved.
     @State private var created = false
     @FocusState private var titleFocused: Bool
 
@@ -66,9 +68,14 @@ struct NewItemSheet: View {
 
     private func create() {
         guard canCreate else { return }
-        if onCreate(title, details, allowsFeature && splitWithAI) {
-            created = true
-            dismiss()
+        created = true
+        let (title, details, split) = (title, details, allowsFeature && splitWithAI)
+        Task {
+            if await onCreate(title, details, split) {
+                dismiss()
+            } else {
+                created = false
+            }
         }
     }
 }

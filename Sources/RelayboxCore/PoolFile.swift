@@ -1173,6 +1173,7 @@ extension PoolFile {
     /// Runs `work` on a thread of its own and waits at most `limit` seconds for it – nil when it doesn't end in time
     /// (the thread is left to itself). macOS: the thread never makes a sync service load a dataless entry.
     static func withinLimit<T>(_ limit: TimeInterval, _ work: @escaping @Sendable () -> T) -> T? {
+        reportIfMainThread("Ort des Pools")
         let box = ResultBox<T>()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
@@ -1201,6 +1202,16 @@ extension PoolFile {
     /// `RELAYBOX_DEBUG_LESEPAUSE=<Sek>` – the first job of every reader thread waits that long first (shows a slow or
     /// blocking sync folder without a real one; from the limit on it runs into the time limit).
     public static let readPauseVariable = "RELAYBOX_DEBUG_LESEPAUSE"
+
+    /// Called with the name of the pool entry whenever the pool is touched from the main thread (nil: nobody asks).
+    /// The Mac app's Debug build sets it to an `assert`: no access to the pool may hold up its window – not even a
+    /// question whether a file exists. `rb` and the tests leave it nil (they read on the main thread on purpose).
+    nonisolated(unsafe) public static var onMainThread: (@Sendable (String) -> Void)?
+
+    static func reportIfMainThread(_ name: String) {
+        guard let report = onMainThread, Thread.isMainThread else { return }
+        report(name)
+    }
 
     /// Tests only: replaces `defaultLimit` for every call that doesn't name a limit.
     nonisolated(unsafe) static var limitOverride: TimeInterval?
@@ -1250,6 +1261,7 @@ extension PoolFile {
     static func onReader<T>(_ name: String, limit: TimeInterval, stalls: Bool = true, overrun: TaskPool.PoolError? = nil,
                             _ work: @escaping () throws -> T) throws -> T {
         if PoolReader.isCurrentThread { return try work() }
+        reportIfMainThread(name)
         let box = ResultBox<T>()
         let job = ReaderJob { box.result = Result { try work() } }
         guard ReaderPool.shared.submit(job) else { throw TaskPool.PoolError.timedOut(name) }

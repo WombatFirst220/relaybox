@@ -475,6 +475,26 @@ final class PoolFileTests: XCTestCase {
         XCTAssertTrue(PoolFile.stalled)
     }
 
+    func testAccessFromTheMainThreadIsReportedWhenSomebodyAsks() throws {
+        let url = try write("V-1.json")
+        let reported = PathLog()
+        PoolFile.onMainThread = { reported.add($0) }
+        defer { PoolFile.onMainThread = nil }
+        let onMain = Thread.isMainThread
+        _ = try PoolFile.presence(of: url)
+        XCTAssertEqual(reported.count("V-1.json"), onMain ? 1 : 0)
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            _ = try? PoolFile.read(url)
+            done.signal()
+        }
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(reported.count("V-1.json"), onMain ? 1 : 0, "off the main thread nothing is reported")
+        PoolFile.onMainThread = nil
+        _ = try PoolFile.presence(of: url)
+        XCTAssertEqual(reported.count("V-1.json"), onMain ? 1 : 0, "nobody asks: nothing is reported")
+    }
+
     func testListAndPresenceGoThroughTheReaderToo() throws {
         let dir = tmp.appendingPathComponent("tasks")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -265,6 +265,34 @@ final class SlowNoticeTests: XCTestCase {
                        "Einstellungen nur online – Ordner dauerhaft auf diesen Rechner laden, dann [r]")
     }
 
+    func testAppNoticeForFilesThatLieOnlyOnline() {
+        XCTAssertNil(PoolPresenceNotice.appNotice(availability: availability()))
+        XCTAssertNil(PoolPresenceNotice.appNotice(availability: availability(loading: 2, service: .iCloud)), "only while loading: no notice")
+        let many = PoolPresenceNotice.appNotice(availability: availability(notLocal: 12, service: .oneDrive), system: .macOS)
+        XCTAssertEqual(many?.title, "12 Dateien im Pool liegen nur online")
+        XCTAssertEqual(many?.detail, "OneDrive hat sie auf diesem Mac noch nicht geladen. Relaybox zeigt sie erst, wenn der Pool-Ordner dauerhaft auf diesem Mac liegt.")
+        let one = PoolPresenceNotice.appNotice(availability: availability(notLocal: 1, service: .other(name: nil)), system: .macOS)
+        XCTAssertEqual(one?.title, "1 Datei im Pool liegt nur online")
+        XCTAssertEqual(one?.detail, "Der Sync-Dienst hat sie auf diesem Mac noch nicht geladen. Relaybox zeigt sie erst, wenn der Pool-Ordner dauerhaft auf diesem Mac liegt.")
+        let kept = PoolPresenceNotice.appNotice(availability: availability(notLocal: 3, service: .kDrive), keptLocal: true, system: .macOS)
+        XCTAssertEqual(kept?.detail, "Der Pool-Ordner ist schon so eingestellt, dass er auf diesem Mac bleibt – kDrive Lite Sync lädt noch.")
+        let whole = PoolPresenceNotice.appNotice(availability: availability(notLocal: 1, service: .iCloud, poolNotLocal: true), system: .macOS)
+        XCTAssertEqual(whole?.title, "Der Pool-Ordner liegt nur online")
+        XCTAssertTrue(whole?.detail.hasPrefix("iCloud Drive hat ihn auf diesem Mac noch nicht geladen.") == true)
+    }
+
+    func testAppNoticeWhenThePoolDoesntAnswer() {
+        let none = PoolPresenceNotice.appNotAnswering(location: nil, system: .macOS)
+        XCTAssertEqual(none.title, "Der Pool antwortet nicht")
+        XCTAssertEqual(none.detail, "Der Sync-Ordner hat 5 Sekunden lang nicht geantwortet. Stelle im Sync-Programm ein, dass der Pool-Ordner immer vollständig auf diesem Mac liegt.")
+        XCTAssertEqual(PoolPresenceNotice.appNotAnswering(location: PoolLocation(service: .dropbox), system: .macOS).detail,
+                       "Der Sync-Ordner hat 5 Sekunden lang nicht geantwortet. Der Pool liegt in Dropbox. Im Finder: Rechtsklick auf den Pool-Ordner › „Offline verfügbar machen“.")
+        let drive = PoolPresenceNotice.appNotAnswering(location: PoolLocation(mount: "smbfs"), system: .macOS).detail
+        XCTAssertTrue(drive.hasSuffix("Der Pool liegt auf einem verbundenen Laufwerk: Netzlaufwerk (SMB). Ist es erreichbar?"), drive)
+        XCTAssertEqual(PoolPresenceNotice.chosenFolderNotLocal(service: .oneDrive, system: .macOS),
+                       "In diesem Ordner liegen Dateien nur online. Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. Sonst fehlen Vorhaben.")
+    }
+
     func testNewPoolLoadWords() {
         XCTAssertEqual(PoolLoadNotice.first, "Lese den Pool … Das dauert, wenn der Sync-Ordner langsam antwortet oder Dateien erst herunterlädt.")
     }

@@ -65,7 +65,12 @@ import RelayboxCore
 ///   „GitHub war nicht erreichbar“. Without it a search in the Debug build asks GitHub; at the start it never asks.
 /// - `RELAYBOX_DEBUG_LESEPAUSE` = seconds – every read of the whole pool waits that long first (as a sync folder
 ///   that downloads files on demand would): shows „Lade Pool …“ at the start and „Lese Pool …“ in the toolbar
-///   when reading again
+///   when reading again. It works in `PoolFile` too (the first job of every reader thread waits): from 5 seconds on
+///   the read runs into the time limit – the notice „Der Pool antwortet nicht“ at the top
+/// - `RELAYBOX_DEBUG_NUR_ONLINE` = `<Teil des Namens>[:<dienst>]` – every pool file and folder whose name contains the
+///   part counts as kept only online by the sync service (`kdrive`, `icloud`, `onedrive`, `dropbox`, `googledrive`,
+///   `box`, `nextcloud`, `owncloud`, `unbekannt`): the notice „… Dateien im Pool liegen nur online“ at the top, with
+///   „So geht’s“ for that service. Read by `PoolFile` itself – nothing here needs to pass it on
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -193,7 +198,7 @@ enum DebugStart {
                 } else if lower.hasPrefix("idee-anlegen:") {
                     // what „Anlegen“ in „Neue Idee · Eingang“ does
                     let title = String(click.dropFirst("idee-anlegen:".count))
-                    steps.append { store.createItem(project: nil, title: title, details: "", isBug: false) }
+                    steps.append { Task { await store.createItem(project: nil, title: title, details: "", isBug: false) } }
                 } else if lower.hasPrefix("uebernehmen:") {
                     let folder = String(click.dropFirst("uebernehmen:".count))
                     guard env["RELAYBOX_CONFIG"] != nil, env["RELAYBOX_POOL"] == nil else {

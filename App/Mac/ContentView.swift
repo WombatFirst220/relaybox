@@ -78,6 +78,11 @@ struct ContentView: View {
                     Divider()
                 }
 
+                if let notice = store.poolNotice {
+                    PoolNoticeBar(title: notice.title, detail: notice.detail, notAnswering: store.poolNotAnswering)
+                    Divider()
+                }
+
                 if store.config == nil {
                     setupView
                 } else if !store.poolLoadedOnce {
@@ -109,6 +114,16 @@ struct ContentView: View {
                                 .id(item.id)
                                 .frame(width: 340)
                         }
+                    }
+                } else if let problem = store.projectsProblem {
+                    // the project list can't be read (only online, no answer …): no „add a project“ – that's not it
+                    ContentUnavailableView {
+                        Label("Projektliste nicht lesbar", systemImage: "exclamationmark.icloud")
+                    } description: {
+                        Text(problem)
+                    } actions: {
+                        // „So geht’s“ only when files lie only online (not for a list that is broken otherwise)
+                        PoolNoticeButtons(howTo: store.poolNotice != nil && !store.poolNotAnswering ? store.poolHowTo : nil)
                     }
                 } else {
                     ContentUnavailableView {
@@ -522,8 +537,9 @@ struct ContentView: View {
         panel.canCreateDirectories = true
         panel.prompt = "Pool wählen"
         if let start { panel.directoryURL = URL(fileURLWithPath: start, isDirectory: true) }
-        if panel.runModal() == .OK, let url = panel.url, let result = store.setPool(path: url.path) {
-            store.showToast(result.text)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            if let result = await store.setPool(path: url.path) { store.showToast(result.text) }
         }
     }
 }
@@ -612,5 +628,63 @@ struct MainMenuState: Equatable {
         for item in bar.items {
             if let menu = item.submenu { menu.delegate?.menuNeedsUpdate?(menu) }
         }
+    }
+}
+
+/// The notice at the top of the main window while files of the pool lie only online (yellow) or the pool doesn't
+/// answer (orange): what is going on, and „Im Finder zeigen“, „So geht’s“, „Neu einlesen“. The texts come from the
+/// core (`PoolPresenceNotice`), like in `rb` and the cockpit.
+private struct PoolNoticeBar: View {
+    @Environment(RelayboxStore.self) private var store
+    let title: String
+    let detail: String
+    let notAnswering: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(title, systemImage: notAnswering ? "exclamationmark.triangle.fill" : "icloud.and.arrow.down")
+                    .font(.callout.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer()
+            PoolNoticeButtons(howTo: notAnswering ? nil : store.poolHowTo)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background((notAnswering ? Color.orange : Color.yellow).opacity(0.15))
+    }
+}
+
+/// „Im Finder zeigen“, „So geht’s“ (a popover with how the folder stays on this Mac; nil: none) and „Neu einlesen“.
+private struct PoolNoticeButtons: View {
+    @Environment(RelayboxStore.self) private var store
+    let howTo: String?
+    @State private var showsHowTo = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button("Im Finder zeigen") {
+                if let url = store.poolFolderURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+            .help("Zeigt den Pool-Ordner im Finder")
+            if let howTo {
+                Button("So geht’s") { showsHowTo = true }
+                    .help("Wie der Pool-Ordner dauerhaft auf diesem Mac bleibt")
+                    .popover(isPresented: $showsHowTo, arrowEdge: .bottom) {
+                        Text(howTo + " Danach „Neu einlesen“.")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: 320, alignment: .leading)
+                            .padding(14)
+                    }
+            }
+            Button("Neu einlesen") { store.reload() }
+                .help("Liest den Pool noch einmal")
+        }
+        .controlSize(.small)
     }
 }

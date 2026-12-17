@@ -96,8 +96,17 @@ final class RelayboxStore {
     var isLegacyPool = false
     /// The configured pool moved away on some machine (`UMGEZOGEN.json`): it is only read, nothing is written there.
     var movedMarker: PoolMigration.MovedMarker?
-    /// Why the pool's project list can't be read right now (nil: readable). Shown once as a toast when it appears.
+    /// Why the pool's project list can't be read right now (nil: readable). Shown once as a toast when it appears –
+    /// unless it lies only online or didn't answer: the notice at the top says that.
     var projectsProblem: String?
+    /// What the sync service keeps only online in the pool (as of the last read): the yellow notice at the top.
+    private(set) var poolAvailability = TaskPool.PoolAvailability()
+    /// The pool folder is set to stay on this Mac already (`PoolFile.keptLocal`; nil: unknown).
+    private(set) var poolKeptLocal: Bool?
+    /// The last read ran into a time limit: „Der Pool antwortet nicht“ at the top until the next „Neu einlesen“.
+    private(set) var poolNotAnswering = false
+    /// The pool notice VoiceOver was told about last (each one once, when it appears).
+    private var announcedPoolNotice: String?
     /// Item files in the pool that can't be read right now (all projects and the inbox). Told once per change.
     var unreadableItemCount = 0
     /// Board layout set by a Debug start value (`DebugStart`): used instead of the saved one and never saved.
@@ -192,6 +201,10 @@ final class RelayboxStore {
 
     init() {
         #if DEBUG
+        // no access to the pool may hold up the window: in the Debug build every one on the main thread stops here
+        PoolFile.onMainThread = { name in
+            assertionFailure("Zugriff auf den Pool auf dem Haupt-Thread („\(name)“) – bitte im Hintergrund (inBackground).")
+        }
         let firstLoad = reload()
         #else
         reload()
@@ -291,6 +304,14 @@ final class RelayboxStore {
         /// Unreadable item files per list (key `""`: the inbox).
         var unreadable: [String: Int]
         var location: PoolLocation
+        /// What the sync service keeps only online (counted like `rb` does, without opening anything).
+        var availability: TaskPool.PoolAvailability
+        /// The pool folder is set to stay on this Mac already (asked only when something lies only online).
+        var keptLocal: Bool?
+        /// A time limit ran out while reading: the pool doesn't answer.
+        var notAnswering: Bool
+        /// `projectsProblem` says the list lies only online or didn't answer (then the notice says it, not a toast).
+        var projectsProblemIsPresence: Bool
     }
 
     /// Reads the whole pool – every item of every project, file by file. Slow on a big pool or a sync folder that
@@ -302,6 +323,12 @@ final class RelayboxStore {
         let pool = TaskPool(poolPath: cfg.poolPath, machineName: cfg.machineName)
         // knock first: a pool that doesn't answer makes this read `stalled` before anything else touches it
         try? PoolFile.probe(pool.rootURL)
+        var projectsProblemIsPresence = PoolFile.stalled
+        do {
+            _ = try pool.readProjects()
+        } catch TaskPool.PoolError.notLocal, TaskPool.PoolError.timedOut {
+            projectsProblemIsPresence = true
+        } catch {}
         let projects = pool.loadProjects()
         let inbox = pool.scanItems(project: nil)
         var unreadable: [String: Int] = ["": inbox.unreadable.count]
@@ -311,16 +338,24 @@ final class RelayboxStore {
             map[p.name] = scan.items.filter { !$0.isDiscarded }
             unreadable[p.name] = scan.unreadable.count
         }
+        let organization = pool.loadOrganization()
+        // counted like `rb` does (the notice at the top of the window); after a time limit nothing more is asked
+        let availability = PoolFile.stalled ? TaskPool.PoolAvailability() : pool.availability()
+        let keptLocal = availability.notLocalCount > 0 && !PoolFile.stalled ? PoolFile.keptLocal(folder: pool.rootURL) : nil
         return PoolSnapshot(
             projects: projects,
-            organization: pool.loadOrganization(),
+            organization: organization,
             inboxItems: inbox.items.filter { !$0.isDiscarded },
             itemsByProject: map,
             isLegacyPool: LegacyPoolImport.isLegacyPool(cfg.poolPath),
             movedMarker: PoolMigration.movedMarker(in: cfg.poolPath),
             projectsProblem: pool.projectsProblem(),
             unreadable: unreadable,
-            location: PoolFile.location(of: pool.rootURL)
+            location: PoolFile.location(of: pool.rootURL, availability: availability),
+            availability: availability,
+            keptLocal: keptLocal,
+            notAnswering: PoolFile.stalled,
+            projectsProblemIsPresence: projectsProblemIsPresence
         )
     }
 
@@ -406,6 +441,7 @@ final class RelayboxStore {
             showsSlowPoolRead = false
             pendingPoolPath = nil
             poolLoadedOnce = true
+            announcePoolNotice()
             refreshGitStatus()
         }
     }
@@ -415,9 +451,15 @@ final class RelayboxStore {
         poolLocation = snap.location
         isLegacyPool = snap.isLegacyPool
         movedMarker = snap.movedMarker
-        // tell about an unreadable project list once, not with every read
-        if let problem = snap.projectsProblem, problem != projectsProblem { showToast(problem) }
+        // tell about an unreadable project list once, not with every read – lying only online or not answering is
+        // said by the notice at the top instead
+        if let problem = snap.projectsProblem, problem != projectsProblem, !snap.projectsProblemIsPresence { showToast(problem) }
         projectsProblem = snap.projectsProblem
+        poolAvailability = snap.availability
+        poolKeptLocal = snap.keptLocal
+        poolNotAnswering = snap.notAnswering
+        // a full read replaces whatever an item reload still on its way would bring
+        for key in Array(itemsGeneration.keys) { itemsGeneration[key, default: 0] += 1 }
         projects = snap.projects
         organization = snap.organization
         inboxItems = snap.inboxItems
@@ -426,6 +468,36 @@ final class RelayboxStore {
         updateUnreadableCount()
         if selectedProjectName == nil, let first = projects.first {
             selectedProjectName = first.name
+        }
+    }
+
+    /// The notice at the top about the pool (nil: none): it doesn't answer, or files lie only online.
+    var poolNotice: (title: String, detail: String)? {
+        guard config != nil, poolLoadedOnce else { return nil }
+        if poolNotAnswering { return PoolPresenceNotice.appNotAnswering(location: poolLocation) }
+        return PoolPresenceNotice.appNotice(availability: poolAvailability, keptLocal: poolKeptLocal)
+    }
+
+    /// How the pool folder stays on this Mac, in the words of its sync service („So geht’s“).
+    var poolHowTo: String {
+        PoolPresenceNotice.howToKeepLocal(service: poolAvailability.service ?? poolLocation.service)
+    }
+
+    /// The pool folder (for „Im Finder zeigen“).
+    var poolFolderURL: URL? {
+        config.map { URL(fileURLWithPath: RelayboxConfig.expandTilde($0.poolPath)) }
+    }
+
+    /// VoiceOver hears a pool notice once, when it first appears (not again with every read).
+    private func announcePoolNotice() {
+        let title = poolNotice?.title
+        defer { announcedPoolNotice = title }
+        guard let title, title != announcedPoolNotice else { return }
+        let text = "\(title). \(poolNotice?.detail ?? "")"
+        Task {
+            // once the notice is drawn (and a listener of the Debug build is set up)
+            try? await Task.sleep(for: .milliseconds(600))
+            AccessibilityNotification.Announcement(text).post()
         }
     }
 
@@ -441,33 +513,79 @@ final class RelayboxStore {
     }
 
     /// After an edit of its own: reads again only what it touched – the items of these projects (`nil`: the
-    /// „Eingang“), with `organization` also `organize.json`, with `projectList` also the project list. Synchronous
-    /// (one project's files). A full read running meanwhile may have read the state before the edit: it is replaced
-    /// by a new one.
+    /// „Eingang“), with `organization` also `organize.json`, with `projectList` also the project list. In the
+    /// background, after the pool work asked for before (`inBackground`); an older result never replaces a newer one
+    /// (a counter per list, also bumped by a full read). A full read running meanwhile may have read the state
+    /// before the edit: it is replaced by a new one.
     func reloadItems(of projects: Set<String?>, organization reloadOrganization: Bool = false, projectList: Bool = false) {
         guard let pool else { return }
-        if projectList {
-            self.projects = pool.loadProjects()
-            let names = Set(self.projects.map(\.name))
-            itemsByProject = itemsByProject.filter { names.contains($0.key) }
-            unreadableCounts = unreadableCounts.filter { $0.key.isEmpty || names.contains($0.key) }
+        var started: [String: Int] = [:]
+        let keys = projects.map { $0 ?? "" } + (projectList ? [Self.projectListKey] : []) + (reloadOrganization ? [Self.organizationKey] : [])
+        for key in keys {
+            itemsGeneration[key, default: 0] += 1
+            started[key] = itemsGeneration[key]
         }
-        if reloadOrganization {
-            organization = pool.loadOrganization()
-        }
-        for project in projects {
-            let scan = pool.scanItems(project: project)
-            let items = scan.items.filter { !$0.isDiscarded }
-            if let project {
-                guard self.projects.contains(where: { $0.name == project }) else { continue }
-                itemsByProject[project] = items
-            } else {
-                inboxItems = items
+        let lists = Array(projects)
+        Task {
+            let read = await inBackground { () -> ItemsRead in
+                var read = ItemsRead()
+                if projectList { read.projects = pool.loadProjects() }
+                if reloadOrganization { read.organization = pool.loadOrganization() }
+                for project in lists { read.scans[project ?? ""] = pool.scanItems(project: project) }
+                return read
             }
-            unreadableCounts[project ?? ""] = scan.unreadable.count
+            let generations = itemsGeneration
+            func current(_ key: String) -> Bool { generations[key] == started[key] }
+            if let list = read.projects, current(Self.projectListKey) {
+                self.projects = list
+                let names = Set(list.map(\.name))
+                itemsByProject = itemsByProject.filter { names.contains($0.key) }
+                unreadableCounts = unreadableCounts.filter { $0.key.isEmpty || names.contains($0.key) }
+            }
+            if let org = read.organization, current(Self.organizationKey) {
+                organization = org
+            }
+            for (key, scan) in read.scans where current(key) {
+                let items = scan.items.filter { !$0.isDiscarded }
+                if key.isEmpty {
+                    inboxItems = items
+                } else {
+                    guard self.projects.contains(where: { $0.name == key }) else { continue }
+                    itemsByProject[key] = items
+                }
+                unreadableCounts[key] = scan.unreadable.count
+            }
+            updateUnreadableCount()
+            if isLoadingPool { reloadPool() }
         }
-        updateUnreadableCount()
-        if isLoadingPool { reloadPool() }
+    }
+
+    /// What `reloadItems` read in the background.
+    private struct ItemsRead: Sendable {
+        var projects: [ProjectEntry]?
+        var organization: Organization?
+        var scans: [String: TaskPool.ItemScan] = [:]
+    }
+
+    /// Counts the item reloads per list (key `""`: the „Eingang“, `projectListKey`, `organizationKey`).
+    private var itemsGeneration: [String: Int] = [:]
+    private static let projectListKey = "\u{1}projekte"
+    private static let organizationKey = "\u{1}einstellungen"
+
+    /// The tail of the pool work asked for so far: `inBackground` runs each piece after the one before.
+    private var poolWorkTail: Task<Void, Never>?
+
+    /// Runs `work` off the main thread – after every piece of pool work asked for before it (so a save and the
+    /// reading after it, or two saves of the same item, never overtake each other). No access to the pool runs on
+    /// the main thread: a sync folder that doesn't hand out a file never holds up the window.
+    func inBackground<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        let previous = poolWorkTail
+        let task = Task.detached { () -> T in
+            await previous?.value
+            return work()
+        }
+        poolWorkTail = Task { _ = await task.value }
+        return await task.value
     }
 
     /// `reloadItems` for a single list.
@@ -516,24 +634,55 @@ final class RelayboxStore {
 
     /// Connects this Mac with an existing pool folder. Nil: cancelled at the question about a moved-away folder.
     @discardableResult
-    func setPool(path: String) -> ActionResult? {
-        do {
-            // like `rb pool setzen`: a folder marked as moved away is only used again after asking
-            if let marker = PoolMigration.movedMarker(in: path) {
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = marker.reuseQuestion
-                alert.addButton(withTitle: "Abbrechen")
-                alert.addButton(withTitle: "Wieder benutzen")
-                guard alert.runModal() == .alertSecondButtonReturn else { return nil }
-                try PoolMigration.clearMovedMarker(in: path)
-            }
-            try PoolMigration.setPool(path: path)
-            reload()
-            return ActionResult(ok: true, text: "Pool verbunden: \(path)")
-        } catch {
-            return .failed(error)
+    func setPool(path: String) async -> ActionResult? {
+        // looked at in the background, within the time limit: a folder that doesn't answer is not connected
+        let look = await inBackground { () -> ChosenFolder in
+            let url = URL(fileURLWithPath: RelayboxConfig.expandTilde(path))
+            PoolFile.resetStall()  // a new folder is tried afresh, also after another one didn't answer
+            do {
+                try PoolFile.probe(url)
+            } catch TaskPool.PoolError.timedOut {
+                return ChosenFolder(answers: false)
+            } catch {}
+            if PoolFile.stalled { return ChosenFolder(answers: false) }
+            let availability = TaskPool(poolPath: url.path).availability()
+            return ChosenFolder(answers: !PoolFile.stalled, marker: PoolMigration.movedMarker(in: path),
+                                notLocal: availability.notLocalCount > 0, service: availability.service)
         }
+        guard look.answers else {
+            PoolFile.resetStall()  // the pool set before is tried afresh with the next read
+            return ActionResult(ok: false, text: PoolPresenceNotice.chosenFolderNotAnswering)
+        }
+        // like `rb pool setzen`: a folder marked as moved away is only used again after asking
+        if let marker = look.marker {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = marker.reuseQuestion
+            alert.addButton(withTitle: "Abbrechen")
+            alert.addButton(withTitle: "Wieder benutzen")
+            guard alert.runModal() == .alertSecondButtonReturn else { return nil }
+        }
+        let clearMarker = look.marker != nil
+        let outcome = await inBackground { () -> Result<Void, Error> in
+            Result {
+                if clearMarker { try PoolMigration.clearMovedMarker(in: path) }
+                try PoolMigration.setPool(path: path)
+            }
+        }
+        if case .failure(let error) = outcome { return .failed(error) }
+        reload()
+        let connected = "Pool verbunden: \(path)"
+        return look.notLocal
+            ? ActionResult(ok: true, text: connected + "\n" + PoolPresenceNotice.chosenFolderNotLocal(service: look.service))
+            : ActionResult(ok: true, text: connected)
+    }
+
+    /// What the background look at a chosen pool folder found.
+    private struct ChosenFolder: Sendable {
+        var answers: Bool
+        var marker: PoolMigration.MovedMarker?
+        var notLocal = false
+        var service: OnDemandService?
     }
 
     /// Like `rb pool setzen <neu> && rb pool importieren <alt>`: connects this Mac with `newPath` and takes the
@@ -543,26 +692,29 @@ final class RelayboxStore {
         guard let cfg = config, busyMessage == nil else { return }
         let old = cfg.poolPath
         let target = URL(fileURLWithPath: RelayboxConfig.expandTilde(newPath)).standardizedFileURL
-        func samePlace(_ a: String, _ b: URL) -> Bool {
-            URL(fileURLWithPath: a).resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().path
+        // looked at in the background (links resolved, files read): no access to a folder on the main thread
+        let (usable, marker) = await inBackground { () -> (Bool, PoolMigration.MovedMarker?) in
+            let samePlace = URL(fileURLWithPath: old).resolvingSymlinksInPath().standardizedFileURL.path
+                == target.resolvingSymlinksInPath().path
+            // the old pool itself, or another pool in the older layout, can't take anything over
+            guard !samePlace, !LegacyPoolImport.isLegacyPool(target.path) else { return (false, nil) }
+            return (true, PoolMigration.movedMarker(in: target.path))
         }
-        // the old pool itself, or another pool in the older layout, can't take anything over
-        guard !samePlace(old, target), !LegacyPoolImport.isLegacyPool(target.path) else {
+        guard usable else {
             syncReport = SyncReport(title: "Übernehmen hat nicht geklappt",
                                     lines: ["Bitte einen anderen Ordner wählen – dieser ist selbst ein Pool im älteren Format."])
             return
         }
         // like „Pool wählen“: a folder marked as moved away is only used again after asking
-        if let marker = PoolMigration.movedMarker(in: target.path) {
+        if let marker {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = marker.reuseQuestion
             alert.addButton(withTitle: "Abbrechen")
             alert.addButton(withTitle: "Wieder benutzen")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
-            do {
-                try PoolMigration.clearMovedMarker(in: target.path)
-            } catch {
+            let targetPath = target.path
+            if case .failure(let error) = await inBackground({ Result { try PoolMigration.clearMovedMarker(in: targetPath) } }) {
                 syncReport = SyncReport(title: "Übernehmen hat nicht geklappt", lines: [error.localizedDescription])
                 return
             }
@@ -762,34 +914,51 @@ final class RelayboxStore {
         }
         let remote = GitSync.remoteURL(in: path)
         let entry = ProjectEntry(name: name, remote: remote, relativePath: ProjectEntry.portablePath(for: path, name: name, projectsDir: cfg.projectsDir))
-        do {
-            try pool.addProject(entry)
-            pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir)
-            selectedProjectName = name
-            reloadItems(of: [name], organization: true, projectList: true)
-            refreshGitStatus()
-            showToast("Projekt „\(name)“ hinzugefügt.")
-        } catch {
-            showToast("Fehler: \(error.localizedDescription)")
+        Task {
+            let outcome = await inBackground { () -> Result<Void, Error> in
+                Result {
+                    try pool.addProject(entry)
+                    pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir)
+                }
+            }
+            switch outcome {
+            case .success:
+                selectedProjectName = name
+                reloadItems(of: [name], organization: true, projectList: true)
+                refreshGitStatus()
+                showToast("Projekt „\(name)“ hinzugefügt.")
+            case .failure(let error):
+                showToast(Self.saveFailed("Fehler", error))
+            }
         }
+    }
+
+    /// „<prefix>: <why>“ – or, when saving started but the pool didn't answer in time, only the sentence of
+    /// `PoolError.writeUnclear` (whether it was saved is open).
+    nonisolated static func saveFailed(_ prefix: String, _ error: Error, suffix: String = "") -> String {
+        if case TaskPool.PoolError.writeUnclear = error { return error.localizedDescription }
+        return "\(prefix): \(error.localizedDescription)\(suffix)"
     }
 
     /// Like `rb projekt entfernen`: takes the project off the list on every machine; folder, repository and the
     /// backlog in the pool stay. The sidebar asks first.
     func removeProject(_ name: String) {
         guard let pool else { return }
-        let removed: Bool
-        do {
-            removed = try pool.removeProject(named: name)
-        } catch {
-            showToast("Konnte „\(name)“ nicht entfernen: \(error.localizedDescription)")
-            return
+        Task {
+            let outcome = await inBackground { Result { try pool.removeProject(named: name) } }
+            let removed: Bool
+            switch outcome {
+            case .success(let done): removed = done
+            case .failure(let error):
+                showToast(Self.saveFailed("Konnte „\(name)“ nicht entfernen", error))
+                return
+            }
+            if selectedProjectName == name { selectedProjectName = nil }
+            reloadItems(of: [], organization: true, projectList: true)
+            refreshGitStatus()
+            // gone already (e.g. removed on another machine meanwhile): nothing was written
+            showToast(removed ? "„\(name)“ ist aus Relaybox entfernt." : "„\(name)“ stand schon nicht mehr in der Projektliste.")
         }
-        if selectedProjectName == name { selectedProjectName = nil }
-        reloadItems(of: [], organization: true, projectList: true)
-        refreshGitStatus()
-        // gone already (e.g. removed on another machine meanwhile): nothing was written
-        showToast(removed ? "„\(name)“ ist aus Relaybox entfernt." : "„\(name)“ stand schon nicht mehr in der Projektliste.")
     }
 
     func addCategory(name: String) {
@@ -814,7 +983,7 @@ final class RelayboxStore {
     }
 
     /// Sets one AI role (plan, review, design); only that role is written.
-    func setDrive(_ keyPath: WritableKeyPath<CLIDriveConfig, DriveKind>, _ value: DriveKind) {
+    func setDrive(_ keyPath: WritableKeyPath<CLIDriveConfig, DriveKind> & Sendable, _ value: DriveKind) {
         changeOrganization { $0.cli[keyPath: keyPath] = value }
     }
 
@@ -829,38 +998,51 @@ final class RelayboxStore {
 
     /// Like `rb antriebe setzen bauen`: a reviewer the new builder rules out is switched in the same step and named.
     func setDevelopDrive(_ kind: DriveKind) {
-        let installed = AIRunner.installedDrives()
-        var switched: (from: DriveKind, to: DriveKind)?
-        let saved = changeOrganization { org in
-            let before = org.cli.review
-            let result = org.cli.settingDevelop(kind, installed: installed)
-            org.cli = result.config
-            switched = result.changedReviewer.map { (before, $0) }
+        Task {
+            let installed = await Task.detached { AIRunner.installedDrives() }.value
+            let switched = await changeOrganization { org -> (from: DriveKind, to: DriveKind)? in
+                let before = org.cli.review
+                let result = org.cli.settingDevelop(kind, installed: installed)
+                org.cli = result.config
+                return result.changedReviewer.map { (before, $0) }
+            }
+            if let switched = switched ?? nil {
+                showToast(CLIDriveConfig.reviewerSwitchedMessage(from: switched.from, to: switched.to, developer: kind))
+            }
         }
-        if saved, let switched {
-            showToast(CLIDriveConfig.reviewerSwitchedMessage(from: switched.from, to: switched.to, developer: kind))
-        }
+    }
+
+    /// `changeOrganization` for a setting nobody waits for.
+    private func changeOrganization(_ change: @escaping @Sendable (inout Organization) -> Void) {
+        Task { _ = await changeOrganization { org -> Bool in change(&org); return true } }
     }
 
     /// Changes `organize.json` like `rb` does: reads it fresh right before, applies `change` and writes only what
     /// changed – so a setting another machine or `rb antriebe setzen` stored meanwhile isn't overwritten with the
-    /// state loaded last. On failure says so; reloading then shows what is really stored.
-    @discardableResult
-    private func changeOrganization(_ change: (inout Organization) -> Void) -> Bool {
-        guard let pool else { return false }
-        var saved = true
-        do {
-            try pool.updateOrganization(change)
+    /// state loaded last. In the background. Returns what `change` gave – nil when it wasn't saved (then says so;
+    /// reloading shows what is really stored).
+    private func changeOrganization<T: Sendable>(_ change: @escaping @Sendable (inout Organization) -> T) async -> T? {
+        guard let pool else { return nil }
+        let outcome = await inBackground { () -> Result<T, Error> in
+            Result {
+                var result: T?
+                try pool.updateOrganization { org in result = change(&org) }
+                guard let result else { throw TaskPool.PoolError.unreadable("organize.json", "nicht geändert") }
+                return result
+            }
+        }
+        reloadItems(of: [], organization: true)
+        switch outcome {
+        case .success(let result):
             settingsError = nil
-        } catch {
-            saved = false
-            let text = "Konnte Einstellungen nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?"
+            return result
+        case .failure(let error):
+            let text = Self.saveFailed("Konnte Einstellungen nicht speichern", error, suffix: " – ist der Pool-Ordner erreichbar?")
             // the toast is drawn only in the main window: the settings show it next to the AI roles as well
             settingsError = text
             showToast(text)
+            return nil
         }
-        reloadItems(of: [], organization: true)
-        return saved
     }
 
     // MARK: - Archive (like `rb archivieren`, `rb archiv`, `rb reaktivieren`)
@@ -987,82 +1169,86 @@ final class RelayboxStore {
 
     // MARK: - WorkItem CRUD
 
-    @discardableResult
-    func createItem(project: String?, title: String, details: String, isBug: Bool, isFeature: Bool = false) -> WorkItem? {
+    /// Saves a new idea, bug or feature (in the background). Nil: not saved – the toast says why.
+    func createItem(project: String?, title: String, details: String, isBug: Bool, isFeature: Bool = false) async -> WorkItem? {
         guard let pool, let cfg = config else { return nil }
-        let item: WorkItem
-        do {
-            if isFeature, let proj = project {
-                try pool.createFeature(project: proj, title: title, details: details)
+        let entry = projects.first(where: { $0.name == project })
+        let outcome = await inBackground { () -> Result<WorkItem, Error> in
+            Result {
+                if isFeature, let proj = project {
+                    try pool.createFeature(project: proj, title: title, details: details)
+                }
+                let item = try pool.createItem(project: project, title: title, details: details, stage: .ideas, isBug: isBug)
+                if let entry { pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir) }
+                return item
             }
-            item = try pool.createItem(project: project, title: title, details: details, stage: .ideas, isBug: isBug)
-        } catch {
-            showToast("Konnte „\(title)“ nicht speichern: \(error.localizedDescription) – ist der Pool-Ordner erreichbar?")
-            return nil
-        }
-        if let p = projects.first(where: { $0.name == project }) {
-            pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
         }
         reloadItems(of: project)
-        return item
+        switch outcome {
+        case .success(let item):
+            return item
+        case .failure(let error):
+            showToast(Self.saveFailed("Konnte „\(title)“ nicht speichern", error, suffix: " – ist der Pool-Ordner erreichbar?"))
+            return nil
+        }
     }
 
-    /// Applies `change` to the item as it is on disk right now (read-modify-write) and saves it. Never writes back a
-    /// cached copy: notes, stage or verdicts that `rb` added in the meantime survive.
-    func mutateItem(_ item: WorkItem, _ change: (inout WorkItem) -> Void) {
-        mutateItems([item], change)
+    /// Applies `change` to the item as it is on disk right now (read-modify-write) and saves it – in the background.
+    /// Never writes back a cached copy: notes, stage or verdicts that `rb` added in the meantime survive.
+    func mutateItem(_ item: WorkItem, _ change: @escaping @Sendable (inout WorkItem) -> Void) {
+        Task { await mutateItems([item], change) }
     }
 
     /// Same as `mutateItem` for several items, with a single reload at the end. Returns the ids of the items that
     /// weren't saved (the toast already said so).
     @discardableResult
-    func mutateItems(_ targets: [WorkItem], _ change: (inout WorkItem) -> Void) -> Set<String> {
+    func mutateItems(_ targets: [WorkItem], _ change: @escaping @Sendable (inout WorkItem) -> Void) async -> Set<String> {
         guard let pool, let cfg = config, !targets.isEmpty else { return Set(targets.map(\.id)) }
-        var failedIDs: Set<String> = []
-        var failed: [String] = []
-        var lastError: Error?
-        for it in targets {
-            do {
-                if try pool.update(id: it.id, project: it.project, change) == nil {
-                    failed.append(it.tag)
-                    failedIDs.insert(it.id)
+        let entries = projects.filter { p in targets.contains { $0.project == p.name } }
+        let (failed, lastError) = await inBackground { () -> ([WorkItem], Error?) in
+            var failed: [WorkItem] = []
+            var lastError: Error?
+            for it in targets {
+                do {
+                    if try pool.update(id: it.id, project: it.project, change) == nil { failed.append(it) }
+                } catch {
+                    failed.append(it)
+                    lastError = error
                 }
-            } catch {
-                failed.append(it.tag)
-                failedIDs.insert(it.id)
-                lastError = error
             }
+            for p in entries { pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir) }
+            return (failed, lastError)
         }
         if !failed.isEmpty {
-            let why = lastError.map { ": \($0.localizedDescription)" } ?? " (nicht mehr im Pool)"
-            showToast("Konnte \(failed.joined(separator: ", ")) nicht speichern\(why)")
-        }
-        for name in Set(targets.compactMap(\.project)) {
-            if let p = projects.first(where: { $0.name == name }) {
-                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
-            }
+            let tags = failed.map(\.tag).joined(separator: ", ")
+            showToast(lastError.map { Self.saveFailed("Konnte \(tags) nicht speichern", $0) } ?? "Konnte \(tags) nicht speichern (nicht mehr im Pool)")
         }
         reloadItems(of: Set(targets.map(\.project)))
-        return failedIDs
+        return Set(failed.map(\.id))
     }
 
     /// Like `rb zuordnen`: gives an inbox idea to a project (it gets that project's next number).
     func assignInboxItem(_ item: WorkItem, to projectName: String) {
         guard let pool, let cfg = config else { return }
-        do {
-            guard let moved = try pool.moveItem(id: item.id, from: nil, to: projectName) else {
+        let entry = projects.first(where: { $0.name == projectName })
+        Task {
+            let outcome = await inBackground { () -> Result<WorkItem?, Error> in
+                Result {
+                    let moved = try pool.moveItem(id: item.id, from: nil, to: projectName)
+                    if moved != nil, let entry { pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir) }
+                    return moved
+                }
+            }
+            switch outcome {
+            case .success(let moved?):
+                showToast("„\(moved.title)“ ist jetzt \(moved.tag) in \(projectName).")
+            case .success(nil):
                 showToast("\(item.tag) liegt nicht mehr im Eingang.")
-                reloadItems(of: [nil, projectName])
-                return
+            case .failure(let error):
+                showToast(Self.saveFailed("Konnte \(item.tag) nicht verschieben", error))
             }
-            if let p = projects.first(where: { $0.name == projectName }) {
-                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
-            }
-            showToast("„\(moved.title)“ ist jetzt \(moved.tag) in \(projectName).")
-        } catch {
-            showToast("Konnte \(item.tag) nicht verschieben: \(error.localizedDescription)")
+            reloadItems(of: [nil, projectName])
         }
-        reloadItems(of: [nil, projectName])
     }
 
     /// Deletes without asking (only `isDiscarded` is set) and offers „Widerrufen“ for 8 seconds; the menu keeps
@@ -1070,12 +1256,14 @@ final class RelayboxStore {
     func discardItems(_ targets: [WorkItem]) {
         guard !targets.isEmpty else { return }
         for it in targets where inspectedItemID == it.id { inspectedItemID = nil }
-        let failed = mutateItems(targets) { $0.isDiscarded = true }
-        let gone = targets.filter { !failed.contains($0.id) }
-        // nothing deleted: the toast about what failed stays, there is nothing to bring back
-        guard !gone.isEmpty else { return }
-        lastDiscarded = gone
-        showToast(Self.discardedText(gone), seconds: 8, action: .undoDiscard)
+        Task {
+            let failed = await mutateItems(targets) { $0.isDiscarded = true }
+            let gone = targets.filter { !failed.contains($0.id) }
+            // nothing deleted: the toast about what failed stays, there is nothing to bring back
+            guard !gone.isEmpty else { return }
+            lastDiscarded = gone
+            showToast(Self.discardedText(gone), seconds: 8, action: .undoDiscard)
+        }
     }
 
     /// Brings back the items deleted last – read fresh from the pool, so changes made meanwhile are kept.
@@ -1083,10 +1271,12 @@ final class RelayboxStore {
         let targets = lastDiscarded
         guard !targets.isEmpty else { return }
         lastDiscarded = []
-        let failed = mutateItems(targets) { $0.isDiscarded = false }
-        let back = targets.filter { !failed.contains($0.id) }
-        guard !back.isEmpty else { return }
-        showToast(back.count == 1 ? "\(back[0].tag) ist wieder da." : "\(back.count) Vorhaben sind wieder da.")
+        Task {
+            let failed = await mutateItems(targets) { $0.isDiscarded = false }
+            let back = targets.filter { !failed.contains($0.id) }
+            guard !back.isEmpty else { return }
+            showToast(back.count == 1 ? "\(back[0].tag) ist wieder da." : "\(back.count) Vorhaben sind wieder da.")
+        }
     }
 
     nonisolated static func discardedText(_ items: [WorkItem]) -> String {
@@ -1120,13 +1310,40 @@ final class RelayboxStore {
         // a file name, not a text: fixed digits whatever the Mac's language
         let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyyMMdd-HHmmss"
         let name = "screenshot-\(df.string(from: Date())).png"
-        do {
-            try pool.saveAttachment(data: data, filename: name, to: item)
-            showToast("Screenshot angehängt: \(name)")
-        } catch {
-            showToast("Screenshot konnte nicht gespeichert werden: \(error.localizedDescription)")
+        Task {
+            let outcome = await inBackground { Result { try pool.saveAttachment(data: data, filename: name, to: item) } }
+            switch outcome {
+            case .success: showToast("Screenshot angehängt: \(name)")
+            case .failure(let error): showToast(Self.saveFailed("Screenshot konnte nicht gespeichert werden", error))
+            }
+            reloadItems(of: item.project)
         }
-        reloadItems(of: item.project)
+    }
+
+    /// Writes only the edited fields (title, description) onto the item as it is on disk now – never onto one that
+    /// was deleted (here or elsewhere) or is gone meanwhile. In the background.
+    func saveItemText(_ item: WorkItem, title newTitle: String?, details newDetails: String?) {
+        guard let pool, let cfg = config, newTitle != nil || newDetails != nil else { return }
+        let entry = projects.first(where: { $0.name == item.project })
+        Task {
+            // looked at and written in one piece of pool work: a delete asked for meanwhile can't slip in between
+            let outcome = await inBackground { () -> Result<Bool, Error> in
+                Result {
+                    guard let fresh = pool.loadItem(id: item.id, project: item.project), !fresh.isDiscarded else { return false }
+                    let saved = try pool.update(id: item.id, project: item.project) { u in
+                        guard !u.isDiscarded else { return }
+                        if let newTitle { u.title = newTitle }
+                        if let newDetails { u.details = newDetails }
+                    }
+                    if saved != nil, let entry { pool.syncBacklogFile(project: entry, projectsDir: cfg.projectsDir) }
+                    return saved != nil
+                }
+            }
+            if case .failure(let error) = outcome {
+                showToast(Self.saveFailed("Konnte \(item.tag) nicht speichern", error))
+            }
+            reloadItems(of: item.project)
+        }
     }
 
     // MARK: - Git Sync

@@ -378,6 +378,56 @@ public enum PoolPresenceNotice {
         return nil
     }
 
+    // MARK: The Mac app
+
+    /// The app's yellow notice at the top of the main window while files lie only online (nil: none – also when
+    /// files are only being loaded right now): a title and the sentence under it.
+    /// „12 Dateien im Pool liegen nur online“ · „OneDrive hat sie auf diesem Mac noch nicht geladen. …“
+    public static func appNotice(availability: TaskPool.PoolAvailability, keptLocal: Bool? = nil,
+                                 system: HostSystem = .current) -> (title: String, detail: String)? {
+        let count = availability.notLocalCount
+        guard count > 0 || availability.poolNotLocal else { return nil }
+        let service = availability.service
+        let place = system == .macOS ? "diesem Mac" : "diesem Rechner"
+        let title = availability.poolNotLocal ? "Der Pool-Ordner liegt nur online"
+            : (count == 1 ? "1 Datei im Pool liegt nur online" : "\(count) Dateien im Pool liegen nur online")
+        if keptLocal == true {
+            return (title, "Der Pool-Ordner ist schon so eingestellt, dass er auf \(place) bleibt – "
+                + "\(serviceName(service, system: system)) lädt noch.")
+        }
+        let who = isNamed(service) ? serviceName(service, system: system) : "Der Sync-Dienst"
+        return (title, "\(who) hat \(availability.poolNotLocal ? "ihn" : "sie") auf \(place) noch nicht geladen. "
+            + "Relaybox zeigt \(availability.poolNotLocal ? "die Vorhaben" : "sie") erst, wenn der Pool-Ordner dauerhaft auf \(place) liegt.")
+    }
+
+    /// The app's notice when a time limit ran out: „Der Pool antwortet nicht“ and what helps – as far as anything is
+    /// known about where the pool lies (the second line of `stalled`, in the app's words).
+    public static func appNotAnswering(location: PoolLocation?, system: HostSystem = .current) -> (title: String, detail: String) {
+        let place = system == .macOS ? "diesem Mac" : "diesem Rechner"
+        let head = "Der Sync-Ordner hat \(limitWords) lang nicht geantwortet."
+        if let service = location?.service, isNamed(service) {
+            return ("Der Pool antwortet nicht",
+                    "\(head) Der Pool liegt in \(serviceName(service, system: system)). \(howToKeepLocal(service: service, system: system))")
+        }
+        if let mount = location?.mount, !mount.isEmpty {
+            return ("Der Pool antwortet nicht", "\(head) Der Pool liegt auf einem verbundenen Laufwerk: "
+                + "\(mountLabel(mount, system: system)). Ist es erreichbar?")
+        }
+        return ("Der Pool antwortet nicht",
+                "\(head) Stelle im Sync-Programm ein, dass der Pool-Ordner immer vollständig auf \(place) liegt.")
+    }
+
+    /// Settings › Pool, right after choosing a folder in which files lie only online.
+    public static func chosenFolderNotLocal(service: OnDemandService?, system: HostSystem = .current) -> String {
+        "In diesem Ordner liegen Dateien nur online. \(howToKeepLocal(service: service, system: system)) Sonst fehlen Vorhaben."
+    }
+
+    /// Settings › Pool: the chosen folder didn't answer in time (nothing was changed).
+    public static let chosenFolderNotAnswering = "Dieser Ordner antwortet nicht – ist das Laufwerk erreichbar?"
+
+    /// An attachment the sync service keeps only online (the app doesn't open it).
+    public static let attachmentNotLocal = "Der Anhang liegt nur online."
+
     /// Moving the pool is refused while files lie only online.
     public static func moveRefused(count: Int, service: OnDemandService?, system: HostSystem = .current) -> String {
         "Umziehen geht erst, wenn der ganze Pool auf diesem Rechner liegt – \(countPhrase(count, service, system))."

@@ -118,7 +118,9 @@ struct SettingsView: View {
                         }
                         .disabled(store.config == nil || store.busyMessage != nil)
                         Button("Bestehenden Pool wählen …") {
-                            pickFolder(title: "Pool-Ordner wählen") { if let r = store.setPool(path: $0) { poolResult = r } }
+                            pickFolder(title: "Pool-Ordner wählen") { path in
+                                Task { if let r = await store.setPool(path: path) { poolResult = r } }
+                            }
                         }
                     }
                     if let moving = store.busyMessage, moving == RelayboxStore.movingPoolMessage {

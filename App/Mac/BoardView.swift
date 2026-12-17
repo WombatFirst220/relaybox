@@ -156,7 +156,7 @@ struct BoardView: View {
         }
         .sheet(item: $creatingKind) { kind in
             NewItemSheet(kindTitle: kind.title, projectName: project.name, allowsFeature: kind == .feature) { title, details, split in
-                let created = store.createItem(
+                let created = await store.createItem(
                     project: project.name,
                     title: title,
                     details: details,
@@ -401,7 +401,8 @@ struct BoardView: View {
             .font(.caption).foregroundStyle(.secondary)
             .fixedSize()
         Button("Fertig") {
-            store.mutateItems(markedItems) { $0.stage = .done }
+            let targets = markedItems
+            Task { await store.mutateItems(targets) { $0.stage = .done } }
             selectedIDs.removeAll()
         }.controlSize(.small)
         Button("Löschen", role: .destructive) {

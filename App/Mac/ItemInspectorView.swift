@@ -287,12 +287,8 @@ struct ItemInspectorView: View {
         let newTitle = title != loadedTitle ? title : nil
         let newDetails = details != loadedDetails ? details : nil
         guard newTitle != nil || newDetails != nil else { return }
-        // deleted (here or elsewhere) or gone meanwhile: never write it back
-        guard let fresh = store.pool?.loadItem(id: item.id, project: item.project), !fresh.isDiscarded else { return }
-        store.mutateItem(item) {
-            if let newTitle { $0.title = newTitle }
-            if let newDetails { $0.details = newDetails }
-        }
+        // deleted (here or elsewhere) or gone meanwhile: never written back (looked at in the background)
+        store.saveItemText(item, title: newTitle, details: newDetails)
         loadedTitle = title
         loadedDetails = details
     }
@@ -341,13 +337,16 @@ struct ItemInspectorView: View {
 }
 
 /// „Öffnen“ only for images and PDFs; any other file (it could be a program from the shared pool) is just shown in the
-/// Finder. Disabled while the file hasn't arrived on this Mac yet (also while it lies only online). Whether it is there
-/// is asked in the background through `PoolFile` – never while drawing on the main thread.
+/// Finder. Disabled while the file hasn't arrived on this Mac yet and while the sync service keeps it only online (it is
+/// never opened then – „Der Anhang liegt nur online.“). Looked at in the background through `PoolFile.presence`, the
+/// way the pool is looked at everywhere – never while drawing on the main thread.
 private struct AttachmentButton: View {
     let url: URL
     /// nil: not known yet.
-    @State private var present: Bool?
+    @State private var presence: FilePresence?
     @State private var viewable = false
+
+    private var present: Bool { presence == .local }
 
     var body: some View {
         Button(viewable ? "Öffnen" : "Im Finder zeigen") {
@@ -358,15 +357,24 @@ private struct AttachmentButton: View {
             }
         }
         .controlSize(.mini)
-        .disabled(present != true)
-        .help(present == false ? "Die Datei ist auf diesem Mac noch nicht angekommen." : "")
+        .disabled(!present)
+        .help(help)
         .task(id: url) {
             let url = url
-            let answer = await Task.detached {
-                ((try? PoolFile.exists(url)) ?? false, RelayboxStore.attachmentIsViewable(url))
+            let answer = await Task.detached { () -> (FilePresence?, Bool) in
+                let presence = try? PoolFile.presence(of: url)
+                return (presence, presence == .local && RelayboxStore.attachmentIsViewable(url))
             }.value
-            present = answer.0
+            presence = answer.0 ?? .missing
             viewable = answer.1
+        }
+    }
+
+    private var help: String {
+        switch presence {
+        case .onlineOnly?, .loading?: PoolPresenceNotice.attachmentNotLocal
+        case .missing?: "Die Datei ist auf diesem Mac noch nicht angekommen."
+        case .local?, nil: ""
         }
     }
 }
