@@ -2121,12 +2121,12 @@ final class RelayboxStore {
         }
     }
 
-    /// „Im Terminal anmelden“: `git ls-remote <Adresse>` in the Terminal – git asks for the login there and keeps it.
+    /// „Im Terminal anmelden“: `git ls-remote -- <Adresse>` in the Terminal – git asks for the login there and keeps it.
     func loginForBacklog(_ project: String) {
         guard let cfg = config, let entry = projects.first(where: { $0.name == project }) else { return }
         let remote = SharedBacklog.address(projectFolder: Self.gitFolder(entry, projectsDir: cfg.projectsDir), entry: entry)
         guard !remote.isEmpty else { return }
-        runInTerminal("git ls-remote \(TerminalLaunch.shellQuote(remote))")
+        runInTerminal("git ls-remote -- \(TerminalLaunch.shellQuote(remote))")
     }
 
     // MARK: - Terminal / `rb` Launcher (1:1 CLI Parity)

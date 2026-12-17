@@ -695,7 +695,7 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(SharedBacklog.networkIssue(GitSync.ShellResult(exitCode: 128, stdout: "", stderr: stderr)), .needsLogin)
         let r = SharedBacklog.result(.needsLogin, project: "wetterstation", remote: "https://anna:token123@tfs.example/s/_git/wetter")
         XCTAssertEqual(r.message, "wetterstation: Anmeldung beim Git-Server nötig – das gemeinsame Backlog wurde nicht abgeglichen.")
-        XCTAssertEqual(r.techHint, "Einmal im Terminal `git ls-remote https://tfs.example/s/_git/wetter` ausführen und anmelden; "
+        XCTAssertEqual(r.techHint, "Einmal im Terminal `git ls-remote -- https://tfs.example/s/_git/wetter` ausführen und anmelden; "
                        + "git merkt sich die Anmeldung danach.")
         XCTAssertFalse(r.techHint?.contains("Projektordner") ?? true)
         XCTAssertFalse(r.techHint?.contains("token123") ?? true)

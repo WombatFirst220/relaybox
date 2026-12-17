@@ -373,10 +373,10 @@ extension SharedBacklog {
     /// The terminal line when a login is missing – not `GitSync.loginTechHint`, which needs a project folder there
     /// needn't be one here. Never shows a password or token of the address.
     public static func loginTechHint(remote: String) -> String {
-        "Einmal im Terminal `git ls-remote \(displayRemote(remote))` ausführen und anmelden; git merkt sich die Anmeldung danach."
+        "Einmal im Terminal `git ls-remote -- \(displayRemote(remote))` ausführen und anmelden; git merkt sich die Anmeldung danach."
     }
 
-    /// The same advice for the app (no commands); its button „Im Terminal anmelden“ starts `git ls-remote <Adresse>`.
+    /// The same advice for the app (no commands); its button „Im Terminal anmelden“ starts `git ls-remote -- <Adresse>`.
     public static let loginAppHint = "Melde dich einmal am Git-Server an – der Knopf öffnet das Terminal und fragt dort nach der Anmeldung."
 
     /// The address as it may be shown: without user and password (or token) of an address with scheme

@@ -319,7 +319,7 @@ und schreibt neue Vorhaben weiter in den Pool. Relaybox findet solche Vorhaben s
 | Meldung (gekürzt) | Was tun |
 |---|---|
 | „Der Git-Server ist nicht erreichbar (VPN an?) … Änderungen warten“ | VPN oder Netz einschalten, dann **Stand holen**. Nichts geht verloren. |
-| „Anmeldung beim Git-Server nötig“ | Einmal im Terminal `git ls-remote <Adresse>` ausführen und anmelden (Mac-App: **Im Terminal anmelden**). |
+| „Anmeldung beim Git-Server nötig“ | Einmal im Terminal `git ls-remote -- <Adresse>` ausführen und anmelden (Mac-App: **Im Terminal anmelden**). |
 | „Der Server nimmt Änderungen am Zweig „relaybox/backlog“ nicht an“ | Die Verwaltung des Repos fragen (Checkliste unten). Deine Änderungen bleiben gespeichert. |
 | „Das gemeinsame Backlog ist auf dem Server nicht mehr da“ | Deine Kopie ist vollständig: `rb projekt backlog <Projekt> gemeinsam --wiederherstellen`. |
 | „Die Backlog-Kopie … gehört zu einem anderen Repo“ | `rb projekt backlog <Projekt> gemeinsam --neu-verbinden` (es wird vorher nichts gelesen oder geändert). |
