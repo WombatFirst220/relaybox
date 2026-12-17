@@ -192,6 +192,34 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(unset.stdout, "")
     }
 
+    /// `stdin: .data` reaches the child, followed by the end of its input; `.closed` gives it nothing.
+    func testInputReachesChild() throws {
+        let child = try TestEnvironment.testChildPath()
+        let text = "Zeile 1\nÜmläut – \"zitiert\"\n"
+        let r = Shell.run(executable: child, arguments: ["eingabe"], timeout: 20, stdin: .data(Data(text.utf8)))
+        XCTAssertEqual(r.exitCode, 0, r.stderr)
+        XCTAssertEqual(r.stdout, text)
+        // more than the pipe buffer, read while it is written
+        let big = String(repeating: "x", count: 300_000)
+        XCTAssertEqual(Shell.run(executable: child, arguments: ["eingabe"], timeout: 20, stdin: .data(Data(big.utf8))).stdout,
+                       big)
+        let closed = Shell.run(executable: child, arguments: ["eingabe"], timeout: 20, stdin: .closed)
+        XCTAssertEqual(closed.exitCode, 0)
+        XCTAssertEqual(closed.stdout, "")
+        XCTAssertFalse(closed.timedOut, "the child didn't wait for input")
+    }
+
+    /// A child that ends without reading its input doesn't end this program (no SIGPIPE).
+    func testChildThatIgnoresItsInputDoesNotEndTheCaller() throws {
+        let child = try TestEnvironment.testChildPath()
+        let flood = Data(repeating: UInt8(ascii: "y"), count: 2_000_000)
+        for _ in 0..<3 {
+            let r = Shell.run(executable: child, arguments: ["echo", "fertig"], timeout: 20, stdin: .data(flood))
+            XCTAssertEqual(r.stdout, "fertig\n")
+        }
+        Thread.sleep(forTimeInterval: 0.5)  // the writer threads ran into the closed pipe meanwhile
+    }
+
     /// Arguments arrive one by one and unchanged – spaces, quotes and shell characters included.
     func testArgumentsArriveUnchanged() throws {
         let child = try TestEnvironment.testChildPath()

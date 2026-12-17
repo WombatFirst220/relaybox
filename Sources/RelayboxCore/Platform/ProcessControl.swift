@@ -117,6 +117,27 @@ enum ProcessControl {
         #endif
     }
 
+    /// Writes `data` to the child's standard input on a thread of its own, then closes it (the child sees the end of
+    /// its input). A child that ends without reading everything must not end this program: POSIX blocks SIGPIPE on
+    /// that thread – the signal the write then raises is meant for that thread alone and goes with it when it ends;
+    /// the write just fails (macOS also switches the signal off for the pipe itself). Windows has no SIGPIPE.
+    static func feed(_ data: Data, to handle: FileHandle) {
+        let thread = Thread {
+            #if !os(Windows)
+            var blocked = sigset_t()
+            sigemptyset(&blocked)
+            sigaddset(&blocked, SIGPIPE)
+            pthread_sigmask(SIG_BLOCK, &blocked, nil)
+            #endif
+            #if canImport(Darwin)
+            _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
+            #endif
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        }
+        thread.start()
+    }
+
     /// The exit code `Shell.run` reports for a child it gave up waiting for (it was asked to end and didn't say so in
     /// time): POSIX SIGTERM (15), as before; Windows 1 (also the exit code of a job it ended).
     static var gaveUpExitCode: Int32 {

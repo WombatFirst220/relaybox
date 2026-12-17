@@ -39,15 +39,36 @@ public enum Shell {
         return merged.merging(overlay) { _, new in new }
     }
 
+    /// What the child reads on its standard input.
+    public enum Input: Sendable {
+        /// This process's standard input, as always.
+        case inherit
+        /// Nothing (the null device): the child never waits for an answer.
+        case closed
+        /// These bytes, then the end of the input (`gh … --body-file -`). A child that ends without reading them all
+        /// doesn't end this program (SIGPIPE stays away, `ProcessControl.feed`).
+        case data(Data)
+    }
+
     public static func run(executable: String, arguments: [String], cwd: String? = nil,
                            timeout: TimeInterval? = nil, forwardInterrupt: Bool = false,
-                           cancelGroup: String? = nil, environment: [String: String] = [:]) -> GitSync.ShellResult {
+                           cancelGroup: String? = nil, environment: [String: String] = [:],
+                           stdin: Input = .inherit) -> GitSync.ShellResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = arguments
         if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
         if !environment.isEmpty {
             p.environment = mergedEnvironment(ProcessInfo.processInfo.environment, environment)
+        }
+        var inputPipe: Pipe?
+        switch stdin {
+        case .inherit: break
+        case .closed: p.standardInput = FileHandle.nullDevice
+        case .data:
+            let pipe = Pipe()
+            p.standardInput = pipe
+            inputPipe = pipe
         }
         let outPipe = Pipe()
         let errPipe = Pipe()
@@ -82,6 +103,9 @@ public enum Shell {
         defer { if let cancelGroup, let runID { CancelRegistry.shared.finish(runID, group: cancelGroup) } }
         ProcessControl.attachToKillGroup(p)
         defer { ProcessControl.release(p) }
+        if let inputPipe, case .data(let bytes) = stdin {
+            ProcessControl.feed(bytes, to: inputPipe.fileHandleForWriting)
+        }
         // Both pipes are read on their own queue while this one waits for the child.
         let outBox = DataBox()
         let errBox = DataBox()

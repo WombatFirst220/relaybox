@@ -16,6 +16,20 @@ final class FakeGitHub: @unchecked Sendable {
     var orgListWorks = true
     /// `gh repo list` fails as without a network.
     var listFails = false
+    /// Open pull requests by `<owner/repo>:<head>` → address (`gh pr create`/`gh pr view`).
+    private var pulls: [String: String] = [:]
+    /// What `gh pr create` got on its standard input, one entry per call.
+    private var _inputs: [String] = []
+    /// `gh pr create` for an existing pull request says so without its address (older `gh`).
+    var existingWithoutURL = false
+    /// `gh pr create` fails with this text (exit 1).
+    var createFails: String?
+
+    var inputs: [String] { locked { _inputs } }
+
+    func addPull(_ slug: String, head: String, url: String) {
+        locked { pulls["\(slug.lowercased()):\(head)"] = url }
+    }
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -39,19 +53,47 @@ final class FakeGitHub: @unchecked Sendable {
     }
 
     var cli: GitHubCLI {
-        GitHubCLI(isInstalled: installed) { [self] args in handle(args) }
+        GitHubCLI(isInstalled: installed, inputRunner: { [self] args, input in handle(args, input: input) })
     }
 
     private func ok(_ out: String = "") -> GitSync.ShellResult { GitSync.ShellResult(exitCode: 0, stdout: out, stderr: "") }
     private func fail(_ err: String) -> GitSync.ShellResult { GitSync.ShellResult(exitCode: 1, stdout: "", stderr: err) }
 
-    private func handle(_ args: [String]) -> GitSync.ShellResult {
+    /// The value of `--name=value` (or `--name value`) in `args`.
+    private func value(_ name: String, in args: [String]) -> String? {
+        if let joined = args.first(where: { $0.hasPrefix(name + "=") }) { return String(joined.dropFirst(name.count + 1)) }
+        if let i = args.firstIndex(of: name), i + 1 < args.count { return args[i + 1] }
+        return nil
+    }
+
+    private func handle(_ args: [String], input: Data? = nil) -> GitSync.ShellResult {
         locked {
             _calls.append(args)
             guard args.count >= 2 else { return fail("usage") }
             switch (args[0], args[1]) {
             case ("auth", "status"):
                 return loggedIn ? ok() : fail("You are not logged into any GitHub hosts.")
+            case ("pr", "create"):
+                guard loggedIn else {
+                    return GitSync.ShellResult(exitCode: 4, stdout: "",
+                                               stderr: "To get started with GitHub CLI, please run:  gh auth login")
+                }
+                guard value("--body-file", in: args) == "-", let input else { return fail("body expected on stdin") }
+                _inputs.append(String(decoding: input, as: UTF8.self))
+                if let createFails { return fail(createFails) }
+                guard let repo = value("--repo", in: args)?.lowercased(), let head = value("--head", in: args),
+                      let base = value("--base", in: args), value("--title", in: args) != nil else { return fail("usage") }
+                if let existing = pulls["\(repo):\(head)"] {
+                    let said = "a pull request for branch \"\(head)\" into branch \"\(base)\" already exists"
+                    return fail(existingWithoutURL ? said : said + ":\n" + existing)
+                }
+                let url = "https://github.com/\(repo)/pull/\(pulls.count + 1)"
+                pulls["\(repo):\(head)"] = url
+                return ok("\nCreating pull request for \(head) into \(base) in \(repo)\n\n" + url + "\n")
+            case ("pr", "view"):
+                guard args.count > 2, let repo = value("--repo", in: args)?.lowercased(),
+                      let url = pulls["\(repo):\(args[2])"] else { return fail("no pull requests found for branch") }
+                return ok(#"{"url":"\#(url)"}"#)
             case ("repo", "view"):
                 guard let r = repos[args[2].lowercased()] else { return fail("GraphQL: Could not resolve to a Repository") }
                 return ok(#"{"isArchived":\#(r.state.isArchived),"visibility":"\#(r.state.visibility)"}"#)

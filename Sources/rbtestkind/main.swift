@@ -10,6 +10,7 @@
 //                                               holding stdout/stderr
 //   rbtestkind stur <s>                         like `schlaf`, but SIGINT and SIGTERM don't end it (only SIGKILL)
 //   rbtestkind argumente <…>                    every argument on a line of its own
+//   rbtestkind eingabe                          copies its standard input to stdout, up to its end
 //   rbtestkind umgebung <Name>                  the value of the environment variable (exit 1 when it isn't set)
 //   rbtestkind halte <Datei> <s>                opens <Datei> and holds it open s seconds – under Windows like a sync
 //                                               program or virus scanner (others may read, but neither write nor
@@ -89,7 +90,7 @@ func startSelf(_ childArguments: [String]) -> () -> Void {
 }
 
 guard let command = arguments.first else {
-    fail("Befehl fehlt (echo, schlaf, laerm, enkel, verlasse, stur, argumente, umgebung, halte)")
+    fail("Befehl fehlt (echo, schlaf, laerm, enkel, verlasse, stur, argumente, eingabe, umgebung, halte)")
 }
 
 switch command {
@@ -114,6 +115,8 @@ case "stur":
     signal(SIGTERM, SIG_IGN)
     #endif
     Thread.sleep(forTimeInterval: seconds)
+case "eingabe":
+    write(FileHandle.standardOutput, String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self))
 case "argumente":
     for argument in arguments.dropFirst() {
         write(FileHandle.standardOutput, argument + "\n")
