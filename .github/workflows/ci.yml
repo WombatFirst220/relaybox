@@ -4,6 +4,8 @@ on:
   push:
     # umsetzung/…: the work branches of the feature plan – so the Windows job runs before anything reaches main
     branches: [main, "umsetzung/**"]
+    # a release tag: its run of test-windows packs the rb-windows-x64.zip that goes onto the release (docs/release.md)
+    tags: ["v*"]
   pull_request:
 
 # The workflow runs code from pull requests: its token may only read.
@@ -84,7 +86,8 @@ jobs:
     # rb and the tests on Windows (docs/featureplan.md › RF-36d). At first only informative: a red run doesn't fail the
     # workflow until the job has been green for a while.
     runs-on: windows-latest
-    timeout-minutes: 45
+    # tests, the debug build and the release build of the package (RF-44)
+    timeout-minutes: 60
     continue-on-error: true
     steps:
       # Windows runners check out with core.autocrlf=true: the files stay as they are in the repository
@@ -110,3 +113,50 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./scripts/rauchtest-windows.ps1 -Rb .build/debug/rb.exe
+      # The package (RF-44): rb.exe with the DLLs of the Swift runtime, LICENSE and HINWEISE-Swift-Laufzeit.txt in a
+      # folder Relaybox\, packed as rb-windows-x64.zip. For a release only the ZIP of a fully green run counts.
+      - name: Build rb (release)
+        if: ${{ !cancelled() }}
+        run: swift build -c release --product rb
+      - name: Pack rb-windows-x64.zip
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/paket-windows.ps1 -Rb .build/release/rb.exe -Ziel "$env:RUNNER_TEMP/paket/rb-windows-x64.zip" -Streng
+      # unpacked into an empty folder, with nothing but System32 in PATH: rb.exe starts from its own folder alone
+      - name: Package smoke test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'paket-rauchtest'
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/paket/rb-windows-x64.zip" -DestinationPath $dir
+          Get-ChildItem -LiteralPath (Join-Path $dir 'Relaybox') | Format-Table Name, Length
+          $env:Path = Join-Path $env:SystemRoot 'System32'
+          $out = (& (Join-Path $dir 'Relaybox\rb.exe') --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch '^relaybox \d+\.\d+\.\d+$') {
+            Write-Host "rb.exe --version: Exit $LASTEXITCODE, Ausgabe: $out"
+            exit 1
+          }
+          Write-Host "ok: $out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: rb-windows-x64
+          path: ${{ runner.temp }}/paket/rb-windows-x64.zip
+          if-no-files-found: error
+      # The install script against this package, in Windows PowerShell 5.1 (what `irm … | iex` mostly meets): unpacks
+      # to %LOCALAPPDATA%\Programs\Relaybox and lets `rb install` write the user's PATH (only on this throwaway runner)
+      - name: Install script with the package
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: ./scripts/install-windows.ps1 -Quelle "$env:RUNNER_TEMP/paket/rb-windows-x64.zip"
+      # „a new shell“: the search path as a newly opened terminal gets it – System32 plus the user's PATH from the
+      # registry (a step of the runner would still have the old one)
+      - name: rb from the user's PATH in a new shell
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $env:Path = (Join-Path $env:SystemRoot 'System32') + ';' + (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0') + ';' + $user
+          $expected = Join-Path $env:LOCALAPPDATA 'Programs\Relaybox\rb.exe'
+          powershell.exe -NoProfile -Command "`$c = Get-Command rb -ErrorAction Stop; if (`$c.Source -ne '$expected') { Write-Host ('rb kommt von ' + `$c.Source); exit 1 }; rb --version; exit `$LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
