@@ -16,6 +16,18 @@ final class TerminalKeyTests: XCTestCase {
 
     private func esc(_ s: String) -> [UInt8] { [27] + Array(s.utf8) }
 
+    func testAQuestionKeepsItsKeysInANarrowLine() {
+        let sentence = "V-1 ist bei Anna Beispiel in Arbeit (seit 17.12.)."
+        let tail = " Trotzdem starten? [j/N]"
+        XCTAssertEqual(TerminalText.fit(sentence, keeping: tail, width: 100), sentence + tail)
+        let narrow = TerminalText.fit(sentence, keeping: tail, width: 57)  // 60 columns minus mark and margins
+        XCTAssertEqual(TerminalText.width(narrow), 57)
+        XCTAssertTrue(narrow.hasSuffix("… Trotzdem starten? [j/N]"), narrow)
+        XCTAssertTrue(narrow.hasPrefix("V-1 ist bei Anna"), narrow)
+        XCTAssertEqual(TerminalText.fit(sentence, keeping: tail, width: 10), " Trotzdem…")
+        XCTAssertEqual(TerminalText.fit(sentence, keeping: tail, width: 0), "")
+    }
+
     func testArrowsAndPlainKeys() {
         XCTAssertEqual(decode(esc("[A")).0, .up)
         XCTAssertEqual(decode(esc("[D")).0, .left)

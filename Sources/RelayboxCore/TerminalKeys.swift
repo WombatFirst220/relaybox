@@ -244,6 +244,17 @@ extension TerminalText {
         return filled(body, used: self.width(body))
     }
 
+    /// `s` and then `tail` in at most `width` columns: when both don't fit, `s` is cut (ending with „…“) and `tail`
+    /// stays whole – for a question whose keys must stay visible („… Trotzdem starten? [j/N]“). Only when `tail` alone
+    /// is too wide is it cut itself.
+    public static func fit(_ s: String, keeping tail: String, width: Int) -> String {
+        guard width > 0 else { return "" }
+        let tailWidth = self.width(tail)
+        if self.width(s) + tailWidth <= width { return s + tail }
+        guard tailWidth < width else { return fit(tail, width: width, fill: nil) }
+        return fit(s, width: width - tailWidth, fill: nil) + tail
+    }
+
     /// `s` broken into lines of at most `width` columns: at spaces (runs of spaces and tabs count as one), a word
     /// longer than a line is cut hard (a wide character is never halved), every `\n` starts a new line (an empty line
     /// stays empty). Empty input gives no lines.

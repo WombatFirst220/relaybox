@@ -241,6 +241,8 @@ final class RelayboxTUI {
     private var sharedProjects: Set<String> = []
     /// Where the backlog of the project shown on the right lies and what waits in it – nil for a private one.
     private var backlogStatus: BacklogStatus?
+    /// The end of `status.text` that stays whole when the line is too narrow (the keys of a question), see `say`.
+    private var statusTail: String?
     /// The results shown in the bottom line after `status.text` (their short form); go with the message.
     private var statusBacklog: [(project: String, result: BacklogSyncResult)] = []
     /// The full sentences of the last results worth a line – in the help under „Letzte Meldung“.
@@ -382,7 +384,7 @@ final class RelayboxTUI {
                 } else if let item = focusedItem, let me = workingMe(item), let question = item.startAnywayQuestion(me: me) {
                     // someone else builds on it: asked in the bottom line first
                     pendingStartConfirm = item
-                    say(.hint, "\(question) [j/N]")
+                    say(.hint, "\(question) [j/N]", keepingEnd: Self.startAnywayTail(question))
                 } else {
                     openAIPicker(forRelease: false)
                 }
@@ -839,9 +841,17 @@ final class RelayboxTUI {
     }
 
     /// Shows `text` in the bottom line until the next key press.
-    private func say(_ kind: StatusKind, _ text: String) {
+    private func say(_ kind: StatusKind, _ text: String, keepingEnd tail: String? = nil) {
         status = (kind, text)
+        statusTail = tail
         statusBacklog = []
+    }
+
+    /// The end of „V-12 ist bei Anna in Arbeit (seit 15.12.). Trotzdem starten? [j/N]“ that stays whole in a narrow
+    /// window (the name is cut instead): the question and its keys.
+    private static func startAnywayTail(_ question: String) -> String {
+        let ask = "Trotzdem starten?"
+        return question.hasSuffix(ask) ? " \(ask) [j/N]" : " [j/N]"
     }
 
     /// Starts `kind` for the project (or the release). `model`/`driveDefault`: the model typed after `m` – for this one
@@ -1513,8 +1523,12 @@ final class RelayboxTUI {
             case .error: (pal.err, "✗")
             case .progress: (pal.muted, "")
             }
-            let text = statusBacklog.isEmpty ? status.text
-                : backlogStatusText(lead: status.text, width: cols - 1 - (mark.isEmpty ? 0 : 2))
+            let room = cols - 1 - (mark.isEmpty ? 0 : 2)
+            var text = statusBacklog.isEmpty ? status.text : backlogStatusText(lead: status.text, width: room)
+            if statusBacklog.isEmpty, let tail = statusTail, text.hasSuffix(tail) {
+                // a question: its keys stay visible, the sentence before them is cut
+                text = TerminalText.fit(String(text.dropLast(tail.count)), keeping: tail, width: room)
+            }
             let line = mark.isEmpty ? text : "\(mark) \(text)"
             out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain(line, cols - 1))\(pal.reset)"
         } else if !markedItemIDs.isEmpty {
