@@ -911,7 +911,9 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
             if !homeParts.isEmpty, PathRules.isInside(abs, folder: homeParts, style: style) {
                 return "~/" + PathRules.poolForm(Array(abs.dropFirst(homeParts.count)))
             }
-            return absolutePath
+            // Foundation may hand over `/D:/Projekte/x` or `D:/Projekte/x`: in the pool it must read as an absolute
+            // Windows path (`D:\Projekte\x`), or this machine would take its own entry for one of another system.
+            return PathRules.windowsNativePath(absolutePath)
         }
     }
 

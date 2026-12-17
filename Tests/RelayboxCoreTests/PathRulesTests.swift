@@ -198,6 +198,15 @@ final class PathRulesTests: XCTestCase {
                                                  home: winHome, style: .windows), "~/Code/p")
         XCTAssertEqual(ProjectEntry.portablePath(for: "D:\\Arbeit\\p", name: "p", projectsDir: winProjects,
                                                  home: winHome, style: .windows), "D:\\Arbeit\\p")
+        // Foundation's form of the same folder is stored as a Windows path – this machine must not take it for foreign
+        for written in ["/D:/Arbeit/p", "D:/Arbeit/p"] {
+            let stored = ProjectEntry.portablePath(for: written, name: "p", projectsDir: winProjects, home: winHome,
+                                                   style: .windows)
+            XCTAssertEqual(stored, "D:\\Arbeit\\p", written)
+            XCTAssertFalse(ProjectEntry(name: "p", remote: "", relativePath: stored).pathIsForeign(style: .windows), written)
+        }
+        XCTAssertEqual(ProjectEntry.portablePath(for: "/C:/Users/a/Developer/kunden/p", name: "p", projectsDir: winProjects,
+                                                 home: winHome, style: .windows), "kunden/p")
         // POSIX as always
         XCTAssertEqual(ProjectEntry.portablePath(for: "/h/Developer/kunden/p", name: "p", projectsDir: "/h/Developer",
                                                  home: "/h", style: .posix), "kunden/p")
