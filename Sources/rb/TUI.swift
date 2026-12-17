@@ -472,8 +472,15 @@ final class RelayboxTUI {
         do {
             if kind == global {
                 if hasEntry {
+                    let hadReviewer = aiPickerProjectDrives?.entries[.pruefen] != nil
                     try ctx.pool.setProjectDrive(nil, role: .bauen, project: proj.name, installed: aiPickerDrives)
-                    say(.ok, "\(name) nutzt für Bauen wieder die KI aller Projekte.")
+                    var text = "\(name) nutzt für Bauen wieder die KI aller Projekte."
+                    // a reviewer entry that changes nothing any more went along
+                    if hadReviewer, ctx.pool.drives(project: proj.name).entries[.pruefen] == nil {
+                        let reviewer = DriveName.of(.pruefen, in: ctx.pool.drives(project: nil).config)
+                        text += " " + DriveMessages.reviewerBackToGlobal(reviewer: reviewer)
+                    }
+                    say(.ok, text)
                 } else {
                     say(.hint, "\(name) nutzt für Bauen schon die KI aller Projekte (\(kind.label)).")
                 }

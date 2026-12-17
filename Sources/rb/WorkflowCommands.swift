@@ -1481,6 +1481,9 @@ enum WorkflowCommands {
         let globalDrive = DriveName.of(role, in: org.cli)
         if value == nil {
             UI.ok(UI.t(DriveMessages.removedProjectDrive(role: role, project: name, global: globalDrive)))
+            if role == .bauen, before.entries[.pruefen] != nil, after.entries[.pruefen] == nil {
+                print("  \(UI.dim(UI.t(DriveMessages.reviewerBackToGlobal(reviewer: DriveName.of(.pruefen, in: org.cli)))))")
+            }
         } else if role == .doku, after.entries[.doku] == DriveSettings.buildDriveWord {
             UI.ok(UI.t(DriveMessages.savedProjectDocumentByBuilder(project: name, builder: newDrive)))
         } else {

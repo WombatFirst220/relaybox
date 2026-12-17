@@ -150,7 +150,8 @@ rb antriebe setzen bauen codex -p wetterstation     Dort baut Codex (der Prüfer
 rb antriebe setzen pruefen agy -p wetterstation     … und Antigravity prüft
 rb antriebe modell bauen gpt-x -p wetterstation     … Codex baut dort mit diesem Modell
 rb antriebe modell bauen standard -p wetterstation  … dort mit dem Modell, das in Codex eingestellt ist
-rb antriebe setzen bauen wie-alle -p wetterstation  Dort wieder die Bau-KI aller Projekte
+rb antriebe setzen bauen wie-alle -p wetterstation  Dort wieder die Bau-KI aller Projekte (ein mit umgestellter
+                                                    Prüfer, der nichts mehr ändert, geht mit)
 rb antriebe modell bauen gpt-x --ki codex           Modell für Codex vormerken (für rb codex …)
 rb claude V-3 --modell haiku                        Nur diese Sitzung mit einem anderen Modell
 ```
@@ -228,8 +229,8 @@ mit `gh auth login`.
    nichts geändert.
 2. **GitHub:** Ein öffentliches Repo wird zuerst privat geschaltet, dann archiviert (nur noch lesbar). Ein schon
    archiviertes öffentliches Repo bleibt öffentlich – archivierte Repos lassen sich nicht mehr umschalten.
-3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog und Features bleiben im
-   Pool. Ein Archiv-Eintrag im Pool (`archive/`) merkt sich Kategorie und frühere Sichtbarkeit – für alle Rechner.
+3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog, Features und die KIs und
+   Modelle, die du für das Projekt eingestellt hast, bleiben im Pool. Ein Archiv-Eintrag im Pool (`archive/`) merkt sich Kategorie und frühere Sichtbarkeit – für alle Rechner.
 4. **Ordner:** Nur auf dem Rechner, der archiviert, kommt der Projektordner in den Papierkorb (macOS) bzw. in den
    freedesktop-Papierkorb (Linux, `~/.local/share/Trash`, auf anderen Laufwerken `.Trash-<uid>` im Wurzelordner
    des Laufwerks). Gelöscht wird nie. Auf den anderen Rechnern räumt das nächste **Stand holen** über alle

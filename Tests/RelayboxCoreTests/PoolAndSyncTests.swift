@@ -666,6 +666,28 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.drives(project: "andere").config.review, .codex)
     }
 
+    func testUndoingTheProjectBuilderTakesTheSpareReviewerAlong() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"}}"#)
+        XCTAssertEqual(try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: [.claude, .codex]), .claude)
+        // back to the builder for all projects: the reviewer Relaybox entered would now be switched anyway
+        XCTAssertNil(try pool.setProjectDrive(nil, role: .bauen, project: "wetterstation", installed: [.claude, .codex]))
+        XCTAssertNil(try organizeJSON()["kiJeProjekt"], "nothing of the project is left")
+        XCTAssertFalse(pool.loadOrganization().hasOwnDrivesOrModels("wetterstation"))
+        XCTAssertEqual(pool.drives(project: "wetterstation").sources[.pruefen], .global)
+
+        // a reviewer equal to the one for all projects goes too; another planned role stays
+        _ = try pool.setProjectDrive("agy", role: .bauen, project: "wetterstation", installed: [])
+        _ = try pool.setProjectDrive("codex", role: .pruefen, project: "wetterstation", installed: [])
+        _ = try pool.setProjectDrive("agy", role: .planen, project: "wetterstation", installed: [])
+        _ = try pool.setProjectDrive(nil, role: .bauen, project: "wetterstation", installed: [])
+        XCTAssertEqual(pool.loadOrganization().drives.perProject["wetterstation"], [.planen: "agy"])
+
+        // a reviewer of its own that still deviates stays
+        let pool2 = try writeOrganize(#"{"cli":{"develop":"codex","review":"agy"},"kiJeProjekt":{"wetterstation":{"bauen":"agy","pruefen":"claude"}}}"#)
+        _ = try pool2.setProjectDrive(nil, role: .bauen, project: "wetterstation", installed: [])
+        XCTAssertEqual(pool2.loadOrganization().drives.perProject["wetterstation"], [.pruefen: "claude"])
+    }
+
     func testAReviewerOfTheProjectBuildersVendorIsRefused() throws {
         let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"kiJeProjekt":{"wetterstation":{"bauen":"codex","pruefen":"claude"}}}"#)
         let bytes = try organizeBytes()

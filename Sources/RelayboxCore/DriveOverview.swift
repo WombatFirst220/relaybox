@@ -209,6 +209,12 @@ public enum DriveMessages {
         "Gespeichert: \(name(project)) nutzt für \(role.label) wieder die KI aller Projekte (\(global.label))."
     }
 
+    /// Said after the builder of `project` went back to the one for all projects and the project's reviewer entry went
+    /// along (`TaskPool.reviewerEntryIsSpare`).
+    public static func reviewerBackToGlobal(reviewer: DriveName) -> String {
+        "Prüfen läuft dort wieder wie in allen Projekten (\(reviewer.label))."
+    }
+
     /// The reviewer was switched in the project's step of setting the builder.
     public static func reviewerSwitchedInProject(from old: DriveKind, to new: DriveKind, developer: DriveKind,
                                                  project: String) -> String {

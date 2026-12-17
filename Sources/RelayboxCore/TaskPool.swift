@@ -419,7 +419,8 @@ public final class TaskPool: Sendable {
     }
 
     /// Enters `raw` as the AI of `role` in `project` (`kiJeProjekt`); nil removes the entry (the project uses the AI for
-    /// all projects again; for `doku` also `bau-ki`: the project's builder documents). An AI the role's rule forbids →
+    /// all projects again; for `doku` also `bau-ki`: the project's builder documents) – for `bauen` also a reviewer entry
+    /// that changes nothing any more (`reviewerEntryIsSpare`). An AI the role's rule forbids →
     /// `PoolError.invalidDrive`, nothing written. Setting `bauen` to
     /// an AI the project's reviewer may not check also enters a new reviewer for the project in the same step (the
     /// first allowed one that is `installed`, as `CLIDriveConfig.settingDevelop`) and returns it; `cli` stays untouched.
@@ -432,6 +433,9 @@ public final class TaskPool: Sendable {
             let base = DriveChoice.effective(cli: org.cli, project: project, settings: org.drives)
             guard let raw else {
                 Self.setNested(&raw0, [Self.drivesPerProjectKey, project, role.rawValue], nil)
+                if role == .bauen, Self.reviewerEntryIsSpare(Self.decodeOrganization(raw0), project: project) {
+                    Self.setNested(&raw0, [Self.drivesPerProjectKey, project, DriveRole.pruefen.rawValue], nil)
+                }
                 return
             }
             if let problem = DriveChoice.problem(setting: role, to: raw, base: base) { throw PoolError.invalidDrive(problem) }
@@ -450,6 +454,20 @@ public final class TaskPool: Sendable {
             }
         }
         return switchedReviewer
+    }
+
+    /// After the project's builder went back to the one for all projects: a reviewer entered for the project (often by
+    /// Relaybox itself when the builder was set, decision 84) that now changes nothing – the reviewer for all projects –
+    /// or that the rule would switch anyway (`.adjusted`) goes along; otherwise the project would still deviate.
+    static func reviewerEntryIsSpare(_ org: Organization, project: String) -> Bool {
+        guard let stored = org.drives.perProject[project]?[.pruefen], let kind = DriveKind.fromCLI(stored), kind != .copilot
+        else { return false }
+        let after = DriveChoice.effective(cli: org.cli, project: project, settings: org.drives)
+        switch after.sources[.pruefen] {
+        case .adjusted?: return true
+        case .project?: return kind == org.cli.effectiveReview(developedWith: org.cli.develop)
+        default: return false
+        }
     }
 
     /// Removes every AI and model entered for `project` (`kiJeProjekt` and `modelleJeProjekt`, also entries this version
