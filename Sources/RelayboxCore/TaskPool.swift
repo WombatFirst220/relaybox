@@ -437,6 +437,9 @@ public final class TaskPool: Sendable {
         /// Writing, deleting or moving a pool file started but didn't end in time (name): whether it was done is open –
         /// the run is `stalled`, and there is no second try (the given-up thread may still write).
         case writeUnclear(String)
+        /// Another program held the file open through every try of `PoolFile.writeAtomically` (name) – only under
+        /// Windows; the old file is unchanged.
+        case fileInUse(String)
         /// An AI that can't be entered for a role (the sentence says why) – nothing was written.
         case invalidDrive(String)
         /// A model name of the wrong form (the sentence says why) – nothing was written.
@@ -484,6 +487,8 @@ public final class TaskPool: Sendable {
                 sentence
             case .writeUnclear(let file):
                 PoolPresenceNotice.writeUnclearError(file: file)
+            case .fileInUse(let file):
+                "„\(file)“ ließ sich nicht speichern – ein anderes Programm hält sie gerade offen (Sync-Programm oder Virenscanner?). Bitte gleich nochmal."
             case .notLocal(let file, let service):
                 PoolPresenceNotice.notLocalError(file: file, service: service)
             case .timedOut(let file):
@@ -1880,7 +1885,7 @@ public final class TaskPool: Sendable {
             for item in ideas { md += formatItemLine(item) }
         }
 
-        try? md.write(to: rbDir.appendingPathComponent("backlog.md"), atomically: true, encoding: .utf8)
+        try? PoolFile.writeAtomically(Data(md.utf8), to: rbDir.appendingPathComponent("backlog.md"))
 
         Self.excludeBacklogMirror(in: projectDir)
     }
@@ -1912,7 +1917,7 @@ public final class TaskPool: Sendable {
             let current = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             guard !listed(current) else { return }
             let sep = TextLines.endsWithLineEnd(current) ? "" : "\n"
-            try? (current + sep + entry + "\n").write(to: url, atomically: true, encoding: .utf8)
+            try? PoolFile.writeAtomically(Data((current + sep + entry + "\n").utf8), to: url)
         }
         let project = URL(fileURLWithPath: projectDir)
         let localExclude = project.appendingPathComponent(".git/info/exclude")

@@ -145,7 +145,7 @@ public enum Trash {
         let infoURL = infoDir.appendingPathComponent(name + ".trashinfo")
         let target = filesDir.appendingPathComponent(name)
         do {
-            try info.write(to: infoURL, atomically: true, encoding: .utf8)
+            try PoolFile.writeAtomically(Data(info.utf8), to: infoURL)
         } catch {
             return .left("Papierkorb-Eintrag nicht schreibbar: \(error.localizedDescription)")
         }

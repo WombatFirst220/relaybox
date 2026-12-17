@@ -930,7 +930,7 @@ extension PoolFile {
             }
             beforeWriteHook?(url)
             do {
-                try data.write(to: url, options: .atomic)
+                try writeAtomically(data, to: url)
             } catch {
                 throw changeError(error, url, root: root)
             }
@@ -1072,6 +1072,94 @@ extension PoolFile {
             return TaskPool.PoolError.notLocal(url.lastPathComponent, datalessService(url, root: root, memo: nil))
         }
         return error
+    }
+}
+
+// MARK: - Writing atomically – the one place
+
+/// A Windows system error code (`GetLastError`) from writing a file – e.g. `ERROR_SHARING_VIOLATION` (32).
+public struct WindowsFileError: Error, Equatable, Sendable {
+    public let code: UInt32
+    public init(code: UInt32) { self.code = code }
+}
+
+extension PoolFile {
+    /// The waits before the second, third and fourth try of `writeAtomically` when the file is in use.
+    static let inUseRetryDelays: [TimeInterval] = [0.05, 0.15, 0.4]
+
+    /// Tests only: replaces one try of `writeAtomically` (on every system the Windows case can be played).
+    nonisolated(unsafe) static var atomicAttemptHook: (@Sendable (Data, URL) throws -> Void)?
+
+    /// Writes a file atomically – the one place for that, for pool files (inside `write`, after the checks there) and
+    /// for files of this machine (configuration, `.git/info/exclude`, the backlog mirror, the trash, the copy of a
+    /// shared backlog). Pool files never come here directly – only through `write`.
+    ///
+    /// Under Windows a sync program or virus scanner may hold the file open for a moment (`ERROR_SHARING_VIOLATION`,
+    /// `ERROR_ACCESS_DENIED`): then it is tried again up to three times, after 50, 150 and 400 ms. When the last try
+    /// fails too: `PoolError.fileInUse` – the old file is unchanged. macOS and Linux: one try, as always (no error there
+    /// counts as „in use“); the bytes written are the same as before.
+    public static func writeAtomically(_ data: Data, to url: URL) throws {
+        try writeAtomically(data, to: url, delays: inUseRetryDelays, attempt: atomicAttemptHook ?? atomicAttempt,
+                            sleep: { Thread.sleep(forTimeInterval: $0) })
+    }
+
+    /// `writeAtomically` with the waits, one try and the waiting injected.
+    static func writeAtomically(_ data: Data, to url: URL, delays: [TimeInterval],
+                                attempt: (Data, URL) throws -> Void, sleep: (TimeInterval) -> Void) throws {
+        var waits = delays[...]
+        while true {
+            do {
+                try attempt(data, url)
+                return
+            } catch where isInUse(error) {
+                guard let wait = waits.popFirst() else { throw TaskPool.PoolError.fileInUse(url.lastPathComponent) }
+                sleep(wait)
+            }
+        }
+    }
+
+    /// True for an error that says another program holds the file open – only Windows reports it like that.
+    static func isInUse(_ error: Error) -> Bool {
+        if let windows = error as? WindowsFileError { return isInUse(windowsCode: windows.code) }
+        #if os(Windows)
+        // Foundation names the system's code as the error or as its underlying error [unbelegt – RF-35 (c)]
+        var current: NSError? = error as NSError
+        while let ns = current {
+            if ns.domain.contains("Windows") || ns.domain.contains("Win32"),
+               isInUse(windowsCode: UInt32(truncatingIfNeeded: ns.code)) { return true }
+            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        #endif
+        return false
+    }
+
+    /// `ERROR_SHARING_VIOLATION` (32) and `ERROR_ACCESS_DENIED` (5): the file is held open by another program (when
+    /// replacing a file, Windows also says „access denied“ for a file opened without `FILE_SHARE_DELETE`).
+    static func isInUse(windowsCode code: UInt32) -> Bool {
+        code == 32 || code == 5
+    }
+
+    /// One try. POSIX: Foundation's atomic write (a temporary file next to it, then renamed – as always). Windows: a
+    /// temporary file next to it, then `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`, so the
+    /// system's error code is known; the temporary file is removed when that fails [unbelegt – RF-35 (c)].
+    private static func atomicAttempt(_ data: Data, _ url: URL) throws {
+        #if os(Windows)
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        try data.write(to: temp)
+        let source = PathRules.windowsNativePath(temp.path)
+        let target = PathRules.windowsNativePath(url.path)
+        let flags = DWORD(truncatingIfNeeded: MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        let moved = source.withCString(encodedAs: UTF16.self) { from in
+            target.withCString(encodedAs: UTF16.self) { to in MoveFileExW(from, to, flags) }
+        }
+        guard moved else {
+            let code = UInt32(GetLastError())
+            try? FileManager.default.removeItem(at: temp)
+            throw WindowsFileError(code: code)
+        }
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
     }
 }
 

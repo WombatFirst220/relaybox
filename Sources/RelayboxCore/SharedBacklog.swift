@@ -694,7 +694,7 @@ extension SharedBacklog {
     public static func originFile(copy: URL) -> URL { siblingFile(of: copy, suffix: "herkunft") }
 
     static func writeOrigin(_ remote: String, copy: URL) throws {
-        try Data((normalizedRemote(remote) + "\n").utf8).write(to: originFile(copy: copy), options: .atomic)
+        try PoolFile.writeAtomically(Data((normalizedRemote(remote) + "\n").utf8), to: originFile(copy: copy))
     }
 
     /// Notes the time of the last successful carrying in the copy (`relaybox.backlog.lastSync`).
@@ -1600,7 +1600,7 @@ extension SharedBacklog {
 
         // (e) only now move the branch (noted, so a crash in it is repaired by the next run)
         let note = mergeNoteFile(in: copy)
-        try Data("\(ours)\n\(merged)\n".utf8).write(to: note, options: .atomic)
+        try PoolFile.writeAtomically(Data("\(ours)\n\(merged)\n".utf8), to: note)
         try afterMergeCommitHook?()
         let reset = git(["reset", "--quiet", "--hard", merged], in: copy)
         guard reset.ok else { throw MergeError(GitSync.errorReason(reset.stderr)) }

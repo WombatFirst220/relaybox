@@ -1164,7 +1164,7 @@ public struct RelayboxConfig: Equatable, Sendable {
             }
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        try PoolFile.writeAtomically(Data((lines.joined(separator: "\n") + "\n").utf8), to: url)
     }
 
     public func save(to url: URL? = RelayboxConfig.configURL) throws {
