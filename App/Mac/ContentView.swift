@@ -12,6 +12,8 @@ struct ContentView: View {
     @State private var escapeMonitor: Any?
     /// The project „Aus Relaybox entfernen …“ asks about (nil: no question open).
     @State private var projectToRemove: ProjectEntry?
+    /// The project whose sheet „KI und Modelle für dieses Projekt …“ is open (nil: none).
+    @State private var drivesSheetProject: String?
 
     private var collapsedSet: Set<String> {
         Set(collapsedRaw.split(separator: "\n").map(String.init))
@@ -274,6 +276,9 @@ struct ContentView: View {
         .sheet(isPresented: $showNewCategory) {
             NewCategorySheet(name: $newCategoryName, onCancel: { showNewCategory = false }, onCreate: createCategory)
         }
+        .sheet(isPresented: Binding(get: { drivesSheetProject != nil }, set: { if !$0 { drivesSheetProject = nil } })) {
+            if let project = drivesSheetProject { ProjectDrivesSheet(project: project) }
+        }
         #if DEBUG
         // a Debug start value (`DebugStart`) opens the settings once, without a click – the values are there once
         // the pool is read
@@ -287,6 +292,10 @@ struct ContentView: View {
             if let name = store.debugRemoveProject {
                 store.debugRemoveProject = nil
                 projectToRemove = store.projects.first { $0.name == name }
+            }
+            if let name = store.debugProjectDrives {
+                store.debugProjectDrives = nil
+                drivesSheetProject = name
             }
         }
         #endif
@@ -455,6 +464,13 @@ struct ContentView: View {
                     }
                 }
             }
+            Divider()
+            let ownDrives = store.organization.hasOwnDrivesOrModels(project.name)
+            Button(ownDrives ? "KI und Modelle für dieses Projekt … ●" : "KI und Modelle für dieses Projekt …") {
+                drivesSheetProject = project.name
+            }
+            .help(ownDrives ? "Dieses Projekt nutzt eigene KIs oder Modelle"
+                            : "KI und Modell je Rolle nur für dieses Projekt anders einstellen")
             Divider()
             Button("Archivieren …") {
                 Task { await store.prepareArchive(project) }

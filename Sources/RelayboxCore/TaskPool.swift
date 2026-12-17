@@ -297,15 +297,7 @@ public final class TaskPool: Sendable {
             }
         }
         // its models and AIs go with it (archiving keeps them: a reactivated project has them again)
-        let raw = try readOrganizationRaw()
-        if (raw[Self.modelsPerProjectKey] as? [String: Any])?[name] != nil
-            || (raw[Self.drivesPerProjectKey] as? [String: Any])?[name] != nil {
-            try updateOrganizationRaw { raw in
-                for key in [Self.modelsPerProjectKey, Self.drivesPerProjectKey] {
-                    Self.setNested(&raw, [key, name], nil)
-                }
-            }
-        }
+        try resetProjectSettings(project: name)
         return true
     }
 
@@ -457,6 +449,19 @@ public final class TaskPool: Sendable {
             }
         }
         return switchedReviewer
+    }
+
+    /// Removes every AI and model entered for `project` (`kiJeProjekt` and `modelleJeProjekt`, also entries this version
+    /// doesn't know) – the project uses the settings for all projects again. Nothing is written when it has none.
+    public func resetProjectSettings(project: String) throws {
+        let raw = try readOrganizationRaw()
+        guard (raw[Self.modelsPerProjectKey] as? [String: Any])?[project] != nil
+            || (raw[Self.drivesPerProjectKey] as? [String: Any])?[project] != nil else { return }
+        try updateOrganizationRaw { raw in
+            for key in [Self.modelsPerProjectKey, Self.drivesPerProjectKey] {
+                Self.setNested(&raw, [key, project], nil)
+            }
+        }
     }
 
     /// Enters the model of `role` for the AI `drive` (its short name: `claude`, `codex`, `agy`, `copilot`,

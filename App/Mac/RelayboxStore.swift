@@ -126,6 +126,8 @@ final class RelayboxStore {
     var debugOpenNewCategory = false
     /// Project whose „Aus Relaybox entfernen …“ question a Debug start value opens (`DebugStart`). Nil in Release.
     var debugRemoveProject: String?
+    /// Project whose sheet „KI und Modelle für dieses Projekt …“ a Debug start value opens (`DebugStart`). Nil in Release.
+    var debugProjectDrives: String?
     /// Items (`V-1`, `B-2`) a Debug start value marks on the first board shown (`DebugStart`). Always nil in Release.
     var debugMarks: [String]?
     /// Filter text a Debug start value puts into the first board shown (`DebugStart`). Always nil in Release.
@@ -268,12 +270,100 @@ final class RelayboxStore {
     /// The first search for the AI CLIs is done: only then does an empty `installedDrives` mean „none found“.
     private(set) var drivesChecked = false
 
-    /// The AI every „Mit KI bearbeiten“/„KI starten“ button starts: the one set for building when it is installed,
-    /// otherwise the first installed one; with none found the one set – `rb` in the Terminal may still find it (the
-    /// app sees fewer search paths) and says so if not.
-    var preferredDrive: DriveKind {
-        let set = organization.cli.develop
+    /// The AI every „Mit KI bearbeiten“/„KI starten“ button of `project` starts: the project's build AI when it is
+    /// installed, otherwise the first installed one; with none found the one set – `rb` in the Terminal may still find
+    /// it (the app sees fewer search paths) and says so if not.
+    func preferredDrive(for project: String) -> DriveKind {
+        let set = drives(for: project).config.develop
         return installedDrives.contains(set) ? set : (installedDrives.first ?? set)
+    }
+
+    /// What `rb` gets to start the build AI of `project` (with `item`): the AI by name – or, when the project enters a
+    /// build AI that can't be used, `rb start`, which says so in the Terminal and starts nothing (never another AI
+    /// silently).
+    func startArgs(for project: String, item: String? = nil) -> [String] {
+        let first = drives(for: project).problem(.bauen) == nil ? preferredDrive(for: project).cliSlug : "start"
+        return [first] + (item.map { [$0] } ?? [])
+    }
+
+    // MARK: - AIs and models per role and project (like `rb antriebe`)
+
+    /// The AIs for all projects, all rules applied – from the settings read last (nothing is read here).
+    var globalDrives: EffectiveDrives {
+        DriveChoice.effective(cli: organization.cli, project: nil, settings: organization.drives)
+    }
+
+    /// The AIs that apply in `project`: the function `TaskPool.drives(project:)` calls, on the settings read last – the
+    /// main thread never reads the pool.
+    func drives(for project: String) -> EffectiveDrives {
+        DriveChoice.effective(cli: organization.cli, project: project, settings: organization.drives)
+    }
+
+    /// The projects (in the order of the list) that enter AIs or models of their own.
+    var projectsWithOwnDrives: [String] {
+        projects.map(\.name).filter { organization.hasOwnDrivesOrModels($0) }
+    }
+
+    /// Like `rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]`: enters the model of `role`
+    /// for the AI `drive` (its short name). nil removes the entry, `""` (only with a project) is the AI's own default.
+    /// Returns why it wasn't saved (nil: saved); for all projects the sentence also goes to `settingsError`.
+    func setModel(role: DriveRole, drive: String, model: String?, project: String? = nil) async -> String? {
+        guard let pool else { return nil }
+        let outcome = await inBackground { Result { try pool.setModel(model, role: role, drive: drive, project: project) } }
+        reloadItems(of: [], organization: true)
+        return settingsOutcome(outcome, inSettings: project == nil)
+    }
+
+    /// Like `rb antriebe setzen doku <KI|bau-ki>` for all projects: nil = the builder documents.
+    func setDocumentDrive(_ value: DriveKind?) {
+        changeOrganization { $0.cli.document = value }
+    }
+
+    /// Like `rb antriebe setzen <Rolle> <KI|wie-alle> -p <Projekt>`: `drive` is the AI's short name (for `doku` also
+    /// `bau-ki`), nil removes the project's entry. Setting `bauen` switches a reviewer of the same vendor in the same step
+    /// (returned as `switched`). `error`: why nothing was saved.
+    func setProjectDrive(role: DriveRole, project: String, drive: String?) async -> (error: String?, switched: DriveKind?) {
+        guard let pool else { return (nil, nil) }
+        let installed = installedDrives
+        let outcome = await inBackground {
+            Result { try pool.setProjectDrive(drive, role: role, project: project, installed: installed) }
+        }
+        reloadItems(of: [], organization: true)
+        let switched = (try? outcome.get()) ?? nil
+        return (settingsOutcome(outcome.map { _ in () }, inSettings: false), switched)
+    }
+
+    /// „Alle zurücksetzen“ in the sheet of a project: every AI and model of the project goes (`rb antriebe … wie-alle`
+    /// for each). Returns why it wasn't saved.
+    func resetProjectDrives(project: String) async -> String? {
+        guard let pool else { return nil }
+        let outcome = await inBackground { Result { try pool.resetProjectSettings(project: project) } }
+        reloadItems(of: [], organization: true)
+        return settingsOutcome(outcome, inSettings: false)
+    }
+
+    /// nil when saved; otherwise the sentence (in the settings also next to the AI roles and as a toast).
+    private func settingsOutcome<T>(_ outcome: Result<T, Error>, inSettings: Bool) -> String? {
+        switch outcome {
+        case .success:
+            if inSettings { settingsError = nil }
+            return nil
+        case .failure(let error):
+            // a wrong model name or a forbidden AI is said as it is; otherwise the pool couldn't be written
+            if case TaskPool.PoolError.invalidModel = error { return error.localizedDescription }
+            if case TaskPool.PoolError.invalidDrive = error { return error.localizedDescription }
+            let text = Self.saveFailed("Konnte Einstellungen nicht speichern", error, suffix: " – ist der Pool-Ordner erreichbar?")
+            if inSettings {
+                settingsError = text
+                showToast(text)
+            }
+            return text
+        }
+    }
+
+    /// An AI in the „Mit KI bearbeiten“/„Andere KI wählen“ menus: the project's build AI is marked.
+    static func driveMenuTitle(_ kind: DriveKind, builder: EffectiveDrives) -> String {
+        builder.problem(.bauen) == nil && kind == builder.config.develop ? "\(kind.label) (Bau-KI)" : kind.label
     }
 
     /// The AIs the „Mit KI bearbeiten“ menus offer: the installed ones – or, with none found, all of them.

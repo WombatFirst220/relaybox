@@ -352,3 +352,10 @@ public enum DriveChoice {
         "Unbekannte KI „\(shown(raw))“. Erlaubt: \(CLIArguments.driveNames)."
     }
 }
+
+extension Organization {
+    /// `project` enters an AI or a model of its own (`kiJeProjekt`, `modelleJeProjekt` – entries this version reads).
+    public func hasOwnDrivesOrModels(_ project: String) -> Bool {
+        drives.perProject[project] != nil || models.perProject[project] != nil
+    }
+}

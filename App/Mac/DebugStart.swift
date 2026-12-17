@@ -47,6 +47,8 @@ import RelayboxCore
 ///   `fenster` writes which main windows are on screen and whether the app is in front. Each step is logged on
 ///   stderr. Shortcuts with Shift don't arrive as made here (the menu matches against the real Shift key) – use
 ///   `menue:` for them.
+/// - `RELAYBOX_DEBUG_MODELLE` = `1` | `projekt` – the settings on the tab „KI & Terminal“ (AIs and models per role),
+///   or with `projekt` the sheet „KI und Modelle für dieses Projekt …“ of the first project
 /// - `RELAYBOX_DEBUG_ERSCHEINUNG` = `hell` | `dunkel` – the app in light or dark mode, whatever the system uses (for
 ///   window pictures in both modes without switching the Mac)
 /// - `RELAYBOX_DEBUG_MELDUNG` = text – shown as a toast 1.5 s after the start (as any message of the app would be:
@@ -117,6 +119,16 @@ enum DebugStart {
                         store.debugLayout = next
                     }
                 }
+            }
+        }
+
+        if let models = value("RELAYBOX_DEBUG_MODELLE") {
+            switch models.lowercased() {
+            case "1": store.debugSettingsTab = "ki"
+            case "projekt":
+                if let first = store.projects.first { store.debugProjectDrives = first.name }
+                else { report("RELAYBOX_DEBUG_MODELLE=projekt: kein Projekt im Pool") }
+            default: report("RELAYBOX_DEBUG_MODELLE: „\(models)“ – erwartet 1 oder projekt")
             }
         }
 

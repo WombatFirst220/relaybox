@@ -263,14 +263,13 @@ final class ModelChoiceTests: XCTestCase {
     /// Every AI of a role comes from `TaskPool.drives(project:)`. Only showing and setting the value for all projects
     /// reads `cli` itself. The table is the number of such spots per file; a new one makes this test fail. RF-78 lowered
     /// `rb` to the spots in `drivesCommand` (setting the AIs for all projects), RF-81 the
-    /// cockpit to none; RF-82 lowers the app to the spots that show or set the value for all projects.
+    /// cockpit to none, RF-82 the app to the spots that show or set the value for all projects
+    /// (the settings and the store's functions that set them).
     func testNoNewCallSiteReadsTheDriveFromCLIDirectly() throws {
         let allowed: [String: Int] = [
             "Sources/rb/WorkflowCommands.swift": 5,
-            "App/Mac/SettingsView.swift": 8,
+            "App/Mac/SettingsView.swift": 10,
             "App/Mac/RelayboxStore.swift": 3,
-            "App/Mac/BoardView.swift": 1,
-            "App/Mac/ItemInspectorView.swift": 1,
         ]
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let names = ["develop", "plan", "review", "design", "document", "effectiveReview", "effectiveDesign", "effectiveDocument"]

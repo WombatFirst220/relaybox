@@ -75,18 +75,22 @@ struct ItemInspectorView: View {
 
                     if let proj = projectEntry {
                         let local = store.isLocal(proj)
+                        let drives = store.drives(for: proj.name)
+                        let drive = store.preferredDrive(for: proj.name)
 
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 SplitMenuButton(menuName: "Andere KI wählen", prominent: true) {
-                                    store.runRB(project: proj, args: [store.preferredDrive.cliSlug, item.tag])
+                                    store.runRB(project: proj, args: store.startArgs(for: proj.name, item: item.tag))
                                 } label: {
                                     Label("Mit KI bearbeiten", systemImage: "terminal")
-                                        .help(local ? "Mit \(store.preferredDrive.label) bearbeiten (\(item.tag))"
+                                        .help(local ? (drives.problem(.bauen) ?? "Mit \(drive.label) bearbeiten (\(item.tag))")
                                                     : RelayboxStore.notLocalHelp)
                                 } menu: {
                                     ForEach(store.offeredDrives) { k in
-                                        Button(k.label) { store.runRB(project: proj, args: [k.cliSlug, item.tag]) }
+                                        Button(RelayboxStore.driveMenuTitle(k, builder: drives)) {
+                                            store.runRB(project: proj, args: [k.cliSlug, item.tag])
+                                        }
                                     }
                                     if store.drivesChecked && store.installedDrives.isEmpty {
                                         Divider()
@@ -112,7 +116,7 @@ struct ItemInspectorView: View {
                                     store.runRB(project: proj, args: ["design", item.tag])
                                 } label: { Label("Design", systemImage: "paintbrush") }
                                 .controlSize(.small)
-                                .help(local ? "Entwurf mit \(store.organization.cli.effectiveDesign.label)"
+                                .help(local ? "Entwurf mit \(drives.config.effectiveDesign.label)"
                                             : RelayboxStore.notLocalHelp)
                             }
                         }

@@ -772,12 +772,33 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertNil(json["kiJeProjekt"])
     }
 
+    func testResettingAProjectRemovesOnlyItsEntries() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"modelle":{"bauen":{"claude":"opus"}},"modelleJeProjekt":{"wetterstation":{"bauen":{"codex":"x"},"zaubern":{"a":"b"}},"andere":{"planen":{"claude":""}}},"kiJeProjekt":{"wetterstation":{"bauen":"codex","neu":"y"}}}"#)
+        let before = try organizeJSON()
+        XCTAssertTrue(pool.loadOrganization().hasOwnDrivesOrModels("wetterstation"))
+        XCTAssertTrue(pool.loadOrganization().hasOwnDrivesOrModels("andere"))
+        XCTAssertFalse(pool.loadOrganization().hasOwnDrivesOrModels("rezeptbuch"))
+        try pool.resetProjectSettings(project: "wetterstation")
+        let json = try organizeJSON()
+        XCTAssertNil((json["modelleJeProjekt"] as? [String: Any])?["wetterstation"], "also entries this version doesn't know")
+        XCTAssertNotNil((json["modelleJeProjekt"] as? [String: Any])?["andere"])
+        XCTAssertNil(json["kiJeProjekt"], "the empty level goes")
+        XCTAssertEqual(try canonical(json["cli"]), try canonical(before["cli"]))
+        XCTAssertEqual(try canonical(json["modelle"]), try canonical(before["modelle"]))
+        XCTAssertFalse(pool.loadOrganization().hasOwnDrivesOrModels("wetterstation"))
+        // nothing entered: nothing is written
+        let bytes = try organizeBytes()
+        try pool.resetProjectSettings(project: "rezeptbuch")
+        XCTAssertEqual(try organizeBytes(), bytes)
+    }
+
     func testOnlineOnlyOrganizeJSONIsNeverWrittenForModelsOrDrives() throws {
         let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"}}"#)
         let bytes = try organizeBytes()
         PoolFile.presenceOverride = { $0.lastPathComponent == "organize.json" ? .onlineOnly(.oneDrive) : nil }
         XCTAssertThrowsError(try pool.setModel("opus", role: .bauen, drive: "claude", project: nil))
         XCTAssertThrowsError(try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: []))
+        XCTAssertThrowsError(try pool.resetProjectSettings(project: "wetterstation"))
         PoolFile.presenceOverride = nil
         XCTAssertEqual(try organizeBytes(), bytes)
     }

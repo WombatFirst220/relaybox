@@ -117,6 +117,11 @@ final class DriveOverviewTests: XCTestCase {
         XCTAssertEqual(DriveMessages.projectDeviates("wetterstation"), "wetterstation weicht ab – ansehen: rb antriebe -p wetterstation")
         XCTAssertEqual(DriveMessages.unknownRole("zaubern"), "Unbekannte Rolle „zaubern“. Möglich: bauen, planen, pruefen, design, doku.")
         XCTAssertEqual(DriveMessages.unknownProject("x"), "Unbekanntes Projekt „x“.")
+        // the app's settings: which projects deviate
+        XCTAssertNil(DriveMessages.projectsDeviatingNote([]))
+        XCTAssertEqual(DriveMessages.projectsDeviatingNote(["wetterstation"]), "Abweichend zurzeit: wetterstation.")
+        XCTAssertEqual(DriveMessages.projectsDeviatingNote(["a", "b", "c"]), "Abweichend zurzeit: a, b, c.")
+        XCTAssertEqual(DriveMessages.projectsDeviatingNote(["a", "b", "c", "d", "e"]), "Abweichend zurzeit: a, b, c und 2 weitere.")
     }
 
     func testModelSentences() throws {

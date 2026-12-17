@@ -151,7 +151,7 @@ struct BoardView: View {
         // never read as an option of `rb bild`; the AI is the core's design AI (GPT, Gemini or Claude Design – never
         // plain Claude Code)
         .sheet(isPresented: $showAssetSheet) {
-            AssetSheet(projectName: project.name, designDrive: store.organization.cli.effectiveDesign) { text in
+            AssetSheet(projectName: project.name, designDrive: store.drives(for: project.name).config.effectiveDesign) { text in
                 store.runRB(project: project, args: ["bild", CLIArguments.endOfOptions, text])
             }
         }
@@ -252,16 +252,20 @@ struct BoardView: View {
     /// „KI starten“, „Aktionen“, „Neu“ and the „…“ menu. Compact: symbols only, the text as tooltip and for VoiceOver.
     private func actionButtons(compact: Bool) -> some View {
         let local = store.isLocal(project)
+        let drive = store.preferredDrive(for: project.name)
+        let builder = store.drives(for: project.name)
         return HStack(spacing: 8) {
             SplitMenuButton(menuName: "Andere KI wählen", prominent: true) {
-                store.runRB(project: project, args: [store.preferredDrive.cliSlug])
+                store.runRB(project: project, args: store.startArgs(for: project.name))
             } label: {
                 headerLabel("KI starten", systemImage: "terminal", compact: compact)
-                    .help(local ? "\(store.preferredDrive.label) starten" : RelayboxStore.notLocalHelp)
+                    .help(local ? (builder.problem(.bauen) ?? "\(drive.label) starten") : RelayboxStore.notLocalHelp)
                     .accessibilityLabel("KI starten")
             } menu: {
                 ForEach(store.offeredDrives) { kind in
-                    Button(kind.label) { store.runRB(project: project, args: [kind.cliSlug]) }
+                    Button(RelayboxStore.driveMenuTitle(kind, builder: builder)) {
+                        store.runRB(project: project, args: [kind.cliSlug])
+                    }
                 }
                 noDriveFoundNote
             }
@@ -353,7 +357,7 @@ struct BoardView: View {
     }
 
     /// Under the AI list of „KI starten“ when the app found none of them (the buttons stay usable: see
-    /// `RelayboxStore.preferredDrive`).
+    /// `RelayboxStore.preferredDrive(for:)`).
     @ViewBuilder private var noDriveFoundNote: some View {
         if store.drivesChecked && store.installedDrives.isEmpty {
             Divider()
@@ -636,9 +640,9 @@ struct BoardView: View {
     @ViewBuilder private func itemActions(_ item: WorkItem) -> some View {
         if item.stage != .done {
             let local = store.isLocal(project)
-            let drive = store.preferredDrive
+            let drive = store.preferredDrive(for: project.name)
             Button {
-                store.runRB(project: project, args: [drive.cliSlug, item.tag])
+                store.runRB(project: project, args: store.startArgs(for: project.name, item: item.tag))
             } label: { RowSymbol(systemName: "terminal", color: .secondary) }
                 .buttonStyle(.borderless).font(.callout)
                 .disabled(!local)

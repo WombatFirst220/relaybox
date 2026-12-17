@@ -240,6 +240,15 @@ public enum DriveMessages {
         "\(name(project)) weicht ab – ansehen: rb antriebe -p \(name(project))"
     }
 
+    /// The app's settings, after „Das gilt für alle Projekte. …“: the projects with AIs or models of their own – at most
+    /// three names, then „und <n> weitere“; nil without any.
+    public static func projectsDeviatingNote(_ projects: [String]) -> String? {
+        guard !projects.isEmpty else { return nil }
+        let shown = projects.prefix(3).map(name).joined(separator: ", ")
+        let more = projects.count > 3 ? " und \(projects.count - 3) weitere" : ""
+        return "Abweichend zurzeit: \(shown)\(more)."
+    }
+
     public static let wieAlleNeedsProject = "„wie-alle“ gibt es nur mit -p <Projekt>."
     public static let switchesForAllProjects = "auto-merge und pruef-befehle gelten für alle Projekte – bitte ohne -p setzen."
     public static func unknownProject(_ raw: String) -> String { "Unbekanntes Projekt „\(DriveChoice.shown(raw))“." }
