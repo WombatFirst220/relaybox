@@ -7,6 +7,7 @@ import Darwin
 import Glibc
 #elseif os(Windows)
 import ucrt
+import WinSDK
 #endif
 
 /// `TaskPool` reading and writing the copy of a shared backlog in the state folder (RF-17) – copies laid out by hand,
@@ -382,9 +383,7 @@ final class SharedBacklogTests: XCTestCase {
         // held by another process (another open file description of the lock file)
         try SharedBacklog.makeBacklogsDir(stateDir: state)
         let lockPath = SharedBacklog.lockFile(project: "wetterstation", stateDir: state).path
-        let fd = open(lockPath, O_RDWR | O_CREAT, 0o600)
-        XCTAssertGreaterThanOrEqual(fd, 0)
-        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        let foreign = try XCTUnwrap(ForeignLock(lockPath))
         let start = Date()
         XCTAssertThrowsError(try SharedBacklog.withLock(project: "wetterstation", stateDir: state, timeout: 0.3) { XCTFail("ran") }) { error in
             guard case TaskPool.PoolError.sharedBacklogBusy("wetterstation") = error else { return XCTFail("\(error)") }
@@ -393,8 +392,7 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.3)
         // another project isn't held
         XCTAssertEqual(try SharedBacklog.withLock(project: "andere", stateDir: state, timeout: 0.3) { 7 }, 7)
-        flock(fd, LOCK_UN)
-        close(fd)
+        foreign.release()
         XCTAssertEqual(try SharedBacklog.withLock(project: "wetterstation", stateDir: state, timeout: 0.3) { 1 }, 1)
     }
 
@@ -426,9 +424,8 @@ final class SharedBacklogTests: XCTestCase {
         let pool = try sharedPool()
         let item = try pool.createItem(project: "wetterstation", title: "x")
         let lockPath = SharedBacklog.lockFile(project: "wetterstation", stateDir: state).path
-        let fd = open(lockPath, O_RDWR | O_CREAT, 0o600)
-        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
-        defer { flock(fd, LOCK_UN); close(fd) }
+        let foreign = try XCTUnwrap(ForeignLock(lockPath))
+        defer { foreign.release() }
         // the private project doesn't wait
         XCTAssertNoThrow(try pool.createItem(project: "privat", title: "y"))
         let start = Date()
@@ -437,6 +434,63 @@ final class SharedBacklogTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), SharedBacklog.lockTimeout - 0.5)
         XCTAssertEqual(pool.loadItem(id: item.id, project: "wetterstation")?.title, "x")
+    }
+
+    func testTheWindowsLockAsksWithoutWaitingAndRetriesOnlyWhenAnotherHoldsIt() {
+        XCTAssertEqual(SharedBacklog.windowsLockFlags, 3)  // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY
+        XCTAssertTrue(SharedBacklog.windowsLockBusy(33))  // ERROR_LOCK_VIOLATION
+        XCTAssertTrue(SharedBacklog.windowsLockBusy(997))  // ERROR_IO_PENDING
+        XCTAssertFalse(SharedBacklog.windowsLockBusy(5))  // ERROR_ACCESS_DENIED – an error, no waiting
+        XCTAssertFalse(SharedBacklog.windowsLockBusy(6))
+    }
+
+    // MARK: every system (RF-43)
+
+    func testAnItemWithUmlautsAndLineBreaksTravelsByteForByteDespiteAutocrlf() throws {
+        // a machine (typically under Windows) that converts line ends everywhere
+        try "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n"
+            .appending("[core]\n\tautocrlf = true\n")
+            .write(to: tmp.appendingPathComponent("gitconfig"), atomically: true, encoding: .utf8)
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Grüße aus Zürich")
+        _ = try anna.pool.update(id: x.id, project: "wetterstation") { $0.details = "Zeile eins\nZeile zwei – äöü ß\n" }
+        XCTAssertTrue(sync(anna).ok)
+        let path = "tasks/\(x.id).json"
+        let annaBytes = try Data(contentsOf: anna.copy.appendingPathComponent(path))
+        XCTAssertFalse(annaBytes.contains(13), "kein \\r in der Datei")
+        XCTAssertEqual(Data(try SharedBacklog.git(["cat-file", "blob", "\(BacklogSetting.defaultBranch):\(path)"], in: server).stdout.utf8),
+                       annaBytes, "auf dem Server byte-gleich")
+
+        let ben = try person("ben-mac", server: server)
+        XCTAssertEqual(try Data(contentsOf: ben.copy.appendingPathComponent(path)), annaBytes, "hin: byte-gleich")
+        XCTAssertEqual(item(ben, x.id)?.details, "Zeile eins\nZeile zwei – äöü ß\n")
+        _ = try ben.pool.update(id: x.id, project: "wetterstation") { $0.title = "Grüße zurück" }
+        XCTAssertTrue(sync(ben).ok)
+        XCTAssertTrue(sync(anna).ok)
+        let benBytes = try Data(contentsOf: ben.copy.appendingPathComponent(path))
+        XCTAssertFalse(benBytes.contains(13))
+        XCTAssertEqual(try Data(contentsOf: anna.copy.appendingPathComponent(path)), benBytes, "zurück: byte-gleich")
+        XCTAssertEqual(item(anna, x.id)?.title, "Grüße zurück")
+        XCTAssertEqual(try git(["status", "--porcelain"], in: anna.copy), "", "nichts gilt als geändert")
+    }
+
+    func testANameThatDoesntWorkOnEverySystemNeverGoesOnTheBranch() throws {
+        let server = try makeServer()
+        let item = WorkItem(number: 1, project: "wetterstation", title: "Regenmesser")
+        for bad in ["a:b.png", "NUL.png", "bild?.png", "skizze. "] {
+            let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: state)
+            let r = SharedBacklog.create(remote: server.path, into: copy, items: [item], features: [],
+                                         attachments: [BacklogAttachment(itemID: item.id, filename: bad, data: Data([1]))],
+                                         project: "wetterstation")
+            XCTAssertFalse(r.ok, bad)
+            XCTAssertTrue(r.message.contains("kein gültiger Name"), r.message)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "keine halbe Kopie: \(bad)")
+            XCTAssertEqual(try git(["branch", "--list"], in: server), "", "nichts auf dem Server: \(bad)")
+        }
+        XCTAssertTrue(SharedBacklog.isBranchName("skizze.png"))
+        XCTAssertTrue(SharedBacklog.isBranchName("Grüße 2.png"))
+        XCTAssertFalse(SharedBacklog.isBranchName("con"))
     }
 
     #if !os(Windows)
@@ -984,10 +1038,27 @@ final class SharedBacklogTests: XCTestCase {
         }
     }
 
+    /// A path as a hook script (`sh` – under Windows the one of Git for Windows) wants it: under Windows with `/` and
+    /// without the `/` Foundation may put in front of the drive (`C:/Users/…`).
+    private func shPath(_ url: URL) -> String {
+        #if os(Windows)
+        return PathRules.windowsNativePath(url.path).replacingOccurrences(of: "\\", with: "/")
+        #else
+        return url.path
+        #endif
+    }
+
+    /// Makes a hook runnable: the executable bit under macOS/Linux; Git for Windows runs a hook by its `#!` line.
+    private func makeExecutable(_ hook: URL) throws {
+        #if !os(Windows)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        #endif
+    }
+
     /// A `pre-receive` hook on the server that slips in a commit of someone else before the upload lands – the first
     /// time only, or every time.
     private func raceHook(on server: URL, everyTime: Bool) throws {
-        let flag = tmp.appendingPathComponent("race-done").path
+        let flag = shPath(tmp.appendingPathComponent("race-done"))
         let script = """
         #!/bin/sh
         \(everyTime ? "" : "[ -e '\(flag)' ] && exit 0\ntouch '\(flag)'")
@@ -1001,10 +1072,9 @@ final class SharedBacklogTests: XCTestCase {
         """
         let hook = server.appendingPathComponent("hooks/pre-receive")
         try script.write(to: hook, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        try makeExecutable(hook)
     }
 
-    #if !os(Windows)
     func testSomeoneFasterMeansAnotherRoundAndAfterThreeRoundsLater() throws {
         let server = try makeServer()
         let anna = try person("anna-mac", server: server, creates: true)
@@ -1034,14 +1104,13 @@ final class SharedBacklogTests: XCTestCase {
         let hook = server.appendingPathComponent("hooks/update")
         try "#!/bin/sh\necho 'TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.' >&2\nexit 1\n"
             .write(to: hook, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        try makeExecutable(hook)
         let r = sync(anna)
         XCTAssertEqual(r.issue, .rejected, r.message)
         XCTAssertEqual(r.reason, "TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.")
         XCTAssertTrue(r.message.contains("(TF402455: Pushes to this branch are not permitted;"), r.message)
         XCTAssertEqual(r.pending, 1)
     }
-    #endif
 
     func testWithoutTheServerEverythingWaitsAndIsCarriedLater() throws {
         let server = try makeServer()
@@ -1894,14 +1963,13 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertTrue(try git(["show", "\(BacklogSetting.defaultBranch):tasks/\(before[2].id).json"], in: server).contains("\"zukunft\""))
     }
 
-    #if !os(Windows)
     func testAnUploadTheServerRefusesChangesNothing() throws {
         let server = try makeServer()
         let pool = try privatePool("anna-mac", server: server)
         try fill(pool)
         let hook = server.appendingPathComponent("hooks/pre-receive")
         try "#!/bin/sh\necho 'nicht erlaubt' >&2\nexit 1\n".write(to: hook, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        try makeExecutable(hook)
         let poolBefore = try snapshot(pool.rootURL)
         let p = try plan(pool)
         let r = SharedBacklog.adopt(plan: p, pool: pool, date: day)
@@ -1912,7 +1980,6 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: p.copy.path), "no half copy left")
         XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.originFile(copy: p.copy).path))
     }
-    #endif
 
     func testThereAndBackAgain() throws {
         let server = try makeServer()
@@ -2483,5 +2550,55 @@ private final class ResultBox: @unchecked Sendable {
     var value: BacklogSyncResult? {
         get { lock.lock(); defer { lock.unlock() }; return stored }
         set { lock.lock(); stored = newValue; lock.unlock() }
+    }
+}
+
+/// Holds the lock file of a shared backlog like another process: another open file (POSIX `flock`, Windows
+/// `LockFileEx` on its own handle – Windows locks belong to the handle).
+private final class ForeignLock {
+    #if os(Windows)
+    private var handle: HANDLE?
+    #else
+    private var fd: Int32 = -1
+    #endif
+
+    init?(_ path: String) {
+        #if os(Windows)
+        let native = PathRules.windowsNativePath(path)
+        let access = DWORD(truncatingIfNeeded: GENERIC_READ) | DWORD(truncatingIfNeeded: GENERIC_WRITE)
+        let share = DWORD(truncatingIfNeeded: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        let opened = native.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, access, share, nil, DWORD(truncatingIfNeeded: OPEN_ALWAYS), DWORD(truncatingIfNeeded: FILE_ATTRIBUTE_NORMAL), nil)
+        }
+        guard let opened, opened != INVALID_HANDLE_VALUE else { return nil }
+        var overlapped = OVERLAPPED()
+        guard LockFileEx(opened, DWORD(SharedBacklog.windowsLockFlags), 0, 1, 0, &overlapped) else {
+            CloseHandle(opened)
+            return nil
+        }
+        handle = opened
+        #else
+        fd = open(path, O_RDWR | O_CREAT, 0o600)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return nil
+        }
+        #endif
+    }
+
+    func release() {
+        #if os(Windows)
+        guard let held = handle else { return }
+        var overlapped = OVERLAPPED()
+        _ = UnlockFileEx(held, 0, 1, 0, &overlapped)
+        CloseHandle(held)
+        handle = nil
+        #else
+        guard fd >= 0 else { return }
+        flock(fd, LOCK_UN)
+        close(fd)
+        fd = -1
+        #endif
     }
 }

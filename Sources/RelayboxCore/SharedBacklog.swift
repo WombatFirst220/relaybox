@@ -157,6 +157,13 @@ public enum SharedBacklog {
         return try body()
     }
 
+    /// Whether `part` may become a file or folder name on the backlog branch: safe (`PoolPath.isSafeComponent`) and
+    /// usable on every system (`PathRules.isPortableName`) – a colleague under Windows checks the branch out too, and
+    /// git for Windows refuses `a:b.png` or `NUL.png` there.
+    static func isBranchName(_ part: String) -> Bool {
+        PoolPath.isValidNewName(part)
+    }
+
     /// `<Ordner der Kopie>.<suffix>` next to the copy (`lock`, `herkunft`).
     static func siblingFile(of copy: URL, suffix: String) -> URL {
         copy.deletingLastPathComponent().appendingPathComponent("\(copy.lastPathComponent).\(suffix)")
@@ -209,28 +216,41 @@ public enum SharedBacklog {
         }
     }
 
+    /// `LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY` for `LockFileEx`: exclusive, never waiting inside the call
+    /// (`withLock` waits in its own loop, as with `flock(LOCK_EX | LOCK_NB)`).
+    static let windowsLockFlags: UInt32 = 0x2 | 0x1
+
+    /// Whether a failed `LockFileEx` means „another holds the lock“ (`ERROR_LOCK_VIOLATION`, 33; `ERROR_IO_PENDING`,
+    /// 997, should the handle ever be asynchronous) – then `withLock` tries again; anything else is an error.
+    static func windowsLockBusy(_ code: UInt32) -> Bool {
+        code == 33 || code == 997
+    }
+
     #if os(Windows)
     typealias LockHandle = HANDLE
 
-    /// [unbelegt – nicht auf Windows gebaut; RF-36, RF-47] `CreateFileW` (öffnen oder anlegen, mit anderen teilen) und
-    /// `LockFileEx` ohne Warten auf das erste Byte; `ERROR_LOCK_VIOLATION` heißt: ein anderer hält sie.
+    /// `CreateFileW` (open or create, shared with everyone – the lock is the byte range, not the open) and `LockFileEx`
+    /// on the first byte without waiting. Locks belong to the handle: another handle of this process counts like another
+    /// process. [unbelegt – nicht auf Windows gebaut; Windows-CI: SharedBacklogTests]
     static func tryLock(_ path: String, stateDir: URL) throws -> LockHandle? {
-        let native = URL(fileURLWithPath: path).withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? path
+        let native = PathRules.windowsNativePath(path)
+        let access = DWORD(truncatingIfNeeded: GENERIC_READ) | DWORD(truncatingIfNeeded: GENERIC_WRITE)
+        let share = DWORD(truncatingIfNeeded: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         let handle = native.withCString(encodedAs: UTF16.self) {
-            CreateFileW($0, DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE),
-                        DWORD(FILE_SHARE_READ) | DWORD(FILE_SHARE_WRITE) | DWORD(FILE_SHARE_DELETE),
-                        nil, DWORD(OPEN_ALWAYS), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+            CreateFileW($0, access, share, nil, DWORD(truncatingIfNeeded: OPEN_ALWAYS),
+                        DWORD(truncatingIfNeeded: FILE_ATTRIBUTE_NORMAL), nil)
         }
         guard let handle, handle != INVALID_HANDLE_VALUE else {
-            throw TaskPool.PoolError.stateFolder(stateDir.path, "Sperrdatei nicht zu öffnen (Fehler \(GetLastError()))")
+            let code = GetLastError()
+            throw TaskPool.PoolError.stateFolder(stateDir.path, "Sperrdatei nicht zu öffnen (Fehler \(code))")
         }
         var overlapped = OVERLAPPED()
-        if LockFileEx(handle, DWORD(LOCKFILE_EXCLUSIVE_LOCK) | DWORD(LOCKFILE_FAIL_IMMEDIATELY), 0, 1, 0, &overlapped) {
+        if LockFileEx(handle, DWORD(windowsLockFlags), 0, 1, 0, &overlapped) {
             return handle
         }
-        let code = GetLastError()
+        let code = UInt32(GetLastError())
         CloseHandle(handle)
-        if code == DWORD(ERROR_LOCK_VIOLATION) || code == DWORD(ERROR_IO_PENDING) { return nil }
+        if windowsLockBusy(code) { return nil }
         throw TaskPool.PoolError.stateFolder(stateDir.path, "Sperrdatei nicht zu sperren (Fehler \(code))")
     }
 
@@ -960,7 +980,7 @@ extension SharedBacklog {
         try Data(readmeText.utf8).write(to: copy.appendingPathComponent("LIESMICH.md"))
         try Data(gitattributesText.utf8).write(to: copy.appendingPathComponent(".gitattributes"))
         func checked(_ part: String) throws -> String {
-            guard PoolPath.isSafeComponent(part) else { throw TaskPool.PoolError.invalidName(part) }
+            guard isBranchName(part) else { throw TaskPool.PoolError.invalidName(part) }
             return part
         }
         if !items.isEmpty {
@@ -2288,7 +2308,7 @@ extension SharedBacklog {
         let (numbered, changes) = renumber(localNew: fresh, server: Array(server.values), machine: machine)
         try fm.createDirectory(at: tasks, withIntermediateDirectories: true)
         func checked(_ part: String) throws -> String {
-            guard PoolPath.isSafeComponent(part) else { throw TaskPool.PoolError.invalidName(part) }
+            guard isBranchName(part) else { throw TaskPool.PoolError.invalidName(part) }
             return part
         }
         let nested = ["notes": ItemNote.codingKeyNames, "criteria": Criterion.codingKeyNames]
