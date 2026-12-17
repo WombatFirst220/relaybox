@@ -3,6 +3,7 @@ import Foundation
 /// Moves folders to the trash – never deletes them. macOS: the Finder trash; Linux: the freedesktop.org trash of
 /// the home folder (`$XDG_DATA_HOME/Trash`, usually `~/.local/share/Trash`), which file managers can restore from.
 /// A folder on another drive goes to that drive's trash (`<Einhängepunkt>/.Trash-<uid>`) – still a move, never a copy.
+/// Windows: not yet – the folder stays where it is (`.leftForGood`, `windowsNotYet`; the real recycle bin comes later).
 public enum Trash {
     public enum Outcome: Equatable, Sendable {
         /// Now in the trash (the new location, when known).
@@ -17,8 +18,14 @@ public enum Trash {
     /// other drives with it.
     public typealias DeviceLookup = @Sendable (String) -> Int?
 
+    /// Why a folder stays where it is under Windows (for now): Relaybox can't put anything into the recycle bin there
+    /// yet. Shown after „Der Ordner … blieb liegen: “.
+    public static let windowsNotYet = "auf diesem Rechner kann Relaybox noch nichts in den Papierkorb legen"
+
     public static func moveToTrash(_ url: URL) -> Outcome {
-        #if os(macOS)
+        #if os(Windows)
+        return .leftForGood(windowsNotYet)
+        #elseif os(macOS)
         do {
             var result: NSURL?
             try FileManager.default.trashItem(at: url, resultingItemURL: &result)
@@ -44,7 +51,7 @@ public enum Trash {
     /// that drive – or the folder is itself a mount point – the item stays put (`.leftForGood`).
     public static func moveToFreedesktopTrash(
         _ url: URL, trashHome: URL, now: Date = Date(),
-        device: DeviceLookup = { realDevice(of: $0) }, uid: UInt32 = UInt32(getuid())
+        device: DeviceLookup = { realDevice(of: $0) }, uid: UInt32 = HostInfo.userID
     ) -> Outcome {
         let fm = FileManager.default
         let source = url.standardizedFileURL

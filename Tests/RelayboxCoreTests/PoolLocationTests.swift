@@ -207,11 +207,11 @@ final class PoolLocationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         try FileManager.default.createDirectory(at: home.appendingPathComponent("Library/CloudStorage/Box-Box"),
                                                 withIntermediateDirectories: true)
-        let found = PoolMigration.detectSyncFolders(home: home.path)
+        let found = PoolMigration.detectSyncFolders(home: home.path, environment: [:])
         XCTAssertEqual(found.map(\.service), ["Box"])
         PoolMigration.beforeDetectHook = { Thread.sleep(forTimeInterval: 5) }
         let start = Date()
-        XCTAssertEqual(PoolMigration.detectSyncFolders(home: home.path, limit: 0.3), [])
+        XCTAssertEqual(PoolMigration.detectSyncFolders(home: home.path, environment: [:], limit: 0.3), [])
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
 

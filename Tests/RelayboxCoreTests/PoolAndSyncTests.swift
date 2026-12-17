@@ -26,7 +26,7 @@ final class PoolAndSyncTests: XCTestCase {
     func testExamplePoolPathUsesTheFirstDetectedSyncFolder() throws {
         let home = tmp.appendingPathComponent("home").path
         try FileManager.default.createDirectory(atPath: home + "/Nextcloud", withIntermediateDirectories: true)
-        let detected = PoolMigration.detectSyncFolders(home: home)
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "~/Nextcloud/Relaybox-Pool")
     }
 
@@ -34,7 +34,7 @@ final class PoolAndSyncTests: XCTestCase {
         let home = tmp.appendingPathComponent("home").path
         try FileManager.default.createDirectory(atPath: home + "/Library/Mobile Documents/com~apple~CloudDocs",
                                                 withIntermediateDirectories: true)
-        let detected = PoolMigration.detectSyncFolders(home: home)
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home),
                        "\"~/Library/Mobile Documents/com~apple~CloudDocs/Relaybox-Pool\"")
         // a folder outside home keeps its full path
@@ -45,7 +45,7 @@ final class PoolAndSyncTests: XCTestCase {
     func testExamplePoolPathWithoutSyncFolderIsAPlaceholder() throws {
         let home = tmp.appendingPathComponent("home").path
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
-        let detected = PoolMigration.detectSyncFolders(home: home)
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertTrue(detected.isEmpty)
         XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "<dein Sync-Ordner>/Relaybox-Pool")
     }
@@ -55,7 +55,7 @@ final class PoolAndSyncTests: XCTestCase {
         for dir in ["kDrive", "OneDrive", "Library/CloudStorage/OneDrive-Firma"] {
             try FileManager.default.createDirectory(atPath: home + "/" + dir, withIntermediateDirectories: true)
         }
-        let detected = PoolMigration.detectSyncFolders(home: home)
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertEqual(detected.count, 3)
         let oneDrive = detected.filter { $0.service == "OneDrive" }
         XCTAssertEqual(oneDrive.count, 2)
@@ -69,7 +69,7 @@ final class PoolAndSyncTests: XCTestCase {
         let target = home + "/Library/CloudStorage/OneDrive-Privat"
         try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: home + "/OneDrive", withDestinationPath: target)
-        let detected = PoolMigration.detectSyncFolders(home: home)
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertEqual(detected.map(\.service), ["OneDrive"])
         XCTAssertEqual(PoolMigration.displayName(of: detected[0], among: detected), "OneDrive")
     }

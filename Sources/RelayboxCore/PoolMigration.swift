@@ -132,27 +132,32 @@ public enum PoolMigration {
     /// Tests only: runs on the helper thread before the folders are looked at.
     nonisolated(unsafe) static var beforeDetectHook: (@Sendable () -> Void)?
 
-    /// Common sync folders on macOS and Linux – only **suggestions** for choosing a pool folder, found from folder
-    /// names; never the service of a message (that comes only from what can be observed: `PoolFile.location`).
-    /// Looked for on a thread of its own with `PoolFile.locationLimit` (a dead drive below `~` must not hang the
-    /// caller): no answer in time → an empty list.
+    /// Common sync folders on macOS, Linux and Windows – only **suggestions** for choosing a pool folder, found from
+    /// folder names (below `home`: `kDrive`, `Nextcloud`, `Sync`, `Dropbox`, `OneDrive…`, `iCloudDrive` – the iCloud
+    /// folder under Windows; `~/Library/CloudStorage/…`; the iCloud Drive folder of macOS) and from the environment
+    /// variables `OneDrive` and `OneDriveCommercial`, which OneDrive sets under Windows; never the service of a message
+    /// (that comes only from what can be observed: `PoolFile.location`). Looked for on a thread of its own with
+    /// `PoolFile.locationLimit` (a dead drive below `~` must not hang the caller): no answer in time → an empty list.
     public static func detectSyncFolders(home: String = RelayboxPaths.home,
+                                         environment: [String: String] = ProcessInfo.processInfo.environment,
+                                         style: PathStyle = .current,
                                          limit: TimeInterval = PoolFile.locationLimit) -> [DetectedFolder] {
         PoolFile.withinLimit(limit) {
             beforeDetectHook?()
-            return lookForSyncFolders(home: home)
+            return lookForSyncFolders(home: home, environment: environment, style: style)
         } ?? []
     }
 
-    private static func lookForSyncFolders(home: String) -> [DetectedFolder] {
+    private static func lookForSyncFolders(home: String, environment: [String: String], style: PathStyle) -> [DetectedFolder] {
         let fm = FileManager.default
         var found: [DetectedFolder] = []
         var seen = Set<String>()
 
-        // a link such as `~/OneDrive` → `~/Library/CloudStorage/OneDrive-…` is the same folder: listed once
+        // a link such as `~/OneDrive` → `~/Library/CloudStorage/OneDrive-…` is the same folder: listed once (under
+        // Windows also when only upper and lower case or `\`/`/` differ – `%OneDrive%` is usually `~\OneDrive`)
         func add(_ service: String, _ path: String) {
             var isDir: ObjCBool = false
-            let key = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            let key = folderKey(URL(fileURLWithPath: path).resolvingSymlinksInPath().path, style: style)
             if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue, seen.insert(key).inserted {
                 found.append(DetectedFolder(service: service, path: path))
             }
@@ -167,6 +172,14 @@ public enum PoolMigration {
                 else if low == "syncthing" || low == "sync" { add("Syncthing", full) }
                 else if low == "dropbox" { add("Dropbox", full) }
                 else if low == "onedrive" || low.hasPrefix("onedrive") { add("OneDrive", full) }
+                else if low == "iclouddrive" { add("iCloud Drive", full) }
+            }
+        }
+
+        // OneDrive under Windows names its folders itself (personal and work or school account)
+        for name in ["OneDrive", "OneDriveCommercial"] {
+            if let raw = RelayboxPaths.value(name, in: environment, style: style), PathRules.isAbsolute(raw, style: style) {
+                add("OneDrive", raw)
             }
         }
 
@@ -186,6 +199,13 @@ public enum PoolMigration {
         let icloud = URL(fileURLWithPath: home).appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs").path
         add("iCloud Drive", icloud)
         return found
+    }
+
+    /// What makes two suggested folders the same: the path with links resolved – under Windows its parts without
+    /// regard to upper and lower case (`C:\Users\Anna\OneDrive` is `c:/users/anna/onedrive`).
+    static func folderKey(_ resolved: String, style: PathStyle) -> String {
+        guard style == .windows else { return resolved }
+        return PathRules.components(resolved, style: .windows).joined(separator: "/").lowercased()
     }
 
     /// The name of a detected folder on its button: the service – or, when `all` holds more than one folder of that

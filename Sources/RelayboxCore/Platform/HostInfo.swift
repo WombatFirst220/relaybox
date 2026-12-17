@@ -8,7 +8,7 @@ import WinSDK
 #endif
 
 /// What the system says about this machine and the running program – the only place for these system calls.
-/// POSIX: `gethostname`, `_NSGetExecutablePath` (macOS), `/proc/self/exe` (Linux). Windows:
+/// POSIX: `gethostname`, `getuid`, `_NSGetExecutablePath` (macOS), `/proc/self/exe` (Linux). Windows:
 /// `GetComputerNameExW(ComputerNameDnsHostname)` and `GetModuleFileNameW` [unbelegt – nicht auf Windows gebaut; RF-35].
 public enum HostInfo {
     /// The machine's own host name as the system reports it (as `hostname` prints it); nil when it can't be asked.
@@ -45,6 +45,16 @@ public enum HostInfo {
         let host = raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw
         let clean = RelayboxConfig.sanitizedMachineName(host.replacingOccurrences(of: ".", with: "-"))
         return clean.isEmpty ? "machine" : clean
+    }
+
+    /// The user id of this process (`getuid`) – for the freedesktop.org trash on another drive (`.Trash-<uid>`). Windows
+    /// has no such number: 0 there (Relaybox uses no freedesktop trash under Windows).
+    public static var userID: UInt32 {
+        #if os(Windows)
+        return 0
+        #else
+        return UInt32(getuid())
+        #endif
     }
 
     /// The path of the running program with every link resolved; nil when the system doesn't say.

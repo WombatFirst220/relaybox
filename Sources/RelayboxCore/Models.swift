@@ -1100,15 +1100,17 @@ public struct RelayboxConfig: Equatable, Sendable {
     public static func loadFile(from url: URL? = configURL) -> [String: String] {
         var map: [String: String] = [:]
         guard let url, let raw = try? String(contentsOf: url, encoding: .utf8) else { return map }
-        for line in raw.components(separatedBy: .newlines) {
+        for line in TextLines.split(raw) {
             guard let (key, value) = parseLine(line) else { continue }
             map[key] = value
         }
         return map
     }
 
+    /// `KEY="value"` (or `KEY=value`, `KEY='value'`) – nil for empty lines and comments. A `\r` (a line end written
+    /// under Windows) doesn't belong to the value.
     private static func parseLine(_ line: String) -> (String, String)? {
-        let t = line.trimmingCharacters(in: .whitespaces)
+        let t = line.trimmingCharacters(in: TextLines.blanks)
         if t.isEmpty || t.hasPrefix("#") { return nil }
         guard let eq = t.firstIndex(of: "=") else { return nil }
         let k = String(t[..<eq]).trimmingCharacters(in: .whitespaces)
@@ -1146,7 +1148,8 @@ public struct RelayboxConfig: Equatable, Sendable {
         }
         var lines: [String] = []
         if let raw = try? String(contentsOf: url, encoding: .utf8) {
-            lines = raw.components(separatedBy: "\n")
+            // line ends written under Windows (`\r\n`) are read along; the file is always written with `\n`
+            lines = TextLines.split(raw)
             while lines.last?.isEmpty == true { lines.removeLast() }
         }
         if lines.isEmpty { lines = ["# Relaybox local configuration (per machine)"] }
@@ -1172,4 +1175,25 @@ public struct RelayboxConfig: Equatable, Sendable {
     public static func expandTilde(_ path: String) -> String {
         PathRules.expandTilde(path, home: RelayboxPaths.home)
     }
+}
+
+/// Lines of a small text file Relaybox reads (configuration, `projects.conf`, `.git/info/exclude`): line ends may be
+/// `\n`, `\r\n` (written under Windows) or a lone `\r`. Relaybox itself always writes `\n`.
+enum TextLines {
+    /// The lines of `text`, split at every line end (`\n`, `\r\n`, `\r`) – without the line ends. Text ending with a
+    /// line end gives an empty last element, like `components(separatedBy: "\n")`.
+    static func split(_ text: String) -> [String] {
+        // „\r\n“ is one Character in Swift: unify the line ends on the scalars before splitting
+        let unified = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        return unified.components(separatedBy: "\n")
+    }
+
+    /// True when `text` ends with a line end (`\n`, `\r\n` or `\r`) – or is empty.
+    static func endsWithLineEnd(_ text: String) -> Bool {
+        guard let last = text.unicodeScalars.last else { return true }
+        return last == "\n" || last == "\r"
+    }
+
+    /// Spaces, tabs and `\r` – what is trimmed around a line's content.
+    static var blanks: CharacterSet { CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\r")) }
 }

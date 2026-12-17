@@ -394,8 +394,8 @@ public final class TaskPool: Sendable {
     /// Every entry of `projects.conf`, also those with a name that can't be used (for the import's report).
     static func parseProjectsConfLines(_ raw: String) -> [ProjectEntry] {
         var out: [ProjectEntry] = []
-        for line in raw.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+        for line in TextLines.split(raw) {
+            let trimmed = line.trimmingCharacters(in: TextLines.blanks)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
             let cols: [String] = trimmed.contains("\t")
                 ? trimmed.split(separator: "\t").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -1901,14 +1901,17 @@ public final class TaskPool: Sendable {
     static func excludeBacklogMirror(in projectDir: String) {
         let fm = FileManager.default
         let entry = GitSync.backlogMirror
+        // line ends written under Windows (`\r\n`) are read along; the added line always ends with `\n`
+        func listed(_ text: String) -> Bool {
+            TextLines.split(text).contains(entry)
+        }
         func contains(_ url: URL) -> Bool {
-            let current = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            return current.components(separatedBy: .newlines).contains(entry)
+            listed((try? String(contentsOf: url, encoding: .utf8)) ?? "")
         }
         func append(to url: URL) {
             let current = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            guard !current.components(separatedBy: .newlines).contains(entry) else { return }
-            let sep = current.isEmpty || current.hasSuffix("\n") ? "" : "\n"
+            guard !listed(current) else { return }
+            let sep = TextLines.endsWithLineEnd(current) ? "" : "\n"
             try? (current + sep + entry + "\n").write(to: url, atomically: true, encoding: .utf8)
         }
         let project = URL(fileURLWithPath: projectDir)
