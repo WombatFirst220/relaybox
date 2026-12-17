@@ -201,6 +201,13 @@ public final class DienstDaemon: @unchecked Sendable {
         stateLock.unlock()
     }
 
+    /// The sign-ins of the CLIs as last asked (`status.json › anmeldungen`) – for the page „Dienst“.
+    public func currentLogins() -> [String: String] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return logins
+    }
+
     /// Writes the sign of life; returns the sentence when that failed (only the first of a row is returned).
     @discardableResult
     public func heartbeat(now: Date) -> String? {

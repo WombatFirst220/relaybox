@@ -110,6 +110,21 @@ final class DienstScratch {
         TaskPool(poolPath: pool.path, machineName: machine, stateDir: state)
     }
 
+    /// The site of the web page for a dienst `name` on this pool (RF-62) – `dienst.conf` is written when it is missing.
+    func site(name: String = "bauserver", projects: [String] = ["wetterstation"], logins: [String: String] = [:],
+              poolProblem: String? = nil, secrets: [String] = [], calendar: Calendar = .current,
+              carry: @escaping @Sendable (String) -> Void = { _ in }) throws -> DienstSite {
+        if !FileManager.default.fileExists(atPath: configURL.path) {
+            try writeConfig(basicConfig(name: "bauserver", projects: projects.joined(separator: ",")))
+        }
+        let config = DienstConfig.load(from: configURL, environment: [:]) ?? DienstConfig()
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        return DienstSite(name: name, pool: taskPool(machine: name), projects: projects, config: config, configURL: configURL,
+                          data: data, limit: DienstRunLimit(configURL: configURL, initial: config),
+                          journal: DienstJournal(data: data, calendar: calendar), logins: { logins },
+                          poolProblem: { poolProblem }, secrets: secrets, carry: carry)
+    }
+
     /// Runs git in `cwd` (test setup); fails the test when git fails.
     @discardableResult
     static func git(_ args: [String], in cwd: URL, file: StaticString = #filePath, line: UInt = #line) -> String {

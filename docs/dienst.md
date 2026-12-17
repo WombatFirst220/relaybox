@@ -39,6 +39,16 @@ Steht dort etwas und ist für einen Lauf ein anderes Modell eingestellt, beginnt
 
 **Grenzen der Netz-Prüfung:** Hinter Docker mit Benutzer-Proxy, rootless Docker oder Docker Desktop sieht der Dienst als Absender die Adresse der Docker-Brücke (`172.x`) – mit der Vorgabe bekäme dann jeder 403. Dann das Brücken-Netz eintragen (z. B. `ERLAUBTE_NETZE="172.16.0.0/12"`) und den Port nur auf der VPN-Adresse veröffentlichen. Hinter `tailscale serve` ist jeder Absender `127.0.0.1` – die Liste prüft dort nichts; der Schutz sind dann Tailscale und der Zugangscode.
 
+**Die Seiten** (eine Spalte, fürs Handy gemacht, hell und dunkel, ohne JavaScript):
+
+- **Übersicht** (`/`): was gerade läuft („baut seit 12 Minuten“, „wird geprüft“ …), was aufs Bauen wartet und was zuletzt fertig wurde („geprüft ✓“, „zurückgegeben“, „ungeprüft“, „Fehler“, „abgebrochen“), je mit Verweis aufs Vorhaben und sein Protokoll. Lädt sich alle 20 Sekunden neu.
+- **Neues Vorhaben** (`/neu`): Projekt, Titel, Beschreibung, Vorhaben oder Fehler, auf Wunsch gleich zum Bauen freigegeben. Zur Wahl stehen nur Projekte, in denen der Dienst bauen darf (in `PROJEKTE` und im Projekt erlaubt).
+- **Vorhaben** (`/vorhaben/<Projekt>/<ID>`): Titel, Beschreibung, Abnahmekriterien, Verlauf und – je nach Stand – „Zum Bauen freigeben“, „Freigabe zurücknehmen“ oder „Bauen abbrechen“ (mit Rückfrage); dazu der Vorschlag zum Übernehmen und das Protokoll. Die Knöpfe schreiben dieselben Notizen wie `rb` und die App; bei gemeinsamem Backlog wird danach abgeglichen. Übernehmen gibt es hier nicht.
+- **Protokoll** (`/protokoll/<Projekt>/<Lauf>`): die letzten 200 Zeilen von Bauen, Prüfen oder Ausliefern (nach einer Nachbesser-Runde die neueste), geschwärzt wie überall.
+- **Dienst** (`/dienst`): Anmeldungen der KI-CLIs, ob der Pool-Ordner erreichbar ist, Fassung, die Projekte mit ihrer Bau- und Prüf-KI samt Modell (nur Anzeige), die Läufe von heute und die zuletzt abgewiesene Adresse.
+
+**Einstellen lässt sich auf der Seite genau eines: die Tagesgrenze** (Seite „Dienst“, Formular „Tagesgrenze“). Der Server prüft die Eingabe (eine ganze Zahl von 0 bis 999 999, `0` = keine Grenze), schreibt nur die Zeile `LAEUFE_PRO_TAG` in `dienst.conf` und nimmt sie ab dem nächsten Vorhaben, ohne Neustart – genau wie `rb-dienst laeufe`. Wer den Zugangscode hat, kann sie also ändern. Alles andere aus `dienst.conf` (Projekte, Netze, Zeitgrenzen, `KOSTEN_MAX_USD`, Auslieferungs-Befehle) ist auf der Seite weder sichtbar noch änderbar.
+
 ## Einrichten
 
 Folgt mit dem Dienst.

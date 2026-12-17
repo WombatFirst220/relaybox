@@ -38,7 +38,7 @@ final class DienstWebTests: XCTestCase {
                                           rejectedURL: scratch.data.appendingPathComponent(DienstCheck.rejectedFileName))
         let log = logLines!
         let access = accessLines!
-        return DienstWeb(settings: settings, log: { log.add($0) }, accessLog: { access.add($0) })
+        return DienstWeb(settings: settings, site: try! scratch.site(), log: { log.add($0) }, accessLog: { access.add($0) })
     }
 
     private let site = "https://bauserver.example.ts.net"
@@ -268,7 +268,8 @@ final class DienstWebTests: XCTestCase {
 
         let home = web.handle(request("GET", "/", cookie: cookie), from: "127.0.0.1", now: start)
         XCTAssertEqual(home.status, 200)
-        XCTAssertTrue(home.text.contains("Angemeldet."))
+        XCTAssertTrue(home.text.contains("Relaybox-Dienst „bauserver“"))
+        XCTAssertTrue(home.text.contains("Abmelden"))
         XCTAssertEqual(web.handle(request("GET", "/anmelden", cookie: cookie), from: "127.0.0.1", now: start).header("Location"), "/")
         XCTAssertEqual(web.handle(request("GET", "/gibt-es-nicht", cookie: cookie), from: "127.0.0.1", now: start).status, 404)
         XCTAssertEqual(web.handle(request("GET", "/abmelden", cookie: cookie), from: "127.0.0.1", now: start).status, 405)
@@ -415,7 +416,7 @@ final class DienstWebTests: XCTestCase {
     func testNoScriptAndEverythingMasked() throws {
         let settings = DienstWeb.Settings(name: "<script>x</script>", address: nil, listenHost: "127.0.0.1", listenPort: 8787,
                                           networks: IPNetwork.parseList(["127.0.0.0/8"]).networks, codeURL: codeURL, rejectedURL: nil)
-        let web = DienstWeb(settings: settings)
+        let web = DienstWeb(settings: settings, site: try scratch.site(name: "<script>x</script>"))
         let answer = web.handle(request("POST", "/anmelden", host: "localhost:8787", origin: "http://localhost:8787",
                                         form: [("zugangscode", code)]), from: "127.0.0.1", now: start)
         let cookie = String(try XCTUnwrap(answer.header("Set-Cookie")).prefix { $0 != ";" })

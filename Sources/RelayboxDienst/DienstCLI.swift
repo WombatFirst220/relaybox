@@ -461,7 +461,8 @@ public enum DienstCLI {
         let settings = DienstWebSetup.settings(config: config, configURL: configURL, data: daemon.data, name: daemon.name,
                                                listen: listen)
         let accessLog = AccessLogFile(data: daemon.data)
-        let web = DienstWeb(settings: settings, log: { io.warn($0) }, accessLog: { accessLog.append($0) })
+        let web = DienstWeb(settings: settings, site: DienstSite.of(daemon), log: { io.warn($0) },
+                            accessLog: { accessLog.append($0) })
         do {
             let server = try HTTPServer.start(host: listen.host, port: listen.port) { parsed, peer in
                 web.respond(parsed, from: peer, now: Date())

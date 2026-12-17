@@ -23,6 +23,9 @@ import RelayboxCore
 ///
 /// Never logged: the access code and the body of `POST /anmelden` – the access log has time, method, the path without
 /// its query, status and sender, nothing else.
+///
+/// The pages behind the session (RF-62: overview, new item, item, log, dienst) are in `DienstWebPages.swift`; what they
+/// show comes from `DienstSite`.
 public final class DienstWeb: @unchecked Sendable {
     public struct Settings: Sendable {
         /// `NAME` of the dienst.
@@ -65,9 +68,19 @@ public final class DienstWeb: @unchecked Sendable {
         var token: [UInt8]
         var csrf: String
         var created: Date
+        /// The line the next page shows at the top (after a form was sent and the browser followed the 303) – once.
+        var flash: Flash?
+    }
+
+    /// A sentence for the top of the next page: success, or an error (red).
+    struct Flash: Equatable {
+        var text: String
+        var isError: Bool
     }
 
     private var settings: Settings
+    /// Where the pages get what they show and what they change (pool, `dienst.conf`, `DATEN`).
+    let site: DienstSite
     private let lock = NSLock()
     private let log: @Sendable (String) -> Void
     private let accessLog: @Sendable (String) -> Void
@@ -81,9 +94,10 @@ public final class DienstWeb: @unchecked Sendable {
     private var lastRejectedWritten: String?
 
     /// `log`: lines for the terminal of the dienst (a turned-away address); `accessLog`: one line per answer.
-    public init(settings: Settings, log: @escaping @Sendable (String) -> Void = { _ in },
+    public init(settings: Settings, site: DienstSite, log: @escaping @Sendable (String) -> Void = { _ in },
                 accessLog: @escaping @Sendable (String) -> Void = { _ in }) {
         self.settings = settings
+        self.site = site
         self.log = log
         self.accessLog = accessLog
         codeIdentity = DienstFileIdentity.of(settings.codeURL)
@@ -158,25 +172,6 @@ public final class DienstWeb: @unchecked Sendable {
                                                body: Data("Nur GET und POST.\n".utf8))
     static let forbiddenForm = HTTPResponse.plain(403, "Das Formular kam nicht von dieser Seite. Bitte die Seite neu laden.")
 
-    /// The pages behind the session (RF-62 adds the rest).
-    func route(_ request: HTTPRequest, session: Session, now: Date) -> HTTPResponse {
-        switch (request.method, request.path) {
-        case ("GET", "/"):
-            return .html(page(title: "Relaybox-Dienst", body: """
-                <h1>Relaybox-Dienst „\(HTML.escape(currentSettings.name))“</h1>
-                <p>Angemeldet.</p>
-                \(logoutForm(session))
-                """))
-        case ("POST", "/abmelden"):
-            endSession(session)
-            return HTTPResponse(status: 303, headers: [("Location", "/anmelden"), ("Set-Cookie", expiredCookie)])
-        case (_, "/"), (_, "/abmelden"):
-            return Self.methodNotAllowed
-        default:
-            return .html(404, page(title: "Nicht gefunden", body: "<h1>Nicht gefunden</h1><p><a href=\"/\">Zur Übersicht</a></p>"))
-        }
-    }
-
     // MARK: Signing in
 
     private func login(_ request: HTTPRequest, now: Date) -> HTTPResponse {
@@ -207,7 +202,7 @@ public final class DienstWeb: @unchecked Sendable {
                 : "Der Zugangscode stimmt nicht."
             return .html(loginPage(error: sentence))
         }
-        let session = Session(token: Self.randomBytes(32), csrf: Self.hex(Self.randomBytes(32)), created: now)
+        let session = Session(token: Self.randomBytes(32), csrf: Self.hex(Self.randomBytes(32)), created: now, flash: nil)
         lock.lock()
         failures = 0
         lockedUntil = nil
@@ -230,10 +225,34 @@ public final class DienstWeb: @unchecked Sendable {
         return found
     }
 
-    private func endSession(_ session: Session) {
+    func endSession(_ session: Session) {
         lock.lock()
         sessions.removeAll { $0.token == session.token }
         lock.unlock()
+    }
+
+    /// Keeps `flash` for the next page of `session`.
+    func setFlash(_ flash: Flash, for session: Session) {
+        lock.lock()
+        if let index = sessions.firstIndex(where: { $0.token == session.token }) { sessions[index].flash = flash }
+        lock.unlock()
+    }
+
+    /// The line kept for `session` – and forgets it (it is shown once).
+    func takeFlash(for session: Session) -> Flash? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let index = sessions.firstIndex(where: { $0.token == session.token }) else { return nil }
+        let flash = sessions[index].flash
+        sessions[index].flash = nil
+        return flash
+    }
+
+    /// The access code in force (blackened in the logs the page shows).
+    var currentCode: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return code
     }
 
     /// When `zugangscode` changed since it was last read, every session ends and the new code counts.
@@ -374,22 +393,35 @@ public final class DienstWeb: @unchecked Sendable {
 
     // MARK: Pages
 
-    /// One page: one column, readable on a phone, light and dark, no script.
-    func page(title: String, body: String) -> String {
+    /// One page: one column, readable on a phone, light and dark, no script. `refresh`: the page loads itself again
+    /// after so many seconds (`<meta http-equiv="refresh">`).
+    func page(title: String, body: String, refresh: Int? = nil) -> String {
         """
         <!doctype html>
         <html lang="de">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>\(HTML.escape(title))</title>
+        \(refresh.map { "<meta http-equiv=\"refresh\" content=\"\($0)\">\n" } ?? "")<title>\(HTML.escape(title))</title>
         <style>
         :root { color-scheme: light dark; }
         body { font-family: -apple-system, system-ui, sans-serif; max-width: 40rem; margin: 0 auto; padding: 1rem; line-height: 1.4; }
-        input, button { font-size: 1.1rem; padding: 0.6rem; width: 100%; box-sizing: border-box; margin: 0.3rem 0; }
-        button { cursor: pointer; }
+        input, button, select, textarea, a.knopf { font-size: 1.1rem; padding: 0.6rem; width: 100%; box-sizing: border-box; margin: 0.3rem 0; }
+        input[type=checkbox] { width: auto; margin-right: 0.5rem; }
+        textarea { font-family: inherit; }
+        button, a.knopf { cursor: pointer; }
+        a.knopf { display: block; text-align: center; text-decoration: none; border: 1px solid; border-radius: 0.3rem; }
+        label { display: block; margin-top: 0.6rem; }
+        label.haken { display: flex; align-items: center; }
+        nav { margin-bottom: 1rem; }
+        ul { padding-left: 1.2rem; }
+        li { margin: 0.4rem 0; }
+        pre { white-space: pre-wrap; word-break: break-word; font-size: 0.85rem; }
+        .text { white-space: pre-wrap; }
+        .klein { font-size: 0.9rem; opacity: 0.8; }
         .fehler { color: #b00020; }
-        @media (prefers-color-scheme: dark) { .fehler { color: #ff6b6b; } }
+        .ok { color: #1b6e20; }
+        @media (prefers-color-scheme: dark) { .fehler { color: #ff6b6b; } .ok { color: #7bd88f; } }
         </style>
         </head>
         <body>
