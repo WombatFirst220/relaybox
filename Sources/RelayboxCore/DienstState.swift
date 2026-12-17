@@ -83,6 +83,16 @@ public enum DienstMarker {
 
     public static func failed(dienst: String, sentence: String) -> String { text(.fehler, dienst: dienst, sentence) }
 
+    /// `[dienst:fehler:<Dienst>] Im Arbeitsordner lag ein alter Zwischenstand; er liegt auf dem Server unter dem lokalen
+    /// Zweig <Zweig> (nicht hochgeladen).` – the run kept an old state in a local branch and goes on building. A warning
+    /// in the shape of a `fehler` note (so the plan's wording stays): `DienstState` keeps `.baut` after it.
+    public static func rescuedLocally(dienst: String, branch: String) -> String {
+        failed(dienst: dienst, sentence: "\(rescueLead) unter dem lokalen Zweig \(branch) (nicht hochgeladen).")
+    }
+
+    /// How a `rescuedLocally` note begins – the run went on after it.
+    static let rescueLead = "Im Arbeitsordner lag ein alter Zwischenstand; er liegt auf dem Server"
+
     /// `Heute sind schon <n> Läufe gelaufen – weiter geht es morgen.` (one run: „Heute ist schon 1 Lauf gelaufen …“).
     public static func paused(dienst: String, runsToday: Int) -> String {
         let runs = runsToday == 1 ? "ist schon 1 Lauf" : "sind schon \(runsToday) Läufe"
@@ -107,7 +117,7 @@ public enum DienstMarker {
 /// Where the Relaybox-Dienst stands with an item, read from its `[dienst:…]` notes – a pure function, the same in rb,
 /// the app and the dienst. The newest note that sets a state decides (`freigabe`, `zurueck`, `start`, `fertig`,
 /// `fehler`, `abgebrochen`); `stopp`, `pause`, `ausgeliefert` and `ausliefern-fehler` of the same dienst after it only
-/// add to it. The stage of the item is no part of it (the dienst sets „Bauen“ itself when it starts).
+/// add to it, and so does the `fehler` note of a local rescue (`DienstMarker.rescuedLocally`) during a build. The stage of the item is no part of it (the dienst sets „Bauen“ itself when it starts).
 public struct DienstState: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         /// No dienst marker, or the release was taken back.
@@ -154,7 +164,10 @@ public struct DienstState: Equatable, Sendable {
             case .zurueck: state = DienstState(phase: .keine)
             case .start: state = DienstState(phase: .baut(dienst))
             case .fertig: state = DienstState(phase: .fertig(dienst, adresse: proposalAddress(rest)))
-            case .fehler: state = DienstState(phase: .fehler(dienst, text: rest))
+            case .fehler:
+                // the local rescue of an old state doesn't end the build that goes on after it
+                if state.phase == .baut(dienst), rest.hasPrefix(DienstMarker.rescueLead) { continue }
+                state = DienstState(phase: .fehler(dienst, text: rest))
             case .abgebrochen: state = DienstState(phase: .abgebrochen(dienst))
             case .stopp:
                 switch state.phase {

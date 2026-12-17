@@ -299,8 +299,7 @@ public final class DienstRun: @unchecked Sendable {
         case .success(let value): prepared = value
         }
         if case .localBranch(let branch) = prepared.rescue {
-            note(DienstMarker.failed(dienst: name, sentence: "Im Arbeitsordner lag ein alter Zwischenstand; er liegt auf dem Server "
-                + "unter dem lokalen Zweig \(branch) (nicht hochgeladen)."), claim: claim, journal: journal)
+            note(DienstMarker.rescuedLocally(dienst: name, branch: branch), claim: claim, journal: journal)
         }
 
         journal.begin(DienstRunRecord.Phase.bauen.rawValue, at: clock())

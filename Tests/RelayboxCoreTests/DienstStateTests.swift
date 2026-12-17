@@ -146,6 +146,31 @@ final class DienstStateTests: XCTestCase {
                                             DienstMarker.start(dienst: d, drive: .claude)])).stopRequested)
     }
 
+    /// The local rescue of an old state is written as a `fehler` note, but the run goes on: the item stays „baut“, a
+    /// stop may be asked for, and a new release is refused. Without a running build it is an ordinary failure.
+    func testALocalRescueDuringTheBuildKeepsBuilding() {
+        let d = "bauserver"
+        let rescue = DienstMarker.rescuedLocally(dienst: d, branch: "relaybox/dienst/rettung-20261217-101500")
+        XCTAssertEqual(rescue, "[dienst:fehler:bauserver] Im Arbeitsordner lag ein alter Zwischenstand; er liegt auf dem Server "
+            + "unter dem lokalen Zweig relaybox/dienst/rettung-20261217-101500 (nicht hochgeladen).")
+        let building = item([DienstMarker.release(dienst: d), DienstMarker.start(dienst: d, drive: .claude), rescue])
+        XCTAssertEqual(DienstState.of(building).phase, .baut(d))
+        XCTAssertNil(DienstActions.problem(.stop, item: building))
+        XCTAssertNotNil(DienstActions.problem(.release(dienst: d), item: building))
+        let stopped = item([DienstMarker.start(dienst: d, drive: .claude), rescue, DienstMarker.stop(dienst: d)])
+        XCTAssertTrue(DienstState.of(stopped).stopRequested)
+        // a real failure afterwards ends it; the same note of another dienst, or without a start, is a failure
+        XCTAssertEqual(DienstState.of(item([DienstMarker.start(dienst: d, drive: .claude), rescue,
+                                            DienstMarker.failed(dienst: d, sentence: "Die KI hat nichts geändert.")])).phase,
+                       .fehler(d, text: "Die KI hat nichts geändert."))
+        let other = DienstMarker.rescuedLocally(dienst: "nachtbau", branch: "relaybox/dienst/rettung-20261217-101500")
+        XCTAssertEqual(DienstState.of(item([DienstMarker.start(dienst: d, drive: .claude), other])).dienst, "nachtbau")
+        XCTAssertEqual(DienstState.of(item([DienstMarker.release(dienst: d), rescue])).dienst, d)
+        if case .fehler = DienstState.of(item([DienstMarker.release(dienst: d), rescue])).phase {} else {
+            XCTFail("without a running build the note is a failure")
+        }
+    }
+
     func testPauseAfterReleaseStaysReleased() {
         let d = "bauserver"
         let it = item([DienstMarker.release(dienst: d), DienstMarker.paused(dienst: d, runsToday: 10),

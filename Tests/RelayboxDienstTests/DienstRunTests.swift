@@ -1294,6 +1294,44 @@ extension DienstRunTests {
         XCTAssertEqual(journal.entry.ergebnis, "fertig")
     }
 
+    /// The run kept an old state in a local branch and builds on: the item reads „baut“, a stop is allowed, and after
+    /// SIGTERM the next start takes the run up again (Stapel-D-Nachprüfung).
+    func testALocalRescueKeepsTheItemBuildingStoppableAndResumable() throws {
+        try dirtyWorkingCopy()
+        let hook = remote.appendingPathComponent("hooks/update")
+        try Data("#!/bin/sh\ncase \"$1\" in refs/relaybox/*) echo \"eigene Refs nicht erlaubt\" >&2; exit 1 ;; esac\nexit 0\n".utf8)
+            .write(to: hook)
+        try PrivateFiles.setRights(0o755, of: hook)
+        try? FileManager.default.removeItem(atPath: aiLog.path + ".bauten") // the stub sleeps in its first build only
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_SCHLAF"] = "30"
+        let claim = try claimed("Regenmesser")
+        let run = runner()
+        let poolPath = scratch.pool.path, state = scratch.state, itemID = claim.item.id
+        let seen = LineBox()
+        let stop = whenTheBuildSleeps {
+            let person = TaskPool(poolPath: poolPath, machineName: "buero-mac", stateDir: state)
+            if let item = person.loadItem(id: itemID, project: "wetterstation") {
+                seen.add(DienstState.of(item).phase == .baut("bauserver") ? "baut" : "\(DienstState.of(item).phase)")
+                seen.add(DienstActions.problem(.stop, item: item) ?? "abbrechen geht")
+            }
+            run.requestStop(.terminating)
+        }
+        let outcome = run.run(claim)
+        wait(for: [stop], timeout: 5)
+        guard case .interrupted = outcome else { return XCTFail("expected an interruption, got \(outcome)") }
+        XCTAssertEqual(seen.all, ["baut", "abbrechen geht"], "the rescue note doesn't end the build; stopping is allowed")
+        XCTAssertTrue(failureNotes(claim).first?.contains("lokalen Zweig relaybox/dienst/rettung-") == true, "\(failureNotes(claim))")
+
+        let record = try XCTUnwrap(try runRecord(claim))
+        XCTAssertEqual(record.phase, .wartet)
+        stubEnvironment["KI_TEST_SCHLAF"] = nil
+        let result = try built(XCTUnwrap(runner().resume(project: "wetterstation", record: record)))
+        XCTAssertTrue(result.uploaded, "built again after the restart")
+        XCTAssertEqual(notes(claim).last, DienstMarker.finished(dienst: "bauserver", branch: result.branch, proposal: nil))
+        XCTAssertNil(try runRecord(claim))
+    }
+
     /// A crash in `bauen` or `pruefen`: the intermediate state is parked, the run begins once more; after the second
     /// interruption it ends with a failure and isn't repeated.
     func testAfterACrashWhileBuildingOrReviewingTheRunBeginsOnceMore() throws {
