@@ -114,7 +114,8 @@ jobs:
         shell: pwsh
         run: ./scripts/rauchtest-windows.ps1 -Rb .build/debug/rb.exe
       # The package (RF-44): rb.exe with the DLLs of the Swift runtime, LICENSE and HINWEISE-Swift-Laufzeit.txt in a
-      # folder Relaybox\, packed as rb-windows-x64.zip. For a release only the ZIP of a fully green run counts.
+      # folder Relaybox\, packed as rb-windows-x64.zip. Packed also after red tests (to look at), uploaded as artifact
+      # only after a fully green job (last step).
       - name: Build rb (release)
         if: ${{ !cancelled() }}
         run: swift build -c release --product rb
@@ -137,12 +138,6 @@ jobs:
             exit 1
           }
           Write-Host "ok: $out"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: rb-windows-x64
-          path: ${{ runner.temp }}/paket/rb-windows-x64.zip
-          if-no-files-found: error
       # The install script against this package, in Windows PowerShell 5.1 (what `irm … | iex` mostly meets): unpacks
       # to %LOCALAPPDATA%\Programs\Relaybox and lets `rb install` write the user's PATH (only on this throwaway runner)
       - name: Install script with the package
@@ -160,3 +155,11 @@ jobs:
           $expected = Join-Path $env:LOCALAPPDATA 'Programs\Relaybox\rb.exe'
           powershell.exe -NoProfile -Command "`$c = Get-Command rb -ErrorAction Stop; if (`$c.Source -ne '$expected') { Write-Host ('rb kommt von ' + `$c.Source); exit 1 }; rb --version; exit `$LASTEXITCODE"
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      # Uploaded only when every step before was green (tests, smoke tests, install script): the job may still be
+      # informative (continue-on-error), a package from a run with red Windows tests must never reach a release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ success() }}
+        with:
+          name: rb-windows-x64
+          path: ${{ runner.temp }}/paket/rb-windows-x64.zip
+          if-no-files-found: error

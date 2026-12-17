@@ -26,9 +26,10 @@ Namen von Identität und Profil gehören nie ins Repo; das Skript liest sie aus 
    git tag v<Fassung> && git push origin v<Fassung>
    gh release create v<Fassung> build/Relaybox-<Fassung>.zip --title "Relaybox <Fassung>" --notes-file <Änderungen>
    ```
-4. **Windows-Paket dazulegen.** Der Push des Tags startet die CI; ihr Job `test-windows` baut `rb` für Windows, packt `rb-windows-x64.zip` (`scripts/paket-windows.ps1`: `rb.exe`, die DLLs der Swift-Laufzeit und der C/C++-Laufzeit, `LICENSE`, `HINWEISE-Swift-Laufzeit.txt`) und legt es als Artefakt `rb-windows-x64` ab. Nur die ZIP eines **ganz grünen** Laufs nehmen:
+4. **Windows-Paket dazulegen.** Der Push des Tags startet die CI; ihr Job `test-windows` baut `rb` für Windows, packt `rb-windows-x64.zip` (`scripts/paket-windows.ps1`: `rb.exe`, die DLLs der Swift-Laufzeit und der C/C++-Laufzeit, `LICENSE`, `HINWEISE-Swift-Laufzeit.txt`) und legt es als Artefakt `rb-windows-x64` ab – nur, wenn jeder Schritt des Jobs grün war (Tests, Rauchtests, Installationsskript); bei einem roten Windows-Lauf gibt es das Artefakt nicht. Weil der Job vorerst nur informativ ist (`continue-on-error`), kann `gh run list` den Lauf trotzdem als erfolgreich zeigen. Darum vor dem Herunterladen den Job selbst ansehen: `gh run view <Lauf-ID> --json jobs` muss für `test-windows` `"conclusion": "success"` zeigen.
    ```bash
    gh run list --workflow ci.yml --event push --commit "$(git rev-parse 'v<Fassung>^{commit}')"
+   gh run view <Lauf-ID> --json jobs --jq '.jobs[] | select(.name == "test-windows") | .conclusion'   # muss „success“ sein
    gh run download <Lauf-ID> --name rb-windows-x64 --dir build/windows
    gh release upload v<Fassung> build/windows/rb-windows-x64.zip
    ```
