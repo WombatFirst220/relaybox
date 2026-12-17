@@ -250,7 +250,7 @@ public final class TaskPool: Sendable {
     /// Runs `body` – a way of writing – once every shared project among `projects` may be written and its lock is held
     /// (in the order of their names, so two of them never wait for each other). Private projects and the inbox: as
     /// before, no lock. Throws the first `writeProblem` without running `body`.
-    private func writing<T>(_ projects: [String?], _ body: () throws -> T) throws -> T {
+    func writing<T>(_ projects: [String?], _ body: () throws -> T) throws -> T {
         var shared: [String] = []
         for project in projects {
             let place = place(project)
