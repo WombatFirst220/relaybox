@@ -4,8 +4,8 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 
 ## Leitprinzipien
 
-- **Kein autonomes Hintergrund-Bauen:** Relaybox startet keine Hintergrund-Agenten. Alle KI-Sitzungen laufen interaktiv und bewusst auf Auslösung des Nutzers.
-- **Null Rechner-Kopplung:** Rechner kennen sich nicht untereinander (kein SSH, kein Tailscale, kein zentraler Server). Code reist über Git (`refs/relaybox/<Rechner>/<Branch>`; `rb sync` spult nur denselben Branch vor), das Backlog über den eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive) oder – je Projekt einstellbar – über einen eigenen Zweig im Projekt-Repo (`relaybox/backlog`, gemeinsames Backlog eines Teams; Eingang und KI-Rollen bleiben immer privat im Pool).
+- **Kein Hintergrund-Bauen in `rb` und der App:** Beide starten KI-Sitzungen nur auf Auslösung des Nutzers und im Vordergrund (interaktiv, keine Hintergrund-Agenten). Selbstständiges Bauen gibt es nur mit dem getrennten, freiwilligen Programm `rb-dienst` auf einem Server nach Wahl des Nutzers – und nur für Projekte, die es ausdrücklich erlauben. `rb` und die App zeigen dessen Zustand, mehr nicht (siehe `docs/dienst.md`).
+- **Null Rechner-Kopplung:** Rechner kennen sich nicht untereinander (kein SSH, kein Tailscale, kein zentraler Server). Code reist über Git (`refs/relaybox/<Rechner>/<Branch>`; `rb sync` spult nur denselben Branch vor), das Backlog über den eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive) oder – je Projekt einstellbar – über einen eigenen Zweig im Projekt-Repo (`relaybox/backlog`, gemeinsames Backlog eines Teams; Eingang und KI-Rollen bleiben immer privat im Pool). Auch der Relaybox-Dienst ist nur ein weiterer Rechner am Pool; die Rechner sprechen nicht miteinander.
 - **Mac-App = 1:1 Spiegel der CLI (`rb`):** Keine doppelte Logik. Die Mac-App (`App/Mac/`) nutzt `RelayboxCore` für Pool/Sync/Ansicht und startet KI-Workflows direkt über das eingebettete `rb`-Binary.
 - **Harte Antriebsregeln (`Sources/RelayboxCore/DriveRules.swift`):**
   - **Kreuz-Prüfung:** Der Prüfer darf niemals aus derselben Herstellerfamilie stammen wie der Entwicklungs-Antrieb. GitHub Copilot kann mit Modellen mehrerer Hersteller laufen, deren Wahl Relaybox nicht sieht: Copilot prüft deshalb nie, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe des Herstellers (`--entwickelt-mit claude|codex|agy`) – außer Relaybox hat Copilot mit einem Modell eindeutigen Herstellers gestartet (Notiz-Zusatz `(Modell: …)`, `DriveRules.family(ofModel:)`, `families(ofSession:)`): Dann zählt die vorsichtige Menge plus dieser Hersteller, nach Bestätigung im Terminal („Wurde das Modell in der Sitzung gewechselt?“ – Nein) der Hersteller allein.
@@ -25,6 +25,7 @@ Relaybox ist ein schlankes Open-Source-Cockpit (MIT) für KI-Terminals (`claude`
 
 - **Öffentliches Open-Source-Repo (MIT):** Niemals Tokens, Schlüssel, Team-IDs, IPs, Hostnamen oder persönliche Pfade einchecken. Commits nur mit der GitHub-noreply-Adresse des Kontos (`git config user.email` im Klon setzen), nie mit einer privaten Adresse.
 - **Sprache der Oberfläche:** Deutsch, klare Alltagssprache.
+- **Kein Bauen ohne Auslösung:** `rb` und die Mac-App importieren nie `RelayboxDienst` und starten nie einen Bau ohne Auslösung des Nutzers. Selbstständiges Bauen gehört nur in den getrennten Relaybox-Dienst (`rb-dienst`).
 - **Vor jedem Commit prüfen:**
   - `swift test` muss grün sein.
   - Bei Änderungen an `App/Mac/`: `cd App && xcodegen generate && xcodebuild -project Relaybox.xcodeproj -scheme Relaybox build` muss grün sein (läuft auch in der CI).
