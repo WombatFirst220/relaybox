@@ -1008,12 +1008,7 @@ public enum ItemDoc {
     /// (`DocPaths.isUntouched`); otherwise it stays and `keptOld` names it.
     public static func write(_ text: String, for item: WorkItem, projectDir: URL, settings: DocSettings) throws -> WriteResult {
         let relative = DocPaths.itemDoc(item, settings: settings)
-        let target = try DocPaths.checkedTarget(relative, projectDir: projectDir, settings: settings)
-        if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil {
-            guard let header = DocPaths.header(of: target), header.kind == .vorhaben, header.id == item.id else {
-                throw DocError.foreignFile(relative)
-            }
-        }
+        let target = try checkedPlace(for: item, projectDir: projectDir, settings: settings)
         var old = DocPaths.existing(id: item.id, kind: .vorhaben, projectDir: projectDir, settings: settings)
         if let found = old, sameFile(found, target) { old = nil }
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -1032,6 +1027,20 @@ public enum ItemDoc {
         return result
     }
 
+    /// The place the documentation of `item` would be written to – the checks of `write` before anything is written:
+    /// it lies in the project (`DocPaths.checkedTarget`), and a file already there is this item's documentation.
+    /// `DocRun` asks this before the AI runs, so no run is wasted on a documentation that can't be written.
+    public static func checkedPlace(for item: WorkItem, projectDir: URL, settings: DocSettings) throws -> URL {
+        let relative = DocPaths.itemDoc(item, settings: settings)
+        let target = try DocPaths.checkedTarget(relative, projectDir: projectDir, settings: settings)
+        if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil {
+            guard let header = DocPaths.header(of: target), header.kind == .vorhaben, header.id == item.id else {
+                throw DocError.foreignFile(relative)
+            }
+        }
+        return target
+    }
+
     /// Whether `a` and `b` are the same file on the disk (also when their names differ only in case on a file system
     /// that ignores it): the same file number, else the same resolved path without regard to case.
     static func sameFile(_ a: URL, _ b: URL) -> Bool {
@@ -1044,5 +1053,307 @@ public enum ItemDoc {
         }
         guard (try? fm.attributesOfItem(atPath: b.path)) != nil else { return false }
         return DocPaths.resolved(a.path).lowercased() == DocPaths.resolved(b.path).lowercased()
+    }
+}
+
+// MARK: - The run of the documentation AI (RF-91)
+
+/// Why no documentation was written. `sentence` says it once for `rb`, the cockpit, the app and the dienst.
+public enum DocFailure: Error, Equatable, Sendable {
+    /// The project folder is missing here, isn't a git repository or lies at a place Relaybox doesn't use.
+    case noProject
+    /// More changed and unversioned files than a run can be watched over with (`DocRun.fileLimit`).
+    case tooManyFiles
+    /// git couldn't tell the state of the project folder before or after the run (the reason).
+    case unreadableState(String)
+    /// The AI changed something in the project although it should only read (the paths; `git:` for commits,
+    /// branches, tags and stashes). Nothing was written, and the changes stay as they are.
+    case changedFiles([String])
+    /// The AI ended with an error: its exit code and its last line.
+    case exit(drive: DriveKind, code: Int32, line: String)
+    /// No usable answer (`DocDraft.parse` gave nil).
+    case noResult
+    /// No `ORDNER:` or another folder than the project's.
+    case wrongFolder
+    /// The AI ran longer than the time limit (seconds).
+    case timeout(TimeInterval)
+    /// Ctrl-C ended the run.
+    case interrupted
+    /// The AI isn't installed here.
+    case notInstalled(DriveKind)
+    /// Relaybox can't tell this AI to only read (Copilot) – the sentence of `DriveRules.documentProblem`.
+    case blocked(String)
+    /// The documentation was changed by hand and may not be written over (`overwriteManualEdits` false).
+    case manualEdits(tag: String, path: String)
+    /// The file can't be written (`DocError`, or the system's reason).
+    case cannotWrite(String)
+
+    /// The most paths `changedFiles` names.
+    static let namedPaths = 5
+
+    public var sentence: String {
+        switch self {
+        case .noProject:
+            return "Der Projektordner fehlt auf diesem Rechner."
+        case .tooManyFiles:
+            return "Im Projektordner liegen zu viele ungesicherte Dateien, um den Doku-Lauf zu überwachen – bitte erst den Stand sichern."
+        case .unreadableState(let reason):
+            return "Relaybox konnte den Zustand des Projektordners nicht lesen (\(TerminalText.line(reason))) – es wurde keine Doku geschrieben."
+        case .changedFiles(let paths):
+            var named = paths.prefix(Self.namedPaths).map(TerminalText.line).joined(separator: ", ")
+            if paths.count > Self.namedPaths { named += " und \(paths.count - Self.namedPaths) weitere" }
+            return "Die Doku-KI hat Dateien im Projekt verändert, obwohl sie nur lesen sollte (\(named)). "
+                + "Relaybox hat keine Doku geschrieben – bitte sieh dir die Änderungen an."
+        case .exit(let drive, _, let line):
+            return "\(drive.label) ist mit einem Fehler beendet worden: \(TerminalText.line(line))"
+        case .noResult:
+            return "Die Doku-KI hat kein verwertbares Ergebnis geliefert."
+        case .wrongFolder:
+            return "Die Doku-KI hat in einem anderen Ordner gearbeitet."
+        case .timeout(let seconds):
+            let minutes = Int((seconds / 60).rounded())
+            if minutes < 1 { return "Die Doku-KI hat nicht rechtzeitig geantwortet." }
+            return "Die Doku-KI hat nach \(minutes) \(minutes == 1 ? "Minute" : "Minuten") nicht geantwortet."
+        case .interrupted:
+            return "Der Doku-Lauf wurde abgebrochen – es wurde keine Doku geschrieben."
+        case .notInstalled(let drive):
+            return "\(drive.label) ist auf diesem Rechner nicht installiert."
+        case .blocked(let sentence):
+            return sentence
+        case .manualEdits(let tag, _):
+            return "Die Doku zu \(TerminalText.line(tag)) wurde von Hand geändert – sie bleibt, wie sie ist."
+        case .cannotWrite(let reason):
+            return TerminalText.line(reason)
+        }
+    }
+}
+
+/// What a documentation run gave.
+public enum DocOutcome: Equatable, Sendable {
+    /// Written (`ItemDoc.write`); `replacedManualEdit`: a documentation changed by hand was written over (allowed by
+    /// the caller).
+    case written(ItemDoc.WriteResult, replacedManualEdit: Bool)
+    case failed(DocFailure)
+}
+
+/// The state of a project folder as far as a documentation run must not change it (`DocRun.snapshot`): the status of
+/// every changed and unversioned file, the content of each of them, and the commits, branches, tags and stashes.
+/// Files git ignores are not in it.
+public struct DocSnapshot: Equatable, Sendable {
+    /// The entries of `git status --porcelain=v1 -z --untracked-files=all`, sorted.
+    public var status: [String]
+    /// Per changed or unversioned file (`git ls-files -m -o --exclude-standard`): „fehlt“, `<Größe>:<FNV-1a>`, above
+    /// 20 MB `<Größe>:<Änderungszeit>`, for a link its target.
+    public var contents: [String: String]
+    /// `git for-each-ref`, `git stash list`, `HEAD` and the branch it names.
+    public var refs: String
+
+    public init(status: [String], contents: [String: String], refs: String) {
+        self.status = status
+        self.contents = contents
+        self.refs = refs
+    }
+
+    /// What the paths and refs of `later` differ by from this one: the paths (sorted), `git: Commits, Zweige oder
+    /// Stashes` for the refs. Empty when nothing changed.
+    public func changes(to later: DocSnapshot) -> [String] {
+        func path(_ entry: String) -> String { entry.count > 3 ? String(entry.dropFirst(3)) : entry }
+        var paths = Set(Set(status).symmetricDifference(Set(later.status)).map(path))
+        for key in Set(contents.keys).union(later.contents.keys) where contents[key] != later.contents[key] {
+            paths.insert(key)
+        }
+        var out = paths.sorted()
+        if refs != later.refs { out.append(DocRun.refsChanged) }
+        return out
+    }
+}
+
+/// The run of the documentation AI: unattended and safe – it waits for no answer, has a time limit, may only read,
+/// and leaves nothing in the project but the one file Relaybox writes. Which AI documents is the caller's choice
+/// (`TaskPool.drives(project:).config.effectiveDocument` or `--mit`); `DocRun` reads no setting.
+public enum DocRun {
+    /// How long the AI may take.
+    public static let timeout: TimeInterval = 15 * 60
+    /// The most changed and unversioned files a run is watched over with.
+    public static let fileLimit = 5_000
+    /// Files larger than this are compared by size and modification time only.
+    static let contentReadLimit = 20 * 1024 * 1024
+    /// Named among the changes when commits, branches, tags or stashes changed.
+    static let refsChanged = "git: Commits, Zweige oder Stashes"
+
+    /// Runs one answer that may only read: the AI, the folder, the prompt, the model, the time limit.
+    public typealias Runner = (_ drive: DriveKind, _ folder: String, _ prompt: String, _ model: ModelName?,
+                               _ timeout: TimeInterval) -> GitSync.ShellResult
+
+    /// The real run: `AIRunner.runReadOnly` (standard input closed, Ctrl-C ends the AI as well).
+    public static func defaultRunner(_ drive: DriveKind, _ folder: String, _ prompt: String, _ model: ModelName?,
+                                     _ timeout: TimeInterval) -> GitSync.ShellResult {
+        AIRunner.runReadOnly(drive: drive, cwd: folder, prompt: prompt, model: model, timeout: timeout)
+    }
+
+    /// Why `drive` can't document – the sentence of `DriveRules.documentProblem` (Copilot); nil when it can. `rb`
+    /// adds „: rb antriebe setzen doku <KI>“, the app doesn't.
+    public static func problem(for drive: DriveKind) -> String? {
+        DriveRules.documentProblem(drive)
+    }
+
+    /// The note a run leaves at the item: `[doku:ok:<KI>] <Pfad>` (with the model, when the AI was handed one) or
+    /// `[doku:fehler:<KI>] <Satz>`.
+    public static func note(for outcome: DocOutcome, drive: DriveKind, model: ModelName?, machine: String) -> ItemNote {
+        switch outcome {
+        case .written(let result, _):
+            return ItemNote(machine: machine, text: DocMarker.written(drive: drive, model: AIRunner.takesModel(drive) ? model : nil,
+                                                                      path: result.path))
+        case .failed(let failure):
+            return ItemNote(machine: machine, text: DocMarker.failed(drive: drive, sentence: failure.sentence))
+        }
+    }
+
+    /// FNV-1a (64 bit) of bytes, 16 hex digits.
+    static func fnv1a64(_ data: Data) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in data {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        let hex = String(hash, radix: 16)
+        return String(repeating: "0", count: 16 - hex.count) + hex
+    }
+
+    /// The state of the repository `projectDir` lies in (`DocSnapshot`); every git call through `git` (in real runs
+    /// with a time limit of 20 s). `.noProject` when it is no git repository, `.tooManyFiles` above `fileLimit`
+    /// changed and unversioned files, `.unreadableState` when git fails otherwise.
+    public static func snapshot(projectDir: URL, git: DocGit = DocMaterial.defaultGit) -> Result<DocSnapshot, DocFailure> {
+        let top = git(["rev-parse", "--show-toplevel"], projectDir.path)
+        if top.timedOut { return .failure(.unreadableState("git hat nicht rechtzeitig geantwortet")) }
+        let root = top.stdout.trimmingCharacters(in: .newlines)
+        guard top.ok, !root.isEmpty else { return .failure(.noProject) }
+        func run(_ args: [String]) throws(DocFailure) -> String {
+            let r = git(args, root)
+            if r.timedOut { throw .unreadableState("git hat nicht rechtzeitig geantwortet") }
+            guard r.ok else {
+                let line = r.stderr.components(separatedBy: .newlines).first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                throw .unreadableState("git " + (args.first ?? "") + (line.map { ": " + String($0.prefix(200)) } ?? ""))
+            }
+            return r.stdout
+        }
+        do throws(DocFailure) {
+            let status = try run(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            let listed = try run(["ls-files", "-m", "-o", "--exclude-standard", "-z"])
+            let paths = Set(listed.split(separator: "\0", omittingEmptySubsequences: true).map(String.init))
+            let entries = status.split(separator: "\0", omittingEmptySubsequences: true).map(String.init).sorted()
+            guard paths.count <= fileLimit, entries.count <= fileLimit else { return .failure(.tooManyFiles) }
+            let refs = try run(["for-each-ref", "--format=%(refname) %(objectname)"])
+            let stashes = try run(["stash", "list"])
+            // without a commit yet HEAD names nothing – that is a state as well
+            let head = git(["rev-parse", "--verify", "--quiet", "HEAD"], root)
+            let branch = git(["symbolic-ref", "-q", "HEAD"], root)
+            if head.timedOut || branch.timedOut { return .failure(.unreadableState("git hat nicht rechtzeitig geantwortet")) }
+            let rootURL = URL(fileURLWithPath: root, isDirectory: true)
+            var contents: [String: String] = [:]
+            for path in paths {
+                let file = path.split(separator: "/").reduce(rootURL) { $0.appendingPathComponent(String($1)) }
+                contents[path] = fingerprint(file)
+            }
+            return .success(DocSnapshot(status: entries, contents: contents,
+                                        refs: [refs, stashes, head.stdout, branch.stdout].joined(separator: "\u{0}")))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// What a file looks like for the comparison: „fehlt“, a link's target, „Ordner“, `<Größe>:<FNV-1a>`, above 20 MB
+    /// `<Größe>:<Änderungszeit>`; „nicht lesbar“ for one that can't be read.
+    static func fingerprint(_ file: URL) -> String {
+        let fm = FileManager.default
+        guard let attributes = try? fm.attributesOfItem(atPath: file.path) else { return "fehlt" }
+        let type = attributes[.type] as? FileAttributeType
+        if type == .typeSymbolicLink {
+            return "link:" + ((try? fm.destinationOfSymbolicLink(atPath: file.path)) ?? "?")
+        }
+        if type == .typeDirectory { return "Ordner" }
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? -1
+        if size > contentReadLimit {
+            let time = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            return "\(size):t\(time)"
+        }
+        guard let data = try? Data(contentsOf: file) else { return "\(size):nicht lesbar" }
+        return "\(data.count):\(fnv1a64(data))"
+    }
+
+    /// Lets `drive` document `item` in `projectDir` and writes the file:
+    /// 1. before: the AI may document (`problem(for:)`), the folder is a git repository at a usable place
+    ///    (`ProjectEntry.hasUnsafePath`), the file can be written (`ItemDoc.checkedPlace`) – a documentation changed
+    ///    by hand only when `overwriteManualEdits` (else `.manualEdits` without a run) –, the AI is installed, the
+    ///    state of the folder (`snapshot`);
+    /// 2. the run (`runner`, in real runs `AIRunner.runReadOnly`: only reading, standard input closed, `timeout`);
+    /// 3. after: the state again – when it differs, nothing is written and the changes stay (`.changedFiles`);
+    /// 4. time limit, Ctrl-C, exit code ≠ 0, no usable answer, no or another `ORDNER:` → the failure;
+    /// 5. success: `ItemDoc.render` + `ItemDoc.write`.
+    public static func run(item: WorkItem, feature: Feature?, project: ProjectEntry, projectDir: URL, drive: DriveKind,
+                           model: ModelName?, settings: DocSettings, overwriteManualEdits: Bool,
+                           timeout: TimeInterval = DocRun.timeout, now: Date = Date(), style: PathStyle = .current,
+                           isInstalled: (DriveKind) -> Bool = { AIRunner.findBinary($0.binaryName) != nil },
+                           runner: Runner = defaultRunner, git: DocGit = DocMaterial.defaultGit) -> DocOutcome {
+        if let sentence = problem(for: drive) { return .failed(.blocked(sentence)) }
+        var isDir: ObjCBool = false
+        guard !project.hasUnsafePath, FileManager.default.fileExists(atPath: projectDir.path, isDirectory: &isDir),
+              isDir.boolValue else { return .failed(.noProject) }
+        do {
+            _ = try ItemDoc.checkedPlace(for: item, projectDir: projectDir, settings: settings)
+        } catch {
+            return .failed(.cannotWrite(error.localizedDescription))
+        }
+        var replacesManualEdit = false
+        if let existing = DocPaths.existing(id: item.id, kind: .vorhaben, projectDir: projectDir, settings: settings),
+           !DocPaths.isUntouched(existing) {
+            guard overwriteManualEdits else {
+                return .failed(.manualEdits(tag: item.tag, path: DocPaths.folder(.vorhaben, settings: settings) + "/" + existing.lastPathComponent))
+            }
+            replacesManualEdit = true
+        }
+        guard isInstalled(drive) else { return .failed(.notInstalled(drive)) }
+        let before: DocSnapshot
+        switch snapshot(projectDir: projectDir, git: git) {
+        case .success(let state): before = state
+        case .failure(let failure): return .failed(failure)
+        }
+        let material = DocMaterial.collect(item: item, feature: feature, projectDir: projectDir, settings: settings, git: git)
+        let handed = AIRunner.takesModel(drive) ? model : nil
+        let res = runner(drive, projectDir.path, DocPrompt.text(material: material), handed, timeout)
+        switch snapshot(projectDir: projectDir, git: git) {
+        case .success(let after):
+            let changes = before.changes(to: after)
+            if !changes.isEmpty { return .failed(.changedFiles(changes)) }
+        case .failure(let failure):
+            if case .unreadableState = failure { return .failed(failure) }
+            return .failed(.unreadableState(failure.sentence))
+        }
+        if res.timedOut { return .failed(.timeout(timeout)) }
+        if res.interrupted { return .failed(.interrupted) }
+        guard res.ok else { return .failed(.exit(drive: drive, code: res.exitCode, line: lastLine(of: res))) }
+        guard let draft = DocDraft.parse(res.stdout) else { return .failed(.noResult) }
+        guard let folder = draft.workFolder, ReviewVerdict.sameFolder(folder, projectDir.path, style: style) else {
+            return .failed(.wrongFolder)
+        }
+        let text = ItemDoc.render(item: item, feature: feature, material: material, draft: draft, documentedBy: drive,
+                                  model: handed, settings: settings, now: now)
+        do {
+            let result = try ItemDoc.write(text, for: item, projectDir: projectDir, settings: settings)
+            return .written(result, replacedManualEdit: replacesManualEdit)
+        } catch {
+            return .failed(.cannotWrite(error.localizedDescription))
+        }
+    }
+
+    /// The last non-empty line the AI wrote to stderr (else stdout), at most 300 characters.
+    static func lastLine(of res: GitSync.ShellResult) -> String {
+        for text in [res.stderr, res.stdout] {
+            if let line = text.components(separatedBy: .newlines).map({ $0.trimmingCharacters(in: .whitespaces) })
+                .last(where: { !$0.isEmpty }) {
+                return String(TerminalText.line(line).prefix(300))
+            }
+        }
+        return "Exit-Code \(res.exitCode)"
     }
 }

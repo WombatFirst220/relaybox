@@ -547,8 +547,10 @@ public enum AIRunner {
     /// Runs a one-shot non-interactive prompt and captures stdout/stderr.
     /// Under Windows a script link (`.cmd`/`.bat`) gets no prompt (`launchDecision`): exit code 126, the sentence in
     /// `stderr`.
+    /// `timeout`: the AI is ended once it runs longer (`Shell.run`; the result then says `timedOut`); nil: no limit.
     public static func runPrompt(drive: DriveKind, cwd: String, prompt: String, allowCommands: Bool = true,
-                                 model: ModelName? = nil, searchPaths dirs: [String]? = nil) -> GitSync.ShellResult {
+                                 model: ModelName? = nil, timeout: TimeInterval? = nil,
+                                 searchPaths dirs: [String]? = nil) -> GitSync.ShellResult {
         guard let tool = findTool(drive.binaryName, searchPaths: dirs) else {
             return GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "`\(drive.binaryName)` nicht gefunden.")
         }
@@ -562,7 +564,59 @@ public enum AIRunner {
             return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: message)
         case .start(let executable, let startArgs):
             // a review takes minutes: Ctrl-C in the terminal must end the AI as well, not only rb
-            return Shell.run(executable: executable, arguments: startArgs, cwd: cwd, forwardInterrupt: true)
+            return Shell.run(executable: executable, arguments: startArgs, cwd: cwd, timeout: timeout, forwardInterrupt: true)
+        }
+    }
+
+    /// The tools `claude` is forbidden in a reading run (`readOnlyArguments`) – everything that writes or runs.
+    public static let readOnlyDeniedClaudeTools = ["Bash", "Edit", "Write", "NotebookEdit"]
+
+    /// The arguments of a run that may only read (the documentation AI, `DocRun`) – the one place for them; nil for an
+    /// AI Relaybox can't forbid writing (Copilot, `DriveRules.canDocument`). From `--help` (claude 2.1.349, codex
+    /// 0.178.0, agy 1.5.32), not yet tried in a real run (RF-99):
+    /// - `claude --model <m> -p <Auftrag> --disallowedTools Bash Edit Write NotebookEdit` – the list takes several
+    ///   values and so stands behind the prompt, like `--allowedTools`; it is given explicitly because settings of the
+    ///   user or the repository may allow those tools otherwise. Never `--allowedTools`.
+    /// - `codex exec -m <m> -s read-only <Auftrag>`.
+    /// - `agy --model <m> --mode plan --print-timeout <s>s -p <Auftrag>` (`timeout` as `printTimeoutText`; Relaybox's own
+    ///   limit holds as well).
+    /// The model (`modelArguments`) comes first as in `arguments`; a prompt starting with `-` gets a space in front.
+    public static func readOnlyArguments(for drive: DriveKind, prompt: String, model: ModelName?,
+                                         timeout: TimeInterval) -> [String]? {
+        guard DriveRules.canDocument(drive) else { return nil }
+        let trimmed = String(prompt.drop(while: { $0.isWhitespace }))
+        let prompt = trimmed.hasPrefix("-") ? " " + trimmed : prompt
+        let m = modelArguments(for: drive, model: model) ?? []
+        switch drive {
+        case .claude: return m + ["-p", prompt, "--disallowedTools"] + readOnlyDeniedClaudeTools
+        case .codex: return ["exec"] + m + ["-s", "read-only", prompt]
+        case .agy: return m + ["--mode", "plan", "--print-timeout", printTimeoutText(timeout), "-p", prompt]
+        case .copilot: return nil
+        }
+    }
+
+    /// Runs one answer of `drive` that may only read (`readOnlyArguments`) in `cwd`: with the time limit `timeout`, the
+    /// standard input closed (the AI never waits for an answer), Ctrl-C in the terminal ends the AI as well
+    /// (`forwardInterrupt`). Exit code 127 when the AI isn't found, 126 when the folder is missing, the AI can't be told
+    /// to only read (the sentence of `DriveRules.documentProblem`) or a script link refuses the prompt (Windows).
+    public static func runReadOnly(drive: DriveKind, cwd: String, prompt: String, model: ModelName?, timeout: TimeInterval,
+                                   forwardInterrupt: Bool = true, searchPaths dirs: [String]? = nil) -> GitSync.ShellResult {
+        guard let args = readOnlyArguments(for: drive, prompt: prompt, model: model, timeout: timeout) else {
+            return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: DriveRules.documentProblem(drive) ?? "")
+        }
+        guard let tool = findTool(drive.binaryName, searchPaths: dirs) else {
+            return GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "`\(drive.binaryName)` nicht gefunden.")
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
+            return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: "Projektordner fehlt auf diesem Rechner: \(cwd)")
+        }
+        switch launchDecisionHere(tool: tool, arguments: args, hasFreeText: true) {
+        case .refuse(let message):
+            return GitSync.ShellResult(exitCode: 126, stdout: "", stderr: message)
+        case .start(let executable, let startArgs):
+            return Shell.run(executable: executable, arguments: startArgs, cwd: cwd, timeout: timeout,
+                             forwardInterrupt: forwardInterrupt, stdin: .closed)
         }
     }
 
