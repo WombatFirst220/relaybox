@@ -1454,9 +1454,9 @@ final class SharedBacklogTests: XCTestCase {
 
     func testMergingKeepsAuthorsAndRenumberingWritesNone() {
         var a = WorkItem(number: 1, title: "x", updated: Date(timeIntervalSince1970: 10), createdBy: "Anna")
-        a.notes = [ItemNote(id: "n1", machine: "anna-mac", text: "eins", author: "Anna")]
+        a.notes = [ItemNote(id: "n1", date: Date(timeIntervalSince1970: 1), machine: "anna-mac", text: "eins", author: "Anna")]
         var b = WorkItem(id: a.id, number: 1, title: "x", updated: Date(timeIntervalSince1970: 20))
-        b.notes = [ItemNote(id: "n2", machine: "ben-mac", text: "zwei", author: "Ben")]
+        b.notes = [ItemNote(id: "n2", date: Date(timeIntervalSince1970: 2), machine: "ben-mac", text: "zwei", author: "Ben")]
         let merged = TaskPool.mergeAll([a, b])
         XCTAssertEqual(merged.notes.map { $0.author ?? "-" }, ["Anna", "Ben"])
         XCTAssertEqual(merged.createdBy, "Anna", "taken from the other copy when the newer has none")
