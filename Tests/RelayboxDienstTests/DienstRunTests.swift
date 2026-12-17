@@ -1294,6 +1294,42 @@ extension DienstRunTests {
         XCTAssertEqual(journal.entry.ergebnis, "fertig")
     }
 
+    /// The watcher reads the item every 30 seconds, but renews the sign of life (run file, `status.json`) only every
+    /// 5 minutes – a synced pool stays quiet during a long build (Stapel-D-Nachprüfung).
+    func testTheSignOfLifeIsRenewedEveryFiveMinutesOnly() throws {
+        let claim = try claimed("Regenmesser")
+        let clock = LineBox()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let told = LineBox()
+        let run = DienstRun(name: "bauserver", config: config, pool: pool, data: scratch.data, programs: programs,
+                            clock: { start.addingTimeInterval(TimeInterval(clock.all.count * 30)) },
+                            isShared: { _ in false }, carry: { _ in }, environment: dienstEnvironment,
+                            phaseChanged: { told.add($0?.phase ?? "-") })
+        run.beginRun(claim)
+        run.watch(claim)
+        XCTAssertEqual(told.all, ["wartet"], "the first look tells the daemon")
+        XCTAssertEqual(try runRecord(claim)?.heartbeat, start)
+        for _ in 1...9 {
+            clock.add("30 s")
+            run.watch(claim)
+        }
+        XCTAssertEqual(told.all, ["wartet"], "4½ minutes: nothing written")
+        XCTAssertEqual(try runRecord(claim)?.heartbeat, start)
+        clock.add("30 s")
+        run.watch(claim)
+        XCTAssertEqual(told.all, ["wartet", "wartet"], "after 5 minutes the sign of life")
+        XCTAssertEqual(try runRecord(claim)?.heartbeat, start.addingTimeInterval(300))
+        // a change of phase is told at once – and the next sign of life is due 5 minutes after it
+        var record = try XCTUnwrap(try runRecord(claim))
+        record.phaseValue = DienstRunRecord.Phase.bauen.rawValue
+        clock.add("30 s")
+        run.writeRecord(record, project: "wetterstation")
+        XCTAssertEqual(told.all, ["wartet", "wartet", "bauen"])
+        clock.add("30 s")
+        run.watch(claim)
+        XCTAssertEqual(told.all.count, 3)
+    }
+
     /// SIGTERM between the claim and the beginning of the work: nothing is cloned, the run waits for the next start
     /// without using up an attempt (Stapel-D-Nachprüfung).
     func testTheEndOfTheDienstBeforeTheWorkBeginsUsesUpNoAttempt() throws {

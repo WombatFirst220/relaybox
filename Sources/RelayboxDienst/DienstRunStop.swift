@@ -30,6 +30,7 @@ extension DienstRun {
         let terminating = stopValue == .terminating
         if !terminating { stopValue = nil }
         lastKept = nil
+        lastSignOfLife = nil
         currentRecord = (claim.project, claim.record)
         stateLock.unlock()
         if !terminating {
@@ -48,9 +49,10 @@ extension DienstRun {
         }
     }
 
-    /// One look of the watcher: has someone asked to stop? (For a shared backlog the copy is carried first.) Otherwise
-    /// the sign of life: the daemon's status, and – in a private pool – `lebenszeichen` of the run file (a shared backlog
-    /// gets the run file only at a change of phase, so its branch doesn't get a commit every 30 seconds).
+    /// One look of the watcher: has someone asked to stop? (For a shared backlog the copy is carried first.) Otherwise,
+    /// when `signOfLifeInterval` has passed since the daemon was last told, the sign of life: the daemon's status, and –
+    /// in a private pool – `lebenszeichen` of the run file (a shared backlog gets the run file only at a change of phase,
+    /// so its branch doesn't get a commit every few minutes).
     func watch(_ claim: DienstQueue.Claim) {
         guard stopReason == nil else { return }
         let shared = isShared(claim.project)
@@ -61,10 +63,14 @@ extension DienstRun {
         }
         stateLock.lock()
         let current = currentRecord
+        let due = lastSignOfLife.map { clock().timeIntervalSince($0) >= Self.signOfLifeInterval } ?? true
         stateLock.unlock()
-        guard let current, current.record.itemID == claim.item.id else { return }
+        guard due, let current, current.record.itemID == claim.item.id else { return }
         if shared {
             let record = current.record
+            stateLock.lock()
+            lastSignOfLife = clock()
+            stateLock.unlock()
             phaseChanged(DienstStatus.Running(project: current.project, item: record.itemID, phase: record.phaseValue ?? ""))
             return
         }
@@ -76,7 +82,7 @@ extension DienstRun {
         recordLock.unlock()
         guard var record = fresh?.record, let project = fresh?.project, record.itemID == claim.item.id else { return }
         record.heartbeat = clock()
-        writeRecord(record, project: project)
+        writeRecord(record, project: project, signOfLife: true)
     }
 
     // MARK: Runs a former process left behind

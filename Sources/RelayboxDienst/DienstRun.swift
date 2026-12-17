@@ -154,8 +154,11 @@ public final class DienstRun: @unchecked Sendable {
         case terminating
     }
 
-    /// How often the item is read while a run goes on (stop asked for?) and the sign of life written.
+    /// How often the item is read while a run goes on (stop asked for?).
     public static let watchInterval: TimeInterval = 30
+    /// How often the sign of life is renewed while a run goes on without a change of phase: `lebenszeichen` of the run
+    /// file and the daemon's `status.json` – every 5 minutes, so a synced pool stays quiet.
+    public static let signOfLifeInterval: TimeInterval = 300
     /// A run that was interrupted this often (crash, SIGTERM) isn't started again without a new release.
     public static let maxAttempts = 2
 
@@ -188,6 +191,9 @@ public final class DienstRun: @unchecked Sendable {
     var currentRecord: (project: String, record: DienstRunRecord)?
     /// Where the intermediate state went the last time it was kept (named in `[dienst:abgebrochen:…]`).
     var lastKept: Kept?
+    /// When the daemon was last told (`phaseChanged`) – the watcher renews the sign of life only after
+    /// `signOfLifeInterval`.
+    var lastSignOfLife: Date?
 
     public init(name: String, config: DienstConfig, pool: TaskPool, data: URL, programs: DienstPrograms,
                 clock: @escaping () -> Date = Date.init, isShared: ((String) -> Bool)? = nil,
@@ -1195,14 +1201,22 @@ public final class DienstRun: @unchecked Sendable {
         return reason
     }
 
-    func writeRecord(_ record: DienstRunRecord, project: String) {
+    /// Writes the run file; the daemon is told (and writes `status.json`) only at a change of phase or item – or when
+    /// the watcher renews the sign of life (`signOfLife`).
+    func writeRecord(_ record: DienstRunRecord, project: String, signOfLife: Bool = false) {
         // one writer at a time: the watcher never puts back an older phase or a file that was just removed
         recordLock.lock()
         defer { recordLock.unlock() }
         stateLock.lock()
+        let before = currentRecord
         currentRecord = (project, record)
+        let changed = before?.project != project || before?.record.itemID != record.itemID
+            || before?.record.phaseValue != record.phaseValue
+        if changed || signOfLife { lastSignOfLife = clock() }
         stateLock.unlock()
-        phaseChanged(DienstStatus.Running(project: project, item: record.itemID, phase: record.phaseValue ?? ""))
+        if changed || signOfLife {
+            phaseChanged(DienstStatus.Running(project: project, item: record.itemID, phase: record.phaseValue ?? ""))
+        }
         do {
             try pool.writeDienstRun(record, project: project)
             if isShared(project) { carry(project) }
