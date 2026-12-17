@@ -92,9 +92,16 @@ enum BacklogCommands {
     // MARK: Carrying at fixed moments (RF-23b)
 
     /// `rb sync`: brings the shared backlog of `project` up to date (fetches a copy not here yet, else carries it).
-    /// Prints what happened; false when it failed. Nothing for a private project. `saidUnreadable`: the settings
-    /// can't be read – said once per run, not per project.
-    static func bringUpToDate(_ ctx: CLIContext, _ project: ProjectEntry, saidUnreadable: inout Bool) -> Bool {
+    /// Prints what happened; false when it failed. Nothing for a private project. `serverUnreachable`: the project's
+    /// server didn't answer for the code a moment ago. `saidUnreadable`: the settings can't be read – said once per
+    /// run, not per project.
+    static func bringUpToDate(_ ctx: CLIContext, _ project: ProjectEntry, serverUnreachable: Bool = false,
+                              saidUnreadable: inout Bool) -> Bool {
+        // the same server just didn't answer for the code: say so for the backlog without waiting a second time
+        if serverUnreachable, let offline = SharedBacklog.unreachableResult(project: project.name, pool: ctx.pool) {
+            report(project, offline)
+            return false
+        }
         guard let result = SharedBacklog.bringUpToDate(project: project.name, pool: ctx.pool,
                                                        projectFolder: projectFolder(ctx, project)) else { return true }
         if result.issue == .settingUnreadable {

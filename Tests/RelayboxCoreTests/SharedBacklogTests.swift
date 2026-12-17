@@ -1947,6 +1947,14 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(SharedBacklog.status(project: "wetterstation", pool: again(second)).pending, 0)
         let fromAnna = try XCTUnwrap(SharedBacklog.bringUpToDate(project: "wetterstation", pool: again(anna)))
         XCTAssertEqual(fromAnna.received, 1, fromAnna.message)
+        // the server just didn't answer for the code: „not reachable“ with what waits, without asking again
+        XCTAssertNil(SharedBacklog.unreachableResult(project: "privat", pool: again(anna)))
+        _ = try again(anna).createItem(project: "wetterstation", title: "wartet")
+        let offline = try XCTUnwrap(SharedBacklog.unreachableResult(project: "wetterstation", pool: again(anna)))
+        XCTAssertEqual(offline.issue, .offline)
+        XCTAssertEqual(offline.pending, 1)
+        XCTAssertEqual(offline.message, "wetterstation: Der Git-Server ist nicht erreichbar (VPN an?). 1 Änderung am gemeinsamen "
+                       + "Backlog ist hier gespeichert und wird beim nächsten „Stand holen“ übertragen.")
         // an unreadable setting touches nothing
         try "{ kaputt".write(to: anna.rootURL.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)
         XCTAssertEqual(SharedBacklog.bringUpToDate(project: "wetterstation", pool: again(anna))?.issue, .settingUnreadable)

@@ -2508,6 +2508,15 @@ extension SharedBacklog {
         return sync(project: project, in: place.root, branch: branch, pool: pool, projectFolder: projectFolder)
     }
 
+    /// The result „not reachable“ for the shared backlog of `project` without asking the server again – for `rb sync`
+    /// right after the same server didn't answer for the code (one wait instead of two). Nil when the project isn't
+    /// shared or its copy can't be used here (then `bringUpToDate` says why without the network anyway).
+    public static func unreachableResult(project: String, pool: TaskPool) -> BacklogSyncResult? {
+        let status = status(project: project, pool: pool)
+        guard status.isShared, status.issue == nil else { return nil }
+        return result(.offline, project: project, branch: status.branch, pending: status.pending)
+    }
+
     /// The sentence for a status with an `issue` (the table's terminal sentence) – nil without one.
     public static func issueMessage(_ status: BacklogStatus, project: String) -> String? {
         guard let issue = status.issue else { return nil }

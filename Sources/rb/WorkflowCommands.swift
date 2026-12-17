@@ -175,7 +175,8 @@ enum WorkflowCommands {
             if res.ok { UI.ok(UI.t(res.message)) } else { UI.warn(UI.t(res.message)); failures += 1 }
             if let hint = res.techHint { UI.info(UI.t(hint)) }
             // a shared backlog: fetched when it isn't here yet, else carried (numbers on the server stay)
-            if !BacklogCommands.bringUpToDate(ctx, p, saidUnreadable: &saidUnreadable) { failures += 1 }
+            if !BacklogCommands.bringUpToDate(ctx, p, serverUnreachable: res.issue == .unreachable,
+                                              saidUnreadable: &saidUnreadable) { failures += 1 }
             // a file that lies only online or can't be read blocks renumbering: nothing changes then. Private projects
             // only – in a shared backlog numbers on the server stay (`SharedBacklog.renumber` while carrying)
             for change in (try? ctx.pool.renumberDuplicates(project: p.name)) ?? [] {
