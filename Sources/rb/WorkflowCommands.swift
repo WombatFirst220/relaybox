@@ -744,7 +744,6 @@ enum WorkflowCommands {
         ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
 
         var prompt: String? = freePrompt
-        let backlogHint = "Das vollständige Projekt-Backlog findest du in `.relaybox/backlog.md` (oder per `rb ideen`)."
         // Remembered so a start that fails can take back the stage and the session note.
         var stageBefore: Stage?
         var sessionNoteID: String?
@@ -774,16 +773,9 @@ enum WorkflowCommands {
             }
             selectedItem = item
 
-            var lines = ["Bearbeite Vorhaben \(item.tag): \(item.title)"]
-            if !item.details.isEmpty { lines.append("\nBeschreibung:\n\(item.details)") }
-            if !item.criteria.isEmpty {
-                lines.append("\nAbnahmekriterien:\n" + item.criteria.map { "- \($0.text)" }.joined(separator: "\n"))
-            }
-            lines.append("\nArbeitsweise:\n- Committe deine fertige Umsetzung lokal (z. B. `\(item.tag): \(item.title)`), ohne zu pushen und ohne nach PR/Merge zu fragen – Prüfung und Übernahme steuert Relaybox danach.")
-            lines.append("\n\(backlogHint)")
-            prompt = lines.joined(separator: "\n")
+            prompt = BuildPrompt.text(item: item, unattended: false)
         } else if let fp = freePrompt, !fp.isEmpty {
-            prompt = "\(fp)\n\n\(backlogHint)"
+            prompt = BuildPrompt.freeText(fp)
         }
 
         UI.header("Starte \(chosenKind.label)", subtitle: UI.t("\(project.name) · \(cwd)"))
