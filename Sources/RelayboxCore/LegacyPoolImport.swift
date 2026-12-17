@@ -103,7 +103,7 @@ public enum LegacyPoolImport {
                 report.skipped.append(p.name)
                 continue
             }
-            try pool.addProject(p)
+            try pool.addProject(p, keepingName: true)
             known.insert(p.name)
             report.projects += 1
         }

@@ -34,7 +34,7 @@ public enum Trash {
     /// `$XDG_DATA_HOME/Trash`, or `~/.local/share/Trash`.
     public static func defaultTrashHome() -> URL {
         let env = ProcessInfo.processInfo.environment["XDG_DATA_HOME"] ?? ""
-        let base = env.hasPrefix("/") ? URL(fileURLWithPath: env) : URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/share")
+        let base = PathRules.isAbsolute(env) ? URL(fileURLWithPath: env) : URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/share")
         return base.appendingPathComponent("Trash")
     }
 

@@ -6,9 +6,10 @@ import Foundation
 /// `NSHomeDirectory()` answers with the user database's entry on macOS and Linux alike, not with `$HOME` – a run with
 /// `HOME=/tmp/h` would still read and write the real configuration. Relaybox follows `$HOME` like the shell and git do.
 public enum RelayboxPaths {
-    /// `$HOME` when it is set and absolute, otherwise `NSHomeDirectory()`. A trailing `/` is dropped.
+    /// `$HOME` when it is set and absolute (`PathRules.isAbsolute`), otherwise `NSHomeDirectory()`. A trailing `/` is
+    /// dropped.
     public static func home(environment: [String: String]) -> String {
-        if let raw = environment["HOME"], raw.hasPrefix("/") {
+        if let raw = environment["HOME"], PathRules.isAbsolute(raw) {
             var path = raw
             while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
             return path
@@ -20,7 +21,7 @@ public enum RelayboxPaths {
     /// set and absolute.
     public static func configDir(environment: [String: String]) -> URL {
         #if os(Linux)
-        if let xdg = environment["XDG_CONFIG_HOME"], xdg.hasPrefix("/") {
+        if let xdg = environment["XDG_CONFIG_HOME"], PathRules.isAbsolute(xdg) {
             return URL(fileURLWithPath: xdg).appendingPathComponent("relaybox")
         }
         #endif
@@ -38,7 +39,7 @@ public enum RelayboxPaths {
             return URL(fileURLWithPath: path)
         }
         #if os(Linux)
-        if let xdg = environment["XDG_STATE_HOME"], xdg.hasPrefix("/") {
+        if let xdg = environment["XDG_STATE_HOME"], PathRules.isAbsolute(xdg) {
             return URL(fileURLWithPath: xdg).appendingPathComponent("relaybox")
         }
         #endif
@@ -57,9 +58,8 @@ public enum RelayboxPaths {
 
     /// `raw` trimmed, with a leading `~` expanded to the home folder – nil when that is no absolute path.
     private static func absoluteStatePath(_ raw: String, environment: [String: String]) -> String? {
-        var path = raw.trimmingCharacters(in: .whitespaces)
-        if path == "~" || path.hasPrefix("~/") { path = home(environment: environment) + path.dropFirst() }
-        guard path.hasPrefix("/") else { return nil }
+        var path = PathRules.expandTilde(raw.trimmingCharacters(in: .whitespaces), home: home(environment: environment))
+        guard PathRules.isAbsolute(path) else { return nil }
         while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
         return path
     }
@@ -77,19 +77,32 @@ public enum RelayboxPaths {
     public static var stateVariableProblem: String? { stateVariableProblem(environment: ProcessInfo.processInfo.environment) }
 
     /// `path` for display, with the home folder shortened to `~` (`/Users/anna/Developer` → `~/Developer`); paths
-    /// outside it stay as they are.
-    public static func tildePath(_ path: String, home: String = RelayboxPaths.home) -> String {
+    /// outside it stay as they are. Under Windows upper and lower case don't matter and `\` separates as well as `/`
+    /// (`C:\Users\anna\Developer` → `~\Developer`).
+    public static func tildePath(_ path: String, home: String = RelayboxPaths.home, style: PathStyle = .current) -> String {
         guard home.count > 1 else { return path }
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
-        return path
+        switch style {
+        case .posix:
+            if path == home { return "~" }
+            if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+            return path
+        case .windows:
+            var base = home
+            while base.count > 1, let last = base.last, style.isSeparator(last) { base.removeLast() }
+            guard path.count >= base.count, path.prefix(base.count).lowercased() == base.lowercased() else { return path }
+            let rest = path.dropFirst(base.count)
+            if rest.isEmpty { return "~" }
+            return style.isSeparator(rest.first!) ? "~" + rest : path
+        }
     }
 }
 
 /// Whether a folder is in a search path such as `$PATH` – so `rb install` can say when `rb` would not be found.
 public enum PathCheck {
-    /// `true` when `dir` is one of the `:`-separated entries of `path`. A trailing `/` on either side doesn't matter.
-    public static func contains(dir: String, in path: String) -> Bool {
+    /// `true` when `dir` is one of the entries of `path` (`PathRules.searchPathEntries`: `:`-separated, under Windows
+    /// `;`). A trailing `/` on either side doesn't matter; under Windows the entries are compared with `PathRules.equal`
+    /// (case and `\`/`/` don't matter).
+    public static func contains(dir: String, in path: String, style: PathStyle = .current) -> Bool {
         func trimmed(_ s: String) -> String {
             var p = s
             while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
@@ -97,6 +110,8 @@ public enum PathCheck {
         }
         let wanted = trimmed(dir)
         guard !wanted.isEmpty else { return false }
-        return path.split(separator: ":", omittingEmptySubsequences: true).contains { trimmed(String($0)) == wanted }
+        return PathRules.searchPathEntries(path, style: style).contains { entry in
+            style == .posix ? trimmed(entry) == wanted : PathRules.equal(entry, wanted, style: style)
+        }
     }
 }

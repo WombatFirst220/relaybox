@@ -694,11 +694,16 @@ public struct ReviewVerdict: Equatable, Sendable {
 
     /// True when the folder a reviewer named is `expected`: both resolved (symlinks, `~`, `.`/`..`, so `/tmp/x` and
     /// `/private/tmp/x` are the same), without a closing `/`, case ignored. A relative path never matches – it
-    /// says nothing about where the reviewer was.
-    public static func sameFolder(_ reported: String, _ expected: String) -> Bool {
+    /// says nothing about where the reviewer was. Under Windows the paths are compared as written (`windowsForm`):
+    /// `\` and `/` alike, and the forms of Git Bash (`/c/…`) and WSL (`/mnt/c/…`) are the drive `c:/…`.
+    public static func sameFolder(_ reported: String, _ expected: String, style: PathStyle = .current) -> Bool {
+        if style == .windows {
+            guard let a = windowsForm(reported), let b = windowsForm(expected) else { return false }
+            return a == b
+        }
         func normalized(_ path: String) -> String? {
             let full = RelayboxConfig.expandTilde(path.trimmingCharacters(in: .whitespaces))
-            guard full.hasPrefix("/") else { return nil }
+            guard PathRules.isAbsolute(full, style: .posix) else { return nil }
             var p = URL(fileURLWithPath: full).resolvingSymlinksInPath().standardizedFileURL.path
             while p.count > 1, p.hasSuffix("/") { p.removeLast() }
             #if os(macOS)
@@ -711,6 +716,29 @@ public struct ReviewVerdict: Equatable, Sendable {
         }
         guard let a = normalized(reported), let b = normalized(expected) else { return false }
         return a == b
+    }
+
+    /// A Windows path for comparing, or nil when it isn't absolute: `~` expanded, `\` → `/`, `/c/…` (Git Bash) and
+    /// `/mnt/c/…` (WSL) → `c:/…`, `.`/`..` resolved, no closing `/`, lower case. `C:\Users\Anna\p`,
+    /// `/c/Users/anna/p/` and `/mnt/c/users/anna/p` all give `c:/users/anna/p`; `\\srv\frei\p` gives `//srv/frei/p`.
+    static func windowsForm(_ path: String, home: String = RelayboxPaths.home) -> String? {
+        var p = PathRules.expandTilde(path.trimmingCharacters(in: .whitespaces), home: home, style: .windows)
+            .replacingOccurrences(of: "\\", with: "/")
+        func driveForm(after prefix: String) -> String? {
+            guard p.lowercased().hasPrefix(prefix) else { return nil }
+            let rest = Array(p.dropFirst(prefix.count))
+            guard let letter = rest.first, letter.isASCII, letter.isLetter, rest.count == 1 || rest[1] == "/" else { return nil }
+            return "\(letter):/" + String(rest.dropFirst(min(2, rest.count)))
+        }
+        if let drive = driveForm(after: "/mnt/") ?? driveForm(after: "/") { p = drive }
+        guard PathRules.isAbsolute(p, style: .windows) else { return nil }
+        let raw = p.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if PathRules.isNetworkPath(p) {
+            return ("//" + PathRules.components(raw.joined(separator: "/"), style: .windows).joined(separator: "/")).lowercased()
+        }
+        // the drive stays: `C:/..` is `C:/`
+        let rest = PathRules.components(raw.dropFirst().joined(separator: "/"), style: .windows)
+        return (raw[0] + "/" + rest.joined(separator: "/")).lowercased()
     }
 
     static func parseResult(_ output: String) -> ReviewVerdict {

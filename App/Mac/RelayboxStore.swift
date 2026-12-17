@@ -1627,6 +1627,8 @@ final class RelayboxStore {
                 + "heißen zwei Rechner gleich? Gib einem davon einen eigenen Namen (Einstellungen › Pool & Rechner › "
                 + "Dieser Rechner), dann nochmal „Stand sichern“. Es wurde nichts überschrieben. War es dieser Mac selbst "
                 + "(Ordner neu geholt)? Dann ebenso diesem Mac einen neuen Namen geben und „Stand holen“."
+        case .foreignFolder:
+            return res.appMessage ?? reportLine(res)
         case .needsLogin, .unreachable, .cancelled, .other, .none:
             return reportLine(res)
         }
@@ -2248,7 +2250,7 @@ final class RelayboxStore {
         let binDir = URL(fileURLWithPath: RelayboxPaths.home).appendingPathComponent(".local/bin")
         let target = binDir.appendingPathComponent("rb")
         let found = rbBinaryPath()
-        guard found.hasPrefix("/") else {
+        guard PathRules.isAbsolute(found) else {
             return ActionResult(ok: false, text: "In dieser App fehlt der eingebettete Terminal-Befehl „rb“ – bitte Relaybox neu installieren.")
         }
         let exe = URL(fileURLWithPath: found).resolvingSymlinksInPath().path

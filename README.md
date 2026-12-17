@@ -389,6 +389,13 @@ Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **E
 `inbox/attachments/`), `archive/`. Diese Dateien schreibt nur Relaybox. Nach einem Pool-Umzug liegt im alten Ordner
 `UMGEZOGEN.json`; die anderen Rechner bekommen dort einen Hinweis.
 
+Den Ordner eines Projekts merkt sich `projects.conf` relativ zum Projekte-Ordner (immer mit `/`), als `~/…` oder als
+absoluten Pfad des Rechners, der das Projekt aufgenommen hat. Ein absoluter Pfad eines Rechners mit anderem
+Betriebssystem (etwa `C:\Projekte\…` auf einem Mac) wird nie geklont oder benutzt: `rb sync` meldet „… gehört zu
+einem anderen Rechner“ – dann das Projekt hier mit `rb projekt add <Ordner>` neu zuordnen. Neue Projektnamen und
+Anhänge müssen auf allen Systemen gültig sein (keines der Zeichen `< > : " | ? *`, kein Punkt oder Leerzeichen am
+Ende, nicht `CON`, `NUL`, `COM1` …); vorhandene Projekte mit anderen Namen bleiben lesbar.
+
 **Für Tests und Skripte** gehen `RELAYBOX_POOL` und `RELAYBOX_PROJECTS` vor der Konfigurationsdatei;
 `RELAYBOX_CONFIG=/absoluter/Pfad/config` legt die Konfigurationsdatei selbst an einen anderen Ort – `rb` liest und
 schreibt dann nur diese Datei. Ist die Variable gesetzt, aber kein absoluter Pfad (leer, relativ), bricht `rb` ab,

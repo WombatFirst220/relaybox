@@ -41,6 +41,9 @@ public enum GitSync {
         /// `park`: under this machine's name the server holds a parked state this folder doesn't know – two machines
         /// with the same name (or this one with its folder cloned anew); nothing was overwritten
         case sameMachineName(machine: String)
+        /// the folder the pool names for the project is a path of another system (`ProjectEntry.isForeignPath`):
+        /// nothing was cloned or looked at – the project has to be assigned to a folder on this machine
+        case foreignFolder
         case other
     }
 
@@ -52,13 +55,17 @@ public enum GitSync {
         public var issue: SyncIssue
         public var techHint: String?
         public var project: String
+        /// `message` in the app's words, where it names an `rb` command (nil: `message` fits the app as well).
+        public var appMessage: String?
 
-        public init(ok: Bool, message: String, issue: SyncIssue, techHint: String? = nil, project: String) {
+        public init(ok: Bool, message: String, issue: SyncIssue, techHint: String? = nil, project: String,
+                    appMessage: String? = nil) {
             self.ok = ok
             self.message = message
             self.issue = issue
             self.techHint = techHint
             self.project = project
+            self.appMessage = appMessage
         }
     }
 
@@ -351,16 +358,41 @@ public enum GitSync {
         s.split(separator: "\n").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
     }
 
-    /// The folder the pool names for `project` has a `..` element (`ProjectEntry.hasUnsafePath`).
+    /// The folder the pool names for `project` can't be used (`ProjectEntry.hasUnsafePath`): a `..` element, or a
+    /// path of another system (`foreignFolderMessage`).
     static func invalidFolderMessage(_ project: ProjectEntry) -> String {
-        "\(project.name): Der Ordner im Pool ist ungültig („\(project.relativePath ?? "")“) – bitte das Projekt mit "
+        if project.isForeignPath { return foreignFolderMessage(project) }
+        return "\(project.name): Der Ordner im Pool ist ungültig („\(project.relativePath ?? "")“) – bitte das Projekt mit "
             + "„rb projekt add <Pfad>“ neu aufnehmen."
+    }
+
+    /// The issue of a project whose folder can't be used (`invalidFolderMessage`).
+    static func invalidFolderIssue(_ project: ProjectEntry) -> SyncIssue {
+        project.isForeignPath ? .foreignFolder : .other
+    }
+
+    /// The folder the pool names for `project` is a path of another system (`C:\Projekte\x` on a Mac): „wetterstation:
+    /// Der im Pool gemerkte Ordner (C:\Projekte\wetterstation) gehört zu einem anderen Rechner. Hier neu zuordnen: rb
+    /// projekt add <Ordner>“.
+    public static func foreignFolderMessage(_ project: ProjectEntry) -> String {
+        "\(project.name): \(foreignFolderSentence(project)) Hier neu zuordnen: rb projekt add <Ordner>"
+    }
+
+    /// `foreignFolderMessage` in the app's words (no `rb` command).
+    public static func foreignFolderAppMessage(_ project: ProjectEntry) -> String {
+        "\(project.name): \(foreignFolderSentence(project)) Ordne das Projekt hier neu zu."
+    }
+
+    /// „Der im Pool gemerkte Ordner (<Pfad>) gehört zu einem anderen Rechner.“
+    public static func foreignFolderSentence(_ project: ProjectEntry) -> String {
+        "Der im Pool gemerkte Ordner (\(project.relativePath ?? "")) gehört zu einem anderen Rechner."
     }
 
     /// Parks current open work on `refs/relaybox/<machine>/<branch>` so any other machine can pick it up.
     public static func park(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
         func failed(_ message: String, _ issue: SyncIssue = .other, techHint: String? = nil) -> SyncResult {
-            SyncResult(ok: false, message: message, issue: issue, techHint: techHint, project: project.name)
+            SyncResult(ok: false, message: message, issue: issue, techHint: techHint, project: project.name,
+                       appMessage: issue == .foreignFolder ? foreignFolderAppMessage(project) : nil)
         }
         func timedOut(_ args: [String]) -> SyncResult {
             failed(timeoutMessage(project.name, "Sichern", args: args))
@@ -369,7 +401,7 @@ public enum GitSync {
         func stop(_ r: ShellResult, _ args: [String]) -> SyncResult {
             r.cancelled ? failed(cancelledMessage(project.name), .cancelled) : timedOut(args)
         }
-        if project.hasUnsafePath { return failed(invalidFolderMessage(project)) }
+        if project.hasUnsafePath { return failed(invalidFolderMessage(project), invalidFolderIssue(project)) }
         let path = project.localPath(projectsDir: projectsDir)
         guard FileManager.default.fileExists(atPath: path) else {
             return failed("\(project.name): liegt nicht lokal unter \(path).")
@@ -499,9 +531,10 @@ public enum GitSync {
     /// Pulls latest `origin` + parked work of the *same branch* from other machines into the local checkout.
     public static func sync(project: ProjectEntry, projectsDir: String, machine: String) -> SyncResult {
         func result(_ ok: Bool, _ message: String, _ issue: SyncIssue, techHint: String? = nil) -> SyncResult {
-            SyncResult(ok: ok, message: message, issue: issue, techHint: techHint, project: project.name)
+            SyncResult(ok: ok, message: message, issue: issue, techHint: techHint, project: project.name,
+                       appMessage: issue == .foreignFolder ? foreignFolderAppMessage(project) : nil)
         }
-        if project.hasUnsafePath { return result(false, invalidFolderMessage(project), .other) }
+        if project.hasUnsafePath { return result(false, invalidFolderMessage(project), invalidFolderIssue(project)) }
         let path = project.localPath(projectsDir: projectsDir)
         let fm = FileManager.default
         if !fm.fileExists(atPath: path) {

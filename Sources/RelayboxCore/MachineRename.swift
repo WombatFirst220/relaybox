@@ -82,7 +82,7 @@ public enum MachineRename {
     /// name. `step` tells what happens as it happens. The configuration file gets only `MACHINE=` (nothing of the
     /// environment).
     public static func run(config: RelayboxConfig, projects: [ProjectEntry], newName: String, oldName: String? = nil,
-                           configURL: URL = RelayboxConfig.configURL,
+                           configURL: URL? = RelayboxConfig.configURL,
                            step: (Step) -> Void = { _ in }) -> Report {
         let clean = RelayboxConfig.sanitizedMachineName(newName)
         let typed = newName.trimmingCharacters(in: .whitespacesAndNewlines)

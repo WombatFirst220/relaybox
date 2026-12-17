@@ -202,7 +202,7 @@ public enum PoolMigration {
     public static func examplePoolPath(detected: [DetectedFolder], home: String = RelayboxPaths.home) -> String {
         guard let first = detected.first else { return "<dein Sync-Ordner>/Relaybox-Pool" }
         var path = URL(fileURLWithPath: first.path).appendingPathComponent("Relaybox-Pool").path
-        if path.hasPrefix(home + "/") { path = "~" + path.dropFirst(home.count) }
+        path = RelayboxPaths.tildePath(path, home: home)
         return path.contains(" ") ? "\"\(path)\"" : path
     }
 
@@ -261,7 +261,7 @@ public enum PoolMigration {
     /// clones them). Only that line of the configuration file changes – nothing is written when the folder is
     /// missing or there is no pool yet. Returns the path written.
     @discardableResult
-    public static func setProjectsDir(_ raw: String, configURL: URL = RelayboxConfig.configURL) throws -> String {
+    public static func setProjectsDir(_ raw: String, configURL: URL? = RelayboxConfig.configURL) throws -> String {
         guard let pool = RelayboxConfig.loadFile(from: configURL)["POOL"], !pool.isEmpty else {
             throw ProjectsFolderError.noPool
         }

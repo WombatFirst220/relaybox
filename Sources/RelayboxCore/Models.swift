@@ -867,6 +867,10 @@ public struct Organization: Codable, Equatable, Sendable {
 public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public var remote: String
+    /// The project folder as the pool stores it (shared by all machines): a path relative to the projects folder with
+    /// `/` as separator, `~/…`, or the absolute path of the machine that wrote it (`/Users/anna/p`, `C:\Projekte\p`).
+    /// nil when the folder is simply `<projectsDir>/<name>`. A path in the style of another system is never used here
+    /// (`isForeignPath`).
     public var relativePath: String?
 
     public var id: String { name }
@@ -878,62 +882,112 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// How a project folder is stored in the shared pool: relative to the projects folder (or `~/…`) whenever
-    /// possible, so the same entry works on every machine even with different user names or home folders.
-    /// Returns nil when the folder is simply `<projectsDir>/<name>`.
-    public static func portablePath(for absolutePath: String, name: String, projectsDir: String) -> String? {
-        let abs = URL(fileURLWithPath: absolutePath).standardizedFileURL.path
-        let base = URL(fileURLWithPath: projectsDir).standardizedFileURL.path
-        if abs.hasPrefix(base + "/") {
-            let rel = String(abs.dropFirst(base.count + 1))
-            return rel == name ? nil : rel
+    /// possible, so the same entry works on every machine even with different user names or home folders. In the pool
+    /// the separator is always `/` (also when a Windows machine writes it). Returns nil when the folder is simply
+    /// `<projectsDir>/<name>`.
+    public static func portablePath(for absolutePath: String, name: String, projectsDir: String,
+                                    home: String = RelayboxPaths.home, style: PathStyle = .current) -> String? {
+        switch style {
+        case .posix:
+            let abs = URL(fileURLWithPath: absolutePath).standardizedFileURL.path
+            let base = URL(fileURLWithPath: projectsDir).standardizedFileURL.path
+            if abs.hasPrefix(base + "/") {
+                let rel = String(abs.dropFirst(base.count + 1))
+                return rel == name ? nil : rel
+            }
+            let homePath = URL(fileURLWithPath: home).standardizedFileURL.path
+            if abs.hasPrefix(homePath + "/") {
+                return "~/" + String(abs.dropFirst(homePath.count + 1))
+            }
+            return abs
+        case .windows:
+            let abs = PathRules.components(absolutePath, style: style)
+            let base = PathRules.components(projectsDir, style: style)
+            if PathRules.isInside(abs, folder: base, style: style) {
+                let rel = PathRules.poolForm(Array(abs.dropFirst(base.count)))
+                return rel == name ? nil : rel
+            }
+            let homeParts = PathRules.components(home, style: style)
+            if !homeParts.isEmpty, PathRules.isInside(abs, folder: homeParts, style: style) {
+                return "~/" + PathRules.poolForm(Array(abs.dropFirst(homeParts.count)))
+            }
+            return absolutePath
         }
-        let home = URL(fileURLWithPath: RelayboxPaths.home).standardizedFileURL.path
-        if abs.hasPrefix(home + "/") {
-            return "~/" + String(abs.dropFirst(home.count + 1))
-        }
-        return abs
     }
 
+    /// The folder of the project on this machine. A path in the style of another system (`isForeignPath`) is given
+    /// back as it is – never joined to the projects folder; `hasUnsafePath` keeps every caller from using it.
     public func localPath(projectsDir: String) -> String {
-        if let rel = relativePath, !rel.isEmpty {
-            if rel.hasPrefix("/") { return rel }
-            if rel.hasPrefix("~/") { return RelayboxPaths.home + String(rel.dropFirst()) }
-            return URL(fileURLWithPath: projectsDir).appendingPathComponent(rel).path
-        }
-        return URL(fileURLWithPath: projectsDir).appendingPathComponent(name).path
+        localPath(projectsDir: projectsDir, home: RelayboxPaths.home, style: .current)
     }
 
-    /// The folder from the pool has a `..` element: Relaybox doesn't use it at all (the pool is shared, and such a path
-    /// could point anywhere on this machine).
-    public var hasUnsafePath: Bool {
+    /// `localPath(projectsDir:)` for a given home folder and path style (tests run both worlds).
+    public func localPath(projectsDir: String, home: String, style: PathStyle) -> String {
+        if let rel = relativePath, !rel.isEmpty {
+            if PathRules.isAbsolute(rel, style: style) || PathRules.isForeignAbsolute(rel, style: style) { return rel }
+            if style == .windows, rel.count > 2, PathRules.isTildePath(rel, style: style) {
+                return PathRules.join(home, String(rel.dropFirst(2)), style: style)
+            }
+            if rel.hasPrefix("~/") { return home + String(rel.dropFirst()) }
+            return PathRules.join(projectsDir, rel, style: style)
+        }
+        return PathRules.join(projectsDir, name, style: style)
+    }
+
+    /// The folder from the pool is a path in the style of another system (`C:\Projekte\p` on a Mac, `/Users/anna/p`
+    /// under Windows): it belongs to another machine and doesn't exist here.
+    public var isForeignPath: Bool { pathIsForeign(style: .current) }
+
+    /// `isForeignPath` for a given path style.
+    public func pathIsForeign(style: PathStyle) -> Bool {
         guard let rel = relativePath else { return false }
-        return rel.split(separator: "/").contains("..")
+        return PathRules.isForeignAbsolute(rel, style: style)
+    }
+
+    /// The folder from the pool can't be used here: it has a `..` element (split at `/` and `\`), or it is a path of
+    /// another system (`isForeignPath`). Relaybox doesn't use it at all (the pool is shared, and such a path could
+    /// point anywhere on this machine – or, joined to the projects folder, to a wrong place).
+    public var hasUnsafePath: Bool { pathIsUnsafe(style: .current) }
+
+    /// `hasUnsafePath` for a given path style.
+    public func pathIsUnsafe(style: PathStyle) -> Bool {
+        guard let rel = relativePath else { return false }
+        return rel.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..") || pathIsForeign(style: style)
     }
 
     /// The local folder lies inside the projects folder – the only place Relaybox creates (clones) folders by itself.
     /// Compared as written (`.` and `//` removed) and once more with the symlinks of the existing part resolved
     /// (`/tmp` → `/private/tmp`). Foundation's `standardizedFileURL` isn't used: it drops `/private` only for paths that
-    /// exist, so a folder still to be cloned and its existing projects folder would never match.
+    /// exist, so a folder still to be cloned and its existing projects folder would never match. Part by part
+    /// (`PathRules.isInside`; under Windows without regard to case); a path of another system is never inside.
     public func isInsideProjectsDir(_ projectsDir: String) -> Bool {
-        func inside(_ path: [String], _ base: [String]) -> Bool {
-            path.count > base.count && Array(path.prefix(base.count)) == base
-        }
-        let path = localPath(projectsDir: projectsDir)
-        return inside(Self.lexicalComponents(path), Self.lexicalComponents(projectsDir))
-            || inside(Self.physicalComponents(path), Self.physicalComponents(projectsDir))
+        isInsideProjectsDir(projectsDir, home: RelayboxPaths.home, style: .current)
     }
 
-    /// The elements of an absolute path without `.` and empty ones; `..` removes the element before it.
-    static func lexicalComponents(_ path: String) -> [String] {
-        var out: [String] = []
-        for part in path.split(separator: "/").map(String.init) where part != "." {
-            if part == ".." { _ = out.popLast() } else { out.append(part) }
+    /// `isInsideProjectsDir(_:)` for a given home folder and path style. Symlinks are only resolved for the style of
+    /// this system.
+    public func isInsideProjectsDir(_ projectsDir: String, home: String, style: PathStyle) -> Bool {
+        guard !pathIsForeign(style: style) else { return false }
+        let path = localPath(projectsDir: projectsDir, home: home, style: style)
+        if PathRules.isInside(Self.lexicalComponents(path, style: style), folder: Self.lexicalComponents(projectsDir, style: style), style: style) {
+            return true
         }
-        return out
+        guard style == .current else { return false }
+        return PathRules.isInside(Self.physicalComponents(path), folder: Self.physicalComponents(projectsDir), style: style)
     }
 
-    /// Like `lexicalComponents`, with the deepest existing folder of the path resolved by `realpath`.
+    /// The elements of an absolute path without `.` and empty ones; `..` removes the element before it
+    /// (`PathRules.components`).
+    static func lexicalComponents(_ path: String, style: PathStyle = .current) -> [String] {
+        PathRules.components(path, style: style)
+    }
+
+    /// Like `lexicalComponents`, with the deepest existing folder of the path resolved by `realpath` (POSIX; under
+    /// Windows the written parts).
     static func physicalComponents(_ path: String) -> [String] {
+        #if os(Windows)
+        return lexicalComponents(path)
+        #else
         var existing = lexicalComponents(path)
         var rest: [String] = []
         while true {
@@ -945,6 +999,7 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
             guard let last = existing.popLast() else { return rest }
             rest.insert(last, at: 0)
         }
+        #endif
     }
 }
 
@@ -974,24 +1029,30 @@ public struct RelayboxConfig: Equatable, Sendable {
 
     /// `~/.config/relaybox/config` – or the file named by `RELAYBOX_CONFIG` (an absolute path), so tests and scripts
     /// can read and write a configuration of their own without touching the real one. A value that is set but no
-    /// absolute path (empty, relative – a typo in a script) never falls back to the real file: it gives
-    /// `unusableConfigURL`, which can be neither read nor written (`rb` stops before with `configVariableProblem`).
-    public static var configURL: URL {
-        if let raw = ProcessInfo.processInfo.environment["RELAYBOX_CONFIG"] {
-            let path = expandTilde(raw.trimmingCharacters(in: .whitespaces))
-            return path.hasPrefix("/") ? URL(fileURLWithPath: path) : unusableConfigURL
-        }
-        return RelayboxPaths.configDir.appendingPathComponent("config")
+    /// absolute path (empty, relative – a typo in a script) never falls back to the real file: it gives nil – nothing is
+    /// read (`loadFile` is empty) and nothing written (`ConfigError.unusableLocation`); `rb` stops before with
+    /// `configVariableProblem`.
+    public static var configURL: URL? {
+        configURL(environment: ProcessInfo.processInfo.environment)
     }
 
-    /// Below `/dev/null` (a device, no folder) nothing can be read or created – on macOS and Linux.
-    static let unusableConfigURL = URL(fileURLWithPath: "/dev/null/relaybox-config")
+    /// `configURL` for a given environment.
+    public static func configURL(environment: [String: String]) -> URL? {
+        if let raw = environment["RELAYBOX_CONFIG"] {
+            let path = PathRules.expandTilde(raw.trimmingCharacters(in: .whitespaces), home: RelayboxPaths.home(environment: environment))
+            return PathRules.isAbsolute(path) ? URL(fileURLWithPath: path) : nil
+        }
+        return RelayboxPaths.configDir(environment: environment).appendingPathComponent("config")
+    }
 
     /// Why `RELAYBOX_CONFIG` can't be used (set, but no absolute path), or nil.
     public static var configVariableProblem: String? {
-        guard let raw = ProcessInfo.processInfo.environment["RELAYBOX_CONFIG"] else { return nil }
-        let path = expandTilde(raw.trimmingCharacters(in: .whitespaces))
-        guard !path.hasPrefix("/") else { return nil }
+        configVariableProblem(environment: ProcessInfo.processInfo.environment)
+    }
+
+    /// `configVariableProblem` for a given environment.
+    public static func configVariableProblem(environment: [String: String]) -> String? {
+        guard let raw = environment["RELAYBOX_CONFIG"], configURL(environment: environment) == nil else { return nil }
         return "RELAYBOX_CONFIG muss ein absoluter Pfad sein (gesetzt: „\(raw)“) – sonst ohne die Variable starten."
     }
 
@@ -1026,20 +1087,25 @@ public struct RelayboxConfig: Equatable, Sendable {
     public enum ConfigError: LocalizedError, Equatable, Sendable {
         /// A value that can't stand between `"…"` in the file (a quote or a line break) – nothing was written.
         case invalidPath(String)
+        /// `RELAYBOX_CONFIG` is set, but no absolute path (`configURL` is nil) – nothing was written.
+        case unusableLocation
 
         public var errorDescription: String? {
             switch self {
             case .invalidPath:
                 "Der Pfad enthält ein Anführungszeichen oder einen Zeilenumbruch – bitte einen anderen Ordner wählen."
+            case .unusableLocation:
+                RelayboxConfig.configVariableProblem
+                    ?? "Die Konfigurationsdatei dieses Rechners lässt sich nicht finden – es wurde nichts geschrieben."
             }
         }
     }
 
     /// The values exactly as they stand in the file (`POOL`, `PROJECTS`, `MACHINE` …): no `~` resolved, no
     /// environment variables laid over them. Empty when there is no file.
-    public static func loadFile(from url: URL = configURL) -> [String: String] {
+    public static func loadFile(from url: URL? = configURL) -> [String: String] {
         var map: [String: String] = [:]
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return map }
+        guard let url, let raw = try? String(contentsOf: url, encoding: .utf8) else { return map }
         for line in raw.components(separatedBy: .newlines) {
             guard let (key, value) = parseLine(line) else { continue }
             map[key] = value
@@ -1061,7 +1127,7 @@ public struct RelayboxConfig: Equatable, Sendable {
 
     /// The configuration as Relaybox uses it: the file's values with `~` resolved, `RELAYBOX_POOL` and
     /// `RELAYBOX_PROJECTS` laid over them. nil without a pool.
-    public static func load(from url: URL = configURL) -> RelayboxConfig? {
+    public static func load(from url: URL? = configURL) -> RelayboxConfig? {
         let envPool = ProcessInfo.processInfo.environment["RELAYBOX_POOL"]
         let envProjects = ProcessInfo.processInfo.environment["RELAYBOX_PROJECTS"]
         let map = loadFile(from: url).mapValues(expandTilde)
@@ -1074,8 +1140,10 @@ public struct RelayboxConfig: Equatable, Sendable {
 
     /// Writes `POOL`, `PROJECTS` and `MACHINE` – each only when a value is given – into the file. Every other line of it
     /// (comments, settings of newer versions) stays as it is. Refuses values with a quote or a line break
-    /// (`ConfigError.invalidPath`) without writing anything.
-    public static func saveFile(pool: String?, projects: String?, machine: String?, to url: URL = configURL) throws {
+    /// (`ConfigError.invalidPath`) and a configuration file that can't be found (`ConfigError.unusableLocation`)
+    /// without writing anything.
+    public static func saveFile(pool: String?, projects: String?, machine: String?, to url: URL? = configURL) throws {
+        guard let url else { throw ConfigError.unusableLocation }
         let values: [(String, String)] = [("POOL", pool), ("PROJECTS", projects), ("MACHINE", machine)].compactMap { key, value in
             value.map { (key, $0) }
         }
@@ -1102,13 +1170,12 @@ public struct RelayboxConfig: Equatable, Sendable {
         try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
-    public func save(to url: URL = RelayboxConfig.configURL) throws {
+    public func save(to url: URL? = RelayboxConfig.configURL) throws {
         try Self.saveFile(pool: poolPath, projects: projectsDir, machine: machineName, to: url)
     }
 
+    /// `~` and `~/…` (under Windows also `~\…`) with the home folder in front (`PathRules.expandTilde`).
     public static func expandTilde(_ path: String) -> String {
-        if path == "~" { return RelayboxPaths.home }
-        if path.hasPrefix("~/") { return RelayboxPaths.home + String(path.dropFirst()) }
-        return path
+        PathRules.expandTilde(path, home: RelayboxPaths.home)
     }
 }

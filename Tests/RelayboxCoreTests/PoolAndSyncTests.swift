@@ -223,7 +223,7 @@ final class PoolAndSyncTests: XCTestCase {
     func testAddingAProjectWithAnInvalidNameThrowsAndWritesNothing() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "../raus"))) { error in
-            XCTAssertEqual(error.localizedDescription, "„../raus“ ist kein gültiger Name (keine Schrägstriche, kein „..“).")
+            XCTAssertEqual(error.localizedDescription, "„../raus“ ist kein gültiger Name (keine Schrägstriche, kein „..“, keines der Zeichen < > : \" | ? *, kein Punkt oder Leerzeichen am Ende).")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects.conf").path))
     }
@@ -287,7 +287,7 @@ final class PoolAndSyncTests: XCTestCase {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         let item = try pool.createItem(project: "demo", title: "Bild")
         XCTAssertThrowsError(try pool.saveAttachment(data: Data([1]), filename: "../a.png", to: item)) { error in
-            XCTAssertEqual(error.localizedDescription, "„../a.png“ ist kein gültiger Name (keine Schrägstriche, kein „..“).")
+            XCTAssertEqual(error.localizedDescription, "„../a.png“ ist kein gültiger Name (keine Schrägstriche, kein „..“, keines der Zeichen < > : \" | ? *, kein Punkt oder Leerzeichen am Ende).")
         }
         XCTAssertNil(pool.attachmentURL(filename: "../a.png", of: item))
         XCTAssertNil(pool.attachmentURL(filename: "..", of: item))
@@ -1130,7 +1130,7 @@ final class PoolAndSyncTests: XCTestCase {
         let realBefore = realConfigModificationDate()
         let file = tmp.appendingPathComponent("config")
         env.isolateConfig(at: file)
-        XCTAssertEqual(RelayboxConfig.configURL.path, file.path)
+        XCTAssertEqual(RelayboxConfig.configURL?.path, file.path)
         try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save()
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         XCTAssertEqual(RelayboxConfig.load()?.projectsDir, "/p/projekte")
@@ -1142,14 +1142,17 @@ final class PoolAndSyncTests: XCTestCase {
         let usual = RelayboxPaths.configDir.appendingPathComponent("config").path
         for value in ["", "  ", "relativ/config", "config"] {
             env.set("RELAYBOX_CONFIG", value)
-            XCTAssertNotEqual(RelayboxConfig.configURL.path, usual, "„\(value)“")
+            XCTAssertNil(RelayboxConfig.configURL, "„\(value)“")
             XCTAssertNotNil(RelayboxConfig.configVariableProblem, "„\(value)“")
             XCTAssertNil(RelayboxConfig.load())
-            XCTAssertThrowsError(try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save())
+            XCTAssertThrowsError(try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save()) {
+                XCTAssertEqual($0 as? RelayboxConfig.ConfigError, .unusableLocation)
+                XCTAssertEqual($0.localizedDescription, RelayboxConfig.configVariableProblem)
+            }
         }
         XCTAssertEqual(realConfigModificationDate(), realBefore)
         env.set("RELAYBOX_CONFIG", nil)
-        XCTAssertEqual(RelayboxConfig.configURL.path, usual)
+        XCTAssertEqual(RelayboxConfig.configURL?.path, usual)
         XCTAssertNil(RelayboxConfig.configVariableProblem)
     }
 
@@ -1232,13 +1235,13 @@ final class PoolAndSyncTests: XCTestCase {
         env.set("XDG_CONFIG_HOME", nil)
         env.set("HOME", home.path)
         XCTAssertEqual(RelayboxPaths.home, home.path)
-        XCTAssertEqual(RelayboxConfig.configURL.path, home.path + "/.config/relaybox/config")
+        XCTAssertEqual(RelayboxConfig.configURL?.path, home.path + "/.config/relaybox/config")
         XCTAssertEqual(RelayboxConfig.expandTilde("~/pool"), home.path + "/pool")
 
         try PoolMigration.setPool(path: tmp.appendingPathComponent("pool").path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: home.path + "/.config/relaybox/config"))
         XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], home.path + "/Developer")
-        XCTAssertEqual(ProjectArchive.displayPath(RelayboxConfig.configURL.path), "~/.config/relaybox/config")
+        XCTAssertEqual(RelayboxConfig.configURL.map { ProjectArchive.displayPath($0.path) }, "~/.config/relaybox/config")
         env.restore()
         XCTAssertEqual(realConfigModificationDate(), realBefore)
     }

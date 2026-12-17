@@ -91,7 +91,8 @@ struct CLIContext {
     /// The project whose folder contains the current directory, if any.
     func projectOfCurrentFolder() -> ProjectEntry? {
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
-        for p in projects {
+        // a folder of another system's machine (`isForeignPath`) doesn't lie here
+        for p in projects where !p.isForeignPath {
             let pPath = URL(fileURLWithPath: p.localPath(projectsDir: config.projectsDir)).standardizedFileURL.path
             if cwd == pPath || cwd.hasPrefix(pPath + "/") {
                 return p
@@ -105,6 +106,10 @@ enum WorkflowCommands {
     /// The project's folder on this machine, or nil (with a message) when it isn't cloned here.
     /// Every AI start checks this first – otherwise the AI would run in the folder rb was called from.
     static func localFolder(_ ctx: CLIContext, _ project: ProjectEntry) -> String? {
+        if project.isForeignPath {
+            UI.err(UI.t(GitSync.foreignFolderMessage(project)))
+            return nil
+        }
         let path = project.localPath(projectsDir: ctx.config.projectsDir)
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { return path }
@@ -207,7 +212,7 @@ enum WorkflowCommands {
             return 0
         }
         func isLocal(_ p: ProjectEntry) -> Bool {
-            FileManager.default.fileExists(atPath: p.localPath(projectsDir: ctx.config.projectsDir))
+            !p.isForeignPath && FileManager.default.fileExists(atPath: p.localPath(projectsDir: ctx.config.projectsDir))
         }
         // a project named on purpose that isn't here: say so instead of an empty run that looks like success
         if project != nil, let p = targets.first, !isLocal(p) {

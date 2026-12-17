@@ -85,7 +85,7 @@ struct RBMain {
 
         guard let ctx = UI.whilePoolLoads({ CLIContext.load() }) else {
             UI.header("Willkommen bei Relaybox", subtitle: "Schnelle Ersteinrichtung")
-            UI.info("Noch kein Pool-Ordner eingerichtet (\(ProjectArchive.displayPath(RelayboxConfig.configURL.path))).")
+            UI.info("Noch kein Pool-Ordner eingerichtet (\(RelayboxConfig.configURL.map { ProjectArchive.displayPath($0.path) } ?? "RELAYBOX_CONFIG")).")
             let detected = PoolMigration.detectSyncFolders()
             if !detected.isEmpty {
                 UI.section("Erkannte Sync-Ordner")

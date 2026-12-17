@@ -460,8 +460,10 @@ public struct ProjectArchive: Sendable {
         let listed = Set(projects.map { $0.name.lowercased() })
         return records.compactMap { record in
             guard !listed.contains(record.name.lowercased()) else { return nil }
-            let folder = ProjectEntry(name: record.name, remote: record.remote, relativePath: record.relativePath)
-                .localPath(projectsDir: projectsDir)
+            let entry = ProjectEntry(name: record.name, remote: record.remote, relativePath: record.relativePath)
+            // a folder of another system's machine (`isForeignPath`) doesn't lie here
+            guard !entry.isForeignPath else { return nil }
+            let folder = entry.localPath(projectsDir: projectsDir)
             guard GitSync.isGitProject(at: folder) else { return nil }
             return LeftoverFolder(record: record, folder: folder, dirtyCount: GitSync.gitDirtyCount(in: folder))
         }
@@ -610,7 +612,8 @@ public struct ProjectArchive: Sendable {
             )
         }
         let folder = entry.localPath(projectsDir: projectsDir)
-        let folderExists = FileManager.default.fileExists(atPath: folder)
+        // a folder of another system's machine (`isForeignPath`) doesn't lie here
+        let folderExists = !entry.isForeignPath && FileManager.default.fileExists(atPath: folder)
         let localSlug = folderExists ? Self.originSlug(in: folder) : nil
         guard let slug = GitHubSlug.parseResolvingAliases(remote: entry.remote) ?? localSlug ?? record?.githubSlug else {
             throw ArchiveError(
@@ -799,8 +802,9 @@ public struct ProjectArchive: Sendable {
             let project = projects.first { $0.name.lowercased() == record.name.lowercased() }
             e.stillInProjectList = project != nil
             if project == nil {
-                let folder = ProjectEntry(name: record.name, remote: record.remote, relativePath: record.relativePath).localPath(projectsDir: projectsDir)
-                if FileManager.default.fileExists(atPath: folder) { e.leftoverFolder = folder }
+                let entry = ProjectEntry(name: record.name, remote: record.remote, relativePath: record.relativePath)
+                let folder = entry.localPath(projectsDir: projectsDir)
+                if !entry.isForeignPath, FileManager.default.fileExists(atPath: folder) { e.leftoverFolder = folder }
             }
             return e
         }
@@ -908,7 +912,8 @@ public struct ProjectArchive: Sendable {
         )
         // a folder of that name that belongs to something else must not be taken over
         let folder = entry.localPath(projectsDir: projectsDir)
-        let folderExists = FileManager.default.fileExists(atPath: folder)
+        // a folder of another system's machine (`isForeignPath`) doesn't lie here
+        let folderExists = !entry.isForeignPath && FileManager.default.fileExists(atPath: folder)
         let folderMismatch = folderExists && Self.originSlug(in: folder)?.sameRepo(as: slug) != true
         if folderMismatch, existing == nil {
             throw ArchiveError(
@@ -935,7 +940,7 @@ public struct ProjectArchive: Sendable {
         // back into Relaybox
         if existing == nil {
             do {
-                try pool.addProject(entry)
+                try pool.addProject(entry, keepingName: true)
             } catch {
                 report.problem(
                     "„\(entry.name)“ ließ sich nicht wieder in Relaybox aufnehmen (\(error.localizedDescription)).",
@@ -995,6 +1000,9 @@ public struct ProjectArchive: Sendable {
                 cli: "Erst klären, welches Repo gemeint ist (git remote -v im Ordner).",
                 app: "Erst klären, welches Repo darin liegt."
             )
+        } else if entry.isForeignPath {
+            report.problem("\(entry.name): \(GitSync.foreignFolderSentence(entry))",
+                           cli: "Hier neu zuordnen: rb projekt add <Ordner>", app: "Ordne das Projekt hier neu zu.")
         } else if entry.hasUnsafePath {
             report.problem("Der Ordner im Pool ist ungültig („\(entry.relativePath ?? "")“) – bitte das Projekt neu hinzufügen.", cli: "", app: "")
         } else if folderExists {
@@ -1264,11 +1272,8 @@ public struct ProjectArchive: Sendable {
         }
     }
 
-    /// `~/…` instead of the full home path.
+    /// `~/…` instead of the full home path (`RelayboxPaths.tildePath`).
     public static func displayPath(_ path: String) -> String {
-        let home = RelayboxPaths.home
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
-        return path
+        RelayboxPaths.tildePath(path)
     }
 }

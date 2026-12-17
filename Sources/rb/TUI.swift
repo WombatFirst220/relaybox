@@ -1123,7 +1123,8 @@ final class RelayboxTUI {
         sharedProjects = Set(ctx.projects.map(\.name).filter { SharedBacklog.isShared(project: $0, pool: ctx.pool) })
         for p in ctx.projects {
             let path = p.localPath(projectsDir: ctx.config.projectsDir)
-            if FileManager.default.fileExists(atPath: path) { localProjects.insert(p.name) }
+            // a folder of another system's machine (`isForeignPath`) doesn't lie here
+            if !p.isForeignPath, FileManager.default.fileExists(atPath: path) { localProjects.insert(p.name) }
             branchCache[p.name] = GitSync.gitBranch(in: path)
             dirtyCache[p.name] = GitSync.gitDirtyCount(in: path)
         }

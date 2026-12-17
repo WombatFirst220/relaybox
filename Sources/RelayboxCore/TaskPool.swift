@@ -563,12 +563,17 @@ public final class TaskPool: Sendable {
         }
     }
 
-    public func addProject(_ entry: ProjectEntry) throws {
+    /// Adds the project – or updates the entry of that name. A new name must work on every system
+    /// (`PoolPath.isValidNewName`), so machines with another system can create its folder; a name already in the list
+    /// stays usable, and with `keepingName` (reactivating an archived project, importing an older pool) any safe name is
+    /// taken as it was.
+    public func addProject(_ entry: ProjectEntry, keepingName: Bool = false) throws {
         try Self.checkName(entry.name)
         var list = try readProjects()
         if let idx = list.firstIndex(where: { $0.name == entry.name }) {
             list[idx] = entry
         } else {
+            guard keepingName || PoolPath.isValidNewName(entry.name) else { throw PoolError.invalidName(entry.name) }
             list.append(entry)
         }
         try saveProjects(list)
@@ -1732,7 +1737,8 @@ public final class TaskPool: Sendable {
     @discardableResult
     public func saveAttachment(data: Data, filename: String, to item: WorkItem) throws -> WorkItem {
         try refuseIfMoved(writing: filename)
-        try Self.checkName(filename)
+        // a new file in the pool: its name must work on every system
+        guard PoolPath.isValidNewName(filename) else { throw PoolError.invalidName(filename) }
         try Self.checkName(item.id)
         if let project = item.project, !project.isEmpty { try Self.checkName(project) }
         let project = (item.project ?? "").isEmpty ? nil : item.project
@@ -1915,7 +1921,7 @@ public final class TaskPool: Sendable {
             let r = GitSync.runGit(["rev-parse", "--git-path", "info/exclude"], cwd: projectDir)
             let reported = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             if r.ok, !reported.isEmpty {
-                let url = reported.hasPrefix("/") ? URL(fileURLWithPath: reported) : project.appendingPathComponent(reported)
+                let url = PathRules.isAbsolute(reported) ? URL(fileURLWithPath: reported) : project.appendingPathComponent(reported)
                 if (try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil {
                     append(to: url)
                     return
