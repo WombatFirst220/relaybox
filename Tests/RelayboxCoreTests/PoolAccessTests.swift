@@ -331,6 +331,8 @@ final class PoolAccessTests: XCTestCase {
         XCTAssertFalse(LegacyPoolImport.isNewFormatItemFile("20261110-dark"))
     }
 
+    // Windows: symbolische Links brauchen dort Sonderrechte (Entwicklermodus) – ausgenommen.
+    #if !os(Windows)
     func testPoolFolderThatIsALinkIsReadThroughTheLink() throws {
         let real = tmp.appendingPathComponent("echt")
         let pool = TaskPool(poolPath: real.path, machineName: "m")
@@ -347,6 +349,7 @@ final class PoolAccessTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: fileLink, withDestinationURL: file)
         XCTAssertEqual(try PoolFile.presence(of: fileLink.appendingPathComponent("x.json"), root: tmp), .missing)
     }
+    #endif
 
     func testRemoveOfAFolderWithSomethingOnlyOnlineInsideDeletesNothing() throws {
         let kept = try write("projects/demo/attachments/abc/notiz.txt", "n")

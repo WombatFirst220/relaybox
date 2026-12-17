@@ -64,6 +64,8 @@ final class PoolAndSyncTests: XCTestCase {
                        ["OneDrive (OneDrive)", "kDrive", "OneDrive (OneDrive-Firma)"])
     }
 
+    // Windows: symbolische Links brauchen dort Sonderrechte – ausgenommen.
+    #if !os(Windows)
     func testDetectSyncFoldersListsALinkedFolderOnce() throws {
         let home = tmp.appendingPathComponent("home").path
         let target = home + "/Library/CloudStorage/OneDrive-Privat"
@@ -73,6 +75,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(detected.map(\.service), ["OneDrive"])
         XCTAssertEqual(PoolMigration.displayName(of: detected[0], among: detected), "OneDrive")
     }
+    #endif
 
     // MARK: projects.conf
 
@@ -102,6 +105,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects(), entries)
     }
 
+    // Windows: Dateirechte (posixPermissions 0) sperren dort nichts – ausgenommen.
+    #if !os(Windows)
     func testUnreadableProjectsConfIsNeverOverwritten() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         try pool.saveProjects([ProjectEntry(name: "A"), ProjectEntry(name: "B")])
@@ -120,6 +125,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: conf), before)
         XCTAssertNil(pool.projectsProblem())
     }
+    #endif
 
     func testRemovingUnknownProjectWritesNothing() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
@@ -1089,6 +1095,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(ReviewVerdict.parse("ORDNER: /erst\nText\nORDNER: /dann\nERGEBNIS: OK").workFolder, "/dann")
     }
 
+    // Windows: symbolische Links und POSIX-Pfade (/tmp, /private/tmp) – ausgenommen; sameFolder im Windows-Stil prüft PathRulesTests.
+    #if !os(Windows)
     func testSameFolderComparesResolvedPaths() throws {
         XCTAssertTrue(ReviewVerdict.sameFolder("/a/B", "/a/b"))
         XCTAssertTrue(ReviewVerdict.sameFolder("/a/b/", "/a/b"))
@@ -1112,6 +1120,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(ReviewVerdict.sameFolder("/tmp/x/", "/private/tmp/x"), "also when the folder doesn't exist")
         #endif
     }
+    #endif
 
     // MARK: local configuration (`RELAYBOX_CONFIG`)
 
@@ -1156,6 +1165,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertNil(RelayboxConfig.configVariableProblem)
     }
 
+    // Windows: POSIX-Pfade im Stil des eigenen Systems – ausgenommen; den Windows-Stil prüfen PathRulesTests/PlatformFilesTests.
+    #if !os(Windows)
     func testTildePathShortensOnlyTheHomeFolder() {
         XCTAssertEqual(RelayboxPaths.tildePath("/tmp/h/Developer", home: "/tmp/h"), "~/Developer")
         XCTAssertEqual(RelayboxPaths.tildePath("/tmp/h", home: "/tmp/h"), "~")
@@ -1164,7 +1175,10 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(RelayboxPaths.tildePath("/srv/projekte", home: "/tmp/h"), "/srv/projekte")
         XCTAssertEqual(RelayboxPaths.tildePath("/srv/projekte", home: "/"), "/srv/projekte")
     }
+    #endif
 
+    // Windows: POSIX-Ordnerwahl – ausgenommen; die Windows-Wahl prüft PlatformFilesTests.
+    #if !os(Windows)
     func testHomeAndConfigFolderFollowTheEnvironment() {
         XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h"]), "/tmp/h")
         XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h/"]), "/tmp/h")
@@ -1183,7 +1197,10 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(xdg, "/tmp/h/.config/relaybox", "macOS keeps ~/.config/relaybox")
         #endif
     }
+    #endif
 
+    // Windows: POSIX-Ordnerwahl – ausgenommen; die Windows-Wahl prüft PlatformFilesTests.
+    #if !os(Windows)
     func testStateFolderFollowsTheEnvironment() {
         // RELAYBOX_STATE: an absolute path wins over everything (trailing `/` dropped, `~` expanded)
         XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": "/tmp/zustand"]).path,
@@ -1217,6 +1234,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(xdg, "/tmp/h/.local/state/relaybox", "macOS keeps ~/.local/state/relaybox")
         #endif
     }
+    #endif
 
     func testIsolateStatePointsTheProcessAtTheTestFolder() {
         let folder = tmp.appendingPathComponent("zustand")
@@ -2114,8 +2132,10 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(synced.message.hasSuffix("– nichts geholt."), synced.message)
     }
 
+    // Windows: Dateirechte (posixPermissions 0) sperren dort nichts – ausgenommen.
+    #if !os(Windows)
     func testUnreadableNewFileStopsParkWithGitsReason() throws {
-        try XCTSkipIf(getuid() == 0, "root reads every file")
+        try XCTSkipIf(TestEnvironment.runsAsRoot, "root reads every file")
         let (project, devA, a, _, _, remote) = try twoClones()
         let head = try git(["rev-parse", "HEAD"], in: a)
         let secret = a.appendingPathComponent("geheim.txt")
@@ -2133,6 +2153,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", GitSync.parkRef(machine: "A", branch: "main")],
                                       cwd: remote.path).ok, "nothing pushed")
     }
+    #endif
 
     // MARK: Backlog mirror (`.relaybox/backlog.md`)
 
@@ -2578,6 +2599,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(GitSync.status(of: project, projectsDir: dev.path).existsLocally)
     }
 
+    // Windows: symbolische Links brauchen dort Sonderrechte – ausgenommen.
+    #if !os(Windows)
     func testCloneOnlyInsideTheProjectsFolder() throws {
         let remote = try bareRemote()
         let dev = tmp.appendingPathComponent("dev")
@@ -2609,6 +2632,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(ProjectEntry(name: "X", relativePath: link.path + "/./Neu/X").isInsideProjectsDir(dev.path))
         XCTAssertFalse(ProjectEntry(name: "X", relativePath: dev.path).isInsideProjectsDir(dev.path), "the projects folder itself isn't inside")
     }
+    #endif
 
     func testGitAddressStartingWithDashIsRefusedBeforeCloning() throws {
         let dev = tmp.appendingPathComponent("dev")

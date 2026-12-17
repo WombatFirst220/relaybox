@@ -5,6 +5,8 @@ import XCTest
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import ucrt
 #endif
 
 /// `TaskPool` reading and writing the copy of a shared backlog in the state folder (RF-17) – copies laid out by hand,
@@ -591,6 +593,8 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertTrue(again.message.contains("schon eine Backlog-Kopie"), again.message)
     }
 
+    // Windows: die git-Attrappe ist ein sh-Skript vorn im PATH (":"-getrennt) – ausgenommen.
+    #if !os(Windows)
     func testConnectTakesOverTheProjectFoldersOwnSettingsForTheCloneItself() throws {
         let server = try makeServer()
         let address = "https://tfs.example/sammlung/_git/wetter"
@@ -598,7 +602,7 @@ final class SharedBacklogTests: XCTestCase {
                                            items: [], features: [], attachments: []).ok)
         let project = try makeProjectFolder("projekt", user: "Anna", remote: address)
         // only in the project folder's .git/config – without taking it over the clone would go to tfs.example
-        try git(["config", "url.\(server.path).insteadOf", address], in: project)
+        try git(["config", "url.\(TestEnvironment.insteadOfAddress(server, slash: false)).insteadOf", address], in: project)
         try git(["config", "--add", "http.https://tfs.example/.extraHeader", "X-Eins: 1"], in: project)
         try git(["config", "--add", "http.https://tfs.example/.extraHeader", "X-Zwei: 2"], in: project)
         try git(["config", "http.emptyAuth", "true"], in: project)
@@ -629,6 +633,7 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertFalse(r.message.contains("X-Eins"), "values of settings never stand in a message")
         XCTAssertEqual(try String(contentsOf: SharedBacklog.originFile(copy: copy), encoding: .utf8), "tfs.example/sammlung/_git/wetter\n")
     }
+    #endif
 
     func testSettingsGoIntoTheCopysConfigFileAsGitReadsThem() throws {
         let settings: [(key: String, value: String)] = [
@@ -2023,6 +2028,8 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("Papierkorb").path), "the old copy is in the trash")
     }
 
+    // Windows: symbolische Links brauchen dort Sonderrechte – ausgenommen.
+    #if !os(Windows)
     func testTheCopyBelongsWhenTheProjectFolderNamesTheRepositoryInAnotherForm() throws {
         let server = try makeServer()
         // the pool names the repository by another path than the project folder's `origin` (an alias, a moved repo)
@@ -2061,6 +2068,7 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("Papierkorb").path))
         XCTAssertFalse(again(pool).scanItems(project: "wetterstation").notConnected)
     }
+    #endif
 
     func testABranchThereWithOwnItemsAddsThemWithNewNumbersOrKeepsThemAside() throws {
         let server = try makeServer()

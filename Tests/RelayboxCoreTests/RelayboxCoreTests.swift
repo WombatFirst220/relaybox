@@ -409,6 +409,8 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(realConfigModificationDate(), realBefore)
     }
 
+    // Windows: Dateirechte (posixPermissions 0) sperren dort nichts – ausgenommen.
+    #if !os(Windows)
     func testFailedPoolMigrationLeavesTheTargetEmptyAndCanBeRepeated() throws {
         let (base, src, files) = try migrationFixture()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -435,6 +437,7 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dst.path).sorted(), ["inbox", "organize.json", "projects", "projects.conf"])
         XCTAssertEqual(RelayboxConfig.load()?.poolPath, report.to)
     }
+    #endif
 
     func testPoolMigrationNamesTheFileThatArrivedIncomplete() throws {
         let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-ver-\(UUID().uuidString)")
@@ -563,7 +566,7 @@ final class RelayboxCoreTests: XCTestCase {
         for tag in ["v1.0.0", "v1.1.0", "v1.2.0-beta"] { git(["tag", tag], work) }
         git(["push", "-q", repo.path, "--tags"], work)
         env.set("GIT_CONFIG_COUNT", "1")
-        env.set("GIT_CONFIG_KEY_0", "url.\(tmp.appendingPathComponent("gh").path)/.insteadOf")
+        env.set("GIT_CONFIG_KEY_0", "url.\(TestEnvironment.insteadOfAddress(tmp.appendingPathComponent("gh"))).insteadOf")
         env.set("GIT_CONFIG_VALUE_0", "https://github.com/")
 
         XCTAssertEqual(try GitHubUpdater.checkViaGit(currentVersion: "1.0.0", repo: "beispiel/relaybox").get(), "1.1.0")
@@ -603,6 +606,8 @@ final class AIRunnerArgumentTests: XCTestCase {
         super.tearDown()
     }
 
+    // Windows: die Attrappen sind sh-Skripte mit Ausführungsrecht; unter Windows findet findBinary nur .exe/.cmd – ausgenommen (Suche im Windows-Stil: ShellTests).
+    #if !os(Windows)
     /// The app's „Mit KI bearbeiten“ buttons pick from `installedDrives`: only executables in the given folders count.
     func testInstalledDrivesLooksOnlyInTheGivenFolders() throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-drives-\(UUID().uuidString)")
@@ -622,6 +627,7 @@ final class AIRunnerArgumentTests: XCTestCase {
         XCTAssertEqual(AIRunner.findBinary("codex", searchPaths: ["", dir.path]), codex.path)
         XCTAssertNil(AIRunner.findBinary("agy", searchPaths: [dir.path]))
     }
+    #endif
 
     func testArgumentsPerDrive() {
         // Antigravity has no `chat` subcommand: one-shot is the top-level -p, a first interactive prompt is -i.

@@ -114,9 +114,9 @@ final class ProjectArchiveTests: XCTestCase {
         for d in [poolDir!, devDir!, trashDir!, githubRoot!] {
             try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         }
-        setenv("GIT_CONFIG_COUNT", "1", 1)
-        setenv("GIT_CONFIG_KEY_0", "url.\(githubRoot.path)/.insteadOf", 1)
-        setenv("GIT_CONFIG_VALUE_0", "https://github.com/", 1)
+        env.set("GIT_CONFIG_COUNT", "1")
+        env.set("GIT_CONFIG_KEY_0", "url.\(TestEnvironment.insteadOfAddress(githubRoot)).insteadOf")
+        env.set("GIT_CONFIG_VALUE_0", "https://github.com/")
         // git sees only a test configuration: no settings, helpers or signing of the machine running the tests
         let gitConfig = tmp.appendingPathComponent("gitconfig")
         try "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n"
@@ -129,9 +129,6 @@ final class ProjectArchiveTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        unsetenv("GIT_CONFIG_COUNT")
-        unsetenv("GIT_CONFIG_KEY_0")
-        unsetenv("GIT_CONFIG_VALUE_0")
         env.restore()
         try? FileManager.default.removeItem(at: tmp)
     }
@@ -977,6 +974,8 @@ final class ProjectArchiveTests: XCTestCase {
 
     // MARK: freedesktop trash (Linux; testable everywhere)
 
+    // Windows: der freedesktop.org-Papierkorb ist der von Linux; unter Windows legt Relaybox (noch) nichts in den Papierkorb – ausgenommen.
+    #if !os(Windows)
     func testFreedesktopTrashMovesAndRemembersOrigin() throws {
         let home = tmp.appendingPathComponent("share/Trash")
         let folder = tmp.appendingPathComponent("Mein Projekt")
@@ -1001,6 +1000,7 @@ final class ProjectArchiveTests: XCTestCase {
 
         guard case .left = Trash.moveToFreedesktopTrash(folder, trashHome: home) else { return XCTFail("missing folder can't be trashed") }
     }
+    #endif
 
     /// Simulated drives: everything under `drive` is device 2, the rest device 1.
     private func otherDrive(_ drive: URL, mountedFolder: URL? = nil) -> Trash.DeviceLookup {
@@ -1012,6 +1012,8 @@ final class ProjectArchiveTests: XCTestCase {
         }
     }
 
+    // Windows: freedesktop.org-Papierkorb (Linux), Rechte 0700 – ausgenommen.
+    #if !os(Windows)
     func testFreedesktopTrashOnOtherDriveUsesTrashOfThatDrive() throws {
         let fm = FileManager.default
         let home = tmp.appendingPathComponent("share/Trash")
@@ -1033,7 +1035,10 @@ final class ProjectArchiveTests: XCTestCase {
         let mode = try XCTUnwrap(fm.attributesOfItem(atPath: topdir.path)[.posixPermissions] as? NSNumber)
         XCTAssertEqual(mode.intValue & 0o777, 0o700)
     }
+    #endif
 
+    // Windows: freedesktop.org-Papierkorb (Linux), symbolischer Link – ausgenommen.
+    #if !os(Windows)
     func testFreedesktopTrashOnOtherDriveWithoutTrashLeavesFolderForGood() throws {
         let fm = FileManager.default
         let home = tmp.appendingPathComponent("share/Trash")
@@ -1055,7 +1060,10 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: folder.path))
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: elsewhere.path), [])
     }
+    #endif
 
+    // Windows: freedesktop.org-Papierkorb (Linux) – ausgenommen.
+    #if !os(Windows)
     func testFreedesktopTrashLeavesMountedFolderForGood() throws {
         let fm = FileManager.default
         let home = tmp.appendingPathComponent("share/Trash")
@@ -1070,6 +1078,7 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: folder.path))
         XCTAssertFalse(fm.fileExists(atPath: folder.appendingPathComponent(".Trash-1234").path))
     }
+    #endif
 
     // MARK: shared backlog (RF-27)
 

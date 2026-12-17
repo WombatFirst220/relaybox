@@ -118,6 +118,16 @@ final class ShellTests: XCTestCase {
     }
     #endif
 
+    /// The overlay wins; under Windows also against an inherited name in other case (`Path` – `PATH`).
+    func testMergedEnvironmentIgnoresCaseOnlyUnderWindows() {
+        let inherited = ["Path": "C:\\Windows", "HOME": "/h"]
+        XCTAssertEqual(Shell.mergedEnvironment(inherited, ["PATH": "C:\\x"], style: .windows),
+                       ["PATH": "C:\\x", "HOME": "/h"])
+        XCTAssertEqual(Shell.mergedEnvironment(inherited, ["PATH": "/x"], style: .posix),
+                       ["Path": "C:\\Windows", "PATH": "/x", "HOME": "/h"])
+        XCTAssertEqual(Shell.mergedEnvironment(inherited, ["HOME": "/neu"], style: .posix), ["Path": "C:\\Windows", "HOME": "/neu"])
+    }
+
     /// `cancel(group:)` ends a running child of the group at once; a run without a group goes on undisturbed; until
     /// `resetCancel(group:)` no further child of the group starts.
     func testCancelGroupEndsOnlyItsChildren() throws {
@@ -166,14 +176,17 @@ final class ShellTests: XCTestCase {
                           environment: ["GIT_TERMINAL_PROMPT": "0"])
         XCTAssertEqual(r.exitCode, 0, r.stderr)
         XCTAssertEqual(r.stdout, "0\n")
-        // the rest of the environment is still there
-        let inherited = try XCTUnwrap(ProcessInfo.processInfo.environment["PATH"])
-        let path = Shell.run(executable: child, arguments: ["umgebung", "PATH"], environment: ["NO_COLOR": "1"])
-        XCTAssertEqual(path.stdout, inherited + "\n")
+        // the rest of the environment is still there (a variable of its own: under Windows `PATH` is called `Path`)
+        let env = TestEnvironment()
+        defer { env.restore() }
+        env.set("RELAYBOX_TESTKIND_GEERBT", "von hier")
+        let path = Shell.run(executable: child, arguments: ["umgebung", "RELAYBOX_TESTKIND_GEERBT"], environment: ["NO_COLOR": "1"])
+        XCTAssertEqual(path.stdout, "von hier\n")
         // a value laid over wins against the inherited one; nothing stays for the next call
-        let over = Shell.run(executable: child, arguments: ["umgebung", "PATH"], environment: ["PATH": "/nirgends"])
-        XCTAssertEqual(over.stdout, "/nirgends\n")
-        XCTAssertEqual(Shell.run(executable: child, arguments: ["umgebung", "PATH"]).stdout, inherited + "\n")
+        let over = Shell.run(executable: child, arguments: ["umgebung", "RELAYBOX_TESTKIND_GEERBT"],
+                             environment: ["RELAYBOX_TESTKIND_GEERBT": "darüber"])
+        XCTAssertEqual(over.stdout, "darüber\n")
+        XCTAssertEqual(Shell.run(executable: child, arguments: ["umgebung", "RELAYBOX_TESTKIND_GEERBT"]).stdout, "von hier\n")
         let unset = Shell.run(executable: child, arguments: ["umgebung", "RELAYBOX_TESTKIND_NIE_GESETZT"])
         XCTAssertEqual(unset.exitCode, 1)
         XCTAssertEqual(unset.stdout, "")

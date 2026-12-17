@@ -5,6 +5,8 @@ import XCTest
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import ucrt
 #endif
 
 /// Paths a test looked at – shared with `@Sendable` overrides.
@@ -262,7 +264,7 @@ final class PoolFileTests: XCTestCase {
             guard case TaskPool.PoolError.notLocal("V-1.json", .dropbox) = error else { return XCTFail("\(error)") }
         }
         PoolFile.presenceOverride = nil
-        guard getuid() != 0 else { return }  // root reads files without rights
+        guard TestEnvironment.rightsWork else { return }  // root reads files without rights; Windows has no such rights
         XCTAssertThrowsError(try PoolFile.read(url)) { error in
             guard case TaskPool.PoolError.unreadable("V-1.json", "keine Leserechte") = error else { return XCTFail("\(error)") }
         }
@@ -305,6 +307,8 @@ final class PoolFileTests: XCTestCase {
     }
     #endif
 
+    // Windows: es gibt dort kein mkfifo (keine benannten Pipes im Dateisystem) – ausgenommen.
+    #if !os(Windows)
     func testFIFOReturnsInsteadOfHanging() throws {
         let url = tmp.appendingPathComponent("rohr.json")
         XCTAssertEqual(mkfifo(url.path, 0o644), 0)
@@ -314,6 +318,7 @@ final class PoolFileTests: XCTestCase {
         }
         XCTAssertLessThan(Date().timeIntervalSince(start), 2)
     }
+    #endif
 
     func testOnlineOnlyFolderIsNotListed() throws {
         let dir = tmp.appendingPathComponent("tasks")
@@ -326,7 +331,7 @@ final class PoolFileTests: XCTestCase {
         }
         PoolFile.presenceOverride = nil
         XCTAssertEqual(try PoolFile.list(tmp.appendingPathComponent("fehlt"), root: tmp), [])
-        guard getuid() != 0 else { return }  // root lists folders without rights
+        guard TestEnvironment.rightsWork else { return }  // root lists folders without rights; Windows has no such rights
         XCTAssertThrowsError(try PoolFile.list(dir, root: tmp), "listed: no rights") { error in
             guard case TaskPool.PoolError.unreadable("tasks", _) = error else { return XCTFail("\(error)") }
         }

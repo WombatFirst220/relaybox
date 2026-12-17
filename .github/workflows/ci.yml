@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # umsetzung/…: the work branches of the feature plan – so the Windows job runs before anything reaches main
+    branches: [main, "umsetzung/**"]
   pull_request:
 
 # The workflow runs code from pull requests: its token may only read.
@@ -78,3 +79,27 @@ jobs:
           xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release \
             -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
           test -x "$RUNNER_TEMP/dd/Build/Products/Release/Relaybox.app/Contents/MacOS/rb"
+
+  test-windows:
+    # rb and the tests on Windows (docs/featureplan.md › RF-36d). At first only informative: a red run doesn't fail the
+    # workflow until the job has been green for a while.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      # Windows runners check out with core.autocrlf=true: the files stay as they are in the repository
+      - name: Keep line ends
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # Swift fixed at 6.2 (the same as swift:6.2-noble in the Linux matrix), never „the newest“ – inputs as in the
+      # Windows spike (compnerd/gha-setup-swift v0.5.1)
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.2-release
+          swift-build: 6.2-RELEASE
+      - name: Build
+        run: swift build
+      - name: Run Swift tests
+        run: swift test

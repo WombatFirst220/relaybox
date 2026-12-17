@@ -2,16 +2,54 @@ import Foundation
 import RelayboxCore
 #if canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import ucrt
 #endif
 
-/// Sets environment variables for one test and puts the old values back in `restore()`. `setenv` acts on the whole
-/// process: use it only in tests that don't run in parallel with others in the same process.
+/// Sets environment variables for one test and puts the old values back in `restore()`. `setenv` (Windows:
+/// `_putenv_s`) acts on the whole process: use it only in tests that don't run in parallel with others in the same
+/// process.
 final class TestEnvironment {
     private var saved: [String: String?] = [:]
 
     func set(_ name: String, _ value: String?) {
         if !saved.keys.contains(name) { saved[name] = ProcessInfo.processInfo.environment[name] }
+        Self.setVariable(name, value)
+    }
+
+    /// Sets (or with nil removes) one environment variable of this process. Windows: `_putenv_s`; an empty value
+    /// removes the variable there – Windows knows no empty environment variables.
+    static func setVariable(_ name: String, _ value: String?) {
+        #if os(Windows)
+        _ = _putenv_s(name, value ?? "")
+        #else
         if let value { setenv(name, value, 1) } else { unsetenv(name) }
+        #endif
+    }
+
+    /// True when the tests run as root (Linux containers): root reads files without rights. Never under Windows.
+    static var runsAsRoot: Bool {
+        #if os(Windows)
+        return false
+        #else
+        return getuid() == 0
+        #endif
+    }
+
+    /// True when taking away the rights of a file (`posixPermissions` 0) makes it unreadable: not as root, never under
+    /// Windows (there these rights don't lock anything).
+    static var rightsWork: Bool { !runsAsRoot && PathStyle.current == .posix }
+
+    /// The address of a local folder in `url.<address>.insteadOf` – with `/` at the end when it stands for the start
+    /// of many addresses (`https://github.com/` → a folder of bare repositories): its path (macOS, Linux – as always);
+    /// under Windows a `file:///C:/…` address, because git doesn't read `C:\…` as the start of an address there.
+    static func insteadOfAddress(_ folder: URL, slash: Bool = true) -> String {
+        #if os(Windows)
+        let address = URL(fileURLWithPath: folder.path, isDirectory: true).absoluteString
+        return slash ? address : String(address.dropLast())
+        #else
+        return slash ? folder.path + "/" : folder.path
+        #endif
     }
 
     /// Points `RELAYBOX_CONFIG` at `file` and clears `RELAYBOX_POOL`/`RELAYBOX_PROJECTS`, so a test reads and writes
@@ -57,7 +95,7 @@ final class TestEnvironment {
 
     func restore() {
         for (name, value) in saved {
-            if let value { setenv(name, value, 1) } else { unsetenv(name) }
+            Self.setVariable(name, value)
         }
         saved = [:]
     }

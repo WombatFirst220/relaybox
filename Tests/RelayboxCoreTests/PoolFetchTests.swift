@@ -5,6 +5,8 @@ import XCTest
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import ucrt
 #endif
 
 /// `rb pool laden`: the sync service loads what it keeps only online – each entry read by a child process

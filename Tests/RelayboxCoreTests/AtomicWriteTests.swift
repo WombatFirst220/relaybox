@@ -5,6 +5,8 @@ import XCTest
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import ucrt
 #endif
 
 /// Counts the tries of a played write – shared with `@Sendable` hooks.
@@ -25,6 +27,10 @@ private final class TryCounter: @unchecked Sendable {
         defer { lock.unlock() }
         return value
     }
+}
+
+private struct HolderFailed: Error, CustomStringConvertible {
+    var description: String { "rbtestkind halte hat die Datei nicht geöffnet" }
 }
 
 /// The one atomic write (`PoolFile.writeAtomically`, RF-36c): tries again when another program holds the file open
@@ -118,6 +124,55 @@ final class AtomicWriteTests: XCTestCase {
         // no temporary file left next to it
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tmp.path), ["config"])
     }
+
+    /// Holds `file` open in a second process (`rbtestkind halte`) and returns once it is open.
+    private func holdOpen(_ file: URL, seconds: Double) throws -> Process {
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: try TestEnvironment.testChildPath())
+        holder.arguments = ["halte", file.path, String(seconds)]
+        try holder.run()
+        let marker = file.path + ".offen"
+        let start = Date()
+        while !FileManager.default.fileExists(atPath: marker) {
+            guard Date().timeIntervalSince(start) < 10, holder.isRunning else {
+                holder.terminate()
+                throw HolderFailed()
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return holder
+    }
+
+    #if os(Windows)
+    /// Windows: a file another process holds open (like a sync program or virus scanner, without FILE_SHARE_DELETE)
+    /// can't be replaced – after the tries the sentence, the old file unchanged; once it is let go, the write works.
+    func testFileHeldOpenByAnotherProcessUnderWindows() throws {
+        let url = tmp.appendingPathComponent("V-1.json")
+        try Data("alt".utf8).write(to: url)
+        let holder = try holdOpen(url, seconds: 4)
+        let start = Date()
+        XCTAssertThrowsError(try PoolFile.writeAtomically(Data("neu".utf8), to: url)) { error in
+            guard case TaskPool.PoolError.fileInUse("V-1.json") = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertGreaterThan(Date().timeIntervalSince(start), 0.55, "three more tries with their waits")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "alt")
+        holder.waitUntilExit()
+        try PoolFile.writeAtomically(Data("neu".utf8), to: url)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "neu")
+        let left = try FileManager.default.contentsOfDirectory(atPath: tmp.path).filter { $0.hasSuffix(".tmp") }
+        XCTAssertEqual(left, [], "no temporary file left behind")
+    }
+    #else
+    /// macOS and Linux: a file another process holds open is replaced at once (the rename doesn't care) – one try.
+    func testFileHeldOpenByAnotherProcessIsReplacedOnPosix() throws {
+        let url = tmp.appendingPathComponent("V-1.json")
+        try Data("alt".utf8).write(to: url)
+        let holder = try holdOpen(url, seconds: 2)
+        defer { holder.terminate(); holder.waitUntilExit() }
+        try PoolFile.writeAtomically(Data("neu".utf8), to: url)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "neu")
+    }
+    #endif
 
     func testPoolWriteSaysInUseWithoutStallingAndLeavesTheFile() throws {
         let url = tmp.appendingPathComponent("V-1.json")

@@ -26,6 +26,19 @@ public enum Shell {
     ///
     /// The system calls for ending a child and passing Ctrl-C on live in `ProcessControl` (Windows: the child runs in
     /// a job object, so the time limit and `cancel(group:)` end its helpers as well).
+    /// `overlay` laid over `inherited`: a name in `overlay` wins. Under Windows names don't depend on upper and lower
+    /// case – an inherited `Path` gives way to `PATH`, instead of the child getting both (which one it would see is
+    /// open).
+    static func mergedEnvironment(_ inherited: [String: String], _ overlay: [String: String],
+                                  style: PathStyle = .current) -> [String: String] {
+        var merged = inherited
+        if style == .windows {
+            let names = Set(overlay.keys.map { $0.uppercased() })
+            merged = merged.filter { !names.contains($0.key.uppercased()) }
+        }
+        return merged.merging(overlay) { _, new in new }
+    }
+
     public static func run(executable: String, arguments: [String], cwd: String? = nil,
                            timeout: TimeInterval? = nil, forwardInterrupt: Bool = false,
                            cancelGroup: String? = nil, environment: [String: String] = [:]) -> GitSync.ShellResult {
@@ -34,7 +47,7 @@ public enum Shell {
         p.arguments = arguments
         if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
         if !environment.isEmpty {
-            p.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+            p.environment = mergedEnvironment(ProcessInfo.processInfo.environment, environment)
         }
         let outPipe = Pipe()
         let errPipe = Pipe()

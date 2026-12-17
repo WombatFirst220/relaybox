@@ -7,6 +7,9 @@
 //                                               for it – <Datei> appears only if the grandchild wasn't ended before
 //   rbtestkind argumente <…>                    every argument on a line of its own
 //   rbtestkind umgebung <Name>                  the value of the environment variable (exit 1 when it isn't set)
+//   rbtestkind halte <Datei> <s>                opens <Datei> and holds it open s seconds – under Windows like a sync
+//                                               program or virus scanner (others may read, but neither write nor
+//                                               replace it); once it is open, `<Datei>.offen` appears
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -14,6 +17,7 @@ import Darwin
 import Glibc
 #elseif os(Windows)
 import ucrt
+import WinSDK
 #endif
 
 #if !os(Windows)
@@ -54,7 +58,7 @@ func flood(_ handle: FileHandle, _ count: Int) {
 }
 
 guard let command = arguments.first else {
-    fail("Befehl fehlt (echo, schlaf, laerm, enkel, argumente, umgebung)")
+    fail("Befehl fehlt (echo, schlaf, laerm, enkel, argumente, umgebung, halte)")
 }
 
 switch command {
@@ -87,6 +91,28 @@ case "umgebung":
     guard arguments.count > 1 else { fail("Name fehlt") }
     guard let value = ProcessInfo.processInfo.environment[arguments[1]] else { exit(1) }
     write(FileHandle.standardOutput, value + "\n")
+case "halte":
+    guard arguments.count > 2 else { fail("Datei und Sekunden fehlen") }
+    let path = arguments[1]
+    let seconds = number(2)
+    #if os(Windows)
+    // as the Windows API wants it: `\` only, without the `/` Foundation may put in front of a drive (`/C:/…`)
+    var native = path.replacingOccurrences(of: "/", with: "\\")
+    let head = Array(native.prefix(3))
+    if head.count == 3, head[0] == "\\", head[1].isLetter, head[2] == ":" { native.removeFirst() }
+    // only FILE_SHARE_READ: replacing (MoveFileExW) or writing the file fails while it is open
+    let opened = native.withCString(encodedAs: UTF16.self) {
+        CreateFileW($0, DWORD(truncatingIfNeeded: GENERIC_READ), DWORD(truncatingIfNeeded: FILE_SHARE_READ), nil,
+                    DWORD(truncatingIfNeeded: OPEN_EXISTING), DWORD(truncatingIfNeeded: FILE_ATTRIBUTE_NORMAL), nil)
+    }
+    guard let handle = opened, handle != INVALID_HANDLE_VALUE else { fail("konnte \(path) nicht öffnen (\(GetLastError()))") }
+    defer { CloseHandle(handle) }
+    #else
+    guard let handle = FileHandle(forReadingAtPath: path) else { fail("konnte \(path) nicht öffnen") }
+    defer { try? handle.close() }
+    #endif
+    _ = FileManager.default.createFile(atPath: path + ".offen", contents: Data("offen\n".utf8))
+    Thread.sleep(forTimeInterval: seconds)
 default:
     fail("unbekannter Befehl „\(command)“")
 }
