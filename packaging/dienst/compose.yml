@@ -4,7 +4,7 @@
 #   VPN_ADRESSE=<VPN-Adresse dieses Servers>   z. B. seine Tailscale-Adresse – nur dort ist die Web-Seite erreichbar
 #   POOL_ORDNER=/pfad/zum/pool                 der Pool-Ordner, den ein Sync-Programm auf diesem Server abgleicht
 #                                              (Betrieb ohne Pool: die Zeile unter volumes weglassen, docs/dienst.md)
-# Einrichten, anmelden, prüfen, starten:
+# Einrichten (fragt auch nach der Adresse der Web-Seite), anmelden, prüfen, starten:
 #   docker compose run --rm dienst einrichten
 #   docker compose run --rm dienst anmelden claude
 #   docker compose run --rm dienst pruefen
@@ -32,8 +32,11 @@ services:
       - ${POOL_ORDNER:?Bitte POOL_ORDNER setzen – den Pool-Ordner auf diesem Server}:/pool
       - daten:/daten
       - zuhause:/home/relaybox
-    # Nur auf der VPN-Adresse, nie auf allen Adressen des Servers. In dienst.conf dazu:
-    #   LAUSCHT="0.0.0.0:8787"  und  LAUSCHT_UEBERALL="ja"
+    # „rb-dienst einrichten“ schlägt damit die Adresse der Web-Seite vor (http://<VPN-Adresse>:8787) und trägt in
+    # dienst.conf ein: LAUSCHT="0.0.0.0:8787", LAUSCHT_UEBERALL="ja", ADRESSE="http://<VPN-Adresse>:8787"
+    environment:
+      RELAYBOX_DIENST_VPN_ADRESSE: "${VPN_ADRESSE:?Bitte VPN_ADRESSE setzen – die VPN-Adresse dieses Servers}"
+    # Nur auf der VPN-Adresse, nie auf allen Adressen des Servers
     ports:
       - "${VPN_ADRESSE:?Bitte VPN_ADRESSE setzen – die VPN-Adresse dieses Servers}:8787:8787"
     # Kein Docker-Socket, keine zusätzlichen Rechte

@@ -478,6 +478,17 @@ final class DienstWebTests: XCTestCase {
         XCTAssertTrue(scratch.output.contains("Web-Seite: http://127.0.0.1:"), scratch.output)
     }
 
+    /// Listening on every address without ADRESSE: called under the VPN address every request would get 421.
+    func testCheckWarnsWhenListeningEverywhereWithoutAddress() throws {
+        try scratch.writeConfig(scratch.basicConfig(extra: "LAUSCHT=\"0.0.0.0:8787\"\nLAUSCHT_UEBERALL=\"ja\""))
+        scratch.run("pruefen")
+        XCTAssertTrue(scratch.output.contains("Die Web-Seite lauscht auf allen Adressen, aber ADRESSE ist leer"), scratch.output)
+        XCTAssertTrue(scratch.output.contains("ADRESSE=\"http://<VPN-Adresse>:8787\""), scratch.output)
+        try scratch.writeConfig(scratch.basicConfig(extra: "LAUSCHT=\"0.0.0.0:8787\"\nLAUSCHT_UEBERALL=\"ja\"\nADRESSE=\"http://100.64.0.5:8787\""))
+        scratch.run("pruefen")
+        XCTAssertFalse(scratch.output.contains("ADRESSE ist leer"), scratch.output)
+    }
+
     // MARK: A small client
 
     /// Sends `pieces` (one after the other, a moment apart) to 127.0.0.1:`port` and reads the answer to its end.

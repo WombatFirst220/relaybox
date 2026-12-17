@@ -111,6 +111,12 @@ public enum DienstCheck {
         switch DienstWebSetup.listen(config) {
         case .success(let listen):
             lines.append(DienstCheckLine(.ok, "Die Web-Seite lauscht auf \(listen.display)."))
+            if IPAddress(listen.host)?.isUnspecified == true, config.address == nil {
+                // called under the VPN address, every request would get 421
+                lines.append(DienstCheckLine(.warn, "Die Web-Seite lauscht auf allen Adressen, aber ADRESSE ist leer – unter der "
+                    + "VPN-Adresse aufgerufen, weist sie jede Anfrage ab. Eintragen: ADRESSE=\"http://<VPN-Adresse>:\(listen.port)\" "
+                    + "(oder rb-dienst einrichten)."))
+            }
         case .failure(let problem):
             lines.append(DienstCheckLine(.fail, problem.sentence))
         }

@@ -181,7 +181,7 @@ public struct DienstConfig: Equatable, Sendable {
         return number
     }
 
-    private static func yes(_ raw: String?) -> Bool {
+    static func yes(_ raw: String?) -> Bool {
         ["ja", "yes", "true", "1", "an"].contains((raw ?? "").lowercased())
     }
 

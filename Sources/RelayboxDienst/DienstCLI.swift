@@ -167,6 +167,32 @@ public enum DienstCLI {
 
     // MARK: einrichten
 
+    /// The port the image publishes (`EXPOSE 8787`, compose.yml).
+    static let containerPort = 8787
+
+    /// True inside the image of `packaging/dienst/Dockerfile` (`RELAYBOX_DIENST_IM_CONTAINER=ja`).
+    static func inContainer(_ environment: [String: String]) -> Bool {
+        DienstConfig.yes(environment["RELAYBOX_DIENST_IM_CONTAINER"])
+    }
+
+    /// `http://<VPN_ADRESSE>:8787` from `RELAYBOX_DIENST_VPN_ADRESSE` (compose.yml hands `VPN_ADRESSE` in); nil
+    /// without one or for something that is no IP address or host name.
+    static func containerAddressSuggestion(_ environment: [String: String]) -> String? {
+        guard var raw = environment["RELAYBOX_DIENST_VPN_ADRESSE"]?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
+            return nil
+        }
+        if raw.hasPrefix("["), raw.hasSuffix("]") { raw = String(raw.dropFirst().dropLast()) }
+        let host: String
+        if let ip = IPAddress(raw) {
+            host = ip.description.contains(":") ? "[\(ip.description)]" : ip.description
+        } else {
+            // a host name – no port, no IPv6 piece
+            guard !raw.contains(":"), let parsed = DienstWeb.hostAndPort(raw) else { return nil }
+            host = parsed.host
+        }
+        return "http://\(host):\(containerPort)"
+    }
+
     static func setUp(url: URL, env: DienstEnvironment) -> Int32 {
         let io = env.io
         let existing = DienstConfig.load(from: url, environment: [:])
@@ -265,11 +291,32 @@ public enum DienstCLI {
             limit = DienstConfig.parseRunsPerDay(answer)
             if limit == nil { io.line("Bitte eine ganze Zahl ab 0 eingeben (0 = keine Grenze).") }
         }
+        // in the container (RELAYBOX_DIENST_IM_CONTAINER, set by the image): the page listens on every address and is
+        // called under the VPN address compose.yml publishes – without ADRESSE every request would get 421
+        var web: [(String, String)] = []
+        if Self.inContainer(env.environment) {
+            io.dim("Im Container lauscht die Web-Seite auf allen Adressen; erreichbar ist sie nur über die Adresse, "
+                + "die compose.yml veröffentlicht.")
+            let suggestion = existing?.address ?? Self.containerAddressSuggestion(env.environment) ?? ""
+            var address = ""
+            while address.isEmpty {
+                guard let answer = io.ask("Adresse der Web-Seite, so wie du sie im Browser aufrufst (z. B. http://<VPN-Adresse>:8787):",
+                                          default: suggestion) else { return abort() }
+                if DienstWeb.origin(answer) != nil, !answer.contains("\""), !answer.contains(where: \.isWhitespace) {
+                    address = answer
+                } else {
+                    io.line("Bitte eine Adresse mit http:// oder https:// eingeben (z. B. http://<VPN-Adresse>:8787).")
+                }
+            }
+            if existing?.values["LAUSCHT"] == nil { web.append(("LAUSCHT", "0.0.0.0:\(Self.containerPort)")) }
+            if existing?.values["LAUSCHT_UEBERALL"] == nil { web.append(("LAUSCHT_UEBERALL", "ja")) }
+            web.append(("ADRESSE", address))
+        }
         let answers: [(String, String)] = [
             ("NAME", name), ("POOL", pool ?? ""), ("DATEN", data), ("PROJEKTE", projects.joined(separator: ",")),
             ("GIT_NAME", gitName.replacingOccurrences(of: "\"", with: "")), ("GIT_EMAIL", gitEmail),
             ("LAEUFE_PRO_TAG", String(limit ?? DienstConfig.defaultRunsPerDay)),
-        ] + repositories
+        ] + web + repositories
         do {
             try PrivateFiles.makeFolder(url.deletingLastPathComponent())
             if let raw = try? String(contentsOf: url, encoding: .utf8) {

@@ -127,6 +127,52 @@ final class DienstCommandTests: XCTestCase {
         XCTAssertEqual(again, text.replacingOccurrences(of: "LAEUFE_PRO_TAG=\"10\"", with: "LAEUFE_PRO_TAG=\"7\""))
     }
 
+    /// In the image (RELAYBOX_DIENST_IM_CONTAINER=ja) einrichten asks for the address of the web page – suggested from
+    /// VPN_ADRESSE – and lets the page listen on every address (Stapel-D-Nachprüfung, RF-65).
+    func testSetUpInTheContainerAsksForTheAddressOfTheWebPage() throws {
+        let scratch = try DienstScratch()
+        try FileManager.default.removeItem(at: scratch.configDir)
+        scratch.extraEnvironment = ["RELAYBOX_DIENST_IM_CONTAINER": "ja", "RELAYBOX_DIENST_VPN_ADRESSE": "100.64.0.5"]
+        scratch.answers = setUpAnswers(limit: "") + ["bauserver.example", ""]
+        XCTAssertEqual(scratch.run("einrichten"), 0, scratch.errorOutput)
+        XCTAssertTrue(scratch.output.contains("(z. B. http://<VPN-Adresse>:8787): [http://100.64.0.5:8787]"), scratch.output)
+        XCTAssertTrue(scratch.output.contains("Bitte eine Adresse mit http:// oder https:// eingeben"), "no scheme: asked again")
+        let config = try XCTUnwrap(DienstConfig.load(from: scratch.configURL, environment: [:]))
+        XCTAssertEqual(config.listen, "0.0.0.0:8787")
+        XCTAssertTrue(config.listenEverywhere)
+        XCTAssertEqual(config.address, "http://100.64.0.5:8787")
+        scratch.run("pruefen")
+        XCTAssertTrue(scratch.output.contains("Die Web-Seite lauscht auf 0.0.0.0:8787."), scratch.output)
+        XCTAssertFalse(scratch.output.contains("ADRESSE ist leer"), scratch.output)
+
+        // a second run keeps what stands in the file
+        var text = try String(contentsOf: scratch.configURL, encoding: .utf8)
+        text = ConfigLines.setting("LAUSCHT", to: "0.0.0.0:9000", in: text)
+        try scratch.writeConfig(text)
+        scratch.answers = ["", "", "", "", "", "", "", "https://bauserver.example.ts.net"]
+        XCTAssertEqual(scratch.run("einrichten"), 0, scratch.errorOutput)
+        let again = try XCTUnwrap(DienstConfig.load(from: scratch.configURL, environment: [:]))
+        XCTAssertEqual(again.listen, "0.0.0.0:9000")
+        XCTAssertEqual(again.address, "https://bauserver.example.ts.net")
+
+        // outside the container nothing is asked about the web page
+        let outside = try DienstScratch()
+        outside.answers = setUpAnswers(limit: "")
+        XCTAssertEqual(outside.run("einrichten"), 0, outside.errorOutput)
+        XCTAssertFalse(outside.output.contains("Adresse der Web-Seite"))
+        XCTAssertNil(DienstConfig.load(from: outside.configURL, environment: [:])?.address)
+    }
+
+    func testTheSuggestedAddressInTheContainer() {
+        XCTAssertEqual(DienstCLI.containerAddressSuggestion(["RELAYBOX_DIENST_VPN_ADRESSE": "100.64.0.5"]), "http://100.64.0.5:8787")
+        XCTAssertEqual(DienstCLI.containerAddressSuggestion(["RELAYBOX_DIENST_VPN_ADRESSE": "fd7a:115c::5"]), "http://[fd7a:115c::5]:8787")
+        XCTAssertEqual(DienstCLI.containerAddressSuggestion(["RELAYBOX_DIENST_VPN_ADRESSE": "bauserver.example.ts.net"]),
+                       "http://bauserver.example.ts.net:8787")
+        XCTAssertNil(DienstCLI.containerAddressSuggestion([:]))
+        XCTAssertNil(DienstCLI.containerAddressSuggestion(["RELAYBOX_DIENST_VPN_ADRESSE": "100.64.0.5:8787"]))
+        XCTAssertNil(DienstCLI.containerAddressSuggestion(["RELAYBOX_DIENST_VPN_ADRESSE": "kein host/"]))
+    }
+
     func testSetUpWithoutPoolAsksForTheRepositoryOfEachProject() throws {
         let scratch = try DienstScratch()
         try FileManager.default.removeItem(at: scratch.configDir)

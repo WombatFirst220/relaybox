@@ -48,6 +48,7 @@ final class DienstPackageTests: XCTestCase {
             XCTAssertTrue(docker.contains("ARG \(argument)"), "no AI CLI without asking: \(argument)")
         }
         XCTAssertTrue(docker.contains(#"VOLUME ["/pool", "/daten", "/home/relaybox"]"#))
+        XCTAssertTrue(docker.contains("RELAYBOX_DIENST_IM_CONTAINER=ja"), "einrichten asks for the address of the web page")
         XCTAssertFalse(docker.contains("docker.sock"))
     }
 
@@ -56,6 +57,7 @@ final class DienstPackageTests: XCTestCase {
         let ports = compose.components(separatedBy: "\n").filter { $0.contains(":8787") && !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
         XCTAssertEqual(ports.count, 1, ports.joined(separator: "\n"))
         XCTAssertTrue(ports.first?.contains("${VPN_ADRESSE:?") == true, "never on every address of the server")
+        XCTAssertTrue(compose.contains("RELAYBOX_DIENST_VPN_ADRESSE: \"${VPN_ADRESSE:?"), "the suggestion for ADRESSE")
         XCTAssertFalse(compose.contains("docker.sock"))
         XCTAssertFalse(compose.contains("privileged"))
         for volume in [":/pool", "daten:/daten", "zuhause:/home/relaybox"] {

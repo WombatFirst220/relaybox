@@ -102,10 +102,12 @@ USER relaybox
 WORKDIR /home/relaybox
 ENV HOME=/home/relaybox \
     PATH=/home/relaybox/.local/bin:/usr/local/bin:/usr/bin:/bin \
-    DISABLE_AUTOUPDATER=1
+    DISABLE_AUTOUPDATER=1 \
+    RELAYBOX_DIENST_IM_CONTAINER=ja
 VOLUME ["/pool", "/daten", "/home/relaybox"]
-# Die Web-Seite (LAUSCHT="0.0.0.0:8787" mit LAUSCHT_UEBERALL="ja" in dienst.conf; den Port nur auf der VPN-Adresse
-# veröffentlichen – siehe compose.yml)
+# Die Web-Seite: „rb-dienst einrichten“ trägt im Container LAUSCHT="0.0.0.0:8787", LAUSCHT_UEBERALL="ja" und die
+# Adresse ein, unter der die Seite aufgerufen wird (ADRESSE); den Port nur auf der VPN-Adresse veröffentlichen –
+# siehe compose.yml)
 EXPOSE 8787
 
 ENTRYPOINT ["rb-dienst"]
