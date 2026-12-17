@@ -544,7 +544,7 @@ struct ContentView: View {
                 .help("Das Backlog liegt im Projekt-Repo – alle, die das Repo lesen können, sehen es")
             }
             .disabled(store.busyMessage != nil)
-            if store.hasDienst {
+            if !store.menuDienste(in: project.name).isEmpty {
                 dienstMenu(project.name)
             }
             Divider()
@@ -561,15 +561,15 @@ struct ContentView: View {
         }
     }
 
-    /// „Relaybox-Dienst“ in the project's context menu (only with a dienst in the pool): per dienst whether it may build
-    /// here and deliver, then for the project the AIs and the result – the same file and rules as `rb dienst`.
+    /// „Relaybox-Dienst“ in the project's context menu (only with a dienst in the pool or one allowed in the project):
+    /// per dienst whether it may build here and deliver, then for the project the AIs and the result – the same file
+    /// and rules as `rb dienst`.
     private func dienstMenu(_ project: String) -> some View {
         let permission = store.dienstPermission(project)
         let build = permission.buildDrive ?? RelayboxStore.dienstDefaultTag
         let review = permission.reviewDrive ?? RelayboxStore.dienstDefaultTag
         return Menu("Relaybox-Dienst") {
-            ForEach(store.dienstStatuses, id: \.name) { status in
-                let dienst = status.name
+            ForEach(store.menuDienste(in: project), id: \.self) { dienst in
                 let allowed = permission.isAllowed(dienst)
                 Section(dienst) {
                     Toggle("Bauen auf „\(dienst)“ erlauben", isOn: Binding(

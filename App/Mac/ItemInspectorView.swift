@@ -265,12 +265,13 @@ struct ItemInspectorView: View {
     }
 
     /// What the Relaybox-Dienst does with the item, and – while the project allows a dienst – „Zum Bauen freigeben“,
-    /// „Freigabe zurücknehmen“ or „Bauen abbrechen“ (asks first). Nothing without a dienst in the pool.
+    /// „Freigabe zurücknehmen“ or „Bauen abbrechen“ (asks first). The state comes from the notes at the item alone (also
+    /// for a dienst without a pool, RF-66); the buttons only while the project allows a dienst.
     @ViewBuilder private var dienstSection: some View {
         let marked = store.dienstItem(item)
         let state = DienstState.of(marked)
         let allowed = item.project.map { store.allowedDienste(in: $0) } ?? []
-        if store.hasDienst, let summary = state.summary {
+        if let summary = state.summary {
             switch state.phase {
             case .freigegeben: banner(summary, systemImage: "paperplane", color: .teal, weight: .medium)
             case .baut: banner(summary, systemImage: "hammer.fill", color: .yellow, weight: .medium)

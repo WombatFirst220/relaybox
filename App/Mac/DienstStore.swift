@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The Relaybox-Dienst in the app (RF-64): its state is only shown, and only what `rb dienst` / `rb freigeben` write
 /// is written – the permission of a project (`dienst.json`) and the notes at an item. The app never starts a build.
-/// Without a dienst in the pool nothing of it shows.
+/// Without a dienst in the pool and without one allowed in the project nothing of it shows.
 extension RelayboxStore {
     /// A question about the dienst that waits for an answer.
     enum DienstQuestion: Identifiable, Equatable {
@@ -66,14 +66,22 @@ extension RelayboxStore {
     /// A dienst left a sign of life in the pool.
     var hasDienst: Bool { !dienstStatuses.isEmpty }
 
+    /// The dienste the project menu offers for `project`: those with a sign of life in the pool and those `dienst.json`
+    /// allows (a dienst without a pool – RF-66 – never writes a sign of life). Empty: no menu.
+    func menuDienste(in project: String) -> [String] {
+        let found = dienstStatuses.map(\.name)
+        return found + dienstPermission(project).allowedServices.filter { !found.contains($0) }.sorted()
+    }
+
     /// What `project` enters for the dienst (nothing: nothing allowed).
     func dienstPermission(_ project: String) -> DienstPermission {
         dienstPermissions[project] ?? DienstPermission()
     }
 
-    /// The dienste allowed in `project` – empty without a dienst in the pool.
+    /// The dienste `dienst.json` of `project` allows – also one without a pool, which leaves no sign of life (RF-66);
+    /// the same list `rb freigeben` and the cockpit use.
     func allowedDienste(in project: String) -> [String] {
-        hasDienst ? dienstPermission(project).allowedServices : []
+        dienstPermission(project).allowedServices
     }
 
     /// `item` as the dienst state reads it – in the Debug build with the notes of `RELAYBOX_DEBUG_DIENST`.
