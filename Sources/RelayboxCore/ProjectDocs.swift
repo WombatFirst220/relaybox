@@ -205,7 +205,7 @@ public enum DocPaths {
     // MARK: The first line and the checksum
 
     /// The text with `\r\n` (and a lone `\r`) as `\n` – the checksum must not change in a Windows checkout.
-    static func unixLineEnds(_ text: String) -> String {
+    public static func unixLineEnds(_ text: String) -> String {
         text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }
 
@@ -227,10 +227,27 @@ public enum DocPaths {
         return f.date(from: text)
     }
 
-    /// The whole file: the first line (with the checksum of `body`), then `body` – always with `\n`.
+    /// The whole file: the first line (with the checksum of `body` – of a feature's without its overview part,
+    /// `checkedPart`), then `body` – always with `\n`.
     public static func compose(kind: DocKind, id: String, stand: Date, body: String) -> String {
         let clean = unixLineEnds(body)
-        return DocHeader(kind: kind, id: id, stand: stand, checksum: checksum(clean)).line + "\n" + clean
+        return DocHeader(kind: kind, id: id, stand: stand, checksum: checksum(checkedPart(clean, kind: kind))).line + "\n" + clean
+    }
+
+    /// The first and last line of the part of a feature's documentation the documentation AI writes (RF-94).
+    public static let overviewStart = "<!-- relaybox-doku: ueberblick anfang -->"
+    public static let overviewEnd = "<!-- relaybox-doku: ueberblick ende -->"
+
+    /// The part of `body` (below the first line) the checksum covers: all of it for an item; for a feature all but
+    /// the lines between `overviewStart` and `overviewEnd` (the overview stays when Relaybox refreshes the rest, so a
+    /// new overview is no change by hand). Without both markers: all of it.
+    public static func checkedPart(_ body: String, kind: DocKind) -> String {
+        guard kind == .feature else { return body }
+        let lines = unixLineEnds(body).components(separatedBy: "\n")
+        guard let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == overviewStart }),
+              let end = lines[(start + 1)...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == overviewEnd })
+        else { return unixLineEnds(body) }
+        return (Array(lines[...start]) + Array(lines[end...])).joined(separator: "\n")
     }
 
     /// The first line read as a header; nil when it is none (another first line, an ID with spaces, no checksum).
@@ -260,7 +277,8 @@ public enum DocPaths {
     /// The header of `file` – only its first line is read (at most 512 bytes); a link is never read.
     public static func header(of file: URL) -> DocHeader? {
         guard isPlainFile(file), let head = readPrefix(file, limit: headerReadLimit) else { return nil }
-        let text = String(decoding: head, as: UTF8.self)
+        // `\r\n` is one Character in Swift: without making it `\n` first, a Windows checkout had no first line
+        let text = unixLineEnds(String(decoding: head, as: UTF8.self))
         let first = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
         return header(line: first)
     }
@@ -274,7 +292,7 @@ public enum DocPaths {
         let split = unix.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         guard let first = split.first, let header = header(line: String(first)) else { return false }
         let body = split.count > 1 ? String(split[1]) : ""
-        return checksum(body) == header.checksum
+        return checksum(checkedPart(body, kind: header.kind)) == header.checksum
     }
 
     // MARK: Finding and checking on the disk
@@ -791,11 +809,25 @@ public struct DocDraft: Equatable, Sendable {
 
     /// The section a line starts – `## Ziel` (one to three `#`, case ignored, a closing `:` allowed); nil otherwise.
     static func section(of line: String) -> Section? {
+        guard let name = heading(of: line) else { return nil }
+        return Section.allCases.first { $0.names.contains(name) }
+    }
+
+    /// The name of the heading a line is (one to three `#`, lowercased, without `*`, `:` and spaces around); nil
+    /// for any other line.
+    static func heading(of line: String) -> String? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         let hashes = trimmed.prefix { $0 == "#" }.count
         guard (1...3).contains(hashes) else { return nil }
-        let name = trimmed.dropFirst(hashes).trimmingCharacters(in: CharacterSet(charactersIn: " \t*:")).lowercased()
-        return Section.allCases.first { $0.names.contains(name) }
+        return trimmed.dropFirst(hashes).trimmingCharacters(in: CharacterSet(charactersIn: " \t*:")).lowercased()
+    }
+
+    /// The answer of an AI as lines: `\r\n` as `\n`, control characters (but tab) removed.
+    static func cleanLines(_ output: String) -> [String] {
+        let clean = String(String.UnicodeScalarView(DocPaths.unixLineEnds(output).unicodeScalars.filter {
+            $0 == "\n" || $0 == "\t" || !($0.value < 0x20 || (0x7F...0x9F).contains($0.value))
+        }))
+        return clean.components(separatedBy: "\n")
     }
 
     /// Reads the answer: the *last* run of the headings counts (it starts at the last `## Ziel`), so a prompt the AI
@@ -804,10 +836,8 @@ public struct DocDraft: Equatable, Sendable {
     /// characters are removed, headings inside a section become `###`, each section at most 100 000 characters.
     /// Nil when „Ziel“ or „Technische Umsetzung“ is missing or empty.
     public static func parse(_ output: String) -> DocDraft? {
-        let clean = String(String.UnicodeScalarView(DocPaths.unixLineEnds(output).unicodeScalars.filter {
-            $0 == "\n" || $0 == "\t" || !($0.value < 0x20 || (0x7F...0x9F).contains($0.value))
-        }))
-        let lines = clean.components(separatedBy: "\n")
+        let lines = cleanLines(output)
+        let clean = lines.joined(separator: "\n")
         guard let start = lines.lastIndex(where: { section(of: $0) == .goal }) else { return nil }
         var bodies: [Section: [String]] = [:]
         var current = Section.goal
@@ -930,6 +960,8 @@ public enum ItemDoc {
         if let feature {
             let file = DocPaths.fileName(tag: feature.tag, title: feature.title)
             out.append("- **Feature:** [\(linkText("\(feature.tag) · \(TerminalText.line(feature.title))"))](../\(DocKind.feature.subfolder)/\(file))")
+        } else {
+            out.append("- **Feature:** –")
         }
         let review: String
         switch item.reviewBadge {
@@ -1007,16 +1039,22 @@ public enum ItemDoc {
     /// under another name (a new number or title), the old file is removed – only when nobody changed it by hand
     /// (`DocPaths.isUntouched`); otherwise it stays and `keptOld` names it.
     public static func write(_ text: String, for item: WorkItem, projectDir: URL, settings: DocSettings) throws -> WriteResult {
-        let relative = DocPaths.itemDoc(item, settings: settings)
-        let target = try checkedPlace(for: item, projectDir: projectDir, settings: settings)
-        var old = DocPaths.existing(id: item.id, kind: .vorhaben, projectDir: projectDir, settings: settings)
+        try write(text, relative: DocPaths.itemDoc(item, settings: settings), id: item.id, kind: .vorhaben,
+                  projectDir: projectDir, settings: settings)
+    }
+
+    /// `write` for any documentation file: `relative` (from `DocPaths`), the ID and kind in its first line.
+    static func write(_ text: String, relative: String, id: String, kind: DocKind, projectDir: URL,
+                      settings: DocSettings) throws -> WriteResult {
+        let target = try checkedPlace(relative: relative, id: id, kind: kind, projectDir: projectDir, settings: settings)
+        var old = DocPaths.existing(id: id, kind: kind, projectDir: projectDir, settings: settings)
         if let found = old, sameFile(found, target) { old = nil }
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let checked = try DocPaths.checkedTarget(relative, projectDir: projectDir, settings: settings)
         try PoolFile.writeAtomically(Data(text.utf8), to: checked)
         var result = WriteResult(path: relative)
         if let old {
-            let oldRelative = DocPaths.folder(.vorhaben, settings: settings) + "/" + old.lastPathComponent
+            let oldRelative = DocPaths.folder(kind, settings: settings) + "/" + old.lastPathComponent
             if DocPaths.isUntouched(old) {
                 try? FileManager.default.removeItem(at: old)
                 result.removedOld = oldRelative
@@ -1031,10 +1069,15 @@ public enum ItemDoc {
     /// it lies in the project (`DocPaths.checkedTarget`), and a file already there is this item's documentation.
     /// `DocRun` asks this before the AI runs, so no run is wasted on a documentation that can't be written.
     public static func checkedPlace(for item: WorkItem, projectDir: URL, settings: DocSettings) throws -> URL {
-        let relative = DocPaths.itemDoc(item, settings: settings)
+        try checkedPlace(relative: DocPaths.itemDoc(item, settings: settings), id: item.id, kind: .vorhaben,
+                         projectDir: projectDir, settings: settings)
+    }
+
+    /// `checkedPlace` for any documentation file.
+    static func checkedPlace(relative: String, id: String, kind: DocKind, projectDir: URL, settings: DocSettings) throws -> URL {
         let target = try DocPaths.checkedTarget(relative, projectDir: projectDir, settings: settings)
         if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil {
-            guard let header = DocPaths.header(of: target), header.kind == .vorhaben, header.id == item.id else {
+            guard let header = DocPaths.header(of: target), header.kind == kind, header.id == id else {
                 throw DocError.foreignFile(relative)
             }
         }
@@ -1087,6 +1130,8 @@ public enum DocFailure: Error, Equatable, Sendable {
     case manualEdits(tag: String, path: String)
     /// The file can't be written (`DocError`, or the system's reason).
     case cannotWrite(String)
+    /// A feature's overview needs at least one documented item of it (RF-94); the feature's tag.
+    case noItemDocs(tag: String)
 
     /// The most paths `changedFiles` names.
     static let namedPaths = 5
@@ -1124,6 +1169,8 @@ public enum DocFailure: Error, Equatable, Sendable {
             return "Die Doku zu \(TerminalText.line(tag)) wurde von Hand geändert – sie bleibt, wie sie ist."
         case .cannotWrite(let reason):
             return TerminalText.line(reason)
+        case .noItemDocs(let tag):
+            return "Zu \(TerminalText.line(tag)) gibt es noch keine Vorhaben-Doku – erst ein Vorhaben dokumentieren: rb doku <V-Nr>"
         }
     }
 }
@@ -1296,9 +1343,7 @@ public enum DocRun {
                            isInstalled: (DriveKind) -> Bool = { AIRunner.findBinary($0.binaryName) != nil },
                            runner: Runner = defaultRunner, git: DocGit = DocMaterial.defaultGit) -> DocOutcome {
         if let sentence = problem(for: drive) { return .failed(.blocked(sentence)) }
-        var isDir: ObjCBool = false
-        guard !project.hasUnsafePath, FileManager.default.fileExists(atPath: projectDir.path, isDirectory: &isDir),
-              isDir.boolValue else { return .failed(.noProject) }
+        guard isUsableFolder(projectDir, project: project) else { return .failed(.noProject) }
         do {
             _ = try ItemDoc.checkedPlace(for: item, projectDir: projectDir, settings: settings)
         } catch {
@@ -1312,38 +1357,66 @@ public enum DocRun {
             }
             replacesManualEdit = true
         }
-        guard isInstalled(drive) else { return .failed(.notInstalled(drive)) }
-        let before: DocSnapshot
-        switch snapshot(projectDir: projectDir, git: git) {
-        case .success(let state): before = state
+        var material: DocMaterial?
+        let res: GitSync.ShellResult
+        switch watchedRun(drive: drive, projectDir: projectDir, model: model, timeout: timeout, isInstalled: isInstalled,
+                          runner: runner, git: git, prompt: {
+                              let m = DocMaterial.collect(item: item, feature: feature, projectDir: projectDir,
+                                                          settings: settings, git: git)
+                              material = m
+                              return DocPrompt.text(material: m)
+                          }) {
         case .failure(let failure): return .failed(failure)
+        case .success(let result): res = result
         }
-        let material = DocMaterial.collect(item: item, feature: feature, projectDir: projectDir, settings: settings, git: git)
-        let handed = AIRunner.takesModel(drive) ? model : nil
-        let res = runner(drive, projectDir.path, DocPrompt.text(material: material), handed, timeout)
-        switch snapshot(projectDir: projectDir, git: git) {
-        case .success(let after):
-            let changes = before.changes(to: after)
-            if !changes.isEmpty { return .failed(.changedFiles(changes)) }
-        case .failure(let failure):
-            if case .unreadableState = failure { return .failed(failure) }
-            return .failed(.unreadableState(failure.sentence))
-        }
-        if res.timedOut { return .failed(.timeout(timeout)) }
-        if res.interrupted { return .failed(.interrupted) }
-        guard res.ok else { return .failed(.exit(drive: drive, code: res.exitCode, line: lastLine(of: res))) }
-        guard let draft = DocDraft.parse(res.stdout) else { return .failed(.noResult) }
+        guard let material, let draft = DocDraft.parse(res.stdout) else { return .failed(.noResult) }
         guard let folder = draft.workFolder, ReviewVerdict.sameFolder(folder, projectDir.path, style: style) else {
             return .failed(.wrongFolder)
         }
         let text = ItemDoc.render(item: item, feature: feature, material: material, draft: draft, documentedBy: drive,
-                                  model: handed, settings: settings, now: now)
+                                  model: AIRunner.takesModel(drive) ? model : nil, settings: settings, now: now)
         do {
             let result = try ItemDoc.write(text, for: item, projectDir: projectDir, settings: settings)
             return .written(result, replacedManualEdit: replacesManualEdit)
         } catch {
             return .failed(.cannotWrite(error.localizedDescription))
         }
+    }
+
+    /// The project folder is here, a folder, and at a place Relaybox uses (`ProjectEntry.hasUnsafePath`).
+    static func isUsableFolder(_ projectDir: URL, project: ProjectEntry) -> Bool {
+        var isDir: ObjCBool = false
+        return !project.hasUnsafePath && FileManager.default.fileExists(atPath: projectDir.path, isDirectory: &isDir)
+            && isDir.boolValue
+    }
+
+    /// The watched part of every documentation run (an item's and a feature's): the AI is installed, the state of the
+    /// folder before (`snapshot`), the run with the prompt `prompt` builds (after the first snapshot), the state
+    /// after – when it differs, `.changedFiles` and nothing more –, then time limit, Ctrl-C and exit code. The answer
+    /// itself is read by the caller.
+    static func watchedRun(drive: DriveKind, projectDir: URL, model: ModelName?, timeout: TimeInterval,
+                           isInstalled: (DriveKind) -> Bool, runner: Runner, git: DocGit,
+                           prompt: () -> String) -> Result<GitSync.ShellResult, DocFailure> {
+        guard isInstalled(drive) else { return .failure(.notInstalled(drive)) }
+        let before: DocSnapshot
+        switch snapshot(projectDir: projectDir, git: git) {
+        case .success(let state): before = state
+        case .failure(let failure): return .failure(failure)
+        }
+        let handed = AIRunner.takesModel(drive) ? model : nil
+        let res = runner(drive, projectDir.path, prompt(), handed, timeout)
+        switch snapshot(projectDir: projectDir, git: git) {
+        case .success(let after):
+            let changes = before.changes(to: after)
+            if !changes.isEmpty { return .failure(.changedFiles(changes)) }
+        case .failure(let failure):
+            if case .unreadableState = failure { return .failure(failure) }
+            return .failure(.unreadableState(failure.sentence))
+        }
+        if res.timedOut { return .failure(.timeout(timeout)) }
+        if res.interrupted { return .failure(.interrupted) }
+        guard res.ok else { return .failure(.exit(drive: drive, code: res.exitCode, line: lastLine(of: res))) }
+        return .success(res)
     }
 
     /// The last non-empty line the AI wrote to stderr (else stdout), at most 300 characters.

@@ -3,7 +3,8 @@
 # KI-CLIs, in einem Test-Pool mit Test-Repos, der danach wieder gelöscht wird: Überblick, Schreiben (Datei, Notiz,
 # Meldung), Rückfragen (erste Doku, von Hand geändert, noch in Arbeit), eine Doku-KI, die etwas verändert, die Doku-KI
 # des Projekts, ansehen, Ordner und „wann“; die Doku nach bestandener Prüfung (fragen, immer, nie, scheitert,
-# zurückgegeben, gesperrt) und der Hinweis bei rb fertig.
+# zurückgegeben, gesperrt) und der Hinweis bei rb fertig; die Feature-Doku (ohne KI zusammengesetzt, aufgefrischt nach
+# einer Vorhaben-Doku und mit rb doku auffrischen, der Überblick von der Doku-KI mit rb doku F-Nr).
 #
 # Nutzung: scripts/pruefe-doku.sh [--rb <Pfad zu rb>] [--behalten]
 #   --rb        dieses rb nehmen (sonst: swift build --product rb, dann .build/debug/rb)
@@ -154,7 +155,7 @@ expect_out "(Ordner: docs · nach bestandener Prüfung: fragen · KI: Claude Cod
 expect_out "$W1   Messwerte als Diagramm"
 expect_out "fehlt"
 expect_not_out "$W2 "
-expect_out "Schreiben lassen: rb doku <V-Nr>"
+expect_out "Schreiben lassen: rb doku <V-Nr|F-Nr>"
 expect_nothing_ran
 
 step "erste Doku: ohne Antwort nichts geschrieben"
@@ -442,6 +443,108 @@ rbin wetterstation claude "$P1"
 rbin wetterstation fertig "$P1"
 expect_out "Doku ist älter als der letzte Stand: rb doku $P1"
 expect_nothing_ran
+
+# --- Feature-Doku (RF-94) --------------------------------------------------------------------------------------------
+
+# Features entstehen nur im Cockpit und in der App: hier eine Feature-Datei im Test-Pool und zwei Vorhaben dazu
+mkdir -p "$POOL/projects/wetterstation/features"
+printf '{"id":"feat-doku","number":1,"project":"wetterstation","title":"Auswertung","details":"Alles rund ums Auswerten.","created":"2026-12-16T10:00:00Z","isDiscarded":false}\n' \
+  > "$POOL/projects/wetterstation/features/feat-doku.json"
+in_feature() {  # <V-Nr>: das Vorhaben gehört danach zum Feature feat-doku
+  local file
+  file=$(grep -l "\"number\" *: *${1#V-}," "$POOL/projects/wetterstation/tasks/"*.json | head -1)
+  awk 'NR == 1 { print; print "  \"featureID\" : \"feat-doku\","; next } { print }' "$file" > "$file.neu" && mv "$file.neu" "$file"
+}
+FA=$(new_item "Diagramm je Woche")
+FB=$(new_item "Diagramm je Monat")
+in_feature "$FA"
+in_feature "$FB"
+FDOC="$PROJ/wetterstation/docs/features/F-1-auswertung.md"
+feature_answer() {
+  printf 'ORDNER: %s\n## Überblick\nDas Feature wertet die Messwerte aus.\n## Offene Punkte\nKeine.\n' "$PROJ/wetterstation"
+}
+
+step "Feature ohne Vorhaben-Doku: Satz, kein Aufruf"
+rbin wetterstation doku F-1
+expect_exit 1
+expect_out "Zu F-1 gibt es noch keine Vorhaben-Doku – erst ein Vorhaben dokumentieren: rb doku <V-Nr>"
+expect_nothing_ran
+expect_no_file "$FDOC"
+
+step "Vorhaben-Doku legt die Feature-Doku an (ohne KI)"
+(cd "$PROJ/wetterstation" && "$RB" fertig "$FA" > /dev/null)
+(cd "$PROJ/wetterstation" && git add -A && git commit -qm "Stand vor der Feature-Doku") > /dev/null 2>&1
+rbin wetterstation doku "$FA"
+expect_exit 0
+expect_ran claude
+expect_out "Feature-Doku F-1 aufgefrischt: docs/features/F-1-auswertung.md"
+expect_file "$FDOC"
+if grep -qF "](../vorhaben/$FA-diagramm-je-woche.md)" "$FDOC"; then ok; else bad "Feature-Doku verweist nicht auf die Vorhaben-Doku"; fi
+if grep -qF "[F-1 · Auswertung](../features/F-1-auswertung.md)" "$(doc_of "$FA")"; then ok; else bad "Vorhaben-Doku verweist nicht auf die Feature-Doku"; fi
+if grep -qF "Noch kein Überblick – schreiben lassen: rb doku F-1" "$FDOC"; then ok; else bad "Feature-Doku ohne Hinweis auf den Überblick"; fi
+if [ "$(changes wetterstation | sort | tr '\n' ' ')" = "?? docs/features/F-1-auswertung.md ?? docs/vorhaben/$FA-diagramm-je-woche.md " ]; then ok
+else bad "git sieht: $(changes wetterstation | tr '\n' ' ')"; fi
+
+step "Überblick liest nur: nicht aktuell"
+(cd "$PROJ/wetterstation" && "$RB" fertig "$FB" > /dev/null)
+cp "$FDOC" "$WORK/feature-vorher.md"
+rbin wetterstation doku
+expect_exit 0
+expect_out "nicht aktuell"
+expect_out "Auffrischen (ohne KI): rb doku auffrischen"
+expect_same_file "$WORK/feature-vorher.md" "$FDOC"
+
+step "rb doku auffrischen"
+rbin wetterstation doku auffrischen
+expect_exit 0
+expect_nothing_ran
+expect_out "Feature-Doku F-1 aufgefrischt: docs/features/F-1-auswertung.md"
+if grep -qF "2 von 2 Vorhaben fertig · 1 dokumentiert" "$FDOC"; then ok; else bad "Feature-Doku nicht aufgefrischt"; fi
+rbin wetterstation doku auffrischen
+expect_exit 0
+expect_out "Alle Feature-Dokus sind aktuell."
+rbin wetterstation doku
+expect_not_out "nicht aktuell"
+expect_not_out "rb doku auffrischen"
+
+step "rb doku F-1: die Doku-KI schreibt den Überblick"
+KI_ATTRAPPE_AUSGABE=$(feature_answer) rbin wetterstation doku F-1
+expect_exit 0
+expect_ran claude
+expect_arg --disallowedTools
+expect_out "Doku zu F-1 mit Claude Code …"
+expect_out "✓ Doku geschrieben: docs/features/F-1-auswertung.md"
+if grep -qF "Das Feature wertet die Messwerte aus." "$FDOC"; then ok; else bad "Überblick fehlt in der Feature-Doku"; fi
+
+step "Auffrischen nach einer weiteren Vorhaben-Doku behält den Überblick"
+rbin wetterstation doku "$FB"
+expect_exit 0
+expect_out "Feature-Doku F-1 aufgefrischt: docs/features/F-1-auswertung.md"
+if grep -qF "Das Feature wertet die Messwerte aus." "$FDOC"; then ok; else bad "Überblick ging beim Auffrischen verloren"; fi
+if grep -qF "2 dokumentiert" "$FDOC"; then ok; else bad "zweite Vorhaben-Doku fehlt in der Feature-Doku"; fi
+
+step "Feature-Doku von Hand geändert: bleibt"
+printf 'Von Hand ergänzt.\n' >> "$FDOC"
+cp "$FDOC" "$WORK/feature-hand.md"
+rbin wetterstation doku auffrischen
+expect_exit 0
+expect_out "Die Feature-Doku F-1 wurde von Hand geändert – sie bleibt, wie sie ist (neu: rb doku F-1 --neu)."
+expect_same_file "$WORK/feature-hand.md" "$FDOC"
+rbin wetterstation doku F-1
+expect_exit 1
+expect_out "Die Doku zu F-1 wurde von Hand geändert (docs/features/F-1-auswertung.md). Neu schreiben lassen?"
+expect_nothing_ran
+expect_same_file "$WORK/feature-hand.md" "$FDOC"
+KI_ATTRAPPE_AUSGABE=$(feature_answer) rbin wetterstation doku F-1 --neu
+expect_exit 0
+expect_ran claude
+if grep -q 'Von Hand ergänzt' "$FDOC"; then bad "die Änderung von Hand ist noch da"; else ok; fi
+
+step "rb doku zeigen F-1"
+rbin wetterstation doku zeigen F-1
+expect_exit 0
+expect_out "# F-1 · Auswertung"
+expect_not_out "relaybox-doku: feature="
 
 echo
 if [ "$FAIL" = 0 ]; then

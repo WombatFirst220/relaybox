@@ -572,6 +572,9 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(try doku(["wann", "immer"]), .when(.immer))
         XCTAssertEqual(try doku(["wann", "NIE"]), .when(.nie))
         XCTAssertEqual(try doku(["wann", "fragen"]), .when(.fragen))
+        // RF-94: a feature's overview, and refreshing the feature documentation without an AI
+        XCTAssertEqual(try doku(["F-3", "--neu"]), .write(ref: "F-3", drive: nil, model: nil, fresh: true))
+        XCTAssertEqual(try doku(["auffrischen"]), .refresh)
         // the options of rb doku are known, --neu among them
         let command = try XCTUnwrap(CLICommands.find("doku"))
         XCTAssertEqual(try CLIArguments.checkOptions(["V-1", "--neu", "--mit", "codex", "--modell", "x"], for: command, typed: "doku").get(),
@@ -584,7 +587,10 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(dokuError(["V-1", "--mit", "quatsch"]), "Unbekannte KI „quatsch“ bei --mit. Erlaubt: \(CLIArguments.driveNames).")
         XCTAssertEqual(dokuError(["V-1", "--modell"]), "Nach --modell fehlt der Modellname.")
         XCTAssertNotNil(dokuError(["V-1", "--modell", "a b"]))
-        XCTAssertEqual(dokuError(["V-1", "V-2"]), "Nutzung: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+        XCTAssertEqual(dokuError(["V-1", "V-2"]), "Nutzung: rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+        XCTAssertEqual(dokuError(["auffrischen", "F-3"]), "Nutzung: rb doku auffrischen")
+        XCTAssertEqual(dokuError(["auffrischen", "--neu"]),
+                       "--neu gibt es nur beim Schreiben: rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
         XCTAssertEqual(dokuError(["zeigen"]), "Nutzung: rb doku zeigen <V-Nr|F-Nr>")
         XCTAssertEqual(dokuError(["ordner"]), "Nutzung: rb doku ordner <Ordner>")
         XCTAssertEqual(dokuError(["ordner", "../x"]),
@@ -594,24 +600,25 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(dokuError(["wann", "manchmal"]), "„manchmal“ gibt es bei rb doku wann nicht. Möglich: fragen, immer, nie.")
         // the switches of writing mean nothing elsewhere – never ignored without a word
         XCTAssertEqual(dokuError(["--mit", "codex"]),
-                       "--mit gibt es nur beim Schreiben: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+                       "--mit gibt es nur beim Schreiben: rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
         XCTAssertEqual(dokuError(["zeigen", "V-1", "--neu"]),
-                       "--neu gibt es nur beim Schreiben: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+                       "--neu gibt es nur beim Schreiben: rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
         XCTAssertEqual(dokuError(["wann", "immer", "--modell", "x"]),
-                       "--modell gibt es nur beim Schreiben: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
+                       "--modell gibt es nur beim Schreiben: rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]")
     }
 
     func testDocReadsOnlyWhenItShows() {
         XCTAssertTrue(CLIArguments.isReadOnly(["doku"]))
         XCTAssertTrue(CLIArguments.isReadOnly(["doku", "zeigen", "V-1"]))
-        for args in [["doku", "V-1"], ["doku", "ordner", "doku"], ["doku", "wann", "immer"]] {
+        for args in [["doku", "V-1"], ["doku", "F-3"], ["doku", "auffrischen"], ["doku", "ordner", "doku"], ["doku", "wann", "immer"]] {
             XCTAssertFalse(CLIArguments.isReadOnly(args), "\(args)")
             XCTAssertTrue(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
         }
     }
 
     func testHelpNamesDoc() {
-        XCTAssertTrue(CLIHelp.body.contains("rb doku [<V-Nr>]               Doku ansehen oder von der Doku-KI schreiben lassen"))
+        XCTAssertTrue(CLIHelp.body.contains("rb doku [<V-Nr|F-Nr>]          Doku ansehen oder von der Doku-KI schreiben lassen"))
+        XCTAssertTrue(CLIHelp.body.contains("(zeigen <V-Nr|F-Nr> · auffrischen · ordner <Ordner> ·"))
         XCTAssertTrue(CLIHelp.body.contains("bild, release, doku; design und bild"))
     }
 

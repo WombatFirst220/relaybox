@@ -44,8 +44,9 @@ public enum CLIHelp {
         rb design <V-Nr>               UI-Entwurf erstellen (codex, agy oder claude-design)
         rb bild "Beschreibung"         Bild/Asset erstellen (codex, agy oder claude-design)
         rb release [Version]           Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
-        rb doku [<V-Nr>]               Doku ansehen oder von der Doku-KI schreiben lassen
-                                       (zeigen <V-Nr> · ordner <Ordner> · wann fragen|immer|nie)
+        rb doku [<V-Nr|F-Nr>]          Doku ansehen oder von der Doku-KI schreiben lassen
+                                       (zeigen <V-Nr|F-Nr> · auffrischen · ordner <Ordner> ·
+                                       wann fragen|immer|nie)
         rb antriebe [-p <Projekt>]     KI und Modell je Rolle anzeigen (-p: was in einem Projekt gilt)
         rb antriebe setzen <Rolle> <KI>
                                        KI je Rolle (-p: nur für ein Projekt; wie-alle: wieder wie alle)

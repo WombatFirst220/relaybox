@@ -115,7 +115,10 @@ final class DocOverviewTests: XCTestCase {
         XCTAssertEqual(rows[3].state, .missing)
         // V-13 is in the feature but not done: it counts to the total, not to the documented
         XCTAssertEqual(rows[4].kind, .feature(documented: 2, total: 3))
-        XCTAssertEqual(rows[4].state, .written(path: "docs/features/F-3-auswertung.md", date: start))
+        // a feature documentation that doesn't fit its items (here: only „# Doku“) is „nicht aktuell“ (RF-94)
+        XCTAssertEqual(rows[4].state, .outdated(path: "docs/features/F-3-auswertung.md", date: start))
+        XCTAssertTrue(DocOverview.hasOutdatedFeature(rows))
+        XCTAssertFalse(DocOverview.hasOutdatedFeature(Array(rows.prefix(4))))
 
         XCTAssertEqual(DocOverview.columns(rows[1], timeZone: utc).state, "✓ 15.01.2027")
         XCTAssertEqual(DocOverview.columns(rows[1], timeZone: utc).detail, "docs/vorhaben/V-12-messwerte-als-diagramm.md")
@@ -123,6 +126,7 @@ final class DocOverviewTests: XCTestCase {
         XCTAssertEqual(DocOverview.columns(rows[0], timeZone: utc).detail, "seit der Doku wurde weitergebaut")
         XCTAssertEqual(DocOverview.columns(rows[2], timeZone: utc).state, "fehlt")
         XCTAssertEqual(DocOverview.columns(rows[2], timeZone: utc).detail, "")
+        XCTAssertEqual(DocOverview.columns(rows[4], timeZone: utc).state, "nicht aktuell")
         XCTAssertEqual(DocOverview.columns(rows[4], timeZone: utc).detail,
                        "docs/features/F-3-auswertung.md  (2 von 3 Vorhaben dokumentiert)")
         XCTAssertEqual(DocOverview.columns(rows[3], timeZone: utc).detail, "(0 von 0 Vorhaben dokumentiert)")
@@ -249,7 +253,8 @@ final class DocOverviewTests: XCTestCase {
         XCTAssertEqual(DocOverview.doneHint(state: .outdated(path: "x", date: start), tag: "V-12"),
                        "Doku ist älter als der letzte Stand: rb doku V-12")
         XCTAssertNil(DocOverview.doneHint(state: .written(path: "x", date: start), tag: "V-12"))
-        XCTAssertEqual(DocOverview.noDocYet(tag: "V-12", isFeature: false), "Zu V-12 gibt es noch keine Doku – schreiben lassen: rb doku V-12")
+        XCTAssertEqual(DocOverview.noDocYet(tag: "V-12"), "Zu V-12 gibt es noch keine Doku – schreiben lassen: rb doku V-12")
+        XCTAssertEqual(DocOverview.noDocYet(tag: "F-3"), "Zu F-3 gibt es noch keine Doku – schreiben lassen: rb doku F-3")
         XCTAssertEqual(DocOverview.savedFolder(project: "wetterstation", folder: "doku"),
                        "Gespeichert: Die Doku von wetterstation liegt unter doku/.")
         XCTAssertEqual(DocOverview.oldFolderKept("docs"),

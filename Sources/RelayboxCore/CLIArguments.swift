@@ -366,8 +366,11 @@ public enum CLIArguments {
     public enum DocCall: Equatable, Sendable {
         /// `rb doku`: the overview, without an AI.
         case overview
-        /// `rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]`: let the documenting AI write it.
+        /// `rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]`: let the documenting AI write it (for a
+        /// feature: its overview).
         case write(ref: String, drive: DriveKind?, model: ModelName?, fresh: Bool)
+        /// `rb doku auffrischen`: put every outdated feature documentation together anew, without an AI (RF-94).
+        case refresh
         /// `rb doku zeigen <V-Nr|F-Nr>`: print the file.
         case show(ref: String)
         /// `rb doku ordner <Ordner>`: the project's documentation folder (for everyone working on it).
@@ -378,8 +381,8 @@ public enum CLIArguments {
 
     /// The usage of `rb doku`, one form per line.
     public static let docUsage = [
-        "rb doku [-p <Projekt>]", "rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]", "rb doku zeigen <V-Nr|F-Nr>",
-        "rb doku ordner <Ordner>", "rb doku wann fragen|immer|nie",
+        "rb doku [-p <Projekt>]", "rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]", "rb doku zeigen <V-Nr|F-Nr>",
+        "rb doku auffrischen", "rb doku ordner <Ordner>", "rb doku wann fragen|immer|nie",
     ]
 
     /// Reads `rb doku …` (`args`: the words after `doku`). `--mit`, `--modell` and `--neu` only go with writing.
@@ -397,9 +400,9 @@ public enum CLIArguments {
         let fresh = has("--neu", in: args)
         let words = positionals(args, valueOptions: ["--mit", "--modell"])
         let sub = words.first?.lowercased()
-        let writing = sub.map { !["zeigen", "show", "ordner", "folder", "wann", "when"].contains($0) } ?? false
+        let writing = sub.map { !["zeigen", "show", "ordner", "folder", "wann", "when", "auffrischen"].contains($0) } ?? false
         if !writing, let flag = ["--mit", "--modell", "--neu"].first(where: { has($0, in: args) }) {
-            return .failure(UsageError("\(flag) gibt es nur beim Schreiben: rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]"))
+            return .failure(UsageError("\(flag) gibt es nur beim Schreiben: rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]"))
         }
         func usage(_ form: String) -> Result<DocCall, UsageError> { .failure(UsageError("Nutzung: \(form)")) }
         switch sub {
@@ -412,6 +415,9 @@ public enum CLIArguments {
             guard words.count == 2 else { return usage("rb doku ordner <Ordner>") }
             if let problem = DocPaths.folderProblem(words[1]) { return .failure(UsageError(problem)) }
             return .success(.folder(words[1]))
+        case "auffrischen":
+            guard words.count == 1 else { return usage("rb doku auffrischen") }
+            return .success(.refresh)
         case "wann", "when":
             guard words.count == 2 else { return usage("rb doku wann fragen|immer|nie") }
             guard let when = DocSettings.When(rawValue: words[1].lowercased()) else {
@@ -419,7 +425,7 @@ public enum CLIArguments {
             }
             return .success(.when(when))
         default:
-            guard words.count == 1 else { return usage("rb doku <V-Nr> [--mit <KI>] [--modell <Modell>] [--neu]") }
+            guard words.count == 1 else { return usage("rb doku <V-Nr|F-Nr> [--mit <KI>] [--modell <Modell>] [--neu]") }
             return .success(.write(ref: words[0], drive: drive, model: model, fresh: fresh))
         }
     }
@@ -649,9 +655,9 @@ public enum CLICommands {
                    summary: "Zweit-KI eines anderen Herstellers prüft die Änderungen (--auto: bei bestandener Prüfung gleich als Fertig markieren)."),
         CLICommand(["doku"], options: ["--neu"], valueOptions: ["--mit", "--modell"],
                    usage: CLIArguments.docUsage,
-                   summary: "Doku je Vorhaben im Projekt: Überblick, von der Doku-KI schreiben lassen (nur lesend; die Datei "
-                       + "schreibt Relaybox), ansehen; Doku-Ordner (für alle im Projekt) und wann nach bestandener Prüfung "
-                       + "geschrieben wird (nur für dich)."),
+                   summary: "Doku je Vorhaben und Feature im Projekt: Überblick, von der Doku-KI schreiben lassen (nur "
+                       + "lesend; die Datei schreibt Relaybox), ansehen; Feature-Dokus ohne KI auffrischen; Doku-Ordner (für "
+                       + "alle im Projekt) und wann nach bestandener Prüfung geschrieben wird (nur für dich)."),
         CLICommand(["design", "entwurf"], valueOptions: ["--mit", "--modell"],
                    usage: ["rb design <V-Nr> [--mit codex|agy|claude-design] [--modell <Modell>]"],
                    summary: "UI-Entwurf erstellen (codex, agy oder claude-design)."),

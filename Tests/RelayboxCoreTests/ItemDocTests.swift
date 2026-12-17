@@ -316,7 +316,8 @@ final class ItemDocTests: XCTestCase {
                                     git: { _, _ in GitSync.ShellResult(exitCode: 1, stdout: "", stderr: "") })
         let text = ItemDoc.render(item: plain, feature: nil, material: m, draft: draft, documentedBy: .agy, model: nil,
                                   settings: DocSettings(), now: date(), timeZone: utc)
-        XCTAssertFalse(text.contains("**Feature:**"))
+        // RF-94: an item without a feature says so
+        XCTAssertTrue(text.contains("# V-12 · Messwerte als Diagramm\n\n- **Feature:** –\n- **Stand:**"))
         XCTAssertTrue(text.contains("- **Stand:** 16.12.2026 · Fertig · nicht geprüft\n"))
         XCTAssertTrue(text.contains("- **Gebaut mit:** ChatGPT (Codex)\n"))
         XCTAssertTrue(text.contains("- **Dokumentiert mit:** \(DriveKind.agy.label)\n"))

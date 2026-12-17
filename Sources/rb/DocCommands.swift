@@ -17,6 +17,8 @@ enum DocCommands {
             return setFolder(ctx: ctx, project: project, folder: folder)
         case .when(let when):
             return setWhen(ctx: ctx, project: project, when: when)
+        case .refresh:
+            return refreshFeatures(ctx: ctx, project: project)
         }
     }
 
@@ -124,6 +126,7 @@ enum DocCommands {
             print("  \(tag) \(title) \(state)\(detail)")
         }
         print()
+        if DocOverview.hasOutdatedFeature(rows) { dimLine(DocOverview.refreshHint) }
         dimLine(DocOverview.writeHint)
         return 0
     }
@@ -133,8 +136,8 @@ enum DocCommands {
     static func writeCommand(ctx: CLIContext, project: ProjectEntry, ref: String, explicitDrive: DriveKind?,
                              explicitModel: ModelName?, fresh: Bool) -> Int32 {
         if let feature = feature(ref, in: ctx.pool.loadFeatures(project: project.name)) {
-            UI.err(UI.t(DocOverview.featureNotYet(tag: feature.tag)))
-            return 1
+            return writeFeature(ctx: ctx, project: project, feature: feature, explicitDrive: explicitDrive,
+                                explicitModel: explicitModel, fresh: fresh)
         }
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         guard let item = WorkflowCommands.resolveItem(ctx, ref, in: items, places: [project.name], command: "doku") else { return 1 }
@@ -233,7 +236,119 @@ enum DocCommands {
             code = 1
         }
         if !noteSaved { UI.warn("\(item.tag): Die Notiz zur Doku ließ sich nicht im Backlog speichern.") }
+        if case .written = outcome, let feature {
+            // the feature's documentation follows without an AI (RF-94) – with the note just saved
+            let items = ctx.pool.loadItems(project: project.name)
+            reportRefresh(FeatureDoc.refresh(feature: feature, items: items.isEmpty ? [item] : items, projectDir: projectDir,
+                                             settings: settings, createIfMissing: true),
+                          tag: feature.tag)
+        }
         return code
+    }
+
+    /// The line for one refreshed (or not refreshed) feature documentation; true when it was written or stays as it is.
+    @discardableResult
+    static func reportRefresh(_ result: FeatureDoc.RefreshResult, tag: String) -> Bool {
+        switch result {
+        case .written(let written):
+            UI.info(UI.t(FeatureDoc.refreshedLine(tag: tag, path: written.path)))
+            if let kept = written.keptOldSentence { UI.info(UI.t(kept)) }
+        case .changedByHand:
+            UI.info(UI.t(FeatureDoc.changedByHandLine(tag: tag)))
+        case .failed(let reason):
+            UI.warn(UI.t("Feature-Doku \(tag): \(reason)"))
+            return false
+        case .current, .nothing:
+            break
+        }
+        return true
+    }
+
+    // MARK: - rb doku <F-Nr> and rb doku auffrischen (RF-94)
+
+    /// `rb doku F-3`: the documentation AI writes the overview (read only, `DocRun.runFeature`), Relaybox the file.
+    /// Without a documented item of the feature: a sentence, no run. Features carry no history: no note.
+    static func writeFeature(ctx: CLIContext, project: ProjectEntry, feature: Feature, explicitDrive: DriveKind?,
+                             explicitModel: ModelName?, fresh: Bool) -> Int32 {
+        guard let cwd = WorkflowCommands.localFolder(ctx, project) else { return 1 }
+        guard let settings = loadSettings(ctx, project) else { return 1 }
+        let projectDir = URL(fileURLWithPath: cwd, isDirectory: true)
+        let items = ctx.pool.loadItems(project: project.name)
+        let own = FeatureDoc.members(of: feature, in: items)
+        guard !FeatureDoc.itemFiles(for: own, projectDir: projectDir, settings: settings).isEmpty else {
+            UI.err(UI.t(DocFailure.noItemDocs(tag: feature.tag).sentence))
+            return 1
+        }
+        let choice: (drive: DriveKind, model: ModelName?, source: ModelSource)
+        switch checkDrive(ctx: ctx, project: project, explicitDrive: explicitDrive, explicitModel: explicitModel) {
+        case .unusable(let sentence):
+            UI.err(UI.t(sentence))
+            return 1
+        case .usable(let drive, let model, let source):
+            choice = (drive, model, source)
+        }
+        var overwrite = fresh
+        if !fresh, let existing = DocPaths.existing(id: feature.id, kind: .feature, projectDir: projectDir, settings: settings),
+           !DocPaths.isUntouched(existing) {
+            let path = DocPaths.folder(.feature, settings: settings) + "/" + existing.lastPathComponent
+            guard UI.confirm(UI.t(DocOverview.manualEditQuestion(tag: feature.tag, path: path)), defaultYes: false, onEOF: false) else {
+                UI.err(UI.t(DocFailure.manualEdits(tag: feature.tag, path: path).sentence))
+                return 1
+            }
+            overwrite = true
+        }
+        UI.info(UI.t(DocOverview.startLine(tag: feature.tag, drive: choice.drive, model: choice.model)))
+        if choice.model != nil, !AIRunner.takesModel(choice.drive) { dimLine(AIRunner.modelNotTakenMessage(choice.drive)) }
+        Console.flush()
+        let started = Date()
+        let outcome = DocRun.runFeature(feature: feature, items: items, project: project, projectDir: projectDir,
+                                        drive: choice.drive, model: choice.model, settings: settings,
+                                        overwriteManualEdits: overwrite)
+        switch outcome {
+        case .written(let result, _):
+            UI.ok("Doku geschrieben: \(UI.t(result.path))")
+            dimLine(DocOverview.travelsWithProject)
+            if let kept = result.keptOldSentence { UI.info(UI.t(kept)) }
+            return 0
+        case .failed(.interrupted):
+            print()
+            UI.err(DocFailure.interrupted.sentence)
+            return 130
+        case .failed(let failure):
+            UI.err(UI.t(failure.sentence))
+            if case .exit(_, let exitCode, _) = failure {
+                WorkflowCommands.hintIfModelRejected(ctx: ctx, role: .doku, drive: DriveName(choice.drive), project: project.name,
+                                                     model: (choice.model, choice.source), interactive: false,
+                                                     exitCode: exitCode, since: started)
+            }
+            return 1
+        }
+    }
+
+    /// `rb doku auffrischen`: every feature documentation that no longer fits its items is put together anew – without
+    /// an AI, its overview part stays. One changed by hand stays as it is (a line says so).
+    static func refreshFeatures(ctx: CLIContext, project: ProjectEntry) -> Int32 {
+        guard let cwd = WorkflowCommands.localFolder(ctx, project) else { return 1 }
+        guard let settings = loadSettings(ctx, project) else { return 1 }
+        let projectDir = URL(fileURLWithPath: cwd, isDirectory: true)
+        let items = ctx.pool.loadItems(project: project.name)
+        let index = DocIndex.read(kind: .feature, projectDir: projectDir, settings: settings)
+        let features = ctx.pool.loadFeatures(project: project.name)
+            .filter { !$0.isDiscarded && index.files[$0.id] != nil }
+            .sorted { ($0.number ?? .max, $0.id) < ($1.number ?? .max, $1.id) }
+        var said = false
+        var ok = true
+        for feature in features {
+            let result = FeatureDoc.refresh(feature: feature, items: items, projectDir: projectDir, settings: settings,
+                                            createIfMissing: false)
+            switch result {
+            case .current, .nothing: continue
+            default: said = true
+            }
+            if !reportRefresh(result, tag: feature.tag) { ok = false }
+        }
+        if !said { UI.ok(FeatureDoc.allCurrent) }
+        return ok ? 0 : 1
     }
 
     // MARK: - After a passed review and after `rb fertig` (RF-93)
@@ -307,7 +422,7 @@ enum DocCommands {
         guard let settings = loadSettings(ctx, project) else { return 1 }
         guard let file = DocPaths.existing(id: id, kind: kind, projectDir: URL(fileURLWithPath: cwd, isDirectory: true),
                                            settings: settings) else {
-            UI.err(UI.t(DocOverview.noDocYet(tag: tag, isFeature: kind == .feature)))
+            UI.err(UI.t(DocOverview.noDocYet(tag: tag)))
             return 1
         }
         guard let data = try? Data(contentsOf: file) else {
@@ -315,7 +430,7 @@ enum DocCommands {
             return 1
         }
         // without the first line (Relaybox's mark)
-        let text = String(decoding: data, as: UTF8.self)
+        let text = DocPaths.unixLineEnds(String(decoding: data, as: UTF8.self))
         let body = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().first.map(String.init) ?? ""
         print(UI.tb(body.hasSuffix("\n") ? String(body.dropLast()) : body))
         return 0

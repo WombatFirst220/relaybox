@@ -87,7 +87,18 @@ public enum DocOverview {
     public static let nothingYet = "Noch nichts zu dokumentieren – die Doku entsteht, wenn ein Vorhaben geprüft oder fertig ist."
 
     /// The line under the overview.
-    public static let writeHint = "Schreiben lassen: rb doku <V-Nr>"
+    public static let writeHint = "Schreiben lassen: rb doku <V-Nr|F-Nr>"
+
+    /// The line under the overview when a feature documentation is outdated (the overview itself writes nothing).
+    public static let refreshHint = "Auffrischen (ohne KI): rb doku auffrischen"
+
+    /// Whether `rows` hold an outdated feature documentation.
+    public static func hasOutdatedFeature(_ rows: [Row]) -> Bool {
+        rows.contains { row in
+            guard case .feature = row.kind, case .outdated = row.state else { return false }
+            return true
+        }
+    }
 
     /// Said in grey after a documentation was written.
     public static let travelsWithProject = "Sie gehört zum Projekt und reist mit dem nächsten „Stand sichern“."
@@ -142,9 +153,18 @@ public enum DocOverview {
         for feature in features.filter({ !$0.isDiscarded }).sorted(by: { ($0.number ?? .max, $0.id) < ($1.number ?? .max, $1.id) }) {
             let own = live.filter { $0.featureID == feature.id }
             let documented = own.filter { !state(of: $0, index: itemIndex, settings: settings).isMissing }.count
+            // read only: an outdated feature documentation is „nicht aktuell“, never refreshed here (RF-94)
             let featureState: DocItemState
-            if let index = featureIndex, let path = index.relativePath(of: feature.id, kind: .feature, settings: settings) {
-                featureState = .written(path: path, date: index.headers[feature.id]?.stand ?? feature.updated ?? feature.created)
+            if let projectDir, let index = featureIndex {
+                let docs = itemIndex.map { FeatureDoc.itemFiles(for: own, projectDir: projectDir, settings: settings, index: $0) }
+                let fallback = feature.updated ?? feature.created
+                switch FeatureDoc.status(feature: feature, items: live, projectDir: projectDir, settings: settings, docs: docs,
+                                         index: index) {
+                case .missing: featureState = .missing
+                case .current(let path, let date), .changedByHand(let path, let date):
+                    featureState = .written(path: path, date: date ?? fallback)
+                case .outdated(let path, let date): featureState = .outdated(path: path, date: date ?? fallback)
+                }
             } else {
                 featureState = .missing
             }
@@ -163,9 +183,14 @@ public enum DocOverview {
         case .written(let path, let date):
             state = "✓ " + ItemDoc.day(date, timeZone: timeZone)
             detail = path
-        case .outdated:
-            state = "veraltet"
-            detail = "seit der Doku wurde weitergebaut"
+        case .outdated(let path, _):
+            if case .feature = row.kind {
+                state = "nicht aktuell"
+                detail = path
+            } else {
+                state = "veraltet"
+                detail = "seit der Doku wurde weitergebaut"
+            }
         case .missing:
             state = "fehlt"
             detail = ""
@@ -274,13 +299,8 @@ public enum DocOverview {
     }
 
     /// Said when there is no documentation to show.
-    public static func noDocYet(tag: String, isFeature: Bool) -> String {
-        isFeature ? "Zu \(tag) gibt es noch keine Doku." : "Zu \(tag) gibt es noch keine Doku – schreiben lassen: rb doku \(tag)"
-    }
-
-    /// Said for `rb doku <F-Nr>` until feature documentation can be written.
-    public static func featureNotYet(tag: String) -> String {
-        "Die Doku zu einem Feature (\(tag)) kann diese Fassung noch nicht schreiben – je Vorhaben: rb doku <V-Nr>"
+    public static func noDocYet(tag: String) -> String {
+        "Zu \(tag) gibt es noch keine Doku – schreiben lassen: rb doku \(tag)"
     }
 
     /// The answer to `rb doku ordner`.
