@@ -9,8 +9,8 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 - **Kein zentraler Server, keine Rechner-Kopplung:** Deine Macs und Linux-Rechner müssen sich nicht gegenseitig kennen, brauchen kein SSH und kein Tailscale. Der Code reist sauber über Git (`refs/relaybox/<Rechner>/<Branch>`), dein Backlog über deinen eigenen Sync-Ordner (kDrive, Nextcloud, Syncthing, Dropbox oder iCloud Drive).
 - **Kein autonomes Hintergrund-Bauen:** Du steuerst deine KI-Sitzungen selbst (Claude Code, ChatGPT Codex, Antigravity/Gemini, GitHub Copilot). Ein Druck auf `Enter` startet die gewählte KI direkt im Projektordner (inkl. `.relaybox/backlog.md`) und kehrt danach automatisch zu `rb` zurück.
 - **Harte Qualitäts- & Antriebsregeln:**
-  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot kann je nach Einstellung mit Modellen mehrerer Hersteller laufen (u. a. Anthropic, OpenAI, Google). Relaybox kann das gewählte Modell nicht sehen und behandelt Copilot deshalb vorsichtig: Copilot prüft nie fremde Arbeit, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe, mit welchem Hersteller gebaut wurde (`--entwickelt-mit claude|codex|agy`), bevor es einen Prüfer eines anderen Herstellers zulässt.
-  - **Design & Bilder:** UI-Entwürfe und Bilder laufen ausschließlich über GPT (Codex) oder Gemini (Antigravity) – niemals über Claude.
+  - **Kreuz-Prüfung:** Eine fertige Umsetzung wird immer von einer Zweit-KI eines **anderen Herstellers** geprüft (mit Claude gebaut → nur Codex oder Gemini/Antigravity dürfen prüfen). GitHub Copilot kann je nach Einstellung mit Modellen mehrerer Hersteller laufen (u. a. Anthropic, OpenAI, Google). Relaybox kann das gewählte Modell nicht sehen und behandelt Copilot deshalb vorsichtig: Copilot prüft nie fremde Arbeit, und für mit Copilot Gebautes verlangt `rb pruefen` die Angabe, mit welchem Hersteller gebaut wurde (`--entwickelt-mit claude|codex|agy`), bevor es einen Prüfer eines anderen Herstellers zulässt. Auch eine Design-Sitzung an einem Vorhaben (`rb design V-3`) zählt dabei als Bauen: Nach einer Sitzung mit Claude Design prüft nicht Claude Code.
+  - **Design & Bilder:** UI-Entwürfe und Bilder laufen über GPT (Codex), Gemini (Antigravity) oder Claude Design (der Befehl `/design` in Claude Code) – nie über eine gewöhnliche Claude-Code-Sitzung (siehe [Claude Design – Voraussetzungen](#claude-design--voraussetzungen)).
 - **Veröffentlichen per KI-Übergabe:** `rb release [Version]` (oder `R` im Cockpit / Knopf in der Mac-App) übergibt den gesamten Release-Prozess direkt an deine gewählte KI-Sitzung im Projektordner.
 
 ---
@@ -69,8 +69,8 @@ rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Ä
                                 (Tests nur, wenn die KI dort Befehle ausführen darf – sonst sagt sie es)
                                 Die Prüf-KI muss den Ordner nennen, in dem sie gearbeitet hat; passt er nicht
                                 zum Projekt, zählt die Prüfung nicht.
-rb design <V-Nr>                UI-Entwurf erstellen (nur codex oder agy)
-rb bild "Beschreibung"          Bild/Asset erstellen (nur codex oder agy)
+rb design <V-Nr>                UI-Entwurf erstellen (codex, agy oder claude-design)
+rb bild "Beschreibung"          Bild/Asset erstellen (codex, agy oder claude-design)
 rb release [Version]            Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
 
 rb projekt add [Pfad]           Git-Projekt in Relaybox aufnehmen
@@ -84,7 +84,8 @@ rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehme
 rb pool laden                   Dateien laden lassen, die nur online liegen (je Datei ein eigener Lesevorgang)
 rb rechner [Name]               Namen dieses Rechners zeigen oder ändern (gesicherte Stände ziehen mit um)
 rb antriebe                     KI-Rollen & Regeln anzeigen
-rb antriebe setzen <Rolle> <KI> Rolle: bauen|planen|pruefen|design · KI: claude|codex|agy|copilot
+rb antriebe setzen <Rolle> <KI> Rolle: bauen|planen|pruefen · KI: claude|codex|agy|copilot
+                                Rolle design · KI: codex|agy|claude-design
 rb antriebe setzen auto-merge|pruef-befehle an|aus
                                 Nach bestandener Prüfung gleich als Fertig markieren ·
                                 Prüf-KI darf Befehle (z. B. Tests) ausführen
@@ -100,7 +101,7 @@ rb reaktivieren <Name|owner/repo>
 Optionen:
 -p, --projekt <Name>            Projekt wählen, statt des Ordners, in dem du stehst
 --mit <KI>                      KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design, bild, release;
-                                design und bild: nur codex|agy)
+                                design und bild: codex|agy|claude-design)
 --entwickelt-mit <KI>           Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
 rb --version                    Fassung anzeigen
 ```
@@ -129,6 +130,32 @@ Prüf-KI „Tests nicht ausgeführt“ in ihr Ergebnis.
 | Antigravity (Gemini, `agy`) | `agy -p <Auftrag>` | `agy --mode plan -p <Auftrag>` |
 | ChatGPT (Codex, `codex`) | nicht belegt – es gilt die Einstellung der CLI | nicht belegt – es gilt die Einstellung der CLI |
 | GitHub Copilot (`copilot`) | prüft nie (siehe Kreuz-Prüfung) | – |
+
+### Claude Design – Voraussetzungen
+
+**Design & Bilder:** UI-Entwürfe und Bilder laufen über GPT (Codex), Gemini (Antigravity) oder Claude Design (der
+Befehl `/design` in Claude Code) – nie über eine gewöhnliche Claude-Code-Sitzung. Claude Design wählst du mit
+`rb antriebe setzen design claude-design`, für einen Aufruf mit `--mit claude-design` oder in der Mac-App unter
+**Einstellungen › KI & Terminal › Design & Bilder**. Dafür gilt:
+
+- **Claude Code ab 2.1.265** – dort ist `/design` ein mitgelieferter Befehl (Skill). Aktualisieren: `claude update`.
+- **Anmeldung mit einem claude.ai-Konto** (Pro, Max, Ultra, Team oder Enterprise) – nicht mit API-Schlüssel oder
+  Gateway-Token. In Team- und Enterprise-Organisationen muss eine Inhaberin (Owner) die Vorlage „Claude Design“
+  eingeschaltet haben.
+- **Nicht verfügbar** mit kundenverwalteten Schlüsseln (CMEK), HIPAA oder Zero Data Retention und nicht über Amazon
+  Bedrock, Google Vertex oder Microsoft Foundry.
+- **Relaybox prüft vor dem Start** die Fassung von Claude Code und die Anmeldeart; passt eins nicht, startet nichts und
+  `rb` sagt, was fehlt. Im Auftrag bittet Relaybox Claude außerdem, ohne `/design` nichts selbst zu entwerfen, sondern
+  zu sagen, was fehlt.
+- **Wo der Entwurf liegt:** als Seite bei claude.ai (privat, bis du ihn teilst) – nicht im Projektordner. `rb bild`
+  legt mit Claude Design deshalb keine Bilddatei ab: den Entwurf im Browser als PNG exportieren oder Claude in der
+  Sitzung bitten, ihn ins Projekt zu übernehmen.
+- **Daten:** Projektinhalte gehen wie in jeder Claude-Sitzung an Anthropic.
+- **Nur in deiner eigenen Sitzung:** `/design` braucht eine Sitzung, die du im Terminal führst – im Relaybox-Dienst
+  (`rb-dienst`) ist Claude Design nicht verfügbar.
+
+Rechner mit Relaybox 1.0.1 kennen Claude Design nicht und nehmen für Design dort Codex, bis sie aktualisiert sind. Die
+Einstellung im Pool bleibt dabei erhalten.
 
 ### Backlog im Projektordner
 
