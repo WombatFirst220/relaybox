@@ -1798,6 +1798,22 @@ public struct AdoptPlan: Sendable, Equatable {
 
     /// There is something of this person's own in the pool (items or features).
     public var hasOwnItems: Bool { items > 0 || features > 0 }
+
+    public init(project: String, remote: String, branch: String = BacklogSetting.defaultBranch, items: Int = 0,
+                features: Int = 0, attachments: Int = 0, branchExists: Bool = false, serverItems: Int = 0,
+                serverFeatures: Int = 0, copy: URL, madeCopy: Bool = false) {
+        self.project = project
+        self.remote = remote
+        self.branch = branch
+        self.items = items
+        self.features = features
+        self.attachments = attachments
+        self.branchExists = branchExists
+        self.serverItems = serverItems
+        self.serverFeatures = serverFeatures
+        self.copy = copy
+        self.madeCopy = madeCopy
+    }
 }
 
 /// A result that keeps a switch from going on (planning, leaving …) – its sentences are those of `BacklogSyncResult`.
@@ -2383,6 +2399,71 @@ extension SharedBacklog {
             + "dir nicht mehr an."
     }
 
+    // MARK: The app's sheets and marks (RF-26)
+
+    /// Title of the sheet before a backlog moves into the repository (no branch there yet).
+    public static func adoptAppTitle(project: String) -> String { "Backlog von „\(project)“ gemeinsam führen?" }
+
+    /// Title of the sheet when the repository has a shared backlog already and something of one's own lies here.
+    public static func addOwnAppTitle(project: String) -> String { "„\(project)“ hat schon ein gemeinsames Backlog" }
+
+    /// The text of that sheet: „Im Projekt-Repo liegen schon 37 Vorhaben. Du hast hier 4 eigene Vorhaben. Legst du sie
+    /// dazu, bekommen sie dort neue Nummern und sind für alle im Projekt sichtbar – mit deinem Namen (aus git) und dem
+    /// Namen dieses Macs an deinen Notizen.“
+    public static func addOwnAppText(plan: AdoptPlan) -> String {
+        var own: [String] = []
+        if plan.items > 0 { own.append(plan.items == 1 ? "1 eigenes Vorhaben" : "\(plan.items) eigene Vorhaben") }
+        if plan.features > 0 { own.append(plan.features == 1 ? "1 eigenes Feature" : "\(plan.features) eigene Features") }
+        let one = plan.items + plan.features == 1
+        let then: String
+        switch (plan.items > 0, one) {
+        case (true, true): then = "bekommt es dort eine neue Nummer und ist"
+        case (true, false): then = "bekommen sie dort neue Nummern und sind"
+        case (false, true): then = "ist es"
+        case (false, false): then = "sind sie"
+        }
+        return "Im Projekt-Repo liegen schon \(itemsText(plan.serverItems)). Du hast hier \(joinedList(own)). "
+            + "Legst du \(one ? "es" : "sie") dazu, \(then) für alle im Projekt sichtbar – mit deinem Namen (aus git) und "
+            + "dem Namen dieses Macs an deinen Notizen."
+    }
+
+    /// After „Nur verbinden“: the own items stay in the pool (the board shows the shared backlog from now on).
+    public static func keptAsideAppMessage(items: Int, features: Int) -> String {
+        let one = items + features == 1
+        return "\(ownSubject(items: items, features: features, withPrivate: false)) \(one ? "bleibt" : "bleiben") im Pool "
+            + "liegen und \(one ? "erscheint" : "erscheinen") hier nicht mehr."
+    }
+
+    /// After connecting to a shared backlog without anything of one's own (the app's words).
+    public static let nameAppNotice = "Dein Name (aus git) und der Name dieses Macs stehen an deinen Notizen."
+
+    /// Title of the sheet before a shared backlog goes back into the pool.
+    public static func leaveAppTitle(project: String) -> String { "Backlog von „\(project)“ wieder privat führen?" }
+
+    /// The text of that sheet (`items`: how many the copy holds).
+    public static func leaveAppText(items: Int) -> String {
+        "Der aktuelle Stand (\(itemsText(items))) wird in deinen Pool kopiert. Das gemeinsame Backlog bleibt für die "
+            + "anderen bestehen – Änderungen von dort kommen bei dir nicht mehr an."
+    }
+
+    /// Why „Privat führen“ is greyed out while changes wait.
+    public static func leaveBlockedAppText(pending: Int) -> String {
+        "Erst übertragen: \(changes(pending)) \(pending == 1 ? "wartet" : "warten") noch. Hol einmal den Stand."
+    }
+
+    /// Title and text of the sheet „Neu verbinden“ (the copy here belongs to another repository).
+    public static func reconnectAppTitle(project: String) -> String { "Backlog von „\(project)“ neu verbinden?" }
+    public static func reconnectAppText(project: String) -> String {
+        "Die Backlog-Kopie auf diesem Mac gehört zu einem anderen Projekt gleichen Namens. Relaybox legt sie in den "
+            + "Papierkorb und holt das Backlog von „\(project)“ neu."
+    }
+
+    /// Tooltip and VoiceOver words of the marks in the app.
+    public static let sharedSymbolHelp = "Gemeinsames Backlog im Projekt-Repo"
+    public static let waitingCardHelp = "Noch nicht ins gemeinsame Backlog übertragen – die Nummer kann sich dabei noch ändern"
+    /// „1 wartet“ / „2 warten“ – the mark at a project.
+    public static func waitingWords(_ n: Int) -> String { n == 1 ? "1 wartet" : "\(n) warten" }
+
     /// Behind the project after `rb zuordnen` into a shared backlog.
     public static let assignedSharedWords = "gemeinsames Backlog – für alle im Projekt sichtbar"
 
@@ -2613,7 +2694,11 @@ extension SharedBacklog {
     /// right after the same server didn't answer for the code (one wait instead of two). Nil when the project isn't
     /// shared or its copy can't be used here (then `bringUpToDate` says why without the network anyway).
     public static func unreachableResult(project: String, pool: TaskPool) -> BacklogSyncResult? {
-        let status = status(project: project, pool: pool)
+        unreachableResult(project: project, status: status(project: project, pool: pool))
+    }
+
+    /// The same for a status known already (the app's marks).
+    public static func unreachableResult(project: String, status: BacklogStatus) -> BacklogSyncResult? {
         guard status.isShared, status.issue == nil else { return nil }
         return result(.offline, project: project, branch: status.branch, pending: status.pending)
     }

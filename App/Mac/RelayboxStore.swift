@@ -50,6 +50,49 @@ final class RelayboxStore {
     enum ToastAction: Equatable {
         /// „Widerrufen“: brings back `lastDiscarded`.
         case undoDiscard
+        /// „Wiederherstellen …“: the shared backlog of the project is gone from the server (RF-26).
+        case restoreBacklog(String)
+        /// „Im Terminal anmelden“: the git server of the project's shared backlog wants a login.
+        case loginBacklog(String)
+        /// „Neu verbinden …“: the copy of the project's shared backlog belongs to another repository.
+        case reconnectBacklog(String)
+        /// „Im Finder zeigen“: a folder (the own items left in the pool after „Nur verbinden“).
+        case showFolder(URL)
+    }
+
+    // MARK: Shared backlog (RF-26) – state
+
+    /// Where the backlog of each shared project lies and what waits in it (local git, no network) – only shared ones.
+    var backlogStatuses: [String: BacklogStatus] = [:]
+    /// Private projects whose repository offers a shared backlog (`SharedBacklog.isOffered`, no network).
+    var offeredBacklogs: Set<String> = []
+    /// Projects whose address is on github.com (only those can be archived).
+    var gitHubProjects: Set<String> = []
+    /// The sheet about the shared backlog that is open (nil: none).
+    var backlogSheet: BacklogSheet?
+    /// Counts the changes per shared project: a carry 2 s after the last one runs only if no newer one came.
+    var backlogChangeGeneration: [String: Int] = [:]
+    /// Shared projects being carried in the background right now (another change waits for the next round).
+    var backlogCarrying: Set<String> = []
+
+    enum BacklogSheet: Identifiable, Equatable {
+        /// „Gemeinsam führen“ – no branch on the server yet.
+        case adopt(AdoptPlan)
+        /// The branch is there and something of one's own lies in the pool: „Dazulegen“ / „Nur verbinden“.
+        case addOwn(AdoptPlan)
+        /// „Privat führen“ – `items` in the copy, `pending` changes not carried yet (then the button is greyed out).
+        case leave(project: String, items: Int, pending: Int)
+        /// „Neu verbinden“ – the copy belongs to another repository.
+        case reconnect(project: String)
+
+        var id: String {
+            switch self {
+            case .adopt(let plan): "adopt-\(plan.project)"
+            case .addOwn(let plan): "add-\(plan.project)"
+            case .leave(let project, _, _): "leave-\(project)"
+            case .reconnect(let project): "reconnect-\(project)"
+            }
+        }
     }
     var availableUpdate: GitHubUpdater.ReleaseInfo?
     /// What the last update search gave (nil: none yet) – the settings show it under „Nach neuer Fassung suchen“.
@@ -536,6 +579,12 @@ final class RelayboxStore {
             poolLoadedOnce = true
             announcePoolNotice()
             refreshGitStatus()
+            refreshBacklogStatuses()
+            // the shared backlogs are fetched once at the start (later: „Stand holen“, „Neu einlesen“)
+            if !fetchedBacklogsOnce {
+                fetchedBacklogsOnce = true
+                fetchSharedBacklogs()
+            }
         }
     }
 
@@ -1314,6 +1363,7 @@ final class RelayboxStore {
         reloadItems(of: project)
         switch outcome {
         case .success(let item):
+            backlogChanged([project])
             return item
         case .failure(let error):
             showToast(Self.saveFailed("Konnte „\(title)“ nicht speichern", error, suffix: " – ist der Pool-Ordner erreichbar?"))
@@ -1352,6 +1402,7 @@ final class RelayboxStore {
             showToast(lastError.map { Self.saveFailed("Konnte \(tags) nicht speichern", $0) } ?? "Konnte \(tags) nicht speichern (nicht mehr im Pool)")
         }
         reloadItems(of: Set(targets.map(\.project)))
+        backlogChanged(targets.map(\.project))
         return Set(failed.map(\.id))
     }
 
@@ -1376,6 +1427,7 @@ final class RelayboxStore {
                 showToast(Self.saveFailed("Konnte \(item.tag) nicht verschieben", error))
             }
             reloadItems(of: [nil, projectName])
+            backlogChanged([projectName])
         }
     }
 
@@ -1445,6 +1497,7 @@ final class RelayboxStore {
             case .failure(let error): showToast(Self.saveFailed("Screenshot konnte nicht gespeichert werden", error))
             }
             reloadItems(of: item.project)
+            backlogChanged([item.project])
         }
     }
 
@@ -1469,6 +1522,8 @@ final class RelayboxStore {
             }
             if case .failure(let error) = outcome {
                 showToast(Self.saveFailed("Konnte \(item.tag) nicht speichern", error))
+            } else {
+                backlogChanged([item.project])
             }
             reloadItems(of: item.project)
         }
@@ -1557,15 +1612,24 @@ final class RelayboxStore {
         }
         let stop = cancelSwitch
         let allProjects = projectName == nil
-        let (merged, results, cleanups) = await Task.detached {
+        let (merged, results, cleanups, backlogs) = await Task.detached {
             // like `rb sync`; in an older-format pool saving throws `legacyPool` – then skip quietly
             let merged = (try? pool.mergeProjectConflictCopies()) ?? []
             var results: [GitSync.SyncResult] = []
+            var backlogs: [ProjectBacklogResult] = []
             for p in targets {
                 if stop.isOn { break }
                 let res = GitSync.sync(project: p, projectsDir: cfg.projectsDir, machine: cfg.machineName)
                 results.append(res)
                 if res.issue == .cancelled { break }
+                // like `rb sync`: a shared backlog is fetched when it isn't here yet, else carried – right after the
+                // same server didn't answer for the code it says so without waiting a second time
+                if res.issue == .unreachable, let offline = SharedBacklog.unreachableResult(project: p.name, pool: pool) {
+                    backlogs.append(ProjectBacklogResult(project: p.name, result: offline))
+                } else if !stop.isOn, let backlog = SharedBacklog.bringUpToDate(
+                    project: p.name, pool: pool, projectFolder: Self.gitFolder(p, projectsDir: cfg.projectsDir)) {
+                    backlogs.append(ProjectBacklogResult(project: p.name, result: backlog))
+                }
                 // like `rb sync` (blocked while a file lies only online; private projects only – a shared backlog
                 // renumbers only what isn't carried yet, `SharedBacklog.renumber`)
                 _ = try? pool.renumberDuplicates(project: p.name)
@@ -1573,18 +1637,19 @@ final class RelayboxStore {
             }
             // like `rb sync` over all projects: folders of projects archived elsewhere go to the trash once all is saved
             let cleanups = allProjects && !stop.isOn ? ProjectArchive.system(config: cfg).cleanUpLeftoverFolders() : []
-            return (merged, results, cleanups)
+            return (merged, results, cleanups, backlogs)
         }.value
         reload()
+        refreshBacklogStatuses()
         let cleanupLines = cleanups.map(\.line)
         let mergedLine = (merged.isEmpty ? "" : "\n" + TaskPool.projectConflictMergedMessage(merged))
-            + cleanupLines.map { "\n" + $0 }.joined()
+            + cleanupLines.map { "\n" + $0 }.joined() + backlogLines(backlogs)
         // parked work that differs comes back as ok, but the user has to know about it
         let problems = results.filter { (!$0.ok || $0.issue != .none) && $0.issue != .cancelled }
         let current = results.count - problems.count
         if cancelSwitch.isOn {
             let done = results.filter { $0.issue != .cancelled }.count
-            showToast(Self.cancelledText(done: done, all: targets.count) + mergedLine)
+            showToast(Self.cancelledText(done: done, all: targets.count) + mergedLine, action: backlogToastAction(backlogs))
             // only projects that had a problem before „Abbrechen“
             if !problems.isEmpty {
                 syncReport = SyncReport(
@@ -1594,9 +1659,10 @@ final class RelayboxStore {
                 )
             }
         } else if problems.isEmpty {
-            showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.\(mergedLine)")
+            showToast("Stand geholt: \(current)/\(results.count) Projekte aktuell.\(mergedLine)", action: backlogToastAction(backlogs))
         } else {
-            showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.\(mergedLine)")
+            showToast("Stand geholt: \(current)/\(results.count) aktuell – \(problems.count) mit Hinweis.\(mergedLine)",
+                      action: backlogToastAction(backlogs))
             syncReport = SyncReport(
                 title: "Stand holen: \(problems.count == 1 ? "1 Projekt braucht" : "\(problems.count) Projekte brauchen") dich",
                 lines: problems.map(Self.appLine),
@@ -1622,7 +1688,7 @@ final class RelayboxStore {
             endCancellable()
         }
         let stop = cancelSwitch
-        let results = await Task.detached {
+        let (results, backlogs) = await Task.detached {
             var results: [GitSync.SyncResult] = []
             for p in targets {
                 if stop.isOn { break }
@@ -1630,20 +1696,375 @@ final class RelayboxStore {
                 results.append(res)
                 if res.issue == .cancelled { break }
             }
-            return results
+            // like `rb park`: what waits in shared backlogs goes along – also for projects not cloned here
+            var backlogs: [ProjectBacklogResult] = []
+            let pool = TaskPool(config: cfg)
+            for p in all where !stop.isOn {
+                let status = SharedBacklog.status(project: p.name, pool: pool)
+                guard status.isShared, status.issue == nil, status.pending > 0 else { continue }
+                let result = SharedBacklog.sync(project: p.name, in: SharedBacklog.copyDir(project: p.name, stateDir: pool.stateDir),
+                                                branch: status.branch, pool: pool,
+                                                projectFolder: Self.gitFolder(p, projectsDir: cfg.projectsDir))
+                pool.syncBacklogFile(project: p, projectsDir: cfg.projectsDir)
+                backlogs.append(ProjectBacklogResult(project: p.name, result: result))
+            }
+            return (results, backlogs)
         }.value
         reload()
+        refreshBacklogStatuses()
         let failed = results.filter { !$0.ok && $0.issue != .cancelled }
         let notHere = skipped > 0 ? " (\(skipped) liegen auf diesem Mac nicht vor)" : ""
         if cancelSwitch.isOn {
             let done = results.filter { $0.issue != .cancelled }.count
-            showToast(Self.cancelledText(done: done, all: targets.count))
+            showToast(Self.cancelledText(done: done, all: targets.count) + backlogLines(backlogs),
+                      action: backlogToastAction(backlogs))
         } else {
-            showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere).")
+            showToast("Stand gesichert: \(results.count - failed.count)/\(results.count) Projekte\(notHere)."
+                      + backlogLines(backlogs), action: backlogToastAction(backlogs))
         }
         if !failed.isEmpty {
             syncReport = SyncReport(title: "Stand sichern: \(failed.count == 1 ? "1 Projekt" : "\(failed.count) Projekte") nicht gesichert", lines: failed.map(Self.appLine))
         }
+    }
+
+    // MARK: - Shared backlog (RF-26)
+
+    /// One project's outcome of fetching or carrying its shared backlog.
+    struct ProjectBacklogResult: Sendable {
+        var project: String
+        var result: BacklogSyncResult
+    }
+
+    /// What the background learned about one project's backlog (`refreshBacklogStatuses`).
+    private struct BacklogLook: Sendable {
+        var project: String
+        var status: BacklogStatus?
+        var offered: Bool
+        var onGitHub: Bool
+    }
+
+    /// The app may talk to a git server on its own (fetch at the start and on „Neu einlesen“, carry after a change):
+    /// never under XCTest and never in a Debug build on a test pool (`RELAYBOX_POOL`).
+    nonisolated static func carriesOnItsOwn(environment: [String: String]) -> Bool {
+        if environment["XCTestConfigurationFilePath"] != nil { return false }
+        #if DEBUG
+        if environment["RELAYBOX_POOL"] != nil { return false }
+        #endif
+        return true
+    }
+
+    private var carriesOnItsOwn: Bool { Self.carriesOnItsOwn(environment: ProcessInfo.processInfo.environment) }
+
+    /// The project's backlog lies in its repository.
+    func isSharedBacklog(_ project: String) -> Bool { backlogStatuses[project]?.isShared == true }
+
+    /// Changes in the project's shared backlog not carried yet.
+    func pendingBacklogChanges(of project: String) -> Int { backlogStatuses[project]?.pending ?? 0 }
+
+    /// The item lies in a shared backlog and isn't carried yet (its number may still change).
+    func isWaiting(_ item: WorkItem) -> Bool {
+        backlogStatuses[item.project ?? ""]?.pendingItemIDs.contains(item.id) == true
+    }
+
+    /// The project's folder on this Mac when it is a git project there (its git settings serve the backlog copy).
+    nonisolated static func gitFolder(_ project: ProjectEntry, projectsDir: String) -> URL? {
+        let path = project.localPath(projectsDir: projectsDir)
+        guard !project.hasUnsafePath, GitSync.isGitProject(at: path) else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    private var backlogRefreshGeneration = 0
+
+    /// Looks in the background where every backlog lies (local git only, no network): shared ones with what waits,
+    /// private ones whether their repository offers a shared one, and which projects are on github.com. `only`: just
+    /// these projects (after a change).
+    func refreshBacklogStatuses(only names: Set<String>? = nil) {
+        guard let cfg = config else {
+            backlogStatuses = [:]
+            offeredBacklogs = []
+            gitHubProjects = []
+            return
+        }
+        let targets = names.map { wanted in projects.filter { wanted.contains($0.name) } } ?? projects
+        backlogRefreshGeneration += 1
+        let generation = backlogRefreshGeneration
+        let whole = names == nil
+        Task {
+            let looks = await Task.detached { () -> [BacklogLook] in
+                let pool = TaskPool(config: cfg)
+                return targets.map { project in
+                    let folder = Self.gitFolder(project, projectsDir: cfg.projectsDir)
+                    let onGitHub = GitHubSlug.parse(remote: project.remote) != nil
+                        || folder.map { ProjectArchive.originSlug(in: $0.path) != nil } == true
+                    guard SharedBacklog.isShared(project: project.name, pool: pool) else {
+                        let offered = folder.map { SharedBacklog.isOffered(inProjectFolder: $0) } ?? false
+                        return BacklogLook(project: project.name, status: nil, offered: offered, onGitHub: onGitHub)
+                    }
+                    return BacklogLook(project: project.name, status: SharedBacklog.status(project: project.name, pool: pool),
+                                       offered: false, onGitHub: onGitHub)
+                }
+            }.value
+            // a newer look at all projects started meanwhile: its result wins (a look at single projects always lands)
+            if whole, generation != backlogRefreshGeneration { return }
+            var statuses = whole ? [:] : backlogStatuses
+            var offered = whole ? [] : offeredBacklogs
+            var gitHub = whole ? [] : gitHubProjects
+            for look in looks {
+                statuses[look.project] = look.status
+                if look.offered { offered.insert(look.project) } else { offered.remove(look.project) }
+                if look.onGitHub { gitHub.insert(look.project) } else { gitHub.remove(look.project) }
+            }
+            backlogStatuses = statuses
+            offeredBacklogs = offered
+            gitHubProjects = gitHub
+            #if DEBUG
+            DebugStart.overrideBacklog(&backlogStatuses, store: self)
+            #endif
+        }
+    }
+
+    /// The shared backlog was fetched once since the start (the first read of the pool triggers it).
+    private var fetchedBacklogsOnce = false
+
+    /// „Neu einlesen“: reads the pool and the projects again, then fetches every shared backlog in the background.
+    func reloadAndFetch() {
+        let read = reload()
+        Task {
+            await read?.value
+            fetchSharedBacklogs()
+        }
+    }
+
+    /// Fetches every shared backlog in the background (the start, „Neu einlesen“) – the window stays usable; what
+    /// came in shows on the boards, a problem as a toast.
+    func fetchSharedBacklogs() {
+        guard carriesOnItsOwn, config != nil, !projects.isEmpty else { return }
+        let targets = projects
+        Task { await carryInBackground(targets, fetching: true) }
+    }
+
+    /// After writing into the pool: the marks „wartet“ follow at once, and a shared backlog is carried 2 s after the
+    /// last change (in the background).
+    func backlogChanged(_ names: [String?]) {
+        let shared = Set(names.compactMap { $0 }.filter { isSharedBacklog($0) })
+        guard !shared.isEmpty else { return }
+        refreshBacklogStatuses(only: shared)
+        guard carriesOnItsOwn else { return }
+        for name in shared { scheduleCarry(name) }
+    }
+
+    private func scheduleCarry(_ name: String) {
+        backlogChangeGeneration[name, default: 0] += 1
+        let generation = backlogChangeGeneration[name]
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            // a newer change carries this one along
+            guard backlogChangeGeneration[name] == generation else { return }
+            // „Stand holen“ runs or the project is being carried: try again in a moment
+            guard busyMessage == nil, !backlogCarrying.contains(name) else {
+                scheduleCarry(name)
+                return
+            }
+            guard let entry = projects.first(where: { $0.name == name }) else { return }
+            await carryInBackground([entry], fetching: false)
+        }
+    }
+
+    /// Fetches (`fetching`) or carries what waits in the shared backlogs of `targets` off the main thread. What keeps
+    /// one from being fetched here (not fetched yet, a copy of another repository …) is said without the server.
+    private func carryInBackground(_ targets: [ProjectEntry], fetching: Bool) async {
+        guard let cfg = config else { return }
+        let names = targets.map(\.name)
+        backlogCarrying.formUnion(names)
+        let results = await Task.detached { () -> [ProjectBacklogResult] in
+            let pool = TaskPool(config: cfg)
+            var out: [ProjectBacklogResult] = []
+            for project in targets where SharedBacklog.isShared(project: project.name, pool: pool) {
+                let folder = Self.gitFolder(project, projectsDir: cfg.projectsDir)
+                if fetching {
+                    // a copy that isn't here yet is fetched; a copy of another repository says so without the server
+                    if let result = SharedBacklog.bringUpToDate(project: project.name, pool: pool, projectFolder: folder) {
+                        pool.syncBacklogFile(project: project, projectsDir: cfg.projectsDir)
+                        out.append(ProjectBacklogResult(project: project.name, result: result))
+                    }
+                    continue
+                }
+                let status = SharedBacklog.status(project: project.name, pool: pool)
+                if status.issue != nil || status.pending == 0 { continue }
+                let result = SharedBacklog.sync(project: project.name,
+                                                in: SharedBacklog.copyDir(project: project.name, stateDir: pool.stateDir),
+                                                branch: status.branch, pool: pool, projectFolder: folder)
+                pool.syncBacklogFile(project: project, projectsDir: cfg.projectsDir)
+                out.append(ProjectBacklogResult(project: project.name, result: result))
+            }
+            return out
+        }.value
+        backlogCarrying.subtract(names)
+        afterCarrying(results)
+    }
+
+    /// What follows fetching or carrying: the marks, the boards (when something came in or got a new number), the
+    /// toast.
+    private func afterCarrying(_ results: [ProjectBacklogResult]) {
+        guard !results.isEmpty else { return }
+        refreshBacklogStatuses(only: Set(results.map(\.project)))
+        let changed = results.filter { $0.result.received > 0 || !$0.result.renumbered.isEmpty }.map(\.project)
+        if !changed.isEmpty { reloadItems(of: Set(changed.map { Optional($0) })) }
+        showBacklogToast(results)
+    }
+
+    /// The toast after fetching or carrying (`appMessage`, column „App“ of the plan's table): problems, and a success
+    /// only when something came in or went out. With the button that helps (login, restore, reconnect).
+    func showBacklogToast(_ results: [ProjectBacklogResult]) {
+        let lines = Self.backlogToastLines(results)
+        guard !lines.isEmpty else { return }
+        showToast(lines.joined(separator: "\n"), action: backlogToastAction(results))
+    }
+
+    /// The lines about shared backlogs worth saying, for the end of another toast („Stand geholt …“).
+    private func backlogLines(_ results: [ProjectBacklogResult]) -> String {
+        Self.backlogToastLines(results).map { "\n" + $0 }.joined()
+    }
+
+    /// The button for the first of `results` that needs one.
+    private func backlogToastAction(_ results: [ProjectBacklogResult]) -> ToastAction? {
+        results.lazy.filter { BacklogCockpitLine.worthSaying($0.result) }.compactMap { Self.backlogAction($0) }.first
+    }
+
+    /// One line per shared backlog worth saying (`BacklogCockpitLine.worthSaying`): the app's sentence, its advice,
+    /// renumbered items – with the project in front when the sentence doesn't name it.
+    nonisolated static func backlogToastLines(_ results: [ProjectBacklogResult]) -> [String] {
+        let said = results.filter { BacklogCockpitLine.worthSaying($0.result) }
+        return said.map { entry -> String in
+            var text = entry.result.appMessage
+            if let hint = entry.result.appHint { text += " " + hint }
+            for change in entry.result.renumbered {
+                text += " " + SharedBacklog.renumberedMessage(project: entry.project, from: change.from, to: change.to)
+            }
+            return text.contains(entry.project) ? text : "\(entry.project): \(text)"
+        }
+    }
+
+    /// The button of a toast about a shared backlog (nil: none).
+    nonisolated static func backlogAction(_ entry: ProjectBacklogResult) -> ToastAction? {
+        switch entry.result.issue {
+        case .needsLogin: .loginBacklog(entry.project)
+        case .branchGone: .restoreBacklog(entry.project)
+        case .foreignCopy: .reconnectBacklog(entry.project)
+        default: nil
+        }
+    }
+
+    /// „Gemeinsam im Projekt-Repo …“ / „Gemeinsames Backlog verwenden …“: asks the server whether the project has a
+    /// shared backlog already, then opens the matching sheet – with nothing of one's own it connects at once (as
+    /// `rb projekt backlog <Projekt> gemeinsam` does).
+    func askSharedBacklog(_ project: ProjectEntry) async {
+        guard let cfg = config, let pool, busyMessage == nil else { return }
+        busyMessage = "Frage den Git-Server …"
+        beginCancellable()
+        let folder = Self.gitFolder(project, projectsDir: cfg.projectsDir)
+        let outcome = await inBackground { SharedBacklog.adoptPlan(project: project.name, pool: pool, projectFolder: folder) }
+        busyMessage = nil
+        endCancellable()
+        switch outcome {
+        case .failure(let failure):
+            showBacklogToast([ProjectBacklogResult(project: project.name, result: failure.result)])
+        case .success(let plan):
+            if !plan.branchExists {
+                backlogSheet = .adopt(plan)
+            } else if plan.hasOwnItems {
+                backlogSheet = .addOwn(plan)
+            } else {
+                await adoptBacklog(plan, addOwn: false)
+            }
+        }
+    }
+
+    /// „Gemeinsam führen“ / „Dazulegen“ (`addOwn`) / „Nur verbinden“ in the sheets.
+    func adoptBacklog(_ plan: AdoptPlan, addOwn: Bool) async {
+        backlogSheet = nil
+        guard let cfg = config, let pool, busyMessage == nil else { return }
+        busyMessage = plan.branchExists ? "Verbinde das gemeinsame Backlog …" : "Lege das Backlog ins Projekt-Repo …"
+        beginCancellable()
+        let folder = projects.first { $0.name == plan.project }.flatMap { Self.gitFolder($0, projectsDir: cfg.projectsDir) }
+        let result = await inBackground { SharedBacklog.adopt(plan: plan, pool: pool, addOwn: addOwn, projectFolder: folder) }
+        busyMessage = nil
+        endCancellable()
+        reload()
+        guard result.ok else {
+            showBacklogToast([ProjectBacklogResult(project: plan.project, result: result)])
+            return
+        }
+        if plan.branchExists, plan.hasOwnItems, !addOwn {
+            showToast(SharedBacklog.keptAsideAppMessage(items: plan.items, features: plan.features),
+                      action: result.backupFolder.map { .showFolder($0) })
+        } else {
+            showToast(result.appMessage + (plan.branchExists ? " " + SharedBacklog.nameAppNotice : ""))
+        }
+    }
+
+    /// „Abbrechen“ in the sheets: a copy fetched while asking the server goes again.
+    func cancelBacklogSheet() {
+        switch backlogSheet {
+        case .adopt(let plan)?, .addOwn(let plan)?:
+            Task.detached { SharedBacklog.discard(plan) }
+        default:
+            break
+        }
+        backlogSheet = nil
+    }
+
+    /// „Privat (nur meine Rechner)“: the sheet „wieder privat führen?“ (greyed out while changes wait).
+    func askPrivateBacklog(_ project: String) {
+        backlogSheet = .leave(project: project, items: items(of: project).count, pending: pendingBacklogChanges(of: project))
+    }
+
+    /// „Privat führen“ in the sheet: the shared backlog's state is copied into the pool.
+    func leaveBacklog(_ project: String) async {
+        backlogSheet = nil
+        await backlogAction(project, busy: "Lege das Backlog in den Pool …") { pool, _ in
+            SharedBacklog.leave(project: project, pool: pool)
+        }
+    }
+
+    /// „Neu verbinden“ in its sheet (the copy belongs to another repository).
+    func reconnectBacklog(_ project: String) async {
+        backlogSheet = nil
+        await backlogAction(project, busy: "Verbinde das gemeinsame Backlog neu …") { pool, folder in
+            SharedBacklog.reconnect(project: project, pool: pool, projectFolder: folder)
+        }
+    }
+
+    /// „Wiederherstellen …“ in the toast: the copy goes up as the shared backlog again.
+    func restoreBacklog(_ project: String) async {
+        await backlogAction(project, busy: "Stelle das gemeinsame Backlog wieder her …") { pool, _ in
+            SharedBacklog.restore(project: project, pool: pool)
+        }
+    }
+
+    /// Runs one switch or repair of a shared backlog in the background with `busy` in the toolbar, then reads again and
+    /// says how it went.
+    private func backlogAction(_ project: String, busy: String,
+                               _ work: @escaping @Sendable (TaskPool, URL?) -> BacklogSyncResult) async {
+        guard let cfg = config, let pool, busyMessage == nil else { return }
+        busyMessage = busy
+        beginCancellable()
+        let folder = projects.first { $0.name == project }.flatMap { Self.gitFolder($0, projectsDir: cfg.projectsDir) }
+        let result = await inBackground { work(pool, folder) }
+        busyMessage = nil
+        endCancellable()
+        reload()
+        if result.ok { showToast(result.appMessage) } else {
+            showBacklogToast([ProjectBacklogResult(project: project, result: result)])
+        }
+    }
+
+    /// „Im Terminal anmelden“: `git ls-remote <Adresse>` in the Terminal – git asks for the login there and keeps it.
+    func loginForBacklog(_ project: String) {
+        guard let cfg = config, let entry = projects.first(where: { $0.name == project }) else { return }
+        let remote = SharedBacklog.address(projectFolder: Self.gitFolder(entry, projectsDir: cfg.projectsDir), entry: entry)
+        guard !remote.isEmpty else { return }
+        runInTerminal("git ls-remote \(TerminalLaunch.shellQuote(remote))")
     }
 
     // MARK: - Terminal / `rb` Launcher (1:1 CLI Parity)

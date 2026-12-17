@@ -147,11 +147,35 @@ struct ContentView: View {
                             .lineLimit(3)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                        if store.toastAction == .undoDiscard {
+                        switch store.toastAction {
+                        case .undoDiscard?:
                             Button("Widerrufen") { store.undoDiscard() }
                                 .buttonStyle(.link)
                                 .font(.callout.weight(.semibold))
                                 .help("Holt die gerade gelöschten Vorhaben zurück (⌥⌘Z)")
+                        case .restoreBacklog(let project)?:
+                            Button("Wiederherstellen …") { Task { await store.restoreBacklog(project) } }
+                                .buttonStyle(.link)
+                                .font(.callout.weight(.semibold))
+                                .disabled(store.busyMessage != nil)
+                                .help("Legt den Stand auf diesem Mac wieder als gemeinsames Backlog ins Projekt-Repo")
+                        case .loginBacklog(let project)?:
+                            Button("Im Terminal anmelden") { store.loginForBacklog(project) }
+                                .buttonStyle(.link)
+                                .font(.callout.weight(.semibold))
+                                .help("Öffnet das Terminal – dort fragt der Git-Server nach der Anmeldung")
+                        case .reconnectBacklog(let project)?:
+                            Button("Neu verbinden …") { store.backlogSheet = .reconnect(project: project) }
+                                .buttonStyle(.link)
+                                .font(.callout.weight(.semibold))
+                                .help("Die Backlog-Kopie dieses Macs neu holen")
+                        case .showFolder(let folder)?:
+                            Button("Im Finder zeigen") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                                .buttonStyle(.link)
+                                .font(.callout.weight(.semibold))
+                                .help("Zeigt den Ordner mit deinen Vorhaben im Finder")
+                        case nil:
+                            EmptyView()
                         }
                     }
                     .padding(.horizontal, 14).padding(.vertical, 8)
@@ -214,7 +238,7 @@ struct ContentView: View {
                 .help("Sichert angefangene Arbeit aller Projekte, damit ein anderer Rechner weitermachen kann (⇧⌘S)")
             }
             ToolbarItem {
-                Button { store.reload() } label: {
+                Button { store.reloadAndFetch() } label: {
                     Label("Neu einlesen", systemImage: "arrow.clockwise")
                 }
                 .disabled(store.config == nil)
@@ -272,6 +296,9 @@ struct ContentView: View {
         .onDisappear {
             if let monitor = escapeMonitor { NSEvent.removeMonitor(monitor) }
             escapeMonitor = nil
+        }
+        .sheet(item: Binding(get: { store.backlogSheet }, set: { if $0 == nil { store.cancelBacklogSheet() } })) { sheet in
+            BacklogSheetView(sheet: sheet)
         }
         .sheet(isPresented: $showNewCategory) {
             NewCategorySheet(name: $newCategoryName, onCancel: { showNewCategory = false }, onCreate: createCategory)
@@ -434,13 +461,31 @@ struct ContentView: View {
         let open = store.openCount(of: project.name)
         let state = projectState(store.gitStatuses[project.name])
         let openText = openItemsText(open)
+        let shared = store.isSharedBacklog(project.name)
+        let waiting = store.pendingBacklogChanges(of: project.name)
+        let waitingText = shared && waiting > 0 ? SharedBacklog.waitingWords(waiting) : nil
+        let onGitHub = GitHubSlug.parse(remote: project.remote) != nil || store.gitHubProjects.contains(project.name)
         return HStack(spacing: 8) {
             Image(systemName: state.symbol)
                 .font(.caption)
                 .foregroundStyle(state.color)
                 .help(state.text)
             Text(project.name).lineLimit(1)
+            if shared {
+                Image(systemName: "person.2")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help(SharedBacklog.sharedSymbolHelp)
+            }
             Spacer()
+            if let waitingText {
+                Text(waitingText)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.orange.opacity(0.14)))
+                    .help(SharedBacklog.waitingCardHelp)
+            }
             if let openText {
                 Text("\(open)")
                     .font(.caption2.monospacedDigit().weight(.semibold))
@@ -452,7 +497,8 @@ struct ContentView: View {
         }
         // VoiceOver reads the whole row as one sentence: name, state, open items
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([project.name, state.text, openText].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([project.name, shared ? "gemeinsames Backlog" : nil, state.text, waitingText, openText]
+            .compactMap { $0 }.joined(separator: ", "))
         .tag(project.name)
         .contextMenu {
             if !store.organization.categories.isEmpty {
@@ -471,12 +517,26 @@ struct ContentView: View {
             }
             .help(ownDrives ? "Dieses Projekt nutzt eigene KIs oder Modelle"
                             : "KI und Modell je Rolle nur für dieses Projekt anders einstellen")
+            Menu("Backlog") {
+                Toggle("Privat (nur meine Rechner)", isOn: Binding(
+                    get: { !shared },
+                    set: { if $0, shared { store.askPrivateBacklog(project.name) } }
+                ))
+                .help("Das Backlog liegt in deinem Pool – nur du siehst es")
+                Toggle("Gemeinsam im Projekt-Repo …", isOn: Binding(
+                    get: { shared },
+                    set: { if $0, !shared { Task { await store.askSharedBacklog(project) } } }
+                ))
+                .help("Das Backlog liegt im Projekt-Repo – alle, die das Repo lesen können, sehen es")
+            }
+            .disabled(store.busyMessage != nil)
             Divider()
             Button("Archivieren …") {
                 Task { await store.prepareArchive(project) }
             }
-            .disabled(store.busyMessage != nil)
-            .help("Auf GitHub privat schalten und archivieren, aus Relaybox nehmen (Backlog bleibt), Ordner in den Papierkorb")
+            .disabled(store.busyMessage != nil || !onGitHub)
+            .help(onGitHub ? "Auf GitHub privat schalten und archivieren, aus Relaybox nehmen (Backlog bleibt), Ordner in den Papierkorb"
+                           : "Archivieren geht nur für Projekte auf github.com")
             Button("Aus Relaybox entfernen …", role: .destructive) {
                 projectToRemove = project
             }
@@ -698,9 +758,125 @@ private struct PoolNoticeButtons: View {
                             .padding(14)
                     }
             }
-            Button("Neu einlesen") { store.reload() }
+            Button("Neu einlesen") { store.reloadAndFetch() }
                 .help("Liest den Pool noch einmal")
         }
         .controlSize(.small)
+    }
+}
+
+/// The sheets of the shared backlog (RF-26): „gemeinsam führen?“, „hat schon ein gemeinsames Backlog“, „wieder privat
+/// führen?“, „neu verbinden?“ – the words come from the core (`SharedBacklog.*App*`), git words only behind „Details“.
+struct BacklogSheetView: View {
+    @Environment(RelayboxStore.self) private var store
+    let sheet: RelayboxStore.BacklogSheet
+    @State private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(title, systemImage: "person.2")
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+            content
+            if let branch {
+                DisclosureGroup("Details", isExpanded: $showDetails) {
+                    Text("Zweig \(branch)")
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                }
+                .font(.callout)
+            }
+            HStack {
+                if store.busyMessage != nil {
+                    Text("Relaybox ist gerade beschäftigt – gleich nochmal.").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Abbrechen") { store.cancelBacklogSheet() }
+                    .keyboardShortcut(.cancelAction)
+                buttons
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+    }
+
+    private var title: String {
+        switch sheet {
+        case .adopt(let plan): SharedBacklog.adoptAppTitle(project: plan.project)
+        case .addOwn(let plan): SharedBacklog.addOwnAppTitle(project: plan.project)
+        case .leave(let project, _, _): SharedBacklog.leaveAppTitle(project: project)
+        case .reconnect(let project): SharedBacklog.reconnectAppTitle(project: project)
+        }
+    }
+
+    /// The branch behind „Details“ (nil: no details).
+    private var branch: String? {
+        switch sheet {
+        case .adopt(let plan), .addOwn(let plan): plan.branch
+        case .leave(let project, _, _), .reconnect(let project):
+            store.backlogStatuses[project]?.branch ?? BacklogSetting.defaultBranch
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch sheet {
+        case .adopt(let plan):
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(SharedBacklog.adoptNotice(plan: plan, forApp: true).enumerated()), id: \.offset) { _, point in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").foregroundStyle(.secondary)
+                        Text(point).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        case .addOwn(let plan):
+            paragraph(SharedBacklog.addOwnAppText(plan: plan))
+        case .leave(_, let items, let pending):
+            paragraph(SharedBacklog.leaveAppText(items: items))
+            if pending > 0 {
+                Label(SharedBacklog.leaveBlockedAppText(pending: pending), systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .reconnect(let project):
+            paragraph(SharedBacklog.reconnectAppText(project: project))
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        let busy = store.busyMessage != nil
+        switch sheet {
+        case .adopt(let plan):
+            Button("Gemeinsam führen") { Task { await store.adoptBacklog(plan, addOwn: true) } }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy)
+        case .addOwn(let plan):
+            Button("Nur verbinden") { Task { await store.adoptBacklog(plan, addOwn: false) } }
+                .disabled(busy)
+                .help("Das gemeinsame Backlog verwenden – deine eigenen Vorhaben bleiben im Pool liegen")
+            Button("Dazulegen") { Task { await store.adoptBacklog(plan, addOwn: true) } }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy)
+        case .leave(let project, _, let pending):
+            Button("Privat führen") { Task { await store.leaveBacklog(project) } }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy || pending > 0)
+        case .reconnect(let project):
+            Button("Neu verbinden") { Task { await store.reconnectBacklog(project) } }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy)
+        }
+    }
+
+    private func paragraph(_ text: String) -> some View {
+        Text(text).fixedSize(horizontal: false, vertical: true)
     }
 }

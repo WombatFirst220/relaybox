@@ -1971,6 +1971,52 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertEqual(empty[1], "Das Backlog liegt dann auf einem eigenen Zweig „team/backlog“ im Repo.")
     }
 
+    func testTheSentencesOfTheAppsSheets() {
+        let copy = URL(fileURLWithPath: "/tmp/kopie")
+        XCTAssertEqual(SharedBacklog.adoptAppTitle(project: "wetterstation"), "Backlog von „wetterstation“ gemeinsam führen?")
+        XCTAssertEqual(SharedBacklog.addOwnAppTitle(project: "wetterstation"), "„wetterstation“ hat schon ein gemeinsames Backlog")
+        let four = AdoptPlan(project: "wetterstation", remote: "x", items: 4, branchExists: true, serverItems: 37, copy: copy)
+        XCTAssertEqual(SharedBacklog.addOwnAppText(plan: four),
+                       "Im Projekt-Repo liegen schon 37 Vorhaben. Du hast hier 4 eigene Vorhaben. Legst du sie dazu, bekommen "
+                       + "sie dort neue Nummern und sind für alle im Projekt sichtbar – mit deinem Namen (aus git) und dem "
+                       + "Namen dieses Macs an deinen Notizen.")
+        let one = AdoptPlan(project: "wetterstation", remote: "x", items: 1, branchExists: true, serverItems: 1, copy: copy)
+        XCTAssertEqual(SharedBacklog.addOwnAppText(plan: one),
+                       "Im Projekt-Repo liegen schon 1 Vorhaben. Du hast hier 1 eigenes Vorhaben. Legst du es dazu, bekommt "
+                       + "es dort eine neue Nummer und ist für alle im Projekt sichtbar – mit deinem Namen (aus git) und dem "
+                       + "Namen dieses Macs an deinen Notizen.")
+        let features = AdoptPlan(project: "wetterstation", remote: "x", features: 2, branchExists: true, serverItems: 5, copy: copy)
+        XCTAssertTrue(SharedBacklog.addOwnAppText(plan: features).contains("Du hast hier 2 eigene Features. Legst du sie dazu, "
+                                                                           + "sind sie für alle im Projekt sichtbar"))
+        XCTAssertEqual(SharedBacklog.keptAsideAppMessage(items: 4, features: 0),
+                       "Deine 4 Vorhaben bleiben im Pool liegen und erscheinen hier nicht mehr.")
+        XCTAssertEqual(SharedBacklog.keptAsideAppMessage(items: 1, features: 0),
+                       "Dein Vorhaben bleibt im Pool liegen und erscheint hier nicht mehr.")
+        XCTAssertEqual(SharedBacklog.leaveAppTitle(project: "wetterstation"), "Backlog von „wetterstation“ wieder privat führen?")
+        XCTAssertEqual(SharedBacklog.leaveAppText(items: 41),
+                       "Der aktuelle Stand (41 Vorhaben) wird in deinen Pool kopiert. Das gemeinsame Backlog bleibt für die "
+                       + "anderen bestehen – Änderungen von dort kommen bei dir nicht mehr an.")
+        XCTAssertEqual(SharedBacklog.leaveBlockedAppText(pending: 2), "Erst übertragen: 2 Änderungen warten noch. Hol einmal den Stand.")
+        XCTAssertEqual(SharedBacklog.leaveBlockedAppText(pending: 1), "Erst übertragen: 1 Änderung wartet noch. Hol einmal den Stand.")
+        XCTAssertEqual(SharedBacklog.reconnectAppText(project: "wetterstation"),
+                       "Die Backlog-Kopie auf diesem Mac gehört zu einem anderen Projekt gleichen Namens. Relaybox legt sie "
+                       + "in den Papierkorb und holt das Backlog von „wetterstation“ neu.")
+        XCTAssertEqual(SharedBacklog.waitingWords(1), "1 wartet")
+        XCTAssertEqual(SharedBacklog.waitingWords(2), "2 warten")
+        // the app's five points: the branch only behind „Details“, „Mac“ instead of „Rechner“
+        let fresh = AdoptPlan(project: "wetterstation", remote: "x", items: 12, features: 2, attachments: 3, copy: copy)
+        let points = SharedBacklog.adoptNotice(plan: fresh, forApp: true)
+        XCTAssertEqual(points.count, 5)
+        XCTAssertEqual(points[1], "Sie liegen dann im Projekt-Repo, getrennt vom Code.")
+        XCTAssertFalse(points.joined().contains("Zweig"))
+        XCTAssertFalse(points.joined().contains("relaybox/backlog"))
+        for text in [SharedBacklog.addOwnAppText(plan: four), SharedBacklog.leaveAppText(items: 3),
+                     SharedBacklog.reconnectAppText(project: "w"), SharedBacklog.waitingCardHelp] + points {
+            XCTAssertFalse(text.contains(" rb ") || text.hasPrefix("rb "), "no commands in the app: \(text)")
+            XCTAssertFalse(text.lowercased().contains("branch") || text.contains("Commit") || text.contains("Push"), text)
+        }
+    }
+
     func testTheSentencesAroundSwitching() {
         XCTAssertEqual(SharedBacklog.addOwnQuestion(plan: adoptPlan(items: 4, features: 0, attachments: 0, serverItems: 37)),
                        "wetterstation hat schon ein gemeinsames Backlog (37 Vorhaben). Deine 4 privaten Vorhaben dazulegen? "

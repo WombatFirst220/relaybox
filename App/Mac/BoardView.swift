@@ -68,6 +68,11 @@ struct BoardView: View {
                 Divider()
             }
 
+            if store.offeredBacklogs.contains(project.name) {
+                offeredBand
+                Divider()
+            }
+
             // Filter & Bulk Bar – with marked cards and too little room, the mark actions move to a second row
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
@@ -191,6 +196,12 @@ struct BoardView: View {
                     .frame(minWidth: 70, idealWidth: nameIdealCap, alignment: .leading)
                     .layoutPriority(1)
                     .help(project.name)
+                if store.isSharedBacklog(project.name) {
+                    Image(systemName: "person.2")
+                        .foregroundStyle(.secondary)
+                        .help(SharedBacklog.sharedSymbolHelp)
+                        .accessibilityLabel(SharedBacklog.sharedSymbolHelp)
+                }
 
                 if !store.isLocal(project) {
                     // nothing to fetch into or save from here yet: no chip, no popover – the band below offers „Jetzt holen“
@@ -354,6 +365,23 @@ struct BoardView: View {
         .padding(.horizontal, 18).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.secondary.opacity(0.10))
+    }
+
+    /// Under the header while the project's backlog is private but its repository has a shared one (RF-24/RF-26).
+    private var offeredBand: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Label("„\(project.name)“ hat ein gemeinsames Backlog im Projekt-Repo.", systemImage: "person.2")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Gemeinsames Backlog verwenden …") { Task { await store.askSharedBacklog(project) } }
+                .controlSize(.small)
+                .disabled(store.busyMessage != nil)
+                .help("Statt deines privaten Backlogs das gemeinsame aus dem Projekt-Repo verwenden – vorher fragt Relaybox nach")
+        }
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.10))
     }
 
     /// Under the AI list of „KI starten“ when the app found none of them (the buttons stay usable: see
@@ -563,6 +591,8 @@ struct BoardView: View {
 
             reviewBadgePill(item.reviewBadge)
                 .cardText()
+            waitingPill(item)
+                .cardText()
 
             HStack(spacing: 8) {
                 Group {
@@ -617,6 +647,7 @@ struct BoardView: View {
     /// Kriterien erfüllt“.
     private func cardLabel(_ item: WorkItem) -> String {
         var parts = [item.tag, item.title, item.stage.label]
+        if store.isWaiting(item) { parts.append("wartet – \(SharedBacklog.waitingCardHelp)") }
         switch item.reviewBadge {
         case .passed(let reviewer, _, _): parts.append("Geprüft von \(DriveKind.displayName(reviewer))")
         case .rejected(let reviewer, _, _): parts.append("Zurückgegeben von \(DriveKind.displayName(reviewer))")
@@ -665,6 +696,7 @@ struct BoardView: View {
                 .frame(width: 48, alignment: .leading)
             Text(item.title).fontWeight(.medium)
             Spacer()
+            waitingPill(item)
             reviewBadgePill(item.reviewBadge)
             itemActions(item)
         }
@@ -699,6 +731,14 @@ struct BoardView: View {
         .help(collapsed ? "Aufklappen" : "Zuklappen")
         .accessibilityLabel("\(stage.label) (\(count))")
         .accessibilityValue(collapsed ? "eingeklappt" : "aufgeklappt")
+    }
+
+    /// „wartet“: the item lies in a shared backlog and isn't carried yet (its number may still change).
+    @ViewBuilder private func waitingPill(_ item: WorkItem) -> some View {
+        if store.isWaiting(item) {
+            TintedPill(text: "wartet", color: .orange, systemImage: "clock")
+                .help(SharedBacklog.waitingCardHelp)
+        }
     }
 
     @ViewBuilder private func reviewBadgePill(_ badge: ReviewBadge) -> some View {

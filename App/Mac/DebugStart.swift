@@ -19,7 +19,16 @@ import RelayboxCore
 ///   `entfernen:<Projekt>` | `neue-idee` (in the „Eingang“) |
 ///   `neues-feature:<Projekt>` | `bild:<Projekt>` („Bild erzeugen“) | `neue-kategorie` |
 ///   `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
-///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
+///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice) |
+///   `backlog-gemeinsam:<Projekt>` („Backlog gemeinsam führen?“, no branch on the server) |
+///   `backlog-dazulegen:<Projekt>` („… hat schon ein gemeinsames Backlog“ with 37 items on the server) |
+///   `backlog-privat:<Projekt>` („wieder privat führen?“; greyed out with `RELAYBOX_DEBUG_BACKLOG=wartet:<n>`) |
+///   `backlog-neu-verbinden:<Projekt>` – the sheets of the shared backlog without asking a server (the numbers of
+///   the server are made up; clicking in them acts on the test pool for real)
+/// - `RELAYBOX_DEBUG_BACKLOG` = `gemeinsam` | `wartet:<n>` | `offline` | `angeboten`, optionally `…@<Projekt>` – the
+///   selected project (else the first) shows as a shared backlog, with its first n items waiting (`wartet`), as a
+///   server that didn't answer (`offline`: one item waits and the toast says so), or as a private project whose
+///   repository offers a shared backlog (`angeboten`: the hint above the board). Only the marks: nothing is written
 /// - `RELAYBOX_DEBUG_KLICK` = comma list of clicks:
 ///   - `rb-installieren` – opens the settings (tab „ki“) and clicks „rb … installieren“ there
 ///     (writes `$HOME/.local/bin/rb`: only with a scratch `HOME` – with the account's real home nothing is clicked)
@@ -73,6 +82,10 @@ import RelayboxCore
 ///   part counts as kept only online by the sync service (`kdrive`, `icloud`, `onedrive`, `dropbox`, `googledrive`,
 ///   `box`, `nextcloud`, `owncloud`, `unbekannt`): the notice „… Dateien im Pool liegen nur online“ at the top, with
 ///   „So geht’s“ for that service. Read by `PoolFile` itself – nothing here needs to pass it on
+/// - `RELAYBOX_DEBUG_SELBSTBILD` = `<bild.png>` – the app draws its main window into this file itself (an open sheet
+///   as `<bild>-blatt.png` next to it), `RELAYBOX_DEBUG_SELBSTBILD_NACH` seconds after the start (default 5): for
+///   window pictures where `screencapture` may not record. Only the app's own windows; menus and the sidebar's list
+///   aren't in it (drawn by the system behind the window), translucent backgrounds without what lies behind them
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -338,7 +351,61 @@ enum DebugStart {
             }
         }
 
-        if let sheet = value("RELAYBOX_DEBUG_BLATT") {
+        if let path = value("RELAYBOX_DEBUG_SELBSTBILD") {
+            let after = value("RELAYBOX_DEBUG_SELBSTBILD_NACH").flatMap(Double.init) ?? 5
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(after))
+                writeWindowPicture(to: path)
+            }
+        }
+
+        if let raw = value("RELAYBOX_DEBUG_BACKLOG") {
+            let parts = raw.split(separator: "@", maxSplits: 1).map(String.init)
+            let named = parts.count > 1 ? parts[1] : nil
+            let project = named.flatMap { n in store.projects.first { $0.name.lowercased() == n.lowercased() } }
+                ?? store.selectedProject ?? store.projects.first
+            if let project, named == nil || project.name.lowercased() == named?.lowercased() {
+                debugBacklog = (project.name, parts[0].lowercased())
+                store.refreshBacklogStatuses()
+                if debugBacklog?.mode == "offline" {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        let status = store.backlogStatuses[project.name] ?? BacklogStatus(isShared: true, pending: 1)
+                        if let offline = SharedBacklog.unreachableResult(project: project.name, status: status) {
+                            store.showBacklogToast([RelayboxStore.ProjectBacklogResult(project: project.name, result: offline)])
+                        }
+                    }
+                }
+            } else {
+                report("RELAYBOX_DEBUG_BACKLOG: kein Projekt „\(named ?? "")“")
+            }
+        }
+
+        if let sheet = value("RELAYBOX_DEBUG_BLATT"), sheet.lowercased().hasPrefix("backlog-") {
+            let colon = sheet.firstIndex(of: ":")
+            let kind = colon.map { String(sheet[..<$0]).lowercased() } ?? sheet.lowercased()
+            let name = colon.map { String(sheet[sheet.index(after: $0)...]) } ?? ""
+            guard let project = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }),
+                  let config = store.config else {
+                report("RELAYBOX_DEBUG_BLATT: kein Projekt „\(name)“")
+                return
+            }
+            store.selectedProjectName = project.name
+            let own = store.items(of: project.name).count
+            let plan = AdoptPlan(project: project.name, remote: project.remote, items: own, features: 0, attachments: 0,
+                                 branchExists: kind == "backlog-dazulegen", serverItems: kind == "backlog-dazulegen" ? 37 : 0,
+                                 copy: SharedBacklog.copyDir(project: project.name, stateDir: TaskPool(config: config).stateDir))
+            switch kind {
+            case "backlog-gemeinsam": store.backlogSheet = .adopt(plan)
+            case "backlog-dazulegen": store.backlogSheet = .addOwn(plan)
+            case "backlog-privat":
+                store.backlogSheet = .leave(project: project.name, items: own,
+                                            pending: debugBacklog?.mode.hasPrefix("wartet:") == true
+                                                ? Int(debugBacklog?.mode.dropFirst("wartet:".count) ?? "") ?? 0 : 0)
+            case "backlog-neu-verbinden": store.backlogSheet = .reconnect(project: project.name)
+            default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet backlog-gemeinsam, backlog-dazulegen, backlog-privat oder backlog-neu-verbinden mit :<Projekt>")
+            }
+        } else if let sheet = value("RELAYBOX_DEBUG_BLATT") {
             if sheet.lowercased().hasPrefix("bild:") {
                 let name = String(sheet.dropFirst("bild:".count))
                 if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -385,6 +452,63 @@ enum DebugStart {
     }
 
     /// Presses for `RELAYBOX_DEBUG_TASTEN`: (characters, key code, modifiers) or nil for an unknown key name.
+    /// `RELAYBOX_DEBUG_SELBSTBILD`: the main window (and its sheet) drawn by the app itself into PNG files.
+    static func writeWindowPicture(to path: String) {
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" && $0.isVisible })
+            ?? NSApp.mainWindow else {
+            report("Selbstbild: kein Hauptfenster")
+            return
+        }
+        savePicture(of: window, to: path)
+        if let sheet = window.attachedSheet {
+            let url = URL(fileURLWithPath: path)
+            let name = url.deletingPathExtension().lastPathComponent + "-blatt.png"
+            savePicture(of: sheet, to: url.deletingLastPathComponent().appendingPathComponent(name).path)
+        }
+    }
+
+    private static func savePicture(of window: NSWindow, to path: String) {
+        // the frame view: the content with the title bar and the toolbar
+        guard let view = window.contentView?.superview ?? window.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            report("Selbstbild: Fenster ließ sich nicht zeichnen")
+            return
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        do {
+            try data.write(to: URL(fileURLWithPath: path))
+            report("Selbstbild: \(path)")
+        } catch {
+            report("Selbstbild: \(error.localizedDescription)")
+        }
+    }
+
+    /// `RELAYBOX_DEBUG_BACKLOG`: the project and how its backlog shows (nil: as it really is).
+    static var debugBacklog: (project: String, mode: String)?
+
+    /// Puts the marks of `RELAYBOX_DEBUG_BACKLOG` over what the store read (`refreshBacklogStatuses`).
+    static func overrideBacklog(_ statuses: inout [String: BacklogStatus], store: RelayboxStore) {
+        guard let (project, mode) = debugBacklog else { return }
+        let ids = store.items(of: project).map(\.id)
+        switch mode {
+        case "gemeinsam":
+            statuses[project] = BacklogStatus(isShared: true, lastSync: Date())
+        case "offline":
+            statuses[project] = BacklogStatus(isShared: true, lastSync: Date().addingTimeInterval(-600), pending: 1,
+                                              pendingItemIDs: Array(ids.prefix(1)))
+        case "angeboten":
+            statuses[project] = nil
+            store.offeredBacklogs.insert(project)
+        case let m where m.hasPrefix("wartet:"):
+            let n = max(0, Int(m.dropFirst("wartet:".count)) ?? 0)
+            statuses[project] = BacklogStatus(isShared: true, lastSync: Date(), pending: n, pendingItemIDs: Array(ids.prefix(n)))
+        default:
+            report("RELAYBOX_DEBUG_BACKLOG: „\(mode)“ – erwartet gemeinsam, wartet:<Anzahl>, offline oder angeboten")
+            debugBacklog = nil
+        }
+    }
+
     static func keyPress(_ token: String) -> (String, UInt16, NSEvent.ModifierFlags)? {
         var rest = token.lowercased()
         var mods: NSEvent.ModifierFlags = []
