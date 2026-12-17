@@ -217,6 +217,97 @@ public enum CLIArguments {
         return "„\(line)“ gibt es so nicht. Meintest du: \(meant.joined(separator: " "))"
     }
 
+    /// What `rb projekt backlog …` asks for (RF-23a).
+    public struct BacklogCall: Equatable, Sendable {
+        public enum Mode: Equatable, Sendable {
+            /// show where the backlog lies (one project, or all with `project` nil)
+            case show
+            /// into the project's repository (`gemeinsam`)
+            case shared
+            /// back into the own pool (`privat`)
+            case `private`
+        }
+        /// The project as typed (or the one of `-p`); nil: all (only for `show`).
+        public var project: String?
+        public var mode: Mode
+        /// `--zweig <Name>` (only with `gemeinsam`).
+        public var branch: String?
+        /// `--wiederherstellen`: upload the copy as the branch again (it is gone from the server).
+        public var restore = false
+        /// `--neu-verbinden`: the copy belongs to another repository – fetch the right one.
+        public var reconnect = false
+
+        public init(project: String?, mode: Mode, branch: String? = nil, restore: Bool = false, reconnect: Bool = false) {
+            self.project = project
+            self.mode = mode
+            self.branch = branch
+            self.restore = restore
+            self.reconnect = reconnect
+        }
+    }
+
+    /// The words of `rb projekt backlog` for its modes.
+    static func backlogMode(_ word: String) -> BacklogCall.Mode? {
+        switch word.lowercased() {
+        case "gemeinsam", "shared": return .shared
+        case "privat", "private": return .private
+        default: return nil
+        }
+    }
+
+    /// Reads `rb projekt backlog [Projekt] [gemeinsam|privat] [--zweig <Name>] [--wiederherstellen|--neu-verbinden]`
+    /// (`args`: the words after `backlog`). `explicitProject`: the name after `-p`, which may stand for the project
+    /// (`rb -p demo projekt backlog gemeinsam`). Switching always needs a project named here or with `-p` – never the
+    /// one of the current folder.
+    public static func backlogCall(_ args: [String], explicitProject: String?) -> Result<BacklogCall, UsageError> {
+        let branch: String?
+        switch optionValue("--zweig", in: args, what: "der Name des Zweigs") {
+        case .failure(let error): return .failure(error)
+        case .success(let value): branch = value
+        }
+        let restore = has("--wiederherstellen", in: args)
+        let reconnect = has("--neu-verbinden", in: args)
+        let words = positionals(args, valueOptions: ["--zweig"])
+        var call: BacklogCall
+        switch words.count {
+        case 0:
+            call = BacklogCall(project: explicitProject, mode: .show)
+        case 1:
+            if let mode = backlogMode(words[0]), let explicitProject {
+                call = BacklogCall(project: explicitProject, mode: mode)
+            } else if let mode = backlogMode(words[0]) {
+                let word = mode == .shared ? "gemeinsam" : "privat"
+                return .failure(UsageError("Für welches Projekt? rb projekt backlog <Projekt> \(word)"))
+            } else {
+                call = BacklogCall(project: words[0], mode: .show)
+            }
+        case 2:
+            guard let mode = backlogMode(words[1]) else {
+                return .failure(UsageError("„\(TerminalText.line(words[1]))“ kenne ich hier nicht. Möglich: "
+                    + "rb projekt backlog <Projekt> gemeinsam · rb projekt backlog <Projekt> privat"))
+            }
+            call = BacklogCall(project: words[0], mode: mode)
+        default:
+            return .failure(UsageError("Zu viele Angaben. Nutzung: rb projekt backlog [Projekt] [gemeinsam|privat]"))
+        }
+        if restore, reconnect {
+            return .failure(UsageError("Entweder --wiederherstellen oder --neu-verbinden, nicht beides."))
+        }
+        if branch != nil || restore || reconnect {
+            let flag = branch != nil ? "--zweig" : restore ? "--wiederherstellen" : "--neu-verbinden"
+            guard call.mode == .shared else {
+                return .failure(UsageError("\(flag) gibt es nur bei rb projekt backlog <Projekt> gemeinsam."))
+            }
+            if branch != nil, restore || reconnect {
+                return .failure(UsageError("--zweig gibt es nur beim Umstellen, nicht zusammen mit \(restore ? "--wiederherstellen" : "--neu-verbinden")."))
+            }
+        }
+        call.branch = branch
+        call.restore = restore
+        call.reconnect = reconnect
+        return .success(call)
+    }
+
     /// Takes `-p <Projekt>`/`--projekt <Projekt>` out of a call (only before `--`). A flag without a name after it
     /// is an error.
     public static func splitProjectOption(_ args: [String]) -> Result<(project: String?, rest: [String]), UsageError> {
@@ -278,9 +369,13 @@ public enum CLICommands {
         CLICommand(["status", "st"],
                    usage: ["rb status"],
                    summary: "Alle Projekte: Branch, geänderte Dateien, Stand (voraus/zurück seit dem letzten Holen) und offene Vorhaben."),
-        CLICommand(["projekt", "project"],
-                   usage: ["rb projekt add [Pfad]", "rb projekt entfernen <Projekt>"],
-                   summary: "Git-Projekt in Relaybox aufnehmen oder aus Relaybox nehmen (Ordner und Backlog bleiben)."),
+        CLICommand(["projekt", "project"], options: ["--wiederherstellen", "--neu-verbinden"], valueOptions: ["--zweig"],
+                   usage: ["rb projekt add [Pfad]", "rb projekt entfernen <Projekt>", "rb projekt backlog [Projekt]",
+                           "rb projekt backlog <Projekt> gemeinsam [--zweig <Name>]",
+                           "rb projekt backlog <Projekt> gemeinsam --wiederherstellen|--neu-verbinden",
+                           "rb projekt backlog <Projekt> privat"],
+                   summary: "Git-Projekt in Relaybox aufnehmen oder aus Relaybox nehmen (Ordner und Backlog bleiben); "
+                       + "zeigen und umstellen, wo sein Backlog liegt (privat im Pool | gemeinsam im Projekt-Repo)."),
         CLICommand(["ideen", "backlog", "ls", "liste"], options: ["--alle", "-a"],
                    usage: ["rb ideen [--alle]"],
                    summary: "Offene Vorhaben des Projekts zeigen (--alle: alle Projekte und Eingang)."),

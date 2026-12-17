@@ -224,6 +224,13 @@ public final class TaskPool: Sendable {
         return place
     }
 
+    /// The backlog setting of `project` as this instance read it once (`backlogSettings`) – nil when `organize.json`
+    /// can't be read. For showing where a backlog lies; writing asks `backlogSetting(of:)`.
+    func knownBacklogSetting(_ project: String) -> BacklogSetting? {
+        guard case .success(let all) = backlogSettings() else { return nil }
+        return all[project] ?? .private
+    }
+
     /// The pool folder of `project` (`<Pool>/projects/<Projekt>`) – where its items lie while it is private, whatever
     /// the setting says now (moving to and from a shared backlog, items left there by an older version).
     func pooledPlace(_ project: String) -> ProjectPlace {

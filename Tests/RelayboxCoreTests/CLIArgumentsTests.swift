@@ -424,4 +424,89 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(error(CLIArguments.syncScope(["wetter", "--alle"], explicitProject: nil, folderProject: nil)),
                        "Entweder ein Projekt nennen oder --alle.")
     }
+
+    // MARK: - rb projekt backlog (RF-23a)
+
+    private func backlog(_ args: [String], p: String? = nil) throws -> CLIArguments.BacklogCall {
+        try CLIArguments.backlogCall(args, explicitProject: p).get()
+    }
+
+    func testBacklogCallModesAndProjects() throws {
+        XCTAssertEqual(try backlog([]), CLIArguments.BacklogCall(project: nil, mode: .show))
+        XCTAssertEqual(try backlog([], p: "demo"), CLIArguments.BacklogCall(project: "demo", mode: .show))
+        XCTAssertEqual(try backlog(["wetterstation"]), CLIArguments.BacklogCall(project: "wetterstation", mode: .show))
+        XCTAssertEqual(try backlog(["wetterstation", "gemeinsam"]), CLIArguments.BacklogCall(project: "wetterstation", mode: .shared))
+        XCTAssertEqual(try backlog(["wetterstation", "Privat"]), CLIArguments.BacklogCall(project: "wetterstation", mode: .private))
+        // with -p the mode alone is enough
+        XCTAssertEqual(try backlog(["gemeinsam"], p: "demo"), CLIArguments.BacklogCall(project: "demo", mode: .shared))
+        XCTAssertEqual(try backlog(["privat"], p: "demo"), CLIArguments.BacklogCall(project: "demo", mode: .private))
+        // the flags
+        XCTAssertEqual(try backlog(["demo", "gemeinsam", "--zweig", "team/backlog"]),
+                       CLIArguments.BacklogCall(project: "demo", mode: .shared, branch: "team/backlog"))
+        XCTAssertEqual(try backlog(["demo", "gemeinsam", "--wiederherstellen"]),
+                       CLIArguments.BacklogCall(project: "demo", mode: .shared, restore: true))
+        XCTAssertEqual(try backlog(["--neu-verbinden", "demo", "gemeinsam"]),
+                       CLIArguments.BacklogCall(project: "demo", mode: .shared, reconnect: true))
+    }
+
+    func testBacklogCallNeverSwitchesWithoutANamedProject() {
+        // switching needs a project named here or with -p – never the current folder's
+        XCTAssertEqual(error(CLIArguments.backlogCall(["gemeinsam"], explicitProject: nil)),
+                       "Für welches Projekt? rb projekt backlog <Projekt> gemeinsam")
+        XCTAssertEqual(error(CLIArguments.backlogCall(["privat"], explicitProject: nil)),
+                       "Für welches Projekt? rb projekt backlog <Projekt> privat")
+    }
+
+    func testBacklogCallErrors() {
+        XCTAssertEqual(error(CLIArguments.backlogCall(["demo", "teilen"], explicitProject: nil)),
+                       "„teilen“ kenne ich hier nicht. Möglich: rb projekt backlog <Projekt> gemeinsam · rb projekt backlog <Projekt> privat")
+        XCTAssertNotNil(error(CLIArguments.backlogCall(["demo", "gemeinsam", "noch"], explicitProject: nil)))
+        XCTAssertEqual(error(CLIArguments.backlogCall(["demo", "gemeinsam", "--zweig"], explicitProject: nil)),
+                       "Nach --zweig fehlt der Name des Zweigs.")
+        XCTAssertEqual(error(CLIArguments.backlogCall(["demo", "privat", "--zweig", "x"], explicitProject: nil)),
+                       "--zweig gibt es nur bei rb projekt backlog <Projekt> gemeinsam.")
+        XCTAssertEqual(error(CLIArguments.backlogCall(["demo", "--wiederherstellen"], explicitProject: nil)),
+                       "--wiederherstellen gibt es nur bei rb projekt backlog <Projekt> gemeinsam.")
+        XCTAssertEqual(error(CLIArguments.backlogCall(["demo", "gemeinsam", "--wiederherstellen", "--neu-verbinden"],
+                                                      explicitProject: nil)),
+                       "Entweder --wiederherstellen oder --neu-verbinden, nicht beides.")
+        XCTAssertEqual(error(CLIArguments.backlogCall(["demo", "gemeinsam", "--zweig", "x", "--neu-verbinden"],
+                                                      explicitProject: nil)),
+                       "--zweig gibt es nur beim Umstellen, nicht zusammen mit --neu-verbinden.")
+    }
+
+    func testProjectCommandKnowsTheBacklogSwitches() throws {
+        let command = try XCTUnwrap(CLICommands.find("projekt"))
+        for args in [["backlog", "demo", "gemeinsam", "--zweig", "x"], ["backlog", "demo", "gemeinsam", "--wiederherstellen"],
+                     ["backlog", "demo", "gemeinsam", "--neu-verbinden"]] {
+            XCTAssertEqual(try CLIArguments.checkOptions(args, for: command, typed: "projekt").get(), .proceed, "\(args)")
+        }
+        XCTAssertNotNil(error(CLIArguments.checkOptions(["backlog", "demo", "--force"], for: command, typed: "projekt")))
+        for form in ["rb projekt backlog [Projekt]", "rb projekt backlog <Projekt> privat",
+                     "rb projekt backlog <Projekt> gemeinsam [--zweig <Name>]",
+                     "rb projekt backlog <Projekt> gemeinsam --wiederherstellen|--neu-verbinden"] {
+            XCTAssertTrue(command.usage.contains(form), form)
+        }
+    }
+
+    func testHelpNamesTheBacklogCommands() {
+        for line in ["rb projekt backlog [Projekt]   Zeigt, wo das Backlog liegt",
+                     "(privat im Pool | gemeinsam im Projekt-Repo)",
+                     "rb projekt backlog <Projekt> gemeinsam",
+                     "Backlog im Projekt-Repo führen – für alle, die daran arbeiten",
+                     "rb projekt backlog <Projekt> privat",
+                     "Backlog wieder nur im eigenen Pool führen"] {
+            XCTAssertTrue(CLIHelp.body.contains(line), line)
+        }
+        // under EINRICHTUNG
+        let body = CLIHelp.body
+        let setup = try? XCTUnwrap(body.range(of: "  EINRICHTUNG"))
+        let archive = try? XCTUnwrap(body.range(of: "  ARCHIV"))
+        let backlog = body.range(of: "rb projekt backlog [Projekt]")
+        if let setup, let archive, let backlog {
+            XCTAssertTrue(setup.upperBound < backlog.lowerBound && backlog.upperBound < archive.lowerBound)
+        } else {
+            XCTFail("Abschnitte fehlen")
+        }
+    }
 }

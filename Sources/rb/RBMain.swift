@@ -143,7 +143,7 @@ struct RBMain {
             return WorkflowCommands.status(ctx: ctx)
 
         case "projekt", "project":
-            return projectCommand(ctx: ctx, args: sub)
+            return projectCommand(ctx: ctx, args: sub, explicitProject: explicitProject != nil ? active?.name : nil)
 
         case "ideen", "backlog", "ls", "liste":
             let all = CLIArguments.has(anyOf: ["--alle", "-a"], in: sub)
@@ -261,8 +261,19 @@ struct RBMain {
 
     // MARK: - Project & Pool Management
 
-    private static func projectCommand(ctx: CLIContext, args: [String]) -> Int32 {
+    private static func projectCommand(ctx: CLIContext, args: [String], explicitProject: String?) -> Int32 {
         let sub = args.first?.lowercased() ?? "list"
+        if sub == "backlog" {
+            guard let call = checked(CLIArguments.backlogCall(Array(args.dropFirst()), explicitProject: explicitProject)) else {
+                return 2
+            }
+            return BacklogCommands.run(ctx: ctx, call: call)
+        }
+        // the switches of `rb projekt backlog` mean nothing elsewhere – never ignore them without a word
+        if let flag = ["--zweig", "--wiederherstellen", "--neu-verbinden"].first(where: { CLIArguments.has($0, in: args) }) {
+            UI.err("\(flag) gibt es nur bei rb projekt backlog <Projekt> gemeinsam.")
+            return 2
+        }
         if sub == "add" || sub == "hinzufuegen" || sub == "hinzufügen" {
             let rawPath = args.count >= 2 ? RelayboxConfig.expandTilde(args[1]) : FileManager.default.currentDirectoryPath
             let url = URL(fileURLWithPath: rawPath).standardizedFileURL
@@ -306,7 +317,8 @@ struct RBMain {
             }
         }
         if sub != "list" {
-            UI.err("Unbekannt: „rb projekt \(UI.t(args[0]))“. Möglich: rb projekt add [Pfad] · rb projekt entfernen <Projekt>")
+            UI.err("Unbekannt: „rb projekt \(UI.t(args[0]))“. Möglich: rb projekt add [Pfad] · rb projekt entfernen <Projekt> · "
+                + "rb projekt backlog [Projekt]")
             return 2
         }
         return WorkflowCommands.status(ctx: ctx)

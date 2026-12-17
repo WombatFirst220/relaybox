@@ -2194,3 +2194,221 @@ extension SharedBacklog {
     }
 }
 #endif
+
+// MARK: - Words for switching and showing (RF-23a) – the same sentences in `rb` and the app (RF-26)
+
+extension SharedBacklog {
+    /// A project name as it can be copied into a command (quoted when it holds a space or the like).
+    static func commandWord(_ project: String) -> String { ItemAmbiguity.word(project) }
+
+    /// `rb projekt backlog <Projekt> gemeinsam`, with `--zweig <Name>` when the branch isn't the usual one.
+    public static func sharedCommand(project: String, branch: String = BacklogSetting.defaultBranch) -> String {
+        let zweig = branch == BacklogSetting.defaultBranch ? "" : " --zweig \(commandWord(branch))"
+        return "rb projekt backlog \(commandWord(project)) gemeinsam\(zweig)"
+    }
+
+    /// `rb projekt backlog <Projekt> privat`.
+    public static func privateCommand(project: String) -> String {
+        "rb projekt backlog \(commandWord(project)) privat"
+    }
+
+    /// „1 Feature“ / „2 Features“.
+    static func featuresText(_ n: Int) -> String { n == 1 ? "1 Feature" : "\(n) Features" }
+    /// „1 Anhang“ / „3 Anhänge“.
+    static func attachmentsText(_ n: Int) -> String { n == 1 ? "1 Anhang" : "\(n) Anhänge" }
+
+    /// „a“, „a und b“, „a, b und c“.
+    static func joinedList(_ parts: [String]) -> String {
+        guard parts.count > 1 else { return parts.first ?? "" }
+        return parts.dropLast().joined(separator: ", ") + " und " + parts[parts.count - 1]
+    }
+
+    /// The title of the question before a backlog moves into the repository (no branch there yet).
+    public static func adoptQuestion(project: String) -> String {
+        "Backlog von „\(project)“ ins Projekt-Repo legen?"
+    }
+
+    /// The line after the points in the terminal.
+    public static let adoptConfirmPrompt = "Fortfahren?"
+
+    /// The five points of the question before a backlog moves into the repository – `rb` and the app show the same.
+    /// `forApp`: the point about the branch in the app's words („Zweig …“ only behind „Details“ there).
+    public static func adoptNotice(plan: AdoptPlan, forApp: Bool = false) -> [String] {
+        var things: [String] = []
+        if plan.items > 0 { things.append(itemsText(plan.items)) }
+        if plan.features > 0 { things.append(featuresText(plan.features)) }
+        if plan.attachments > 0 { things.append(attachmentsText(plan.attachments)) }
+        let total = plan.items + plan.features + plan.attachments
+        let moving: String
+        if things.isEmpty {
+            moving = "Noch liegt nichts im Backlog – das gemeinsame Backlog beginnt leer."
+        } else {
+            let numbers = plan.items == 0 ? "" : plan.items == 1 ? " (die Nummer bleibt)" : " (Nummern bleiben)"
+            moving = "\(joinedList(things)) \(total == 1 ? "zieht" : "ziehen") um\(numbers)."
+        }
+        let subject = total == 0 ? "Das Backlog liegt" : total == 1 ? "Es liegt" : "Sie liegen"
+        let place = forApp ? "\(subject) dann im Projekt-Repo, getrennt vom Code."
+            : "\(subject) dann auf einem eigenen Zweig „\(plan.branch)“ im Repo."
+        return [
+            moving,
+            place,
+            "Alle, die das Repo lesen können, sehen das Backlog; alle, die schreiben können, ändern es.",
+            forApp ? "Dein Name (aus git) und der Name dieses Macs stehen an deinen Notizen."
+                : "Dein Name (aus git) und der Name dieses Rechners stehen an deinen Notizen.",
+            "Dein Eingang und deine KI-Rollen bleiben privat.",
+        ]
+    }
+
+    /// What lies privately in the pool, as the subject of a sentence: „Deine 4 privaten Vorhaben“, „Dein privates
+    /// Vorhaben und 2 Features“ (`withPrivate: false`: „Deine 4 Vorhaben“).
+    static func ownSubject(items: Int, features: Int, withPrivate: Bool = true) -> String {
+        let one = withPrivate ? "privates " : ""
+        let many = withPrivate ? "privaten " : ""
+        switch (items, features) {
+        case (0, 1): return "Dein \(one)Feature"
+        case (0, let f): return "Deine \(f) \(many)Features"
+        case (1, 0): return "Dein \(one)Vorhaben"
+        case (1, let f): return "Dein \(one)Vorhaben und \(featuresText(f))"
+        case (let n, 0): return "Deine \(n) \(many)Vorhaben"
+        case (let n, let f): return "Deine \(n) \(many)Vorhaben und \(featuresText(f))"
+        }
+    }
+
+    /// The question when the project has a shared backlog already and something of one's own lies in the pool.
+    public static func addOwnQuestion(plan: AdoptPlan) -> String {
+        let one = plan.items + plan.features == 1
+        let numbers = plan.items == 0 ? ""
+            : one ? " Es bekommt dort eine neue Nummer, falls seine schon vergeben ist;"
+            : " Sie bekommen dort neue Nummern, falls ihre schon vergeben sind;"
+        let names = numbers.isEmpty ? " Dein Name (aus git) und der Name dieses Rechners stehen dann an deinen Notizen."
+            : " dein Name (aus git) und der Name dieses Rechners stehen dann an deinen Notizen."
+        return "\(plan.project) hat schon ein gemeinsames Backlog (\(itemsText(plan.serverItems))). "
+            + "\(ownSubject(items: plan.items, features: plan.features)) dazulegen?\(numbers)\(names)"
+    }
+
+    /// After „no“ to `addOwnQuestion`: where the own items lie now (`folder`: as it may be shown, e.g. inside the pool).
+    public static func keptAsideMessage(items: Int, features: Int, folder: String) -> String {
+        let one = items + features == 1
+        return "\(ownSubject(items: items, features: features, withPrivate: false)) \(one ? "bleibt" : "bleiben") im Pool "
+            + "unter \(folder) liegen."
+    }
+
+    /// The sentence after switching: who stands at the notes from now on.
+    public static let nameNotice = "Dein Name (aus git) und der Name dieses Rechners stehen an deinen Notizen."
+
+    /// The line for the others after a backlog moved into the repository.
+    public static func colleaguesHint(project: String, branch: String = BacklogSetting.defaultBranch) -> String {
+        "Kolleginnen und Kollegen: \(sharedCommand(project: project, branch: branch))"
+    }
+
+    /// The question before a shared backlog goes back into the pool (`items`: how many the copy holds).
+    public static func leaveQuestion(project: String, items: Int) -> String {
+        "Backlog von „\(project)“ wieder privat führen? Der aktuelle Stand (\(itemsText(items))) wird in deinen Pool "
+            + "kopiert. Das gemeinsame Backlog im Repo bleibt für die anderen bestehen – Änderungen von dort kommen bei "
+            + "dir nicht mehr an."
+    }
+
+    /// The notice about items an older Relaybox wrote into the pool although the backlog is shared – nil for none.
+    public static func strayNotice(project: String, count: Int) -> String? {
+        guard count > 0 else { return nil }
+        let lie = count == 1 ? "liegt" : "liegen"
+        return "\(itemsText(count)) von \(project) \(lie) noch privat im Pool (von einem Rechner mit älterer Relaybox) – "
+            + "ins gemeinsame Backlog übernehmen: \(sharedCommand(project: project))"
+    }
+}
+
+/// Where a project's backlog lies and how its copy on this machine is – for `rb projekt backlog`, `rb ideen`,
+/// `rb status` and the mirror `.relaybox/backlog.md` (RF-23). Found without network.
+public struct BacklogStatus: Sendable, Equatable {
+    public var isShared: Bool
+    public var branch: String
+    /// What keeps the backlog from being read or written here (`settingUnreadable`, `notConnected`, `foreignCopy`,
+    /// `newerFormat`) – nil when nothing does.
+    public var issue: BacklogIssue?
+    /// The address a foreign copy belongs to (`foreignCopy`).
+    public var foreignAddress: String
+    /// When the copy was last carried successfully (nil: never, or no copy).
+    public var lastSync: Date?
+    /// How many changes wait in the copy to be uploaded.
+    public var pending: Int
+    /// The ids of the items among them.
+    public var pendingItemIDs: [String]
+
+    public init(isShared: Bool, branch: String = BacklogSetting.defaultBranch, issue: BacklogIssue? = nil,
+                foreignAddress: String = "", lastSync: Date? = nil, pending: Int = 0, pendingItemIDs: [String] = []) {
+        self.isShared = isShared
+        self.branch = branch
+        self.issue = issue
+        self.foreignAddress = foreignAddress
+        self.lastSync = lastSync
+        self.pending = pending
+        self.pendingItemIDs = pendingItemIDs
+    }
+
+    public static let `private` = BacklogStatus(isShared: false)
+
+    /// „16.12. 10:02“ in `timeZone` (normally this machine's).
+    public static func timeText(_ date: Date, timeZone: TimeZone = .current) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "de_DE")
+        df.timeZone = timeZone
+        df.dateFormat = "dd.MM. HH:mm"
+        return df.string(from: date)
+    }
+
+    /// „privat im Pool“ / „gemeinsam im Projekt-Repo“ – where the backlog lies (unknown: the settings can't be read).
+    public var placeWords: String {
+        if issue == .settingUnreadable { return "unbekannt (Pool-Einstellungen nicht lesbar)" }
+        return isShared ? "gemeinsam im Projekt-Repo" : "privat im Pool"
+    }
+
+    /// The details of a shared backlog in one line: „Zweig relaybox/backlog · abgeglichen 16.12. 10:02 · 2 Änderungen
+    /// warten auf Übertragung“ (never carried: „noch nie abgeglichen“; nothing waiting: no last part). Empty for a
+    /// private one.
+    public func detailLine(timeZone: TimeZone = .current) -> String {
+        guard isShared else { return "" }
+        var parts = ["Zweig \(branch)"]
+        parts.append(lastSync.map { "abgeglichen \(Self.timeText($0, timeZone: timeZone))" } ?? "noch nie abgeglichen")
+        if pending > 0 {
+            parts.append(pending == 1 ? "1 Änderung wartet auf Übertragung" : "\(pending) Änderungen warten auf Übertragung")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+#if !os(iOS)
+extension SharedBacklog {
+    /// Where the backlog of `project` lies and how its copy is: the setting as `pool` read it, the copy's last carrying
+    /// and what waits in it. Only local git calls, never the network – fine for reading commands.
+    public static func status(project: String, pool: TaskPool) -> BacklogStatus {
+        let place = pool.place(project)
+        guard let setting = pool.knownBacklogSetting(project) else {
+            return BacklogStatus(isShared: false, issue: .settingUnreadable)
+        }
+        guard place.isShared else { return .private }
+        var status = BacklogStatus(isShared: true, branch: setting.branch)
+        switch place.readProblem {
+        case .sharedBacklogMissing?:
+            status.issue = .notConnected
+            return status
+        case .sharedBacklogForeign(_, let address)?:
+            status.issue = .foreignCopy
+            status.foreignAddress = address
+            return status
+        default: break
+        }
+        if case .sharedBacklogNewer? = place.writeProblem { status.issue = .newerFormat }
+        status.lastSync = lastSync(in: place.root)
+        let units = pendingUnits(in: place.root)
+        status.pending = units.count
+        status.pendingItemIDs = units.filter { $0.hasPrefix("item:") }.map { String($0.dropFirst(5)) }.sorted()
+        return status
+    }
+
+    /// The sentence for a status with an `issue` (the table's terminal sentence) – nil without one.
+    public static func issueMessage(_ status: BacklogStatus, project: String) -> String? {
+        guard let issue = status.issue else { return nil }
+        return result(issue, project: project, branch: status.branch, address: status.foreignAddress).message
+    }
+}
+#endif

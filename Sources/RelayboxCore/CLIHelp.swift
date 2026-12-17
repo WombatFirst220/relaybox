@@ -59,6 +59,12 @@ public enum CLIHelp {
       EINRICHTUNG
         rb projekt add [Pfad]          Git-Projekt in Relaybox aufnehmen
         rb projekt entfernen <Projekt> Projekt aus Relaybox nehmen (Ordner und Backlog bleiben)
+        rb projekt backlog [Projekt]   Zeigt, wo das Backlog liegt
+                                       (privat im Pool | gemeinsam im Projekt-Repo)
+        rb projekt backlog <Projekt> gemeinsam
+                                       Backlog im Projekt-Repo führen – für alle, die daran arbeiten
+        rb projekt backlog <Projekt> privat
+                                       Backlog wieder nur im eigenen Pool führen
         rb pool [--details]            Pool-Ordner und Projekte-Ordner anzeigen (wo der Pool liegt)
         rb pool setzen <Pfad> [--projekte <Ordner>]
                                        Diesen Rechner mit einem Pool verbinden

@@ -1799,6 +1799,133 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertFalse(again(pool).loadItems(project: "wetterstation").contains { $0.id == old.id }, "never shown as shared")
     }
 
+    // MARK: - words for switching and showing (RF-23a)
+
+    private func adoptPlan(items: Int, features: Int, attachments: Int, branch: String = BacklogSetting.defaultBranch,
+                           serverItems: Int = 0) -> AdoptPlan {
+        AdoptPlan(project: "wetterstation", remote: "https://example.invalid/wetterstation.git", branch: branch, items: items,
+                  features: features, attachments: attachments, branchExists: serverItems > 0, serverItems: serverItems,
+                  serverFeatures: 0, copy: tmp, madeCopy: false)
+    }
+
+    func testTheFivePointsBeforeMovingIntoTheRepository() {
+        XCTAssertEqual(SharedBacklog.adoptQuestion(project: "wetterstation"), "Backlog von „wetterstation“ ins Projekt-Repo legen?")
+        XCTAssertEqual(SharedBacklog.adoptNotice(plan: adoptPlan(items: 12, features: 2, attachments: 3)), [
+            "12 Vorhaben, 2 Features und 3 Anhänge ziehen um (Nummern bleiben).",
+            "Sie liegen dann auf einem eigenen Zweig „relaybox/backlog“ im Repo.",
+            "Alle, die das Repo lesen können, sehen das Backlog; alle, die schreiben können, ändern es.",
+            "Dein Name (aus git) und der Name dieses Rechners stehen an deinen Notizen.",
+            "Dein Eingang und deine KI-Rollen bleiben privat.",
+        ])
+        // the app: the branch only behind „Details“
+        let app = SharedBacklog.adoptNotice(plan: adoptPlan(items: 12, features: 2, attachments: 3), forApp: true)
+        XCTAssertEqual(app.count, 5)
+        XCTAssertEqual(app[1], "Sie liegen dann im Projekt-Repo, getrennt vom Code.")
+        XCTAssertFalse(app.joined().contains("relaybox/backlog"))
+        XCTAssertEqual(app[3], "Dein Name (aus git) und der Name dieses Macs stehen an deinen Notizen.")
+    }
+
+    func testTheFivePointsCountInTheSingularAndLeaveOutWhatIsNotThere() {
+        let one = SharedBacklog.adoptNotice(plan: adoptPlan(items: 1, features: 0, attachments: 0))
+        XCTAssertEqual(one[0], "1 Vorhaben zieht um (die Nummer bleibt).")
+        XCTAssertEqual(one[1], "Es liegt dann auf einem eigenen Zweig „relaybox/backlog“ im Repo.")
+        XCTAssertEqual(SharedBacklog.adoptNotice(plan: adoptPlan(items: 1, features: 1, attachments: 1))[0],
+                       "1 Vorhaben, 1 Feature und 1 Anhang ziehen um (die Nummer bleibt).")
+        XCTAssertEqual(SharedBacklog.adoptNotice(plan: adoptPlan(items: 4, features: 0, attachments: 2))[0],
+                       "4 Vorhaben und 2 Anhänge ziehen um (Nummern bleiben).")
+        XCTAssertEqual(SharedBacklog.adoptNotice(plan: adoptPlan(items: 0, features: 2, attachments: 0))[0],
+                       "2 Features ziehen um.")
+        let empty = SharedBacklog.adoptNotice(plan: adoptPlan(items: 0, features: 0, attachments: 0, branch: "team/backlog"))
+        XCTAssertEqual(empty.count, 5)
+        XCTAssertEqual(empty[0], "Noch liegt nichts im Backlog – das gemeinsame Backlog beginnt leer.")
+        XCTAssertEqual(empty[1], "Das Backlog liegt dann auf einem eigenen Zweig „team/backlog“ im Repo.")
+    }
+
+    func testTheSentencesAroundSwitching() {
+        XCTAssertEqual(SharedBacklog.addOwnQuestion(plan: adoptPlan(items: 4, features: 0, attachments: 0, serverItems: 37)),
+                       "wetterstation hat schon ein gemeinsames Backlog (37 Vorhaben). Deine 4 privaten Vorhaben dazulegen? "
+                       + "Sie bekommen dort neue Nummern, falls ihre schon vergeben sind; dein Name (aus git) und der Name "
+                       + "dieses Rechners stehen dann an deinen Notizen.")
+        XCTAssertEqual(SharedBacklog.addOwnQuestion(plan: adoptPlan(items: 1, features: 0, attachments: 0, serverItems: 2)),
+                       "wetterstation hat schon ein gemeinsames Backlog (2 Vorhaben). Dein privates Vorhaben dazulegen? "
+                       + "Es bekommt dort eine neue Nummer, falls seine schon vergeben ist; dein Name (aus git) und der Name "
+                       + "dieses Rechners stehen dann an deinen Notizen.")
+        XCTAssertEqual(SharedBacklog.addOwnQuestion(plan: adoptPlan(items: 0, features: 1, attachments: 0, serverItems: 2)),
+                       "wetterstation hat schon ein gemeinsames Backlog (2 Vorhaben). Dein privates Feature dazulegen? "
+                       + "Dein Name (aus git) und der Name dieses Rechners stehen dann an deinen Notizen.")
+        XCTAssertEqual(SharedBacklog.keptAsideMessage(items: 4, features: 0, folder: "projects/wetterstation/privat-2026-12-16"),
+                       "Deine 4 Vorhaben bleiben im Pool unter projects/wetterstation/privat-2026-12-16 liegen.")
+        XCTAssertEqual(SharedBacklog.keptAsideMessage(items: 1, features: 0, folder: "x"), "Dein Vorhaben bleibt im Pool unter x liegen.")
+        XCTAssertEqual(SharedBacklog.keptAsideMessage(items: 1, features: 2, folder: "x"),
+                       "Dein Vorhaben und 2 Features bleiben im Pool unter x liegen.")
+        XCTAssertEqual(SharedBacklog.colleaguesHint(project: "wetterstation"),
+                       "Kolleginnen und Kollegen: rb projekt backlog wetterstation gemeinsam")
+        XCTAssertEqual(SharedBacklog.colleaguesHint(project: "Wetter Station", branch: "team/backlog"),
+                       "Kolleginnen und Kollegen: rb projekt backlog 'Wetter Station' gemeinsam --zweig team/backlog")
+        XCTAssertEqual(SharedBacklog.leaveQuestion(project: "wetterstation", items: 41),
+                       "Backlog von „wetterstation“ wieder privat führen? Der aktuelle Stand (41 Vorhaben) wird in deinen "
+                       + "Pool kopiert. Das gemeinsame Backlog im Repo bleibt für die anderen bestehen – Änderungen von dort "
+                       + "kommen bei dir nicht mehr an.")
+        XCTAssertNil(SharedBacklog.strayNotice(project: "wetterstation", count: 0))
+        XCTAssertEqual(SharedBacklog.strayNotice(project: "wetterstation", count: 3),
+                       "3 Vorhaben von wetterstation liegen noch privat im Pool (von einem Rechner mit älterer Relaybox) – "
+                       + "ins gemeinsame Backlog übernehmen: rb projekt backlog wetterstation gemeinsam")
+        XCTAssertEqual(SharedBacklog.strayNotice(project: "wetterstation", count: 1)?.hasPrefix("1 Vorhaben von wetterstation liegt noch"), true)
+    }
+
+    func testTheStatusOfABacklogWithoutNetwork() throws {
+        let server = try makeServer()
+        let pool = try privatePool("anna-mac", server: server)
+        let before = try fill(pool)
+        XCTAssertEqual(SharedBacklog.status(project: "wetterstation", pool: pool), .private)
+        XCTAssertEqual(BacklogStatus.private.placeWords, "privat im Pool")
+        XCTAssertEqual(BacklogStatus.private.detailLine(), "")
+        XCTAssertTrue(SharedBacklog.adopt(plan: try plan(pool), pool: pool, date: day).ok)
+
+        var status = SharedBacklog.status(project: "wetterstation", pool: again(pool))
+        XCTAssertTrue(status.isShared)
+        XCTAssertNil(status.issue)
+        XCTAssertEqual(status.pending, 0)
+        XCTAssertNotNil(status.lastSync, "the first upload counts as carried")
+        XCTAssertEqual(status.placeWords, "gemeinsam im Projekt-Repo")
+        // a change not carried yet waits – also without network
+        _ = try again(pool).update(id: before[0].id, project: "wetterstation") { $0.title = "geändert" }
+        status = SharedBacklog.status(project: "wetterstation", pool: again(pool))
+        XCTAssertEqual(status.pending, 1)
+        XCTAssertEqual(status.pendingItemIDs, [before[0].id])
+        let utc = TimeZone(identifier: "UTC")!
+        status.lastSync = day
+        XCTAssertEqual(status.detailLine(timeZone: utc), "Zweig relaybox/backlog · abgeglichen 16.12. 10:00 · 1 Änderung wartet auf Übertragung")
+        status.pending = 3
+        status.lastSync = nil
+        XCTAssertEqual(status.detailLine(timeZone: utc), "Zweig relaybox/backlog · noch nie abgeglichen · 3 Änderungen warten auf Übertragung")
+        status.pending = 0
+        XCTAssertEqual(status.detailLine(timeZone: utc), "Zweig relaybox/backlog · noch nie abgeglichen")
+
+        // the copy gone: not connected, said with the table's sentence
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: pool.stateDir)
+        try FileManager.default.moveItem(at: copy, to: tmp.appendingPathComponent("weg"))
+        let missing = SharedBacklog.status(project: "wetterstation", pool: again(pool))
+        XCTAssertEqual(missing.issue, .notConnected)
+        XCTAssertEqual(SharedBacklog.issueMessage(missing, project: "wetterstation"),
+                       "Das gemeinsame Backlog von „wetterstation“ ist auf diesem Rechner noch nicht geholt – erst „Stand holen“ (rb sync wetterstation).")
+        // a copy of another repository
+        try FileManager.default.moveItem(at: tmp.appendingPathComponent("weg"), to: copy)
+        try "example.invalid/anderes\n".write(to: SharedBacklog.originFile(copy: copy), atomically: true, encoding: .utf8)
+        let foreign = SharedBacklog.status(project: "wetterstation", pool: again(pool))
+        XCTAssertEqual(foreign.issue, .foreignCopy)
+        XCTAssertEqual(foreign.foreignAddress, "example.invalid/anderes")
+        XCTAssertNil(SharedBacklog.issueMessage(.private, project: "wetterstation"))
+    }
+
+    func testTheStatusWhenTheSettingCantBeRead() throws {
+        let pool = try sharedPool()
+        try "{ kaputt".write(to: poolDir.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)
+        let status = SharedBacklog.status(project: "wetterstation", pool: again(pool))
+        XCTAssertEqual(status.issue, .settingUnreadable)
+        XCTAssertEqual(status.placeWords, "unbekannt (Pool-Einstellungen nicht lesbar)")
+    }
+
 }
 
 /// A counter several threads may add to.
