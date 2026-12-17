@@ -13,7 +13,10 @@ let package = Package(
     targets: [
         .target(
             name: "RelayboxCore",
-            path: "Sources/RelayboxCore"
+            path: "Sources/RelayboxCore",
+            // Windows: the recycle bin (`SHFileOperationW`, `SHQueryRecycleBinW`) lives in shell32 – named here in case
+            // the WinSDK module doesn't link it by itself.
+            linkerSettings: [.linkedLibrary("shell32", .when(platforms: [.windows]))]
         ),
         .executableTarget(
             name: "rb",

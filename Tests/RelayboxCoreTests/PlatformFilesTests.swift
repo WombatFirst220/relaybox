@@ -198,15 +198,4 @@ final class PlatformFilesTests: XCTestCase {
         XCTAssertNotEqual(PoolMigration.folderKey("/Users/Anna/OneDrive", style: .posix),
                           PoolMigration.folderKey("/users/anna/onedrive", style: .posix))
     }
-
-    // MARK: trash
-
-    #if os(Windows)
-    func testTrashUnderWindowsLeavesTheFolderForNow() throws {
-        let folder = tmp.appendingPathComponent("alt")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        XCTAssertEqual(Trash.moveToTrash(folder), .leftForGood(Trash.windowsNotYet))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
-    }
-    #endif
 }

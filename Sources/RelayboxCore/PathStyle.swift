@@ -168,6 +168,17 @@ public enum PathRules {
         return native
     }
 
+    /// The root of the drive a Windows path lies on, as the Windows API wants it (`GetDriveTypeW`,
+    /// `SHQueryRecycleBinW`): `C:\Users\a` → `C:\`, `\\srv\frei\x` → `\\srv\frei\`; nil for a path without drive or share.
+    public static func windowsVolumeRoot(_ path: String) -> String? {
+        let native = windowsNativePath(path)
+        if hasDrivePrefix(native, separatorRequired: true) { return String(native.prefix(2)) + "\\" }
+        guard isNetworkPath(native) else { return nil }
+        let parts = native.split(separator: "\\", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return nil }
+        return "\\\\\(parts[0])\\\(parts[1])\\"
+    }
+
     // MARK: - Windows details
 
     /// A drive letter and `:` at the start (`C:`); with `separatorRequired` followed by `\` or `/`.
