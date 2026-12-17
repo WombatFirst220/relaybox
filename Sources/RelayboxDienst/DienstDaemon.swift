@@ -5,7 +5,9 @@ import RelayboxCore
 /// its name, and writes its sign of life into the pool (`<Pool>/dienst/<Name>/status.json`) at the start, on every
 /// change of state and otherwise every 5 minutes. Every 30 seconds it catches up what earlier runs owe the pool, tidies
 /// its logs and – one run at a time – builds the next released item (`DienstQueue`, `DienstRun`). It runs in the
-/// foreground until it is ended.
+/// foreground until it is ended (`terminate`, SIGTERM): a running build is stopped, its intermediate state kept and the
+/// run file left `wartet` for the next start, which takes it up first (`DienstRun.resume`). While the pool can't be
+/// reached (or was moved) no new run begins.
 public final class DienstDaemon: @unchecked Sendable {
     public static let lockFileName = "dienst.lock"
     public static let instanceFileName = "instanz"
@@ -39,6 +41,12 @@ public final class DienstDaemon: @unchecked Sendable {
     private var running: DienstStatus.Running?
     /// The last run's error sentence, for the sign of life.
     private var lastError: String?
+    /// The dienst is being ended: no new run, a running one is stopped.
+    private var terminating = false
+    /// The runner of `run` (to stop it from the signal handler).
+    private var activeRunner: DienstRun?
+    /// The sentence why the pool can't be used, said once in the log (nil: reachable).
+    private var poolProblem: String?
 
     /// Why the dienst can't start – each with the sentence for the terminal.
     public enum StartProblem: Error, Equatable {
@@ -140,8 +148,31 @@ public final class DienstDaemon: @unchecked Sendable {
 
     /// The queue of this dienst (claims items; the run is `runner`).
     public func queue(clock: @escaping () -> Date, sleep: @escaping (TimeInterval) -> Void) -> DienstQueue {
-        DienstQueue(name: name, projects: config.projects, pool: pool, journal: journal, limit: limit,
-                    settleSeconds: config.settleSeconds, clock: clock, sleep: sleep, config: config)
+        let programs = self.programs
+        return DienstQueue(name: name, projects: config.projects, pool: pool, journal: journal, limit: limit,
+                           settleSeconds: config.settleSeconds, clock: clock, sleep: sleep, config: config,
+                           signedOut: { drive in
+                               guard let program = DienstLoginProgram(rawValue: drive.cliSlug) else { return false }
+                               if case .loggedOut = program.state(programs: programs) { return true }
+                               return false
+                           })
+    }
+
+    /// Ends the dienst cleanly (SIGTERM, Ctrl-C): no new run; a running build stops its AI, keeps the intermediate
+    /// state and leaves its run file `wartet` for the next start. `run` returns once that is done.
+    public func terminate() {
+        stateLock.lock()
+        terminating = true
+        let runner = activeRunner
+        stateLock.unlock()
+        runner?.requestStop(.terminating)
+    }
+
+    /// True after `terminate`.
+    public var isTerminating: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return terminating
     }
 
     /// The build of a claimed item: build, review, upload, close. Every change of phase writes the sign of life.
@@ -194,6 +225,16 @@ public final class DienstDaemon: @unchecked Sendable {
                     log: (String) -> Void) {
         let queue = self.queue(clock: now, sleep: sleep)
         let runner = self.runner(clock: now)
+        stateLock.lock()
+        activeRunner = runner
+        let stopNow = terminating
+        stateLock.unlock()
+        if stopNow { runner.requestStop(.terminating) }
+        defer {
+            stateLock.lock()
+            activeRunner = nil
+            stateLock.unlock()
+        }
         var last: Date?
         var polled: Date?
         while true {
@@ -209,35 +250,74 @@ public final class DienstDaemon: @unchecked Sendable {
                     last = now()
                 }
             }
-            if shouldStop() { break }
+            if shouldStop() || isTerminating { break }
             sleep(1)
         }
     }
 
-    /// One round of work: catch up what earlier runs owe the pool, tidy the logs, then build the next released item
-    /// (if any) to its end. True when a run took place (the sign of life was written along the way).
+    /// One round of work: nothing while the pool can't be reached; else catch up what earlier runs owe the pool, take up
+    /// runs a former process left behind (`DienstRun.resume`), tidy the logs, then build the next released item (if
+    /// any) to its end. True when a run took place (the sign of life was written along the way).
     @discardableResult
     func work(queue: DienstQueue, runner: DienstRun, now: () -> Date, log: (String) -> Void) -> Bool {
+        guard !isTerminating else { return false }
+        if let problem = poolUnreachable() {
+            stateLock.lock()
+            let said = poolProblem == problem
+            poolProblem = problem
+            lastError = problem
+            stateLock.unlock()
+            if !said { log("\(problem) Es beginnt kein neuer Lauf.") }
+            return false
+        }
+        stateLock.lock()
+        if poolProblem != nil, lastError == poolProblem { lastError = nil }
+        poolProblem = nil
+        stateLock.unlock()
         runner.catchUp()
+        var ran = false
+        for stale in runner.staleRuns(projects: config.projects) where !isTerminating {
+            let tag = pool.loadItem(id: stale.record.itemID, project: stale.project)?.tag ?? stale.record.itemID
+            guard let outcome = runner.resume(project: stale.project, record: stale.record) else { continue }
+            finished(outcome, tag: tag, project: stale.project, now: now, log: log)
+            ran = true
+        }
         DienstRunJournal.cleanUp(data: data, now: now())
-        guard let claim = queue.next(now: now()) else { return false }
+        guard !isTerminating, let claim = queue.next(now: now()) else { return ran }
         log("\(claim.item.tag) (\(claim.project)): Bau beginnt mit \(claim.drive.label).")
-        let outcome = runner.run(claim)
+        finished(runner.run(claim), tag: claim.item.tag, project: claim.project, now: now, log: log)
+        return true
+    }
+
+    /// After a run: the error for the sign of life, the line for the terminal, the sign of life.
+    private func finished(_ outcome: DienstRun.Outcome, tag: String, project: String, now: () -> Date, log: (String) -> Void) {
         stateLock.lock()
         running = nil
         switch outcome {
         case .built: lastError = nil
         case .failed(let sentence): lastError = sentence
+        case .interrupted: break
         }
         stateLock.unlock()
         switch outcome {
         case .built(let built):
-            log("\(claim.item.tag) (\(claim.project)): Zweig \(built.branch) hochgeladen" + (built.proposal.map { ", Vorschlag \($0)" } ?? "") + ".")
-        case .failed(let sentence):
-            log("\(claim.item.tag) (\(claim.project)): \(sentence)")
+            log("\(tag) (\(project)): Zweig \(built.branch) hochgeladen" + (built.proposal.map { ", Vorschlag \($0)" } ?? "") + ".")
+        case .failed(let sentence), .interrupted(let sentence):
+            log("\(tag) (\(project)): \(sentence)")
         }
         heartbeat(now: now())
-        return true
+    }
+
+    /// Why the pool can't be used for a new run right now (not reachable, not loaded, moved); nil when it can.
+    func poolUnreachable() -> String? {
+        let root = pool.rootURL
+        do {
+            guard try PoolFile.folderExists(root) else { return "Der Pool-Ordner ist gerade nicht erreichbar." }
+            try PoolFile.probe(root)
+        } catch {
+            return "Der Pool-Ordner ist gerade nicht erreichbar."
+        }
+        return pool.writeProblem()
     }
 
     /// Lets go of the lock.

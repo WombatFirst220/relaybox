@@ -39,7 +39,8 @@ products.append(.executable(name: "rb-dienst", targets: ["rb-dienst"]))
 targets += [
     .target(name: "RelayboxDienst", dependencies: ["RelayboxCore"], path: "Sources/RelayboxDienst"),
     .executableTarget(name: "rb-dienst", dependencies: ["RelayboxDienst"], path: "Sources/rb-dienst"),
-    .testTarget(name: "RelayboxDienstTests", dependencies: ["RelayboxDienst"], path: "Tests/RelayboxDienstTests"),
+    // `rb-dienst` itself: built before the tests, one of them ends a real `rb-dienst start` with SIGTERM
+    .testTarget(name: "RelayboxDienstTests", dependencies: ["RelayboxDienst", "rb-dienst"], path: "Tests/RelayboxDienstTests"),
 ]
 #endif
 

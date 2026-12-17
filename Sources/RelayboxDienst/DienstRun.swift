@@ -47,6 +47,14 @@ import RelayboxCore
 /// the review's summary); otherwise only the branch (enough for TFS/Azure DevOps Server). Closing: `[dienst:fertig:…]`,
 /// the run file goes, the working copy goes back to the base.
 ///
+/// Stopping (RF-59): while `run` goes on, a watcher reads the item every 30 seconds; `[dienst:stopp:<Dienst>]` after the
+/// start (rb, the app, the web page) ends the AI with its whole process group (`Shell.cancel(group:)`), the intermediate
+/// state is kept (park ref on the server, else a local rescue branch – the note says where) and the item gets
+/// `[dienst:abgebrochen:<Dienst>] …`. When the dienst itself is ended (SIGTERM), the run file goes back to `wartet` with
+/// one attempt more (`.interrupted`). Runs a former process left behind are taken up again (`staleRuns`, `resume`): one
+/// that stood in `bauen` or `pruefen` starts once more from the beginning, `hochladen` is repeated, `ausliefern` never;
+/// after the second interruption the item gets `[dienst:fehler:<Dienst>] Der Bau wurde zweimal unterbrochen. …`.
+///
 /// AIs and models (RF-84, `DienstDrives`): the builder and its model come with the claim (`dienst.json` → the project's
 /// AI roles and models in the dienst's pool → all projects → the AI's own default); the reviewer's model follows the
 /// reviewer that really runs. Each goes to its AI as an argument of its own; a broken name or one `MODELLE_ERLAUBT`
@@ -117,9 +125,25 @@ public final class DienstRun: @unchecked Sendable {
 
     public enum Outcome: Equatable, Sendable {
         case built(Built)
-        /// The run ended; the sentence went to the item as `[dienst:fehler:<Dienst>] …`.
+        /// The run ended; the sentence went to the item as `[dienst:fehler:<Dienst>] …` (or `[dienst:abgebrochen:…]`).
         case failed(String)
+        /// The dienst was ended while it built (SIGTERM): the run file waits (`wartet`, one attempt more) for the next
+        /// start; the sentence is for the terminal only.
+        case interrupted(String)
     }
+
+    /// Why a run is being stopped.
+    public enum StopReason: Equatable, Sendable {
+        /// `[dienst:stopp:<Dienst>]` at the item (rb, the app, the web page): the run ends with `[dienst:abgebrochen:…]`.
+        case requested
+        /// The dienst itself is being ended (SIGTERM, Ctrl-C): the run waits for the next start.
+        case terminating
+    }
+
+    /// How often the item is read while a run goes on (stop asked for?) and the sign of life written.
+    public static let watchInterval: TimeInterval = 30
+    /// A run that was interrupted this often (crash, SIGTERM) isn't started again without a new release.
+    public static let maxAttempts = 2
 
     public let name: String
     public let config: DienstConfig
@@ -139,13 +163,23 @@ public final class DienstRun: @unchecked Sendable {
     let gitHubCLI: GitHubCLI?
     /// Told at every change of phase (nil: the run has ended) – the daemon writes its sign of life then.
     let phaseChanged: (DienstStatus.Running?) -> Void
+    let watchInterval: TimeInterval
+    let stateLock = NSLock()
+    /// Held while the run file is written or removed.
+    let recordLock = NSLock()
+    var stopValue: StopReason?
+    /// The run file as last written (the watcher renews its sign of life).
+    var currentRecord: (project: String, record: DienstRunRecord)?
+    /// Where the intermediate state went the last time it was kept (named in `[dienst:abgebrochen:…]`).
+    var lastKept: Kept?
 
     public init(name: String, config: DienstConfig, pool: TaskPool, data: URL, programs: DienstPrograms,
                 clock: @escaping () -> Date = Date.init, isShared: ((String) -> Bool)? = nil,
                 carry: ((String) -> Void)? = nil, aiRun: @escaping AIRun = DienstRun.loggedAIRun,
                 environment: [String: String] = ProcessInfo.processInfo.environment, calendar: Calendar = .current,
                 accessCode: String? = nil, gitHub: GitHubCLI? = nil,
-                phaseChanged: @escaping (DienstStatus.Running?) -> Void = { _ in }) {
+                phaseChanged: @escaping (DienstStatus.Running?) -> Void = { _ in },
+                watchInterval: TimeInterval = DienstRun.watchInterval) {
         self.name = name
         self.config = config
         self.pool = pool
@@ -153,7 +187,14 @@ public final class DienstRun: @unchecked Sendable {
         self.programs = programs
         self.clock = clock
         self.isShared = isShared ?? DienstQueue.sharedCheck(pool: pool)
-        self.carry = carry ?? DienstQueue.carrier(pool: pool)
+        // the watcher carries too: one carrying at a time
+        let carrying = NSLock()
+        let carryOnce = carry ?? DienstQueue.carrier(pool: pool)
+        self.carry = { project in
+            carrying.lock()
+            defer { carrying.unlock() }
+            carryOnce(project)
+        }
         self.aiRun = aiRun
         self.environment = environment
         self.calendar = calendar
@@ -161,6 +202,7 @@ public final class DienstRun: @unchecked Sendable {
                                                  accessCode: accessCode)
         self.gitHubCLI = gitHub
         self.phaseChanged = phaseChanged
+        self.watchInterval = watchInterval
     }
 
     // MARK: The run
@@ -168,13 +210,31 @@ public final class DienstRun: @unchecked Sendable {
     /// The whole run of `claim`: build, review, upload, close (`[dienst:fertig:…]`, run file gone, working copy on the
     /// base) – or the failure note.
     public func run(_ claim: DienstQueue.Claim) -> Outcome {
+        beginRun(claim)
+        let watcher = RunWatcher(interval: watchInterval) { [self] in watch(claim) }
+        defer {
+            watcher.stop()
+            stateLock.lock()
+            currentRecord = nil
+            stateLock.unlock()
+        }
+        watch(claim)
         let outcome = buildAndReview(claim)
         guard case .built(let built) = outcome else { return outcome }
+        if stopReason == .requested {
+            // stopped after the review: nothing is uploaded (when the dienst is being ended, the short upload still
+            // runs – interrupted by SIGKILL it is repeated at the next start)
+            let journal = DienstRunJournal.load(folder: built.journal)
+            secureIntermediate(in: URL(fileURLWithPath: built.folder), branch: built.branch, journal: journal)
+            return fail("Bauen abgebrochen.", claim: claim, journal: journal, cancelled: true)
+        }
         return upload(built, claim: claim)
     }
 
     /// The build of `claim` up to the local commit and its review – nothing is uploaded, the run file stays.
     public func buildAndReview(_ claim: DienstQueue.Claim) -> Outcome {
+        // an earlier stop (also of another runner – the cancel group is the whole program's) no longer counts
+        if stopReason == nil { Shell.resetCancel(group: Self.cancelGroup) }
         let project = claim.project
         let item = claim.item
         var record = claim.record
@@ -183,10 +243,23 @@ public final class DienstRun: @unchecked Sendable {
         guard let folder = DienstRunJournal.folder(data: data, project: project, run: runName) else {
             return fail("Für diesen Lauf lässt sich kein Protokoll-Ordner anlegen.", claim: claim, journal: nil)
         }
-        let journal = DienstRunJournal(folder: folder, entry: DienstRunJournal.Entry(
-            lauf: runName, projekt: project, vorhaben: item.id, kennung: item.tag, dienst: name, bauKI: claim.drive.cliSlug,
-            bauModell: claim.model?.value, versuch: record.attempt, begonnen: started,
-            phase: DienstRunRecord.Phase.vorbereiten.rawValue, schritte: [], notizen: []))
+        let journal: DienstRunJournal
+        if let earlier = DienstRunJournal.load(folder: folder) {
+            // the same run once more (after an interruption): its steps and owed notes stay
+            journal = earlier
+            journal.update { entry in
+                entry.versuch = record.attempt
+                entry.ergebnis = nil
+                entry.fehler = nil
+                entry.bauKI = claim.drive.cliSlug
+                entry.bauModell = claim.model?.value
+            }
+        } else {
+            journal = DienstRunJournal(folder: folder, entry: DienstRunJournal.Entry(
+                lauf: runName, projekt: project, vorhaben: item.id, kennung: item.tag, dienst: name, bauKI: claim.drive.cliSlug,
+                bauModell: claim.model?.value, versuch: record.attempt, begonnen: started,
+                phase: DienstRunRecord.Phase.vorbereiten.rawValue, schritte: [], notizen: []))
+        }
 
         // checked before anything is cloned: identity for the commits, the AI ready to build
         guard let gitName = config.gitName, let gitEmail = config.gitEmail else {
@@ -482,9 +555,14 @@ public final class DienstRun: @unchecked Sendable {
         }
         switch program.state(programs: programs) {
         case .notInstalled: return notReady("nicht installiert")
-        case .loggedOut: return notReady("nicht angemeldet (rb-dienst anmelden \(program.rawValue))")
+        case .loggedOut: return .failure(DienstRunProblem(Self.signedOutSentence(drive, dienst: name)))
         case .loggedIn: return .success(path)
         }
+    }
+
+    /// `<KI-Label> ist auf „<Dienst>“ nicht mehr angemeldet.` – checked before every run (RF-59).
+    public static func signedOutSentence(_ drive: DriveKind, dienst: String) -> String {
+        "\(drive.label) ist auf „\(dienst)“ nicht mehr angemeldet."
     }
 
     // MARK: Preparing
@@ -639,7 +717,7 @@ public final class DienstRun: @unchecked Sendable {
         return candidate
     }
 
-    private func exists(_ ref: String, in folder: URL) -> Bool {
+    func exists(_ ref: String, in folder: URL) -> Bool {
         git(["rev-parse", "--verify", "--quiet", ref], in: folder).ok
     }
 
@@ -660,16 +738,7 @@ public final class DienstRun: @unchecked Sendable {
             let push = git(["push", "-q", "origin", "HEAD:\(ref)"], in: folder, timeout: 120)
             if push.ok, !push.timedOut { return .success(.parked(ref)) }
         }
-        let stamp = Self.stampFormatter(calendar).string(from: clock())
-        var rescueBranch = Self.rescuePrefix + stamp
-        var n = 1
-        while exists("refs/heads/\(rescueBranch)", in: folder) {
-            n += 1
-            rescueBranch = "\(Self.rescuePrefix)\(stamp)-\(n)"
-        }
-        let made = git(["branch", rescueBranch, "HEAD"], in: folder)
-        guard made.ok else { return .failure(DienstRunProblem(reasonText(made))) }
-        return .success(.localBranch(rescueBranch))
+        return makeRescueBranch(in: folder).map { .localBranch($0) }
     }
 
     /// Removes local rescue branches whose time in the name lies more than 30 days back.
@@ -835,20 +904,64 @@ public final class DienstRun: @unchecked Sendable {
         }
     }
 
+    /// Where an intermediate state was kept.
+    enum Kept: Equatable {
+        /// On the server under the dienst's park ref.
+        case parked(String)
+        /// Only here, in a local rescue branch (the server refused or wasn't reachable).
+        case localBranch(String)
+        /// It couldn't be committed – it lies in the working copy as it is.
+        case notSaved
+    }
+
     /// Commits what is left in the working copy on the run's branch and uploads it to the dienst's park ref (never
-    /// with `--force`); when that doesn't work, the local branch holds it.
-    func secureIntermediate(in folder: URL, branch: String, journal: DienstRunJournal) {
+    /// with `--force`); when that doesn't work, a local rescue branch `relaybox/dienst/rettung-<Zeit>` holds it (as in
+    /// preparing). Says where it went (also to the journal and to `[dienst:abgebrochen:…]`).
+    @discardableResult
+    func secureIntermediate(in folder: URL, branch: String, journal: DienstRunJournal?) -> Kept {
+        let kept = keep(in: folder, branch: branch)
+        stateLock.lock()
+        lastKept = kept
+        stateLock.unlock()
+        journal?.update { entry in
+            switch kept {
+            case .parked(let ref): entry.rettung = ref
+            case .localBranch(let rescue): entry.rettung = rescue
+            case .notSaved: entry.rettung = "nicht gesichert"
+            }
+        }
+        return kept
+    }
+
+    private func keep(in folder: URL, branch: String) -> Kept {
         let status = git(["status", "--porcelain"] + GitSync.pathspecWithoutBacklog, in: folder)
         if status.ok, !status.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard stageAll(in: folder).ok,
                   git(["commit", "-q", "--no-verify", "-m", "relaybox: Zwischenstand (\(name))"], in: folder).ok else {
-                journal.update { $0.rettung = "nicht gesichert" }
-                return
+                return .notSaved
             }
         }
         let ref = GitSync.parkRef(machine: name, branch: branch)
         let push = git(["push", "-q", "origin", "HEAD:\(ref)"], in: folder, timeout: 120)
-        journal.update { $0.rettung = push.ok && !push.timedOut ? ref : branch }
+        if push.ok, !push.timedOut { return .parked(ref) }
+        switch makeRescueBranch(in: folder) {
+        case .success(let rescue): return .localBranch(rescue)
+        case .failure: return .localBranch(branch)
+        }
+    }
+
+    /// A local branch `relaybox/dienst/rettung-<JJJJMMTT-HHMMSS>` (`-2` … when taken) at `HEAD`.
+    func makeRescueBranch(in folder: URL) -> Result<String, DienstRunProblem> {
+        let stamp = Self.stampFormatter(calendar).string(from: clock())
+        var rescueBranch = Self.rescuePrefix + stamp
+        var n = 1
+        while exists("refs/heads/\(rescueBranch)", in: folder) {
+            n += 1
+            rescueBranch = "\(Self.rescuePrefix)\(stamp)-\(n)"
+        }
+        let made = git(["branch", rescueBranch, "HEAD"], in: folder)
+        guard made.ok else { return .failure(DienstRunProblem(reasonText(made))) }
+        return .success(rescueBranch)
     }
 
     // MARK: Uploading and closing (RF-58c)
@@ -1051,7 +1164,13 @@ public final class DienstRun: @unchecked Sendable {
         return reason
     }
 
-    private func writeRecord(_ record: DienstRunRecord, project: String) {
+    func writeRecord(_ record: DienstRunRecord, project: String) {
+        // one writer at a time: the watcher never puts back an older phase or a file that was just removed
+        recordLock.lock()
+        defer { recordLock.unlock() }
+        stateLock.lock()
+        currentRecord = (project, record)
+        stateLock.unlock()
         phaseChanged(DienstStatus.Running(project: project, item: record.itemID, phase: record.phaseValue ?? ""))
         do {
             try pool.writeDienstRun(record, project: project)
@@ -1063,7 +1182,7 @@ public final class DienstRun: @unchecked Sendable {
 
     /// Appends `text` (blackened by `LogRedaction`) to the item; kept in the journal as owed when the pool can't be
     /// written – and so is every later note of the run, so they reach the item in their order (`catchUp`).
-    private func note(_ text: String, claim: DienstQueue.Claim, journal: DienstRunJournal?) {
+    func note(_ text: String, claim: DienstQueue.Claim, journal: DienstRunJournal?) {
         let date = clock()
         let clean = LogRedaction.clean(text, secrets: secrets)
         let owedBefore = journal?.entry.notizen.contains { !$0.geschrieben } ?? false
@@ -1077,7 +1196,12 @@ public final class DienstRun: @unchecked Sendable {
     }
 
     /// Takes the run file out of the pool; when that doesn't work (moved away, not readable) the journal keeps it owed.
-    private func removeRunFile(claim: DienstQueue.Claim, journal: DienstRunJournal?) {
+    func removeRunFile(claim: DienstQueue.Claim, journal: DienstRunJournal?) {
+        recordLock.lock()
+        defer { recordLock.unlock() }
+        stateLock.lock()
+        currentRecord = nil
+        stateLock.unlock()
         let owedNotes = journal?.entry.notizen.contains { !$0.geschrieben } ?? false
         let removed = !owedNotes && (try? pool.removeDienstRun(itemID: claim.item.id, dienst: name, project: claim.project)) != nil
         journal?.update { $0.laufDateiOffen = removed ? nil : true }
@@ -1087,17 +1211,65 @@ public final class DienstRun: @unchecked Sendable {
 
     /// Ends the run: `[dienst:fehler:<Dienst>] <sentence>` into the item, the run file out of the pool.
     /// A run that was stopped from outside (`Shell.cancel(group:)`) gets `[dienst:abgebrochen:<Dienst>] …` instead.
-    private func fail(_ sentence: String, claim: DienstQueue.Claim, journal: DienstRunJournal?,
+    func fail(_ sentence: String, claim: DienstQueue.Claim, journal: DienstRunJournal?,
                       cancelled: Bool = false) -> Outcome {
-        let sentence = LogRedaction.clean(sentence, secrets: secrets)
+        if cancelled, stopReason == .terminating { return interrupt(claim: claim, journal: journal) }
+        let marker = cancelled ? cancelledMarker() : DienstMarker.failed(dienst: name, sentence: sentence)
+        let sentence = LogRedaction.clean(cancelled ? Self.markerRest(marker) : sentence, secrets: secrets)
         journal?.finishStep(sentence, at: clock())
         journal?.update { entry in
             entry.ergebnis = cancelled ? "abgebrochen" : "fehler"
             entry.fehler = sentence
         }
-        note(cancelled ? DienstMarker.cancelled(dienst: name) : DienstMarker.failed(dienst: name, sentence: sentence),
-             claim: claim, journal: journal)
+        note(marker, claim: claim, journal: journal)
         removeRunFile(claim: claim, journal: journal)
         return .failed(sentence)
+    }
+
+    /// The text of a note after its marker.
+    static func markerRest(_ marker: String) -> String {
+        guard marker.hasPrefix("["), let end = marker.firstIndex(of: "]") else { return marker }
+        return marker[marker.index(after: end)...].trimmingCharacters(in: .whitespaces)
+    }
+
+    /// `[dienst:abgebrochen:<Dienst>] Bauen abgebrochen. Der Zwischenstand ist gesichert (<wo>).` – where it lies as
+    /// the last `secureIntermediate` said.
+    func cancelledMarker() -> String {
+        stateLock.lock()
+        let kept = lastKept
+        stateLock.unlock()
+        switch kept {
+        case .parked(let ref):
+            return DienstMarker.text(.abgebrochen, dienst: name,
+                                     "Bauen abgebrochen. Der Zwischenstand ist gesichert (auf dem Server unter \(ref)).")
+        case .localBranch(let branch):
+            return DienstMarker.text(.abgebrochen, dienst: name,
+                                     "Bauen abgebrochen. Der Zwischenstand ist gesichert (nur auf „\(name)“ im lokalen Zweig \(branch)).")
+        case .notSaved:
+            return DienstMarker.text(.abgebrochen, dienst: name,
+                                     "Bauen abgebrochen. Der Zwischenstand ließ sich nicht sichern; er liegt im Arbeitsordner auf „\(name)“.")
+        case nil:
+            return DienstMarker.cancelled(dienst: name)
+        }
+    }
+
+    /// The dienst is being ended: the run file goes back to `wartet` with one attempt more – the next start takes it
+    /// up again (`resume`). Nothing is written to the item.
+    func interrupt(claim: DienstQueue.Claim, journal: DienstRunJournal?) -> Outcome {
+        stateLock.lock()
+        var record = currentRecord?.record ?? claim.record
+        stateLock.unlock()
+        record.phaseValue = DienstRunRecord.Phase.wartet.rawValue
+        record.attempt += 1
+        record.heartbeat = clock()
+        writeRecord(record, project: claim.project)
+        journal?.finishStep("unterbrochen", at: clock())
+        journal?.update { entry in
+            entry.ergebnis = "unterbrochen"
+            entry.phase = DienstRunRecord.Phase.wartet.rawValue
+            entry.versuch = record.attempt
+        }
+        phaseChanged(nil)
+        return .interrupted("Der Dienst wurde beendet; \(claim.item.tag) wird beim nächsten Start noch einmal gebaut.")
     }
 }

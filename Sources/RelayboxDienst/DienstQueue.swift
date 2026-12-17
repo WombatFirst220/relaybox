@@ -43,6 +43,9 @@ public final class DienstRunLimit: @unchecked Sendable {
 /// note `[dienst:pause:<Dienst>] …` once per day and limit – the release stays, tomorrow (or after the limit was
 /// raised) it is built without a new release.
 ///
+/// An AI that is installed but no longer signed in isn't claimed with: the item gets `[dienst:fehler:<Dienst>] <KI-Label>
+/// ist auf „<Dienst>“ nicht mehr angemeldet.` and no run begins (RF-59).
+///
 /// Claiming: the run file with phase `wartet` is written, then the dienst waits `SETZZEIT_SEK` and reads again. When
 /// another dienst's claim lies there, a person (another machine) started building after the release, or the release
 /// was taken back or a stop asked for, the dienst withdraws (deletes its file, writes no note). Otherwise
@@ -87,11 +90,14 @@ public final class DienstQueue: @unchecked Sendable {
     let carry: (String) -> Void
     /// The local configuration – for `MODELLE_ERLAUBT`.
     let config: DienstConfig
+    /// True when the AI is installed here but no longer signed in – asked before every claim (RF-59).
+    let signedOut: (DriveKind) -> Bool
 
     public init(name: String, projects: [String], pool: TaskPool, journal: DienstJournal, limit: DienstRunLimit,
                 settleSeconds: Int, clock: @escaping () -> Date = Date.init,
                 sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
-                isShared: ((String) -> Bool)? = nil, carry: ((String) -> Void)? = nil, config: DienstConfig = DienstConfig()) {
+                isShared: ((String) -> Bool)? = nil, carry: ((String) -> Void)? = nil, config: DienstConfig = DienstConfig(),
+                signedOut: @escaping (DriveKind) -> Bool = { _ in false }) {
         self.name = name
         self.projects = projects
         self.pool = pool
@@ -103,6 +109,7 @@ public final class DienstQueue: @unchecked Sendable {
         self.isShared = isShared ?? Self.sharedCheck(pool: pool)
         self.carry = carry ?? Self.carrier(pool: pool)
         self.config = config
+        self.signedOut = signedOut
     }
 
     /// Whether `project` keeps its backlog in the project's repository (shared backlog).
@@ -234,6 +241,14 @@ public final class DienstQueue: @unchecked Sendable {
         case .success(let chosen):
             drive = chosen.drive
             model = chosen.model
+        }
+        if signedOut(drive) {
+            // no run: the item says why (a new release builds once the AI is signed in again)
+            let sentence = DienstRun.signedOutSentence(drive, dienst: name)
+            let note = ItemNote(date: clock(), machine: name, text: DienstMarker.failed(dienst: name, sentence: sentence))
+            _ = try? pool.update(id: candidate.item.id, project: project) { $0.notes.append(note) }
+            if shared { carry(project) }
+            return nil
         }
         let started = clock()
         var record = DienstRunRecord(itemID: candidate.item.id, dienst: name, run: Self.runName(started, tag: candidate.item.tag),

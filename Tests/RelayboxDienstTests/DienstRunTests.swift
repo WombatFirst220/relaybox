@@ -19,7 +19,7 @@ final class DienstRunTests: XCTestCase {
         bin = scratch.root.appendingPathComponent("bin")
         aiLog = scratch.root.appendingPathComponent("ki-aufrufe.log")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        for name in ["claude", "codex", "agy"] { try writeStub(name) }
+        for name in ["claude", "codex", "agy", "copilot", "gemini"] { try writeStub(name) }
         try writeGitHubStub()
         // git sees an empty global configuration: no identity, settings or signing of the machine running the tests
         let emptyConfig = scratch.root.appendingPathComponent("gitconfig-leer")
@@ -58,7 +58,8 @@ final class DienstRunTests: XCTestCase {
     /// (`KI_TEST_DATEI` – its content names the build round, so a rework changes it), commit it (`KI_TEST_COMMIT=ja`),
     /// dump its environment (`KI_TEST_UMGEBUNG`), name a folder (`KI_TEST_ORDNER`, default the working folder), answer
     /// like claude with a `subtype` (`KI_TEST_SUBTYPE`) and end with `KI_TEST_EXIT`; from the second build on
-    /// `KI_TEST_NACHBESSERN=nichts` changes nothing.
+    /// `KI_TEST_NACHBESSERN=nichts` changes nothing; the first build sleeps `KI_TEST_SCHLAF` seconds after writing its
+    /// file (and says so in `<log>.schlaeft`).
     private func writeStub(_ name: String) throws {
         let script = """
         #!/bin/bash
@@ -82,6 +83,7 @@ final class DienstRunTests: XCTestCase {
         if [ -n "$KI_TEST_DATEI" ] && { [ "$b" = 1 ] || [ "$KI_TEST_NACHBESSERN" != nichts ]; }; then
           printf 'von %s, Bau %s\\n' "$NAME" "$b" > "$KI_TEST_DATEI"
         fi
+        if [ -n "$KI_TEST_SCHLAF" ] && [ "$b" = 1 ]; then echo "schlaeft" > "$KI_TEST_LOG.schlaeft"; sleep "$KI_TEST_SCHLAF"; fi
         if [ "$KI_TEST_COMMIT" = ja ]; then git add -A && git commit -q -m "KI: Regenmesser" || exit 9; fi
         ordner=${KI_TEST_ORDNER:-$PWD}
         case "$NAME" in
@@ -115,10 +117,11 @@ final class DienstRunTests: XCTestCase {
 
     private var pool: TaskPool { scratch.taskPool(machine: "bauserver") }
 
-    private func runner(aiRun: DienstRun.AIRun? = nil, accessCode: String? = nil) -> DienstRun {
+    private func runner(aiRun: DienstRun.AIRun? = nil, accessCode: String? = nil,
+                        watchInterval: TimeInterval = DienstRun.watchInterval) -> DienstRun {
         DienstRun(name: "bauserver", config: config, pool: pool, data: scratch.data, programs: programs,
                   isShared: { _ in false }, carry: { _ in }, aiRun: aiRun ?? DienstRun.loggedAIRun,
-                  environment: dienstEnvironment, accessCode: accessCode)
+                  environment: dienstEnvironment, accessCode: accessCode, watchInterval: watchInterval)
     }
 
     /// A stub of `gh`: logs like the AI stubs; `--version` and `auth status` answer (signed out with
@@ -1143,5 +1146,384 @@ final class DienstRunTests: XCTestCase {
         XCTAssertEqual(status.runsToday, 1)
         XCTAssertFalse(daemon.work(queue: daemon.queue(clock: Date.init, sleep: { _ in }), runner: runner, now: Date.init,
                                    log: { lines.append($0) }), "nothing left to build")
+    }
+}
+
+// MARK: Stopping, time limits, restarts (RF-59)
+
+extension DienstRunTests {
+    private var branchPrefix: String { "relaybox/dienst/" }
+
+    /// The commit under `ref` in the bare repository (empty: none).
+    private func serverRef(_ ref: String) -> String {
+        String(git(["ls-remote", remote.path, ref], in: scratch.root).prefix(40))
+    }
+
+    /// The content of `file` in `ref` of the bare repository.
+    private func serverFile(_ ref: String, _ file: String) -> String {
+        git(["--git-dir", remote.path, "show", "\(ref):\(file)"], in: scratch.root)
+    }
+
+    private func runRecord(_ claim: DienstQueue.Claim) throws -> DienstRunRecord? {
+        try pool.dienstRuns(project: "wetterstation").first { $0.itemID == claim.item.id }
+    }
+
+    /// Waits (at most 30 s) until the sleeping stub has started its build.
+    private func waitForTheSleepingBuild() -> Bool {
+        let marker = aiLog.path + ".schlaeft"
+        let end = Date().addingTimeInterval(30)
+        while Date() < end {
+            if FileManager.default.fileExists(atPath: marker) { return true }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return false
+    }
+
+    /// In the background: once the stub sleeps, `action` runs.
+    private func whenTheBuildSleeps(_ action: @escaping @Sendable () -> Void) -> XCTestExpectation {
+        let done = expectation(description: "Aktion während des Baus")
+        let marker = aiLog.path + ".schlaeft"
+        DispatchQueue.global().async {
+            let end = Date().addingTimeInterval(30)
+            while Date() < end, !FileManager.default.fileExists(atPath: marker) { Thread.sleep(forTimeInterval: 0.1) }
+            action()
+            done.fulfill()
+        }
+        return done
+    }
+
+    private static func writeStopNote(_ itemID: String, poolPath: String, state: URL) {
+        let person = TaskPool(poolPath: poolPath, machineName: "buero-mac", stateDir: state)
+        let note = ItemNote(date: Date(), machine: "buero-mac", text: DienstMarker.stop(dienst: "bauserver"))
+        _ = try? person.update(id: itemID, project: "wetterstation") { $0.notes.append(note) }
+    }
+
+    func testABuildOverTheTimeLimitEndsWithTheIntermediateStateKept() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_SCHLAF"] = "20"
+        let claim = try claimed("Regenmesser")
+        // the time limit of the configuration (60 minutes) is named; the stub is ended after one second
+        let short: DienstRun.AIRun = { executable, arguments, cwd, environment, log, timeout in
+            DienstRun.loggedAIRun(executable, arguments, cwd, environment, log, log.lastPathComponent == "bauen.log" ? 1 : timeout)
+        }
+        let started = Date()
+        guard case .failed(let sentence) = runner(aiRun: short).run(claim) else { return XCTFail("the run must fail") }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15)
+        XCTAssertEqual(sentence, "Das Bauen hat länger als 60 Minuten gedauert und wurde beendet. Der Zwischenstand ist gesichert.")
+        XCTAssertEqual(notes(claim).last, DienstMarker.failed(dienst: "bauserver", sentence: sentence))
+        let ref = GitSync.parkRef(machine: "bauserver", branch: branchPrefix + claim.item.tag)
+        XCTAssertFalse(serverRef(ref).isEmpty, "parked on the server")
+        XCTAssertEqual(serverFile(ref, "regen.txt"), "von claude, Bau 1")
+        XCTAssertNil(try runRecord(claim), "the run file is gone")
+    }
+
+    func testAStopNoteEndsTheBuildAndSaysWhereTheIntermediateStateLies() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_SCHLAF"] = "30"
+        let claim = try claimed("Regenmesser")
+        let itemID = claim.item.id
+        let poolPath = scratch.pool.path, state = scratch.state
+        let stop = whenTheBuildSleeps { Self.writeStopNote(itemID, poolPath: poolPath, state: state) }
+        let started = Date()
+        let outcome = runner(watchInterval: 0.2).run(claim)
+        wait(for: [stop], timeout: 5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 20, "the sleeping stub was ended")
+        guard case .failed = outcome else { return XCTFail("expected the end of the run, got \(outcome)") }
+
+        let ref = GitSync.parkRef(machine: "bauserver", branch: branchPrefix + claim.item.tag)
+        XCTAssertEqual(serverFile(ref, "regen.txt"), "von claude, Bau 1", "the intermediate state is on the server")
+        XCTAssertEqual(notes(claim).last, DienstMarker.text(.abgebrochen, dienst: "bauserver",
+                                                            "Bauen abgebrochen. Der Zwischenstand ist gesichert (auf dem Server unter \(ref))."))
+        XCTAssertEqual(DienstState.of(try item(claim)).phase, .abgebrochen("bauserver"))
+        XCTAssertNil(try runRecord(claim))
+        XCTAssertTrue(reviewCalls().isEmpty, "nothing reviewed")
+        XCTAssertTrue(serverBranch(branchPrefix + claim.item.tag).isEmpty, "nothing uploaded")
+    }
+
+    func testAStopWhenTheServerRefusesTheParkRefKeepsALocalRescueBranch() throws {
+        // the server takes no refs of its own (as TFS/Azure DevOps may)
+        let hook = remote.appendingPathComponent("hooks/pre-receive")
+        try Data("#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/relaybox/*) exit 1 ;; esac; done\nexit 0\n".utf8).write(to: hook)
+        try PrivateFiles.setRights(0o755, of: hook)
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_SCHLAF"] = "30"
+        let claim = try claimed("Regenmesser")
+        let itemID = claim.item.id
+        let poolPath = scratch.pool.path, state = scratch.state
+        let stop = whenTheBuildSleeps { Self.writeStopNote(itemID, poolPath: poolPath, state: state) }
+        _ = runner(watchInterval: 0.2).run(claim)
+        wait(for: [stop], timeout: 5)
+
+        let last = try XCTUnwrap(notes(claim).last)
+        let head = "[dienst:abgebrochen:bauserver] Bauen abgebrochen. Der Zwischenstand ist gesichert (nur auf „bauserver“ im lokalen Zweig "
+        XCTAssertTrue(last.hasPrefix(head + DienstRun.rescuePrefix), last)
+        let rescue = String(last.dropFirst(head.count).dropLast(2))
+        XCTAssertEqual(git(["show", "\(rescue):regen.txt"], in: work), "von claude, Bau 1")
+        XCTAssertNil(try runRecord(claim))
+    }
+
+    func testTerminatingTheDienstLeavesTheRunWaitingAndTheNextStartBuildsItAgain() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_SCHLAF"] = "30"
+        let claim = try claimed("Regenmesser")
+        let run = runner()
+        let stop = whenTheBuildSleeps { run.requestStop(.terminating) }
+        let outcome = run.run(claim)
+        wait(for: [stop], timeout: 5)
+        guard case .interrupted = outcome else { return XCTFail("expected an interruption, got \(outcome)") }
+
+        let ref = GitSync.parkRef(machine: "bauserver", branch: branchPrefix + claim.item.tag)
+        XCTAssertEqual(serverFile(ref, "regen.txt"), "von claude, Bau 1", "parked")
+        let record = try XCTUnwrap(try runRecord(claim))
+        XCTAssertEqual(record.phase, .wartet)
+        XCTAssertEqual(record.attempt, 2)
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]"], "the item learns nothing")
+        let journalFolder = try XCTUnwrap(DienstRunJournal.folder(data: scratch.data, project: "wetterstation", run: record.run ?? ""))
+        XCTAssertEqual(DienstRunJournal.load(folder: journalFolder)?.entry.ergebnis, "unterbrochen")
+
+        // the next start: the run is taken up and built from the beginning (the stub no longer sleeps)
+        stubEnvironment["KI_TEST_SCHLAF"] = nil
+        let again = runner()
+        XCTAssertEqual(again.staleRuns(projects: ["wetterstation"]).map(\.record.itemID), [claim.item.id])
+        let result = try built(XCTUnwrap(again.resume(project: "wetterstation", record: record)))
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(notes(claim).last, DienstMarker.finished(dienst: "bauserver", branch: result.branch, proposal: nil))
+        XCTAssertNil(try runRecord(claim))
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: journalFolder))
+        XCTAssertEqual(journal.entry.versuch, 2)
+        XCTAssertEqual(journal.entry.ergebnis, "fertig")
+    }
+
+    /// A crash in `bauen` or `pruefen`: the intermediate state is parked, the run begins once more; after the second
+    /// interruption it ends with a failure and isn't repeated.
+    func testAfterACrashWhileBuildingOrReviewingTheRunBeginsOnceMore() throws {
+        for phase in [DienstRunRecord.Phase.bauen, .pruefen] {
+            try setUpWithError()
+            stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+            stubEnvironment["KI_TEST_SCHLAF"] = "30"
+            let claim = try claimed("Regenmesser \(phase.rawValue)")
+            let run = runner()
+            let stop = whenTheBuildSleeps { run.requestStop(.terminating) }
+            _ = run.run(claim)
+            wait(for: [stop], timeout: 5)
+            // as the crash left it: the run file in the phase, the first attempt, something unsaved in the working copy
+            var record = try XCTUnwrap(try runRecord(claim))
+            record.phaseValue = phase.rawValue
+            record.attempt = 1
+            try pool.writeDienstRun(record, project: "wetterstation")
+            try Data("halb fertig\n".utf8).write(to: work.appendingPathComponent("notiz.txt"))
+
+            stubEnvironment["KI_TEST_SCHLAF"] = nil
+            let result = try built(XCTUnwrap(runner().resume(project: "wetterstation", record: record)), line: #line)
+            let ref = GitSync.parkRef(machine: "bauserver", branch: branchPrefix + claim.item.tag)
+            XCTAssertEqual(serverFile(ref, "notiz.txt"), "halb fertig", "\(phase): parked before the new beginning")
+            XCTAssertTrue(result.uploaded, "\(phase)")
+            XCTAssertEqual(DienstRunJournal.load(folder: result.journal)?.entry.versuch, 2, "\(phase)")
+            XCTAssertNil(try runRecord(claim), "\(phase)")
+        }
+    }
+
+    func testTheSecondInterruptionEndsTheRunWithoutARepeat() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_SCHLAF"] = "30"
+        let claim = try claimed("Regenmesser")
+        let run = runner()
+        let stop = whenTheBuildSleeps { run.requestStop(.terminating) }
+        _ = run.run(claim)
+        wait(for: [stop], timeout: 5)
+        var record = try XCTUnwrap(try runRecord(claim))
+        record.phaseValue = DienstRunRecord.Phase.bauen.rawValue
+        record.attempt = 2
+        try pool.writeDienstRun(record, project: "wetterstation")
+        let buildsBefore = buildCalls().count
+
+        let outcome = runner().resume(project: "wetterstation", record: record)
+        XCTAssertEqual(outcome, .failed("Der Bau wurde zweimal unterbrochen. Der Zwischenstand ist gesichert."))
+        XCTAssertEqual(notes(claim).last, DienstMarker.failed(dienst: "bauserver",
+                                                              sentence: "Der Bau wurde zweimal unterbrochen. Der Zwischenstand ist gesichert."))
+        XCTAssertEqual(buildCalls().count, buildsBefore, "not built again")
+        XCTAssertNil(try runRecord(claim))
+        XCTAssertNil(DienstQueue.released(pool: pool, name: "bauserver", projects: ["wetterstation"]).first,
+                     "no repeat without a new release")
+    }
+
+    func testAnInterruptedUploadIsRepeated() throws {
+        let claim = try claimed("Regenmesser")
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let local = try built(runner().buildAndReview(claim))
+        var record = try XCTUnwrap(try runRecord(claim))
+        record.phaseValue = DienstRunRecord.Phase.hochladen.rawValue
+        try pool.writeDienstRun(record, project: "wetterstation")
+        XCTAssertTrue(serverBranch(local.branch).isEmpty)
+
+        let result = try built(XCTUnwrap(runner().resume(project: "wetterstation", record: record)))
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(serverBranch(local.branch), local.head)
+        XCTAssertEqual(notes(claim).last, DienstMarker.finished(dienst: "bauserver", branch: local.branch, proposal: nil))
+        XCTAssertEqual(buildCalls().count, 1, "not built again")
+        XCTAssertNil(try runRecord(claim))
+    }
+
+    func testAnInterruptedDeliveryIsNeverRepeated() throws {
+        let claim = try claimed("Regenmesser")
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let local = try built(runner().buildAndReview(claim))
+        DienstScratch.git(["push", "-q", "origin", "\(local.branch):\(local.branch)"], in: work)
+        DienstRunJournal.load(folder: local.journal)?.update { $0.hochgeladen = local.branch }
+        var record = try XCTUnwrap(try runRecord(claim))
+        record.phaseValue = DienstRunRecord.Phase.ausliefern.rawValue
+        try pool.writeDienstRun(record, project: "wetterstation")
+
+        let outcome = runner().resume(project: "wetterstation", record: record)
+        XCTAssertEqual(outcome, .failed("Das Ausliefern wurde unterbrochen und nicht wiederholt."))
+        XCTAssertEqual(Array(notes(claim).suffix(2)), [
+            DienstMarker.finished(dienst: "bauserver", branch: local.branch, proposal: nil),
+            DienstMarker.deliveryFailed(dienst: "bauserver", reason: "Das Ausliefern wurde unterbrochen und nicht wiederholt.")])
+        XCTAssertNil(try runRecord(claim))
+        XCTAssertNil(runner().resume(project: "wetterstation", record: record), "the file is gone – nothing happens twice")
+        XCTAssertEqual(notes(claim).filter { $0.hasPrefix("[dienst:ausliefern-fehler:") }.count, 1)
+    }
+
+    func testAClaimWhoseStartNeverReachedTheItemGoesBackToTheQueue() throws {
+        let person = scratch.taskPool(machine: "buero-mac")
+        let item = try person.createItem(project: "wetterstation", title: "Regenmesser", stage: .ideas)
+        let release = ItemNote(date: Date().addingTimeInterval(-60), machine: "buero-mac", text: DienstMarker.release(dienst: "bauserver"))
+        _ = try person.update(id: item.id, project: "wetterstation") { $0.notes.append(release) }
+        let record = DienstRunRecord(itemID: item.id, dienst: "bauserver", run: "20261217-101500-\(item.tag)", phase: .wartet,
+                                     since: Date(), heartbeat: Date(), buildDrive: "claude")
+        try pool.writeDienstRun(record, project: "wetterstation")
+
+        XCTAssertNil(runner().resume(project: "wetterstation", record: record))
+        XCTAssertTrue(try pool.dienstRuns(project: "wetterstation").isEmpty)
+        XCTAssertEqual(DienstQueue.released(pool: pool, name: "bauserver", projects: ["wetterstation"]).map(\.item.id), [item.id],
+                       "still released – the queue takes it")
+        XCTAssertTrue(buildCalls().isEmpty)
+    }
+
+    // MARK: Before a run
+
+    /// A daemon on the test setting (stubs, temp folders).
+    private func daemon() throws -> DienstDaemon {
+        try scratch.writeConfig(scratch.basicConfig(extra: configExtra))
+        let config = try XCTUnwrap(DienstConfig.load(from: scratch.configURL, environment: [:]))
+        guard case .success(let daemon) = DienstDaemon.prepare(configURL: scratch.configURL, config: config, programs: programs,
+                                                                stateDir: scratch.state, now: Date(),
+                                                                environment: dienstEnvironment) else {
+            XCTFail("the dienst doesn't start")
+            throw XCTSkip("no dienst")
+        }
+        return daemon
+    }
+
+    private func released(_ title: String) throws -> WorkItem {
+        let person = scratch.taskPool(machine: "buero-mac")
+        let item = try person.createItem(project: "wetterstation", title: title, stage: .ideas)
+        let release = ItemNote(date: Date().addingTimeInterval(-60), machine: "buero-mac", text: DienstMarker.release(dienst: "bauserver"))
+        _ = try person.update(id: item.id, project: "wetterstation") { $0.notes.append(release) }
+        try pool.updateDienstPermission(project: "wetterstation") { $0.buildDrive = "claude" }
+        return item
+    }
+
+    func testAnAIThatIsNoLongerSignedInBuildsNothing() throws {
+        stubEnvironment["KI_TEST_ABGEMELDET"] = "claude"
+        let item = try released("Regenmesser")
+        let daemon = try daemon()
+        defer { daemon.stop() }
+        XCTAssertFalse(daemon.work(queue: daemon.queue(clock: Date.init, sleep: { _ in }), runner: daemon.runner(clock: Date.init),
+                                   now: Date.init, log: { _ in }))
+        let notes = pool.loadItem(id: item.id, project: "wetterstation")?.notes.map(\.text) ?? []
+        XCTAssertEqual(notes.last, "[dienst:fehler:bauserver] Claude Code ist auf „bauserver“ nicht mehr angemeldet.")
+        XCTAssertFalse(notes.contains { $0.hasPrefix("[dienst:start:") }, "not claimed")
+        XCTAssertTrue(try pool.dienstRuns(project: "wetterstation").isEmpty)
+        XCTAssertEqual(daemon.journal.runsToday(now: Date()), 0, "no run counted")
+        XCTAssertTrue(buildCalls().isEmpty)
+    }
+
+    func testNoNewRunWhileThePoolIsMoved() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let item = try released("Regenmesser")
+        let daemon = try daemon()
+        defer { daemon.stop() }
+        try PoolMigration.writeMovedMarker(PoolMigration.MovedMarker(machine: "buero-mac", folder: "/anderswo"), in: scratch.pool.path)
+        var lines: [String] = []
+        let queue = daemon.queue(clock: Date.init, sleep: { _ in })
+        let runner = daemon.runner(clock: Date.init)
+        XCTAssertFalse(daemon.work(queue: queue, runner: runner, now: Date.init, log: { lines.append($0) }))
+        XCTAssertFalse(daemon.work(queue: queue, runner: runner, now: Date.init, log: { lines.append($0) }))
+        XCTAssertEqual(lines.count, 1, "said once: \(lines)")
+        XCTAssertTrue(lines.first?.hasSuffix("Es beginnt kein neuer Lauf.") == true, "\(lines)")
+        XCTAssertTrue(buildCalls().isEmpty)
+        XCTAssertEqual(DienstState.of(try XCTUnwrap(pool.loadItem(id: item.id, project: "wetterstation"))).phase, .freigegeben("bauserver"))
+
+        // back again: the item is built
+        try PoolMigration.clearMovedMarker(in: scratch.pool.path)
+        XCTAssertTrue(daemon.work(queue: queue, runner: runner, now: Date.init, log: { lines.append($0) }))
+        XCTAssertEqual(buildCalls().count, 1)
+    }
+
+    // MARK: SIGTERM to a real rb-dienst
+
+    /// `rb-dienst`, which SwiftPM builds before the tests (the test target depends on it).
+    private func dienstProgram() throws -> String {
+        #if os(macOS)
+        let folder = Bundle(for: DienstRunTests.self).bundleURL.deletingLastPathComponent()
+        #else
+        let folder = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        #endif
+        let path = folder.appendingPathComponent("rb-dienst").path
+        guard FileManager.default.isExecutableFile(atPath: path) else {
+            XCTFail("rb-dienst fehlt neben den Tests: \(path)")
+            throw XCTSkip("no rb-dienst")
+        }
+        return path
+    }
+
+    func testSigtermToARunningDienstParksTheBuildAndEndsWithZero() throws {
+        let program = try dienstProgram()
+        let item = try released("Regenmesser")
+        try scratch.writeConfig(scratch.basicConfig(extra: configExtra + "\nSETZZEIT_SEK=\"0\""))
+        // only the stubs and git can be found: the stubs come first for every AI CLI and gh, HOME is the test's folder
+        let gitFolder = DienstScratch.searchPaths.last ?? "/usr/bin"
+        var environment = stubEnvironment
+        environment["PATH"] = "\(bin.path):\(gitFolder):/bin"
+        environment["HOME"] = scratch.root.path
+        environment["RELAYBOX_DIENST_CONFIG"] = scratch.configURL.path
+        environment["RELAYBOX_STATE"] = scratch.state.path
+        environment["TMPDIR"] = NSTemporaryDirectory()
+        environment["KI_TEST_DATEI"] = "regen.txt"
+        environment["KI_TEST_SCHLAF"] = "60"
+        let output = scratch.root.appendingPathComponent("dienst-ausgabe.txt")
+        FileManager.default.createFile(atPath: output.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: output)
+        defer { try? handle.close() }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = ["start"]
+        process.environment = environment
+        process.currentDirectoryURL = scratch.root
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = handle
+        process.standardError = handle
+        try process.run()
+        defer { if process.isRunning { process.interrupt(); process.terminate() } }
+
+        XCTAssertTrue(waitForTheSleepingBuild(), "the dienst didn't begin to build: \((try? String(contentsOf: output, encoding: .utf8)) ?? "")")
+        process.terminate()  // SIGTERM
+        let end = Date().addingTimeInterval(30)
+        while process.isRunning, Date() < end { Thread.sleep(forTimeInterval: 0.1) }
+        let text = (try? String(contentsOf: output, encoding: .utf8)) ?? ""
+        XCTAssertFalse(process.isRunning, "the dienst ended: \(text)")
+        XCTAssertEqual(process.terminationReason, .exit, text)
+        XCTAssertEqual(process.terminationStatus, 0, text)
+        XCTAssertTrue(text.contains("Relaybox-Dienst „bauserver“ beendet."), text)
+
+        let ref = GitSync.parkRef(machine: "bauserver", branch: branchPrefix + item.tag)
+        XCTAssertEqual(serverFile(ref, "regen.txt"), "von claude, Bau 1", "parked")
+        let record = try XCTUnwrap(try pool.dienstRuns(project: "wetterstation").first { $0.itemID == item.id })
+        XCTAssertEqual(record.phase, .wartet)
+        XCTAssertEqual(record.attempt, 2)
+        let notes = pool.loadItem(id: item.id, project: "wetterstation")?.notes.map(\.text) ?? []
+        XCTAssertFalse(notes.contains { $0.hasPrefix("[dienst:abgebrochen:") || $0.hasPrefix("[dienst:fehler:") }, "\(notes)")
     }
 }

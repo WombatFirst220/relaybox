@@ -46,6 +46,18 @@ Folgt mit dem Dienst.
 
 Kann der Dienst ein Ergebnis nicht in den Pool schreiben (der Pool ist umgezogen oder gerade nicht lesbar), merkt er es sich im Lauf-Tagebuch und trägt es beim nächsten Durchgang nach – mit der Zeit, zu der es geschah.
 
+**Vor jedem Lauf** fragt der Dienst, ob die Bau-KI noch angemeldet ist. Ist sie es nicht, baut er nicht und schreibt an das Vorhaben `[dienst:fehler:<Dienst>] <KI> ist auf „<Dienst>“ nicht mehr angemeldet.` – nach `rb-dienst anmelden <KI>` gibt man es neu frei. Ist der Pool-Ordner gerade nicht erreichbar (oder umgezogen), beginnt kein neuer Lauf; das steht einmal im Protokoll des Terminals und als letzter Fehler im Lebenszeichen.
+
+**Zeitgrenzen:** Bauen höchstens `ZEIT_BAUEN_MIN` Minuten (Standard 60), Prüfen höchstens `ZEIT_PRUEFEN_MIN` (Standard 20). Wird es länger, beendet der Dienst die KI, sichert den Zwischenstand und schreibt z. B. `[dienst:fehler:<Dienst>] Das Bauen hat länger als 60 Minuten gedauert und wurde beendet. Der Zwischenstand ist gesichert.`
+
+**Abbrechen:** Während eines Laufs liest der Dienst das Vorhaben alle 30 Sekunden. Steht dort ein Abbruch (`[dienst:stopp:<Dienst>]` – aus `rb`, der App oder der Web-Seite), beendet er die KI samt allem, was sie gestartet hat, sichert den Zwischenstand und schreibt `[dienst:abgebrochen:<Dienst>] Bauen abgebrochen. Der Zwischenstand ist gesichert (…).` – in der Klammer steht, wo er liegt: auf dem Server unter `refs/relaybox/<Dienst>/…`, oder – wenn der Server keine eigenen Refs annimmt oder nicht erreichbar ist – nur auf dem Rechner des Dienstes im lokalen Zweig `relaybox/dienst/rettung-<Zeit>`. Hochgeladen wird dann nichts.
+
+**Beenden und Neustart:** `SIGTERM` (Dienst-Verwaltung, `docker stop`) oder Strg-C beenden den Dienst sauber: eine laufende KI wird beendet, der Zwischenstand gesichert, die Lauf-Datei bleibt mit „wartet“ und einem Versuch mehr stehen; der Dienst endet mit 0. Beim nächsten Start nimmt er solche Läufe zuerst auf – auch nach einem Absturz:
+
+- stand der Lauf in „vorbereiten“, „bauen“ oder „prüfen“, wird der Zwischenstand gesichert und der Lauf **einmal** von vorn begonnen; wird auch dieser zweite Versuch unterbrochen, endet er mit `[dienst:fehler:<Dienst>] Der Bau wurde zweimal unterbrochen. Der Zwischenstand ist gesichert.` und wird ohne neue Freigabe nicht wiederholt;
+- „hochladen“ wird wiederholt (der Zweig ist schon committet);
+- „ausliefern“ wird **nie** von selbst wiederholt: `[dienst:ausliefern-fehler:<Dienst>] Das Ausliefern wurde unterbrochen und nicht wiederholt.`
+
 **Protokolle** bleiben auf dem Server, nie im Pool: `DATEN/protokolle/<Projekt>/<Lauf>/` mit `lauf.json` (Tagebuch des Laufs), `bauen.log` und `pruefen.log` (bei Nachbesserungen `bauen-2.log` …). Was davon in Notizen, im Vorschlag zum Übernehmen oder im Tagebuch landet, wird vorher **geschwärzt**: bekannte Schlüsselmuster (`sk-…`, `sk-ant-…`, `ghp_…` und die anderen GitHub-Token, `github_pat_…`, `AIza…`), die Werte von Umgebungsvariablen des Dienstes, deren Name ein Geheimnis nennt (`…KEY`, `…TOKEN`, `…SECRET`, `…PASSWORD` – also auch die aus der Umgebungsdatei des Dienstes), und der Zugangscode; Steuerzeichen fallen weg. Die ganzen Protokolle selbst werden nicht geschwärzt – sie liegen nur im Daten-Ordner (Rechte 0700). Protokolle älter als 30 Tage räumt der Dienst weg, ebenso die ältesten, sobald alle zusammen mehr als 500 MB belegen.
 
 ## Störungen

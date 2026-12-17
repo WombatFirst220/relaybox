@@ -12,11 +12,15 @@ public struct DienstEnvironment: @unchecked Sendable {
     public var sleep: (TimeInterval) -> Void
     /// When the running dienst ends (tests: after a round; the terminal: never – it is ended by a signal).
     public var shouldStop: () -> Bool
+    /// Hands the running dienst's clean end to SIGTERM and Ctrl-C (`TerminationSignals`); nil: the signals keep their
+    /// usual effect (tests).
+    public var onTermination: ((@escaping @Sendable () -> Void) -> Void)?
 
     public init(environment: [String: String], io: DienstIO, programs: DienstPrograms = DienstPrograms(),
                 now: @escaping () -> Date = Date.init, stateDir: URL? = nil,
                 sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
-                shouldStop: @escaping () -> Bool = { false }) {
+                shouldStop: @escaping () -> Bool = { false },
+                onTermination: ((@escaping @Sendable () -> Void) -> Void)? = nil) {
         self.environment = environment
         self.io = io
         self.programs = programs
@@ -24,12 +28,14 @@ public struct DienstEnvironment: @unchecked Sendable {
         self.stateDir = stateDir ?? RelayboxPaths.stateDir(environment: environment)
         self.sleep = sleep
         self.shouldStop = shouldStop
+        self.onTermination = onTermination
     }
 
     /// This process: its environment and terminal.
     public static var process: DienstEnvironment {
         let environment = ProcessInfo.processInfo.environment
-        return DienstEnvironment(environment: environment, io: .terminal(environment: environment))
+        return DienstEnvironment(environment: environment, io: .terminal(environment: environment),
+                                 onTermination: { TerminationSignals.handle($0) })
     }
 }
 
@@ -450,8 +456,11 @@ public enum DienstCLI {
             return 1
         case .success(let daemon):
             defer { daemon.stop() }
+            // SIGTERM (service manager, docker stop) and Ctrl-C: stop the AI, keep the intermediate state, end with 0
+            env.onTermination? { daemon.terminate() }
             io.ok("Relaybox-Dienst „\(daemon.name)“ läuft (Pool \(config.pool ?? "")). Beenden: Strg-C")
             daemon.run(now: env.now, sleep: env.sleep, shouldStop: env.shouldStop, log: { io.warn($0) })
+            if daemon.isTerminating { io.ok("Relaybox-Dienst „\(daemon.name)“ beendet.") }
             return 0
         }
     }
