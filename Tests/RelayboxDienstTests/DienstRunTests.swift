@@ -56,7 +56,8 @@ final class DienstRunTests: XCTestCase {
     /// `KI_TEST_URTEILE` (`|`-separated, one per review, the last one repeats; default `OK alles gut`) and ends with
     /// `KI_TEST_PRUEF_EXIT`. A build call (`-p`, `exec`) does what the `KI_TEST_*` variables say: write a file
     /// (`KI_TEST_DATEI` – its content names the build round, so a rework changes it), commit it (`KI_TEST_COMMIT=ja`),
-    /// dump its environment (`KI_TEST_UMGEBUNG`), name a folder (`KI_TEST_ORDNER`, default the working folder), answer
+    /// dump its environment (`KI_TEST_UMGEBUNG`), name a folder (`KI_TEST_ORDNER`, default the working folder; none with
+    /// `KI_TEST_OHNE_ORDNER=ja`), answer
     /// like claude with a `subtype` (`KI_TEST_SUBTYPE`) and end with `KI_TEST_EXIT`; from the second build on
     /// `KI_TEST_NACHBESSERN=nichts` changes nothing; the first build sleeps `KI_TEST_SCHLAF` seconds after writing its
     /// file (and says so in `<log>.schlaeft`).
@@ -85,15 +86,16 @@ final class DienstRunTests: XCTestCase {
         fi
         if [ -n "$KI_TEST_SCHLAF" ] && [ "$b" = 1 ]; then echo "schlaeft" > "$KI_TEST_LOG.schlaeft"; sleep "$KI_TEST_SCHLAF"; fi
         if [ "$KI_TEST_COMMIT" = ja ]; then git add -A && git commit -q -m "KI: Regenmesser" || exit 9; fi
-        ordner=${KI_TEST_ORDNER:-$PWD}
+        ordner="ORDNER: ${KI_TEST_ORDNER:-$PWD}"
+        if [ "$KI_TEST_OHNE_ORDNER" = ja ]; then ordner=""; fi
         case "$NAME" in
-          claude) printf '{"type":"result","subtype":"%s","is_error":false,"result":"ORDNER: %s\\\\nFERTIG: erledigt"}\\n' "${KI_TEST_SUBTYPE:-success}" "$ordner" ;;
+          claude) printf '{"type":"result","subtype":"%s","is_error":false,"result":"%s\\\\nFERTIG: erledigt"}\\n' "${KI_TEST_SUBTYPE:-success}" "$ordner" ;;
           codex)
             out=""; prev=""
             for a in "$@"; do if [ "$prev" = "-o" ]; then out=$a; fi; prev=$a; done
-            printf 'ORDNER: %s\\nFERTIG: erledigt\\n' "$ordner" > "$out"
+            printf '%s\\nFERTIG: erledigt\\n' "$ordner" > "$out"
             echo "codex: fertig" ;;
-          *) printf 'ORDNER: %s\\nFERTIG: erledigt\\n' "$ordner" ;;
+          *) printf '%s\\nFERTIG: erledigt\\n' "$ordner" ;;
         esac
         exit ${KI_TEST_EXIT:-0}
         """
@@ -331,6 +333,19 @@ final class DienstRunTests: XCTestCase {
         guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
         XCTAssertEqual(sentence, "Die KI hat in einem anderen Ordner gearbeitet (/irgendwo/anders).")
         XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] \(sentence)"])
+    }
+
+    /// Never only the exit code: an answer without „ORDNER:“ counts as not confirmed (Stapel-D-Nachprüfung).
+    func testAnAnswerWithoutTheFolderEndsTheRunAndKeepsTheIntermediateState() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "halb.txt"
+        stubEnvironment["KI_TEST_OHNE_ORDNER"] = "ja"
+        let claim = try claimed("Regenmesser")
+        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
+        XCTAssertEqual(sentence, "Die KI hat ihren Arbeitsordner nicht genannt (Zeile „ORDNER: …“ fehlt). Der Zwischenstand ist gesichert.")
+        XCTAssertEqual(failureNotes(claim), ["[dienst:fehler:bauserver] \(sentence)"])
+        let parked = git(["ls-remote", remote.path, "refs/relaybox/bauserver/*"], in: scratch.root)
+        XCTAssertTrue(parked.contains("refs/relaybox/bauserver/relaybox%2Fdienst%2F\(claim.item.tag)"), parked)
+        XCTAssertTrue(reviewCalls().isEmpty, "nothing reviewed")
     }
 
     func testAnExitCodeOtherThanZeroEndsTheRunAndKeepsTheIntermediateState() throws {

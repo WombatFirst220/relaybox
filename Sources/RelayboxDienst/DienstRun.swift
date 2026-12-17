@@ -844,6 +844,12 @@ public final class DienstRun: @unchecked Sendable {
             secureIntermediate(in: folder, branch: prepared.branch, journal: journal)
             return .failure(DienstRunProblem("\(drive.label) hat das Bauen mit Code \(result.exitCode) beendet. Der Zwischenstand ist gesichert."))
         }
+        if answer.folder == nil {
+            // never only the exit code: without the folder named, nobody knows where it worked (agy in a strange folder)
+            secureIntermediate(in: folder, branch: prepared.branch, journal: journal)
+            return .failure(DienstRunProblem("Die KI hat ihren Arbeitsordner nicht genannt (Zeile „ORDNER: …“ fehlt). "
+                + "Der Zwischenstand ist gesichert."))
+        }
 
         // the AI's own commits stay; what it left uncommitted becomes one commit `<V-Nr>: <Titel>`
         let status = git(["status", "--porcelain"] + GitSync.pathspecWithoutBacklog, in: folder)
