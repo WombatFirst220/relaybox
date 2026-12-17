@@ -762,7 +762,7 @@ enum WorkflowCommands {
             let next = UI.ask("Auswahl", defaultValue: "1", eofValue: "3").lowercased()
             if next == "2" {
                 return reviewAndMerge(ctx: ctx, project: project, itemRef: item.tag, autoMergeFlag: false, reviewerOverride: nil, developedWithOverride: nil,
-                                      sessionDrive: chosenKind)
+                                      sessionDrive: chosenKind, sessionModel: passedModel(model.model, to: chosenKind)?.value)
             } else if next != "3" {
                 // The session may have run for hours: re-read the item so changes made meanwhile aren't lost.
                 let note = ItemNote(machine: ctx.config.machineName, text: "[ungeprueft] Fertig gebaut mit \(chosenKind.label) – wartet auf Zweit-KI-Prüfung")
@@ -892,6 +892,7 @@ enum WorkflowCommands {
         reviewerOverride: DriveKind?,
         developedWithOverride: DriveKind?,
         sessionDrive: DriveKind? = nil,
+        sessionModel: String? = nil,
         model explicitModel: ModelName? = nil
     ) -> Int32 {
         // the project's AIs: the assumed builder when nothing is recorded, and the reviewer
@@ -906,31 +907,71 @@ enum WorkflowCommands {
             UI.err(copilotCannotReview)
             return 2
         }
-        // every AI that built since the last passed review counts – `--entwickelt-mit` replaces the list by one AI
-        let devDrives = DriveRules.reviewedBuilders(recorded: targetItem?.developerDrives ?? [], session: sessionDrive,
-                                                    override: developedWithOverride, configured: drives.config.develop)
-        // Copilot may have run any vendor's model: only the user can say whose work a reviewer would check
-        if devDrives.contains(.copilot) {
+        // every session (AI and model) since the last passed review counts – `--entwickelt-mit` replaces the list by one
+        // AI; with nothing recorded, the project's builder is assumed
+        let sessions = DriveRules.reviewedSessions(
+            recorded: targetItem?.developerSessions ?? [], session: sessionDrive.map { DeveloperSession(drive: $0, model: sessionModel) },
+            override: developedWithOverride, configured: drives.config.develop)
+        var devDrives: [DriveKind] = []
+        for s in sessions where !devDrives.contains(s.drive) { devDrives.append(s.drive) }
+        // Copilot may have run any vendor's model: only the user can say whose work a reviewer would check – unless
+        // Relaybox started it with a model of a clear vendor
+        let askVendor = {
             let subject = targetItem.map { "\($0.tag) wurde" } ?? "Die letzten Änderungen wurden"
             let call = (["rb pruefen"] + (targetItem.map { [$0.tag] } ?? []) + ["--entwickelt-mit claude|codex|agy"]).joined(separator: " ")
             UI.err("\(subject) mit GitHub Copilot gebaut. Copilot kann mit Modellen mehrerer Hersteller laufen – bitte angeben, welcher Hersteller gebaut hat: \(call)")
+        }
+        var confirmedCopilotFamily: DriveRules.ProviderFamily?
+        switch DriveRules.copilotCheck(sessions) {
+        case .none, .cautious:
+            break
+        case .needsVendor:
+            askVendor()
             return 2
+        case .confirm(let models, let family):
+            // without a terminal (--auto, end of input) the cautious set counts: the model may have been switched (/model)
+            if !autoMergeFlag {
+                let names = models.map { "„\(UI.t($0))“" }.joined(separator: ", ")
+                let question = "Gebaut mit GitHub Copilot, gestartet mit dem \(models.count == 1 ? "Modell" : "Modellen") \(names) (\(family.label)). Wurde das Modell in der Sitzung gewechselt?"
+                switch UI.confirmAnswer(question, defaultYes: false) {
+                case false?: confirmedCopilotFamily = family
+                case true?:
+                    askVendor()
+                    return 2
+                case nil: break
+                }
+            }
+        }
+        func sessionLabel(_ s: DeveloperSession) -> String {
+            guard s.drive == .copilot, let model = s.model else { return s.drive.label }
+            return "\(s.drive.label) (Modell \(model))"
         }
         let devSlugs = devDrives.map(\.cliSlug).joined(separator: ", ")
         let devLabels = devDrives.map(\.label).joined(separator: ", ")
 
         let reviewer: DriveKind
         if let explicit = reviewerOverride {
-            guard DriveRules.canReview(reviewer: explicit, developedWith: devDrives) else {
-                let allowed = DriveRules.allowedReviewDrives(developedWith: devDrives).map(\.cliSlug).joined(separator: ", ")
-                let builders = devDrives.filter { !DriveRules.canReview(reviewer: explicit, developedWith: $0) }
-                UI.err("Kreuz-Prüfung verletzt: \(explicit.label) gehört zum selben Hersteller wie \(builders.map(\.label).joined(separator: ", ")). Erlaubt: \(allowed.isEmpty ? "keine" : allowed)")
+            guard DriveRules.canReview(reviewer: explicit, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) else {
+                let allowed = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
+                    .map(\.cliSlug).joined(separator: ", ")
+                let blocking = sessions.filter {
+                    !DriveRules.canReview(reviewer: explicit, sessions: [$0], confirmedCopilotFamily: confirmedCopilotFamily)
+                }
+                var builders: [String] = []
+                for s in blocking where !builders.contains(sessionLabel(s)) { builders.append(sessionLabel(s)) }
+                let names = builders.joined(separator: ", ")
+                let allowedText = allowed.isEmpty ? "keine" : allowed
+                if confirmedCopilotFamily == nil, blocking.contains(where: { $0.drive == .copilot }) {
+                    UI.err("Kreuz-Prüfung verletzt: \(explicit.label) darf Arbeit von \(names) nicht prüfen – Copilot kann mit Modellen mehrerer Hersteller laufen. Erlaubt: \(allowedText)")
+                } else {
+                    UI.err("Kreuz-Prüfung verletzt: \(explicit.label) gehört zum selben Hersteller wie \(names). Erlaubt: \(allowedText)")
+                }
                 return 2
             }
             reviewer = explicit
         } else if !projectDriveUsable(drives, role: .pruefen) {
             return 1
-        } else if let chosen = drives.config.effectiveReview(developedWith: devDrives) {
+        } else if let chosen = drives.config.effectiveReview(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) {
             reviewer = chosen
         } else {
             let subject = targetItem.map { "Für \($0.tag)" } ?? "Für die letzten Änderungen"
@@ -943,7 +984,8 @@ enum WorkflowCommands {
         guard AIRunner.findBinary(reviewer.binaryName) != nil else {
             var msg = "\(reviewer.label) (`\(reviewer.binaryName)`) ist auf diesem Rechner nicht installiert."
             let installed = AIRunner.installedDrives()
-            let others = DriveRules.allowedReviewDrives(developedWith: devDrives).filter { $0 != reviewer && installed.contains($0) }
+            let others = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
+                .filter { $0 != reviewer && installed.contains($0) }
             if !others.isEmpty {
                 var call = ["rb pruefen"]
                 if let tag = targetItem?.tag { call.append(tag) }

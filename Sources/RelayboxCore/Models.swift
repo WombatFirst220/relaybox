@@ -45,6 +45,19 @@ public enum ReviewBadge: Equatable, Sendable {
     }
 }
 
+/// A session that built on an item: the AI, and the model Relaybox handed it (`ItemNote.model`; nil when none was –
+/// the AI then ran with its own default). The model only matters for Copilot, whose vendor depends on it
+/// (`DriveRules.families(ofSession:)`).
+public struct DeveloperSession: Equatable, Hashable, Sendable {
+    public var drive: DriveKind
+    public var model: String?
+
+    public init(drive: DriveKind, model: String? = nil) {
+        self.drive = drive
+        self.model = model
+    }
+}
+
 public struct Criterion: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var text: String
@@ -355,6 +368,26 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var lastDeveloperDrive: DriveKind? { developerDrives.last }
+
+    /// Like `developerDrives`, with the model of each session (the suffix `(Modell: …)`, RF-79): the same rounds, each
+    /// AI-and-model pair once, ordered by its latest session. Two Copilot sessions with different models are two
+    /// entries – both count for the cross review.
+    public var developerSessions: [DeveloperSession] {
+        var rounds: [[DeveloperSession]] = [[]]
+        for n in notes {
+            switch n.kind {
+            case .reviewPassed:
+                rounds.append([])
+            case .sessionStarted(let kind?):
+                let session = DeveloperSession(drive: kind, model: n.model)
+                rounds[rounds.count - 1].removeAll { $0 == session }
+                rounds[rounds.count - 1].append(session)
+            default:
+                continue
+            }
+        }
+        return rounds.last { !$0.isEmpty } ?? []
+    }
 
     /// The note a design session (`rb design` on an item) leaves: in it the AI may also build what it designed, so it
     /// counts for the cross review like any build session. It names the program that runs (`drive.cli` – `claude`

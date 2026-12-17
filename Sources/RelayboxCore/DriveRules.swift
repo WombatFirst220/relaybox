@@ -309,6 +309,72 @@ public enum DriveRules {
         case anthropic
         case openai
         case google
+
+        /// The vendor's name as said to the user.
+        public var label: String {
+            switch self {
+            case .anthropic: "Anthropic"
+            case .openai: "OpenAI"
+            case .google: "Google"
+            }
+        }
+    }
+
+    /// The vendor of a model, judged from its name alone (case ignored): `claude…` → Anthropic; `gpt…`, `codex…`,
+    /// `chatgpt…` or `o` followed by a digit (`o3`, `o4-mini`) → OpenAI; `gemini…` → Google. Anything else is nil –
+    /// short names (`opus`), names with a provider in front (`anbieter/claude-x`), collective or automatic models
+    /// (`auto`, `fusion`): Relaybox doesn't guess.
+    public static func family(ofModel name: String) -> ProviderFamily? {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if n.hasPrefix("claude") { return .anthropic }
+        if n.hasPrefix("gpt") || n.hasPrefix("codex") || n.hasPrefix("chatgpt") { return .openai }
+        if n.hasPrefix("o"), let second = n.dropFirst().first, second.isASCII, second.isNumber { return .openai }
+        if n.hasPrefix("gemini") { return .google }
+        return nil
+    }
+
+    /// The vendors one session (an AI, and the model Relaybox handed it) may have run on. Claude Code, Codex and
+    /// Antigravity: their vendor, whatever the model. Copilot: with a model of a clear vendor (`family(ofModel:)`) the
+    /// cautious set (`families(of: .copilot)`) **plus** that vendor – so a Gemini model also keeps `agy` from
+    /// reviewing; only when the user confirmed that the model wasn't switched in the session
+    /// (`confirmedCopilotFamily` equal to the model's vendor) that vendor alone. Without a model, or with one of no
+    /// clear vendor, the cautious set.
+    public static func families(ofSession session: DeveloperSession,
+                                confirmedCopilotFamily: ProviderFamily? = nil) -> Set<ProviderFamily> {
+        guard session.drive == .copilot else { return families(of: session.drive) }
+        guard let model = session.model, let vendor = family(ofModel: model) else { return families(of: .copilot) }
+        if confirmedCopilotFamily == vendor { return [vendor] }
+        return families(of: .copilot).union([vendor])
+    }
+
+    /// What `rb pruefen` has to settle for work built with Copilot before it can pick a reviewer.
+    public enum CopilotCheck: Equatable, Sendable {
+        /// No Copilot session among the builders.
+        case none
+        /// Every Copilot session was started with a model of this one vendor: with a terminal `rb pruefen` asks
+        /// whether the model was switched in the session; no → the vendor alone counts (`confirmedCopilotFamily`).
+        /// Without an answer the cautious set counts.
+        case confirm(models: [String], family: ProviderFamily)
+        /// Copilot sessions with models of different clear vendors: no question, the cautious sets count.
+        case cautious
+        /// A Copilot session without a model or with one of no clear vendor: only the user can say who built
+        /// (`--entwickelt-mit`).
+        case needsVendor
+    }
+
+    /// See `CopilotCheck`.
+    public static func copilotCheck(_ sessions: [DeveloperSession]) -> CopilotCheck {
+        let copilot = sessions.filter { $0.drive == .copilot }
+        guard !copilot.isEmpty else { return .none }
+        var models: [String] = []
+        var vendors: Set<ProviderFamily> = []
+        for session in copilot {
+            guard let model = session.model, let vendor = family(ofModel: model) else { return .needsVendor }
+            if !models.contains(model) { models.append(model) }
+            vendors.insert(vendor)
+        }
+        guard vendors.count == 1, let vendor = vendors.first else { return .cautious }
+        return .confirm(models: models, family: vendor)
     }
 
     /// The model vendors a drive may run on. GitHub Copilot is no vendor of its own: its CLI runs models of several
@@ -399,6 +465,48 @@ public enum DriveRules {
             return configured
         }
         return reviewerPreference.first { canReview(reviewer: $0, developedWith: devs) }
+    }
+
+    // MARK: Sessions (AI and model)
+
+    /// Work built in these sessions: the reviewer must share a vendor with none of them (`families(ofSession:)`).
+    /// Copilot never reviews. An empty list means „unknown“ – any reviewer but Copilot may check.
+    public static func canReview(reviewer: DriveKind, sessions: [DeveloperSession],
+                                 confirmedCopilotFamily: ProviderFamily? = nil) -> Bool {
+        guard reviewer != .copilot else { return false }
+        let mine = families(of: reviewer)
+        return sessions.allSatisfy {
+            mine.isDisjoint(with: families(ofSession: $0, confirmedCopilotFamily: confirmedCopilotFamily))
+        }
+    }
+
+    public static func allowedReviewDrives(sessions: [DeveloperSession],
+                                           confirmedCopilotFamily: ProviderFamily? = nil) -> [DriveKind] {
+        DriveKind.allCases.filter { canReview(reviewer: $0, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) }
+    }
+
+    /// `configured` when it may review these sessions, else the first allowed in the usual order; nil when none may.
+    public static func defaultReviewer(forSessions sessions: [DeveloperSession], configured: DriveKind?,
+                                       confirmedCopilotFamily: ProviderFamily? = nil) -> DriveKind? {
+        if let configured, canReview(reviewer: configured, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) {
+            return configured
+        }
+        return reviewerPreference.first { canReview(reviewer: $0, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) }
+    }
+
+    /// Whose work a review checks, with the models: like `reviewedBuilders`. `override` (`--entwickelt-mit`) replaces
+    /// the list (no model); otherwise the sessions since the last passed review (`recorded`, from the item's notes)
+    /// plus the one that has just ended (`session`); with neither, the builder `configured` for the project (no model –
+    /// Relaybox doesn't know one was used).
+    public static func reviewedSessions(recorded: [DeveloperSession], session: DeveloperSession?, override: DriveKind?,
+                                        configured: DriveKind) -> [DeveloperSession] {
+        if let override { return [DeveloperSession(drive: override)] }
+        var sessions = recorded
+        if let session {
+            sessions.removeAll { $0 == session }
+            sessions.append(session)
+        }
+        return sessions.isEmpty ? [DeveloperSession(drive: configured)] : sessions
     }
 
     /// Whose work a review checks. `override` (`--entwickelt-mit`) replaces the list. Otherwise every AI that built
@@ -516,6 +624,13 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     /// The reviewer for work several AIs built on; nil when none may review it.
     public func effectiveReview(developedWith devs: [DriveKind]) -> DriveKind? {
         DriveRules.defaultReviewer(forDevelopedWith: devs, configured: review)
+    }
+
+    /// The reviewer for work built in these sessions (AI and model, `DriveRules.families(ofSession:)`); nil when none
+    /// may review it.
+    public func effectiveReview(sessions: [DeveloperSession],
+                                confirmedCopilotFamily: DriveRules.ProviderFamily? = nil) -> DriveKind? {
+        DriveRules.defaultReviewer(forSessions: sessions, configured: review, confirmedCopilotFamily: confirmedCopilotFamily)
     }
 }
 

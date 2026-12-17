@@ -140,6 +140,17 @@ enum UI {
 
     /// Yes/no question. An empty answer (Enter) gives `defaultYes`; end of input (no terminal, closed pipe)
     /// gives `onEOF` when set, otherwise also `defaultYes`.
+    /// Yes/no question that tells „no answer possible“ (end of input) apart: nil then.
+    static func confirmAnswer(_ prompt: String, defaultYes: Bool = false) -> Bool? {
+        let hint = defaultYes ? "J/n" : "j/N"
+        print("  \(bold("\(prompt) [\(hint)]")): ", terminator: "")
+        Console.flush()
+        guard let raw = readLine() else { return nil }
+        let ans = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ans.isEmpty { return defaultYes }
+        return ans == "j" || ans == "ja" || ans == "y" || ans == "yes"
+    }
+
     static func confirm(_ prompt: String, defaultYes: Bool = false, onEOF: Bool? = nil) -> Bool {
         let hint = defaultYes ? "J/n" : "j/N"
         print("  \(bold("\(prompt) [\(hint)]")): ", terminator: "")

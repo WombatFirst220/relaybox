@@ -65,7 +65,7 @@ struct SettingsView: View {
                         set: { store.setReviewMayRunCommands($0) }
                     ))
                     if store.organization.cli.develop == .copilot {
-                        Text("Copilot kann mit Modellen mehrerer Hersteller laufen – beim Prüfen fragt Relaybox nach dem Hersteller.")
+                        Text("Copilot kann mit Modellen mehrerer Hersteller laufen. Ist für Copilot ein Modell eingestellt, schlägt Relaybox dessen Hersteller vor – sonst fragt es beim Prüfen danach.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
