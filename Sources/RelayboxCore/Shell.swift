@@ -24,7 +24,8 @@ public enum Shell {
     /// child inherits this process's environment unchanged. The program is started directly – never through
     /// the `env` program or a shell; look it up with `AIRunner.findBinary`/`findExecutable`.
     ///
-    /// The system calls for ending a child and passing Ctrl-C on live in `ProcessControl`.
+    /// The system calls for ending a child and passing Ctrl-C on live in `ProcessControl` (Windows: the child runs in
+    /// a job object, so the time limit and `cancel(group:)` end its helpers as well).
     public static func run(executable: String, arguments: [String], cwd: String? = nil,
                            timeout: TimeInterval? = nil, forwardInterrupt: Bool = false,
                            cancelGroup: String? = nil, environment: [String: String] = [:]) -> GitSync.ShellResult {
@@ -60,6 +61,7 @@ public enum Shell {
         }
         defer { if let cancelGroup, let runID { CancelRegistry.shared.finish(runID, group: cancelGroup) } }
         ProcessControl.attachToKillGroup(p)
+        defer { ProcessControl.release(p) }
         // Both pipes are read on their own queue while this one waits for the child.
         let outBox = DataBox()
         let errBox = DataBox()
@@ -82,7 +84,7 @@ public enum Shell {
                 t.setEventHandler {
                     guard p.isRunning else { return }
                     expired.set()
-                    p.terminate()
+                    ProcessControl.terminate(p)
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
                         if p.isRunning { ProcessControl.forceKill(p) }
                     }
@@ -176,7 +178,7 @@ public enum Shell {
             lock.unlock()
             for child in children where child.process.isRunning {
                 child.flag.set()
-                child.process.terminate()
+                ProcessControl.terminate(child.process)
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
                     if child.process.isRunning { ProcessControl.forceKill(child.process) }
                 }

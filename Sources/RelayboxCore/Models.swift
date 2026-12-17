@@ -1056,17 +1056,11 @@ public struct RelayboxConfig: Equatable, Sendable {
         return "RELAYBOX_CONFIG muss ein absoluter Pfad sein (gesetzt: „\(raw)“) – sonst ohne die Variable starten."
     }
 
-    /// The machine's own host name (as `hostname` prints it). Unlike `ProcessInfo.hostName`, which may answer
-    /// with a reverse-DNS name that changes with the network, this stays the same – parked refs keep their name.
+    /// The machine's own host name (as `hostname` prints it), made fit for refs (`HostInfo.machineName`). Unlike
+    /// `ProcessInfo.hostName`, which may answer with a reverse-DNS name that changes with the network, this stays the
+    /// same – parked refs keep their name.
     public static func defaultMachineName() -> String {
-        var buf = [CChar](repeating: 0, count: 256)
-        let raw = gethostname(&buf, buf.count) == 0
-            ? String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            : ProcessInfo.processInfo.hostName
-        let host = raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw
-        // dots of the host name become `-` as they always did (parked refs keep their name)
-        let clean = sanitizedMachineName(host.replacingOccurrences(of: ".", with: "-"))
-        return clean.isEmpty ? "machine" : clean
+        HostInfo.machineName
     }
 
     /// The machine name as it goes into `refs/relaybox/<machine>/<branch>`: letters, digits, `-`, `_` and `.` stay,

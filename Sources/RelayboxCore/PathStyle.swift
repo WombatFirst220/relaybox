@@ -159,6 +159,15 @@ public enum PathRules {
         parts.joined(separator: "/")
     }
 
+    /// A path as the Windows API wants it (`CreateFileW` and friends): `\` as separator, without the `/` Foundation may
+    /// put in front of a drive (`/C:/Users/a` → `C:\Users\a`); a network path stays one (`//srv/frei` → `\\srv\frei`).
+    public static func windowsNativePath(_ path: String) -> String {
+        var native = path.replacingOccurrences(of: "/", with: "\\")
+        let head = Array(native.prefix(3))
+        if head.count == 3, head[0] == "\\", head[1].isASCII, head[1].isLetter, head[2] == ":" { native.removeFirst() }
+        return native
+    }
+
     // MARK: - Windows details
 
     /// A drive letter and `:` at the start (`C:`); with `separatorRequired` followed by `\` or `/`.

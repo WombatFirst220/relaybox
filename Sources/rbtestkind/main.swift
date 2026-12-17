@@ -1,9 +1,10 @@
 // rbtestkind – a small child process for the tests of `Shell` (macOS, Linux, Windows). Not a product, never shipped.
 //
 //   rbtestkind echo <Text …>                    the texts with spaces between them and a line break
-//   rbtestkind schlaf <s>                       waits s seconds
+//   rbtestkind schlaf <s> [Datei]               waits s seconds, then creates <Datei> (if given)
 //   rbtestkind laerm <Bytes stdout> <Bytes stderr>  first that many bytes to stderr, then to stdout
-//   rbtestkind enkel <s>                        starts itself with `schlaf <s>` (sharing stdout/stderr) and waits for it
+//   rbtestkind enkel <s> [Datei]                starts itself with `schlaf <s> [Datei]` (sharing stdout/stderr) and waits
+//                                               for it – <Datei> appears only if the grandchild wasn't ended before
 //   rbtestkind argumente <…>                    every argument on a line of its own
 //   rbtestkind umgebung <Name>                  the value of the environment variable (exit 1 when it isn't set)
 import Foundation
@@ -61,6 +62,7 @@ case "echo":
     write(FileHandle.standardOutput, arguments.dropFirst().joined(separator: " ") + "\n")
 case "schlaf":
     Thread.sleep(forTimeInterval: number(1))
+    if arguments.count > 2 { _ = FileManager.default.createFile(atPath: arguments[2], contents: Data("wach\n".utf8)) }
 case "laerm":
     let out = Int(number(1)), err = Int(number(2))
     flood(FileHandle.standardError, err)
@@ -70,7 +72,7 @@ case "enkel":
     let me = Bundle.main.executablePath ?? CommandLine.arguments[0]
     let child = Process()
     child.executableURL = URL(fileURLWithPath: me)
-    child.arguments = ["schlaf", String(seconds)]
+    child.arguments = ["schlaf", String(seconds)] + arguments.dropFirst(2)
     do {
         try child.run()
     } catch {

@@ -226,6 +226,18 @@ final class PoolFileTests: XCTestCase {
 
     // MARK: reading and listing (RF-2)
 
+    /// Windows (RF-36a): what a failed open means – „not there“ only for the two clear answers, never for a lock.
+    func testWindowsOpenFailures() {
+        XCTAssertNil(PoolFile.windowsOpenFailure(2, isFolder: false))
+        XCTAssertNil(PoolFile.windowsOpenFailure(3, isFolder: false))
+        XCTAssertEqual(PoolFile.windowsOpenFailure(5, isFolder: false), "keine Leserechte")
+        XCTAssertEqual(PoolFile.windowsOpenFailure(5, isFolder: true), "keine gewöhnliche Datei")
+        XCTAssertEqual(PoolFile.windowsOpenFailure(32, isFolder: false),
+                       "ein anderes Programm hält die Datei gerade gesperrt, etwa ein Sync-Programm oder Virenscanner")
+        XCTAssertEqual(PoolFile.windowsOpenFailure(33, isFolder: false), PoolFile.windowsOpenFailure(32, isFolder: false))
+        XCTAssertEqual(PoolFile.windowsOpenFailure(87, isFolder: false), "Windows meldet Fehler 87")
+    }
+
     func testReadLocalMissingAndZeroBytes() throws {
         let url = try write("organize.json", "{\"a\":1}")
         XCTAssertEqual(try PoolFile.read(url), Data("{\"a\":1}".utf8))

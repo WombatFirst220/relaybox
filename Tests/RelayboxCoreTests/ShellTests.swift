@@ -79,6 +79,45 @@ final class ShellTests: XCTestCase {
         XCTAssertFalse(r.ok)
     }
 
+    #if os(Windows)
+    /// Windows: the child runs in a job object – the time limit ends the child **and** the helper it started
+    /// (`rbtestkind enkel`): the grandchild never wakes up to leave its file. Under POSIX only the child is ended
+    /// (its helper is left to itself, see above). Runs from RF-36d on in the CI.
+    func testTimeoutEndsChildAndGrandchild() throws {
+        let child = try TestEnvironment.testChildPath()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rbtest-enkel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marker = folder.appendingPathComponent("wach.txt")
+        let r = Shell.run(executable: child, arguments: ["enkel", "3", marker.path], timeout: 1)
+        XCTAssertTrue(r.timedOut)
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the grandchild outlived the time limit")
+    }
+
+    /// Windows: `cancel(group:)` ends the child's helpers as well.
+    func testCancelGroupEndsChildAndGrandchild() throws {
+        let child = try TestEnvironment.testChildPath()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rbtest-enkel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marker = folder.appendingPathComponent("wach.txt")
+        let box = ResultBox()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            box.result = Shell.run(executable: child, arguments: ["enkel", "3", marker.path], cancelGroup: "enkel")
+            done.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.7)
+        Shell.cancel(group: "enkel")
+        defer { Shell.resetCancel(group: "enkel") }
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(box.result?.cancelled, true)
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the grandchild outlived the cancel")
+    }
+    #endif
+
     /// `cancel(group:)` ends a running child of the group at once; a run without a group goes on undisturbed; until
     /// `resetCancel(group:)` no further child of the group starts.
     func testCancelGroupEndsOnlyItsChildren() throws {

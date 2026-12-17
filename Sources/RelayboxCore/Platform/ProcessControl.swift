@@ -3,29 +3,55 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import WinSDK
 #endif
 
 #if !os(iOS)
 /// The system calls `Shell.run` needs to end a child and to pass Ctrl-C on – the only place for them, so `Shell` itself
-/// stays free of POSIX calls. POSIX (macOS, Linux): signals to the child and its process group, as Relaybox always did.
-/// Windows: a first fallback over Foundation only (`Process.terminate()`, no Ctrl-C forwarding); the job object, which
-/// also ends the child's helpers, comes with the Windows platform layer.
+/// stays free of POSIX and Windows calls. POSIX (macOS, Linux): signals to the child and its process group, as Relaybox
+/// always did. Windows: the child goes into a job object right after its start; ending it ends the job – the child
+/// and every helper it started (Foundation's `terminate()` is `TerminateProcess` and hits only the one process).
+/// [Windows unbelegt – nicht auf Windows gebaut; RF-35, Tests ab RF-36d in der CI]
 enum ProcessControl {
     /// Called right after the child started, before anything waits for it. POSIX: nothing – Foundation already starts
-    /// the child in its own process group, which `withInterruptHandling` addresses.
-    static func attachToKillGroup(_ child: Process) {}
+    /// the child in its own process group, which `withInterruptHandling` addresses. Windows: puts the child into a job
+    /// object of its own (a helper it started before this moment stays outside – Foundation can't start it paused).
+    static func attachToKillGroup(_ child: Process) {
+        #if os(Windows)
+        WindowsJobs.shared.attach(child)
+        #endif
+    }
+
+    /// Called once nothing waits for the child any more (it ended or was given up). Windows: closes its job object –
+    /// helpers still running go on as they would under POSIX. POSIX: nothing.
+    static func release(_ child: Process) {
+        #if os(Windows)
+        WindowsJobs.shared.release(child)
+        #endif
+    }
+
+    /// Asks `child` to end (time limit, cancelled group). POSIX: SIGTERM to the child (`Process.terminate()`), as
+    /// before. Windows: ends its job – the child and its helpers; without a job only the child.
+    static func terminate(_ child: Process) {
+        #if os(Windows)
+        if WindowsJobs.shared.terminate(child) { return }
+        #endif
+        child.terminate()
+    }
 
     /// Ends `child` for good, also when it ignores the polite request or is stopped (SIGKILL works on a stopped process).
+    /// Windows: ends its job, without a job the child.
     static func forceKill(_ child: Process) {
         #if os(Windows)
-        child.terminate()
+        if !WindowsJobs.shared.terminate(child) { child.terminate() }
         #else
         kill(child.processIdentifier, SIGKILL)
         #endif
     }
 
     /// The exit code `Shell.run` reports for a child it gave up waiting for (it was asked to end and didn't say so in
-    /// time): POSIX SIGTERM (15), as before.
+    /// time): POSIX SIGTERM (15), as before; Windows 1 (also the exit code of a job it ended).
     static var gaveUpExitCode: Int32 {
         #if os(Windows)
         return 1
@@ -39,9 +65,18 @@ enum ProcessControl {
     /// Afterwards the previous reaction to Ctrl-C is back. `interrupted`: Ctrl-C came at least once. Installed only now
     /// that the child runs – the child must keep the normal reaction to Ctrl-C itself. One such run at a time (the
     /// signal setting is the whole program's).
+    ///
+    /// Windows: the console hands Ctrl-C to every program attached to it, the child included; a handler that answers
+    /// TRUE keeps this program running meanwhile (never `SetConsoleCtrlHandler(NULL, TRUE)` – the child would inherit
+    /// ignoring Ctrl-C). Another Ctrl-C ends the child's job for good. [unbelegt – ob das Kind Strg-C selbst bekommt,
+    /// hängt davon ab, ob Foundation es in einer eigenen Prozessgruppe startet; RF-47]
     static func withInterruptHandling<T>(child: Process, body: () -> T) -> (result: T, interrupted: Bool) {
         #if os(Windows)
-        return (body(), false)
+        WindowsInterrupt.shared.begin(child)
+        let installed = SetConsoleCtrlHandler(windowsInterruptHandler, true)
+        let result = body()
+        if installed { _ = SetConsoleCtrlHandler(windowsInterruptHandler, false) }
+        return (result, WindowsInterrupt.shared.end())
         #else
         let pid = child.processIdentifier
         InterruptForwarding.target = getpgid(pid) == pid ? -pid : pid
@@ -73,6 +108,92 @@ private func forwardInterruptHandler(_ sig: Int32) {
     guard target != 0 else { return }
     ProcessControl.InterruptForwarding.count += 1
     kill(target, ProcessControl.InterruptForwarding.count > 1 ? SIGKILL : SIGINT)
+}
+#endif
+
+#if os(Windows)
+/// The job object of every running child of `Shell.run`, under one lock (a time limit, a cancelled group and the end
+/// of the run may meet).
+final class WindowsJobs: @unchecked Sendable {
+    static let shared = WindowsJobs()
+    private let lock = NSLock()
+    private var jobs: [ObjectIdentifier: HANDLE] = [:]
+
+    /// Creates a job object and puts `child` into it; nothing when one of the steps fails (then only the child itself
+    /// can be ended, as before).
+    func attach(_ child: Process) {
+        guard let job = CreateJobObjectW(nil, nil) else { return }
+        let access = DWORD(truncatingIfNeeded: PROCESS_SET_QUOTA | PROCESS_TERMINATE)
+        guard let process = OpenProcess(access, false, DWORD(truncatingIfNeeded: child.processIdentifier)) else {
+            CloseHandle(job)
+            return
+        }
+        defer { CloseHandle(process) }
+        guard AssignProcessToJobObject(job, process) else {
+            CloseHandle(job)
+            return
+        }
+        lock.lock()
+        jobs[ObjectIdentifier(child)] = job
+        lock.unlock()
+    }
+
+    /// Ends every process in the job of `child`; false when it has none.
+    func terminate(_ child: Process) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let job = jobs[ObjectIdentifier(child)] else { return false }
+        return TerminateJobObject(job, UINT(ProcessControl.gaveUpExitCode))
+    }
+
+    func release(_ child: Process) {
+        lock.lock()
+        let job = jobs.removeValue(forKey: ObjectIdentifier(child))
+        lock.unlock()
+        if let job { CloseHandle(job) }
+    }
+}
+
+/// The child Ctrl-C concerns while `ProcessControl.withInterruptHandling` runs, and how often it came. The console
+/// calls the handler on a thread of its own – a lock is fine there (unlike a POSIX signal handler).
+final class WindowsInterrupt: @unchecked Sendable {
+    static let shared = WindowsInterrupt()
+    private let lock = NSLock()
+    private var child: Process?
+    private var count = 0
+
+    func begin(_ child: Process) {
+        lock.lock()
+        self.child = child
+        count = 0
+        lock.unlock()
+    }
+
+    /// Ctrl-C (or Ctrl-Break) came: the first time the child got it from the console itself; another one ends it.
+    func received() {
+        lock.lock()
+        count += 1
+        let again = count > 1
+        let target = child
+        lock.unlock()
+        if again, let target { ProcessControl.forceKill(target) }
+    }
+
+    /// Ends the run: whether Ctrl-C came.
+    func end() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        child = nil
+        return count > 0
+    }
+}
+
+/// Ctrl-C and Ctrl-Break while a child runs: counted (TRUE – this program goes on); closing the window, logging off and
+/// shutting down keep the usual reaction (FALSE).
+private func windowsInterruptHandler(_ event: DWORD) -> WindowsBool {
+    guard event == DWORD(CTRL_C_EVENT) || event == DWORD(CTRL_BREAK_EVENT) else { return false }
+    WindowsInterrupt.shared.received()
+    return true
 }
 #endif
 #endif

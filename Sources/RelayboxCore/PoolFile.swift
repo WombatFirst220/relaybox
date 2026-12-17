@@ -6,6 +6,7 @@ import Glibc
 #endif
 #if os(Windows)
 import WinSDK
+import ucrt
 #endif
 
 /// A sync service that keeps files only online until they are needed (placeholders). Found only from what can be
@@ -297,8 +298,46 @@ public enum PoolFile {
         #endif
         return .local
     }
+    #elseif os(Windows)
+    /// Windows (until RF-41): opens with every sharing mode – a sync program or virus scanner that holds the file open
+    /// doesn't block reading – and without special flags, then reads. RF-41 adds `FILE_FLAG_OPEN_NO_RECALL` and the
+    /// second look at the open file. [unbelegt – nicht auf Windows gebaut; RF-35]
+    private static func openAndRead(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
+        let name = url.lastPathComponent
+        if let answer = descriptorPresenceOverride?(url) {
+            switch answer {
+            case .onlineOnly(let service), .loading(let service): throw TaskPool.PoolError.notLocal(name, service)
+            case .local, .missing: break
+            }
+        }
+        let path = PathRules.windowsNativePath(url.path)
+        let share = DWORD(truncatingIfNeeded: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        let opened = path.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, DWORD(truncatingIfNeeded: GENERIC_READ), share, nil, DWORD(truncatingIfNeeded: OPEN_EXISTING), 0, nil)
+        }
+        guard let handle = opened, handle != INVALID_HANDLE_VALUE else {
+            let code = GetLastError()
+            let attributes = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+            let isFolder = attributes != DWORD.max && attributes & DWORD(truncatingIfNeeded: FILE_ATTRIBUTE_DIRECTORY) != 0
+            guard let reason = windowsOpenFailure(UInt32(code), isFolder: isFolder) else { return nil }
+            throw TaskPool.PoolError.unreadable(name, reason)
+        }
+        defer { CloseHandle(handle) }
+        guard GetFileType(handle) == DWORD(truncatingIfNeeded: FILE_TYPE_DISK) else {
+            throw TaskPool.PoolError.unreadable(name, "keine gewöhnliche Datei")
+        }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            var count: DWORD = 0
+            let ok = buffer.withUnsafeMutableBytes { ReadFile(handle, $0.baseAddress, DWORD($0.count), &count, nil) }
+            guard ok else { throw TaskPool.PoolError.unreadable(name, windowsReason(UInt32(GetLastError()))) }
+            if count == 0 { return data }
+            data.append(contentsOf: buffer[0..<Int(count)])
+        }
+    }
     #else
-    /// Other systems (Windows: RF-36a, RF-41) – plain reading for now.
+    /// Other systems – plain reading.
     private static func openAndRead(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
         let name = url.lastPathComponent
         if let answer = descriptorPresenceOverride?(url) {
@@ -316,6 +355,32 @@ public enum PoolFile {
         }
     }
     #endif
+
+    /// What a failed open of a pool file means under Windows (`GetLastError`): nil = the file isn't there
+    /// (`ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`), else the everyday reason. `isFolder`: a folder is at the path
+    /// (opening one as a file is refused with `ERROR_ACCESS_DENIED`). A pure function – tested on every system.
+    static func windowsOpenFailure(_ code: UInt32, isFolder: Bool) -> String? {
+        switch code {
+        case 2, 3:  // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+            return nil
+        case 5:  // ERROR_ACCESS_DENIED
+            return isFolder ? "keine gewöhnliche Datei" : "keine Leserechte"
+        default:
+            return windowsReason(code)
+        }
+    }
+
+    /// An everyday reason for a Windows error code (`GetLastError`).
+    static func windowsReason(_ code: UInt32) -> String {
+        switch code {
+        case 5:  // ERROR_ACCESS_DENIED
+            return "keine Leserechte"
+        case 32, 33:  // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+            return "ein anderes Programm hält die Datei gerade gesperrt, etwa ein Sync-Programm oder Virenscanner"
+        default:
+            return "Windows meldet Fehler \(code)"
+        }
+    }
 
     /// The entries of a pool folder – the one place that lists pool folders. A folder that lies only online is not
     /// listed (that would make the service load it and block): `PoolError.notLocal`. A missing folder is empty; one
@@ -1615,7 +1680,12 @@ final class PoolReader: @unchecked Sendable {
     private let firstPause: TimeInterval
 
     init() {
-        if let raw = getenv(PoolFile.readPauseVariable), let seconds = Double(String(cString: raw)), seconds > 0 {
+        #if os(Windows)
+        let raw = ProcessInfo.processInfo.environment[PoolFile.readPauseVariable]
+        #else
+        let raw = getenv(PoolFile.readPauseVariable).map { String(cString: $0) }
+        #endif
+        if let raw, let seconds = Double(raw), seconds > 0 {
             firstPause = seconds
         } else {
             firstPause = 0

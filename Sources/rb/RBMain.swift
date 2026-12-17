@@ -793,17 +793,7 @@ struct RBMain {
 
     /// The path of the running binary with all symlinks resolved.
     private static func ownExecutablePath() -> String? {
-        #if os(Linux)
-        guard let raw = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe") else { return nil }
-        return URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
-        #else
-        var size: UInt32 = 0
-        _ = _NSGetExecutablePath(nil, &size)
-        var buf = [CChar](repeating: 0, count: Int(size) + 1)
-        guard _NSGetExecutablePath(&buf, &size) == 0 else { return nil }
-        let raw = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        return URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
-        #endif
+        HostInfo.executablePath()
     }
 
     // MARK: - Helpers

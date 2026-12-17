@@ -243,6 +243,17 @@ final class PathRulesTests: XCTestCase {
 
     // MARK: names in the pool
 
+    /// What the Windows API gets (RF-36a): `\`, no `/` in front of a drive, network paths stay network paths.
+    func testWindowsNativePath() {
+        XCTAssertEqual(PathRules.windowsNativePath("/C:/Users/a/pool/projects.conf"), "C:\\Users\\a\\pool\\projects.conf")
+        XCTAssertEqual(PathRules.windowsNativePath("C:/Users/a"), "C:\\Users\\a")
+        XCTAssertEqual(PathRules.windowsNativePath("C:\\Users\\a"), "C:\\Users\\a")
+        XCTAssertEqual(PathRules.windowsNativePath("//srv/frei/p"), "\\\\srv\\frei\\p")
+        XCTAssertEqual(PathRules.windowsNativePath("\\\\srv\\frei\\p"), "\\\\srv\\frei\\p")
+        XCTAssertEqual(PathRules.windowsNativePath("/c"), "\\c")
+        XCTAssertEqual(PathRules.windowsNativePath("relativ/x"), "relativ\\x")
+    }
+
     func testANewProjectNeedsAPortableNameAnExistingOneStaysUsable() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "A:B"))) { error in
