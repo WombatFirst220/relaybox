@@ -127,13 +127,81 @@ final class RelayboxCoreTests: XCTestCase {
         )
     }
 
-    func testDesignAndAssetsStrictlyGPTorGeminiNeverClaude() {
+    func testDesignAllowsGPTGeminiAndClaudeDesignNeverClaudeCode() {
         XCTAssertFalse(DriveRules.isAllowedForDesign(.claude))
         XCTAssertFalse(DriveRules.isAllowedForDesign(.copilot))
         XCTAssertTrue(DriveRules.isAllowedForDesign(.codex))
         XCTAssertTrue(DriveRules.isAllowedForDesign(.agy))
-        XCTAssertEqual(DriveRules.sanitizedDesignDrive(.claude), .codex)
-        XCTAssertEqual(DriveRules.sanitizedDesignDrive(.agy), .agy)
+        XCTAssertEqual(DriveRules.allowedDesignDrives, [.codex, .agy, .claudeDesign])
+        // Claude Code itself and Copilot are no design AI
+        XCTAssertNil(DesignDrive.fromCLI("claude"))
+        XCTAssertNil(DesignDrive.fromCLI("claude-code"))
+        XCTAssertNil(DesignDrive.fromCLI("copilot"))
+        XCTAssertNil(DesignDrive.fromCLI("quatsch"))
+        XCTAssertEqual(DesignDrive.fromCLI("claude-design"), .claudeDesign)
+        XCTAssertEqual(DesignDrive.fromCLI(" ClaudeDesign "), .claudeDesign)
+        XCTAssertEqual(DesignDrive.fromCLI("design"), .claudeDesign)
+        XCTAssertEqual(DesignDrive.fromCLI("gpt"), .codex)
+        XCTAssertEqual(DesignDrive.fromCLI("gemini"), .agy)
+        // the program that runs
+        XCTAssertEqual(DesignDrive.claudeDesign.cli, .claude)
+        XCTAssertEqual(DesignDrive.codex.cli, .codex)
+        XCTAssertEqual(DesignDrive.agy.cli, .agy)
+        XCTAssertEqual(DesignDrive.allCases.map(\.label), ["ChatGPT (Codex)", "Antigravity (Gemini)", "Claude Design"])
+        XCTAssertEqual(DesignDrive.claudeDesign.rawValue, "claude-design")
+        // the first prompt: Claude Design gets the /design command
+        XCTAssertEqual(DesignDrive.claudeDesign.firstPrompt(brief: "x"), "/design x")
+        XCTAssertEqual(DesignDrive.codex.firstPrompt(brief: "x"), "x")
+        XCTAssertEqual(DesignDrive.agy.firstPrompt(brief: "x"), "x")
+        // a command is no option: it reaches claude as the one first prompt
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "/design -x", interactive: true), ["/design -x"])
+        XCTAssertEqual(CLIDriveConfig().design, .codex)
+        XCTAssertEqual(CLIDriveConfig(design: .claudeDesign).effectiveDesign, .claudeDesign)
+    }
+
+    func testClaudeVersionForDesign() {
+        XCTAssertEqual(ClaudeVersion.parse("2.1.349 (Claude Code)"), [2, 1, 349])
+        XCTAssertEqual(ClaudeVersion.parse("2.1.264"), [2, 1, 264])
+        XCTAssertEqual(ClaudeVersion.parse("claude v3.0\n"), [3, 0])
+        XCTAssertNil(ClaudeVersion.parse("Müll"))
+        XCTAssertNil(ClaudeVersion.parse(""))
+        XCTAssertNil(ClaudeVersion.parse("2.x.1"))
+        XCTAssertTrue(ClaudeVersion.supportsDesign("2.1.349 (Claude Code)"))
+        XCTAssertTrue(ClaudeVersion.supportsDesign("2.1.265"))
+        XCTAssertTrue(ClaudeVersion.supportsDesign("2.2.0"))
+        XCTAssertTrue(ClaudeVersion.supportsDesign("3.0"))
+        XCTAssertFalse(ClaudeVersion.supportsDesign("2.1.264"))
+        XCTAssertFalse(ClaudeVersion.supportsDesign("2.1.200 (Claude Code)"))
+        XCTAssertFalse(ClaudeVersion.supportsDesign("1.9.999"))
+        XCTAssertFalse(ClaudeVersion.supportsDesign("Müll"))
+    }
+
+    func testClaudeLoginForDesign() {
+        let claudeAi = #"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"anna@example.com"}"#
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: [:]), .claudeAi)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: "Hinweis\n" + claudeAi + "\n", environment: [:]), .claudeAi)
+        // an API key or a cloud provider in the environment wins over the account
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["ANTHROPIC_API_KEY": "x"]), .other("API-Schlüssel"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["ANTHROPIC_AUTH_TOKEN": "x"]), .other("Gateway-Token"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["CLAUDE_CODE_USE_BEDROCK": "1"]), .other("Amazon Bedrock"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["CLAUDE_CODE_USE_VERTEX": "1"]), .other("Google Vertex"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["CLAUDE_CODE_USE_FOUNDRY": "true"]), .other("Microsoft Foundry"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["ANTHROPIC_API_KEY": ""]), .claudeAi)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["CLAUDE_CODE_USE_BEDROCK": "0"]), .claudeAi)
+        // signed in another way
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true,"authMethod":"apiKey"}"#, environment: [:]), .other("API-Schlüssel"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true,"authMethod":"sso"}"#, environment: [:]), .other("sso"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock"}"#,
+                                         environment: [:]), .other("Amazon Bedrock"))
+        // signed out
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":false}"#, environment: [:]), .loggedOut)
+        // nothing known
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: "Müll", environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: "", environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: "[1,2]", environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"authMethod":"claude.ai"}"#, environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true}"#, environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true,"authMethod":"claude.ai"}"#, environment: [:]), .unknown)
     }
 
     func testTaskPoolCRUDAndReviewBadges() throws {

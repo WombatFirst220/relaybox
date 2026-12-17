@@ -969,7 +969,7 @@ enum WorkflowCommands {
             UI.err("Design-Regel: \(d.label) ist für Design/Assets gesperrt. Erlaubt sind nur GPT (codex) oder Gemini (agy).")
             return 2
         }
-        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
+        let drive = driveOverride.flatMap { DesignDrive(rawValue: $0.rawValue) } ?? ctx.pool.loadOrganization().cli.effectiveDesign
         let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
         var item: WorkItem?
         switch ctx.pool.lookupItem(ref, in: items) {
@@ -980,7 +980,7 @@ enum WorkflowCommands {
         guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("UI-Entwurf · \(drive.label)", subtitle: "\(UI.t(project.name)) · nur GPT/Gemini")
         let prompt = "Erstelle einen klaren, modernen UI-Entwurf für \(item.map { "\($0.tag): \($0.title) (\($0.details))" } ?? ref) im Stil dieses Projekts."
-        return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
+        return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: drive.firstPrompt(brief: prompt))
     }
 
     static func runAsset(ctx: CLIContext, project: ProjectEntry, description: String, driveOverride: DriveKind?) -> Int32 {
@@ -988,11 +988,11 @@ enum WorkflowCommands {
             UI.err("Asset-Regel: \(d.label) ist für Bilder/Assets gesperrt. Erlaubt sind nur GPT (codex) oder Gemini (agy).")
             return 2
         }
-        let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign
+        let drive = driveOverride.flatMap { DesignDrive(rawValue: $0.rawValue) } ?? ctx.pool.loadOrganization().cli.effectiveDesign
         guard let cwd = localFolder(ctx, project) else { return 1 }
         UI.header("Bild / Asset erstellen · \(drive.label)", subtitle: "\(UI.t(project.name)) · nur GPT/Gemini")
         let prompt = "Erstelle das folgende Bild/Asset und lege es sauber im Projekt ab: \(description)"
-        return AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt)
+        return AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: drive.firstPrompt(brief: prompt))
     }
 
     /// The overview of `rb antriebe`: one row per role word of `rb antriebe setzen`, the AI's name with its
@@ -1002,13 +1002,16 @@ enum WorkflowCommands {
         func drive(_ kind: DriveKind) -> String {
             UI.pad("\(UI.bold(kind.label)) [\(kind.cliSlug)]", to: 31)
         }
+        func design(_ kind: DesignDrive) -> String {
+            UI.pad("\(UI.bold(kind.label)) [\(kind.cliSlug)]", to: 31)
+        }
         func toggle(_ on: Bool) -> String { UI.pad(on ? UI.green("an") : UI.dim("aus"), to: 31) }
         let rows: [(String, String, String)] = [
             ("bauen", drive(org.cli.develop), "Standard-KI zum Entwickeln"),
             ("planen", drive(org.cli.plan), "Planen & Aufteilen"),
             ("pruefen", drive(org.cli.effectiveReview(developedWith: org.cli.develop)),
              "Zweit-KI, immer anderer Hersteller als „bauen“"),
-            ("design", drive(org.cli.effectiveDesign), "Design & Bilder, nur codex oder agy"),
+            ("design", design(org.cli.effectiveDesign), "Design & Bilder, nur codex oder agy"),
             ("auto-merge", toggle(org.cli.autoMergeAfterGreenReview),
              "Nach bestandener Prüfung automatisch als Fertig markieren"),
             ("pruef-befehle", toggle(org.cli.reviewMayRunCommands),
@@ -1079,7 +1082,8 @@ enum WorkflowCommands {
                         UI.err("Für Design & Bilder sind nur GPT (codex) oder Gemini (agy) erlaubt – niemals Claude.")
                         return 2
                     }
-                    change = { $0.cli.design = kind }
+                    guard let design = DesignDrive(rawValue: kind.rawValue) else { return 2 }
+                    change = { $0.cli.design = design }
                 default:
                     UI.err("Unbekannte Rolle „\(UI.t(role))“ (bauen, planen, pruefen, design, auto-merge, pruef-befehle).")
                     return 2

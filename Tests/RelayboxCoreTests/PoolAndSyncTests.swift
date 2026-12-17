@@ -458,6 +458,33 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["review"] as? String, "agy")
     }
 
+    /// `"design": "claude-design"` is read; plain „claude“ is no design AI and reads as Codex – and stays in the file
+    /// until the design role itself is set anew.
+    func testDesignDriveInOrganizeJSON() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try #"{"cli":{"develop":"claude","review":"codex","design":"claude-design"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(pool.loadOrganization().cli.design, .claudeDesign)
+
+        try #"{"cli":{"develop":"claude","review":"codex","design":"claude"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(pool.loadOrganization().cli.design, .codex)
+        try pool.updateOrganization { $0.cli.plan = .agy }
+        var raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["design"] as? String, "claude", "a value of another role stays as it was")
+        XCTAssertEqual(raw["plan"] as? String, "agy")
+
+        try #"{"cli":{"develop":"claude","review":"codex","design":"figma-ki"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(pool.loadOrganization().cli.design, .codex)
+        try pool.updateOrganization { $0.cli.review = .agy }
+        raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["design"] as? String, "figma-ki", "an unknown design AI stays while another role is written")
+
+        try pool.updateOrganization { $0.cli.design = .claudeDesign }
+        raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["design"] as? String, "claude-design")
+        XCTAssertEqual(pool.loadOrganization().cli.design, .claudeDesign)
+    }
+
     /// An organize.json from before the setting existed: the reviewer may run commands, the other values stay; the
     /// switch is written as its own key only when it changes.
     func testReviewMayRunCommandsDefaultsToOnAndKeepsTheRest() throws {

@@ -46,9 +46,166 @@ public enum DriveKind: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The AI of the design role (UI designs and images). Its own type, not a fifth `DriveKind`: `DriveKind.allCases`
+/// feeds the lists for building, planning and reviewing, and Claude Design must never end up in one of them.
+/// Claude Design is Claude Code's `/design` command (it publishes the design as a page at claude.ai) – plain Claude
+/// Code never designs. Stored in `organize.json` as `"design": "codex" | "agy" | "claude-design"`.
+public enum DesignDrive: String, Codable, CaseIterable, Identifiable, Sendable {
+    case codex
+    case agy
+    case claudeDesign = "claude-design"
+
+    public var id: String { rawValue }
+
+    /// The short name in `rb` (`--mit claude-design`) and in the pool.
+    public var cliSlug: String { rawValue }
+
+    /// The program that runs: Claude Design runs in Claude Code.
+    public var cli: DriveKind {
+        switch self {
+        case .codex: .codex
+        case .agy: .agy
+        case .claudeDesign: .claude
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .codex: DriveKind.codex.label
+        case .agy: DriveKind.agy.label
+        case .claudeDesign: "Claude Design"
+        }
+    }
+
+    /// The design AI a name stands for. Claude Code itself (`claude`, `claude-code`) and Copilot are no design AI: nil.
+    public static func fromCLI(_ raw: String) -> DesignDrive? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "codex", "chatgpt", "gpt", "openai": .codex
+        case "agy", "antigravity", "gemini", "google": .agy
+        case "claude-design", "claudedesign", "design": .claudeDesign
+        default: nil
+        }
+    }
+
+    /// The first prompt of a design session – built only here: Claude Design gets the brief as its `/design` command,
+    /// the others the brief as it is.
+    public func firstPrompt(brief: String) -> String {
+        switch self {
+        case .claudeDesign: "/design " + brief
+        case .codex, .agy: brief
+        }
+    }
+}
+
+/// The version of Claude Code (`claude --version`), as far as Claude Design needs it.
+public enum ClaudeVersion {
+    /// `/design` comes with Claude Code from this version on.
+    public static let minimumForDesign = [2, 1, 265]
+
+    /// The first version number in the output: „2.1.349 (Claude Code)“ → [2, 1, 349]; nil when there is none.
+    public static func parse(_ output: String) -> [Int]? {
+        for word in output.split(whereSeparator: { $0.isWhitespace }) {
+            let token = word.hasPrefix("v") ? word.dropFirst() : word[...]
+            let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count >= 2 else { continue }
+            let numbers = parts.compactMap { Int($0) }
+            if numbers.count == parts.count { return numbers }
+        }
+        return nil
+    }
+
+    /// True when the output names a version from `minimumForDesign` on; false for an older one or none at all.
+    public static func supportsDesign(_ output: String) -> Bool {
+        guard let version = parse(output) else { return false }
+        return atLeast(version, minimumForDesign)
+    }
+
+    static func atLeast(_ version: [Int], _ minimum: [Int]) -> Bool {
+        for i in 0..<max(version.count, minimum.count) {
+            let a = i < version.count ? version[i] : 0
+            let b = i < minimum.count ? minimum[i] : 0
+            if a != b { return a > b }
+        }
+        return true
+    }
+}
+
+/// How Claude Code is signed in – Claude Design only works with a claude.ai account (not with an API key, a gateway
+/// token or a cloud provider). Read from `claude auth status --json` and the environment Claude Code would start in.
+public enum ClaudeLogin: Equatable, Sendable {
+    case claudeAi
+    /// Signed in some other way; the value says how in everyday words („API-Schlüssel“, „Amazon Bedrock“ …).
+    case other(String)
+    case loggedOut
+    /// The answer couldn't be read – nothing is known.
+    case unknown
+
+    /// Environment variables that make Claude Code use something else than the claude.ai account, with their words.
+    static let overridingEnvironment: [(String, String)] = [
+        ("ANTHROPIC_API_KEY", "API-Schlüssel"),
+        ("ANTHROPIC_AUTH_TOKEN", "Gateway-Token"),
+        ("CLAUDE_CODE_USE_BEDROCK", "Amazon Bedrock"),
+        ("CLAUDE_CODE_USE_VERTEX", "Google Vertex"),
+        ("CLAUDE_CODE_USE_FOUNDRY", "Microsoft Foundry"),
+    ]
+
+    /// - An API key, gateway token or cloud provider in `environment` → `.other` (it wins over the account,
+    ///   whatever the JSON says).
+    /// - `loggedIn` false → `.loggedOut`.
+    /// - `loggedIn` true, `authMethod` „claude.ai“ and `apiProvider` „firstParty“ → `.claudeAi`.
+    /// - another `authMethod` or `apiProvider` → `.other(<Wert>)`.
+    /// - no JSON, or the fields are missing → `.unknown`.
+    public static func parse(statusJSON: String, environment: [String: String]) -> ClaudeLogin {
+        for (key, name) in overridingEnvironment {
+            let value = (environment[key] ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            if !value.isEmpty, !["0", "false", "no", "off"].contains(value) { return .other(name) }
+        }
+        guard let object = jsonObject(statusJSON) else { return .unknown }
+        guard let loggedIn = object["loggedIn"] as? Bool else { return .unknown }
+        guard loggedIn else { return .loggedOut }
+        guard let method = object["authMethod"] as? String, !method.isEmpty else { return .unknown }
+        guard method == "claude.ai" else { return .other(words(forMethod: method)) }
+        guard let provider = object["apiProvider"] as? String, !provider.isEmpty else { return .unknown }
+        return provider == "firstParty" ? .claudeAi : .other(words(forProvider: provider))
+    }
+
+    /// The JSON object in the output – also when Claude Code writes a line before or after it.
+    static func jsonObject(_ output: String) -> [String: Any]? {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidates = [trimmed]
+        if let open = trimmed.firstIndex(of: "{"), let close = trimmed.lastIndex(of: "}"), open < close {
+            candidates.append(String(trimmed[open...close]))
+        }
+        for text in candidates {
+            if let data = text.data(using: .utf8),
+               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                return object
+            }
+        }
+        return nil
+    }
+
+    static func words(forMethod method: String) -> String {
+        let key = method.lowercased().filter { $0.isLetter }
+        if key.contains("apikey") { return "API-Schlüssel" }
+        if key.contains("token") { return "Token" }
+        return method
+    }
+
+    static func words(forProvider provider: String) -> String {
+        switch provider.lowercased() {
+        case "bedrock": "Amazon Bedrock"
+        case "vertex": "Google Vertex"
+        case "foundry": "Microsoft Foundry"
+        default: provider
+        }
+    }
+}
+
 /// Hard quality & vendor rules enforced everywhere in Relaybox (CLI + Mac app):
 /// 1. Cross-review: the reviewer must NEVER come from the same provider family that developed the code.
-/// 2. Design & Assets: strictly GPT (Codex) or Gemini (Antigravity) — NEVER Claude.
+/// 2. Design & Assets: GPT (Codex), Gemini (Antigravity) or Claude Design (Claude Code's `/design` command) — never
+///    plain Claude Code.
 public enum DriveRules {
     public enum ProviderFamily: String, Equatable, Hashable, Sendable {
         case anthropic
@@ -69,9 +226,11 @@ public enum DriveRules {
         }
     }
 
-    /// Drives allowed for UI designs and visual assets (strictly GPT or Gemini, never Claude).
-    public static let allowedDesignDrives: [DriveKind] = [.codex, .agy]
+    /// The design AIs (GPT, Gemini or Claude Design – plain Claude Code is no design AI by type).
+    public static let allowedDesignDrives: [DesignDrive] = DesignDrive.allCases
 
+    /// Whether a drive may design on its own: only GPT or Gemini – Claude Code only through Claude Design
+    /// (`DesignDrive.claudeDesign`), Copilot never.
     public static func isAllowedForDesign(_ kind: DriveKind) -> Bool {
         families(of: kind).isSubset(of: [.openai, .google])
     }
@@ -133,12 +292,6 @@ public enum DriveRules {
         }
         return builders.isEmpty ? [configured] : builders
     }
-
-    /// Normalizes a design/asset drive: replaces Claude or Copilot with Codex (GPT).
-    public static func sanitizedDesignDrive(_ kind: DriveKind?) -> DriveKind {
-        if let kind, isAllowedForDesign(kind) { return kind }
-        return .codex
-    }
 }
 
 /// Role-based AI configuration stored in `organize.json`.
@@ -146,7 +299,7 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     public var develop: DriveKind
     public var plan: DriveKind
     public var review: DriveKind
-    public var design: DriveKind
+    public var design: DesignDrive
     public var autoMergeAfterGreenReview: Bool
     /// The reviewer may run commands in the project folder (needed for tests) – passed to the AI CLIs where their
     /// switches are confirmed (`AIRunner.arguments`). On by default: a verdict without tests is worth little.
@@ -156,7 +309,7 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         develop: DriveKind = .claude,
         plan: DriveKind = .claude,
         review: DriveKind = .codex,
-        design: DriveKind = .codex,
+        design: DesignDrive = .codex,
         autoMergeAfterGreenReview: Bool = false,
         reviewMayRunCommands: Bool = true
     ) {
@@ -164,7 +317,7 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         self.plan = plan
         // never Copilot, never the builder's vendor
         self.review = DriveRules.defaultReviewer(forDevelopedWith: develop, configured: review)
-        self.design = DriveRules.sanitizedDesignDrive(design)
+        self.design = design
         self.autoMergeAfterGreenReview = autoMergeAfterGreenReview
         self.reviewMayRunCommands = reviewMayRunCommands
     }
@@ -172,8 +325,8 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case develop, plan, review, design, autoMergeAfterGreenReview, reviewMayRunCommands }
 
     /// Field by field: an unknown AI name (a newer version on another machine) or a missing key falls back to the
-    /// default for that one field only – the others keep their values. The rules (cross review, design) apply as in
-    /// `init`.
+    /// default for that one field only – the others keep their values. The cross review applies as in `init`; `design`
+    /// is read as a `DesignDrive` – anything else (also „claude“) is Codex.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let fallback = CLIDriveConfig()
@@ -182,7 +335,7 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
             develop: drive(.develop) ?? fallback.develop,
             plan: drive(.plan) ?? fallback.plan,
             review: drive(.review) ?? fallback.review,
-            design: drive(.design) ?? fallback.design,
+            design: ((try? c.decodeIfPresent(DesignDrive.self, forKey: .design)) ?? nil) ?? fallback.design,
             autoMergeAfterGreenReview: ((try? c.decodeIfPresent(Bool.self, forKey: .autoMergeAfterGreenReview)) ?? nil)
                 ?? fallback.autoMergeAfterGreenReview,
             reviewMayRunCommands: ((try? c.decodeIfPresent(Bool.self, forKey: .reviewMayRunCommands)) ?? nil)
@@ -190,8 +343,9 @@ public struct CLIDriveConfig: Codable, Equatable, Sendable {
         )
     }
 
-    public var effectiveDesign: DriveKind {
-        DriveRules.sanitizedDesignDrive(design)
+    /// The design AI that runs – every `DesignDrive` is allowed, so it is `design` itself.
+    public var effectiveDesign: DesignDrive {
+        design
     }
 
     public func effectiveReview(developedWith: DriveKind?) -> DriveKind {

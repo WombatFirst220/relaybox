@@ -70,9 +70,9 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Picker("Design & Bilder (nur GPT oder Gemini)", selection: Binding(
+                    Picker("Design & Bilder (GPT, Gemini oder Claude Design)", selection: Binding(
                         get: { store.organization.cli.effectiveDesign },
-                        set: { store.setDrive(\.design, $0) }
+                        set: { store.setDesignDrive($0) }
                     )) {
                         ForEach(DriveRules.allowedDesignDrives) { Text($0.label).tag($0) }
                     }

@@ -987,6 +987,11 @@ final class RelayboxStore {
         changeOrganization { $0.cli[keyPath: keyPath] = value }
     }
 
+    /// Like `rb antriebe setzen design`.
+    func setDesignDrive(_ value: DesignDrive) {
+        changeOrganization { $0.cli.design = value }
+    }
+
     func setAutoMerge(_ on: Bool) {
         changeOrganization { $0.cli.autoMergeAfterGreenReview = on }
     }
