@@ -376,6 +376,33 @@ extension KeyedDecodingContainer {
     }
 }
 
+/// Any JSON value, read without failing: objects and texts as `[String: Any]` and `String`, everything else (numbers,
+/// lists, null) as `NSNull` – the reader of the value passes over what it doesn't understand.
+struct LooseJSON: Decodable {
+    let value: Any
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    init(from decoder: Decoder) throws {
+        if let object = try? decoder.container(keyedBy: Key.self) {
+            var out: [String: Any] = [:]
+            for key in object.allKeys {
+                if let child = try? object.decode(LooseJSON.self, forKey: key) { out[key.stringValue] = child.value }
+            }
+            value = out
+        } else if let text = try? decoder.singleValueContainer().decode(String.self) {
+            value = text
+        } else {
+            value = NSNull()
+        }
+    }
+}
+
 /// Consumes one element of an unkeyed container whatever it holds.
 private struct Skipped: Decodable {
     init(from decoder: Decoder) throws {}
@@ -394,20 +421,51 @@ public struct ProjectCategory: Codable, Equatable, Identifiable, Sendable {
 
 public struct Organization: Codable, Equatable, Sendable {
     public var categories: [ProjectCategory]
+    /// The AI of each role for all projects. To learn which AI a role uses, ask `TaskPool.drives(project:)` – only
+    /// showing and setting the value for all projects reads this directly.
     public var cli: CLIDriveConfig
+    /// The models per role and AI (`modelle`, `modelleJeProjekt`) – read only; written by `TaskPool.setModel`.
+    public var models: ModelSettings
+    /// The AIs per project (`kiJeProjekt`) – read only; written by `TaskPool.setProjectDrive`.
+    public var drives: DriveSettings
 
-    public init(categories: [ProjectCategory] = [], cli: CLIDriveConfig = CLIDriveConfig()) {
+    public init(categories: [ProjectCategory] = [], cli: CLIDriveConfig = CLIDriveConfig(),
+                models: ModelSettings = ModelSettings(), drives: DriveSettings = DriveSettings()) {
         self.categories = categories
         self.cli = cli
+        self.models = models
+        self.drives = drives
     }
 
+    /// Only these two are written by `saveOrganization`/`updateOrganization`: the keys for models and AIs per project
+    /// are written entry by entry over the raw file, so unknown roles and AIs in them stay.
     private enum CodingKeys: String, CodingKey { case categories, cli }
 
-    /// Tolerant: an `organize.json` without `cli` (or written by an older tool) still yields its categories.
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// Tolerant: an `organize.json` without `cli` (or written by an older tool) still yields its categories; models and
+    /// AIs per project skip what they don't understand.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         categories = (try? c.decodeIfPresent([ProjectCategory].self, forKey: .categories)) ?? []
         cli = ((try? c.decodeIfPresent(CLIDriveConfig.self, forKey: .cli)) ?? nil) ?? CLIDriveConfig()
+        let all = try decoder.container(keyedBy: AnyKey.self)
+        func loose(_ key: String) -> Any? {
+            ((try? all.decodeIfPresent(LooseJSON.self, forKey: AnyKey(stringValue: key))) ?? nil)?.value
+        }
+        models = ModelSettings(rawGlobal: loose("modelle"), rawPerProject: loose("modelleJeProjekt"))
+        drives = DriveSettings(raw: loose("kiJeProjekt"))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(categories, forKey: .categories)
+        try c.encode(cli, forKey: .cli)
     }
 
     public func category(of project: String) -> String? {

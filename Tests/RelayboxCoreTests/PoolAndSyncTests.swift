@@ -555,6 +555,195 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(loadedByA.categories.map(\.name), ["A-Kat"])
     }
 
+    // MARK: models and AIs per role and project (organize.json › modelle, modelleJeProjekt, kiJeProjekt)
+
+    private func organizeBytes() throws -> Data { try Data(contentsOf: tmp.appendingPathComponent("organize.json")) }
+
+    /// One key of organize.json as canonical bytes (sorted keys), to compare it before and after a change.
+    private func canonical(_ value: Any?) throws -> Data {
+        guard let value else { return Data("null".utf8) }
+        return try JSONSerialization.data(withJSONObject: ["v": value], options: [.sortedKeys])
+    }
+
+    private func writeOrganize(_ json: String) throws -> TaskPool {
+        try json.write(to: tmp.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.updateOrganization { $0.categories.append(ProjectCategory(name: "K")) }  // the file as Relaybox writes it
+        return pool
+    }
+
+    func testSetModelWritesOnlyItsEntryAndKeepsUnknownKeys() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"modelle":{"bauen":{"neue-ki":"x"},"zaubern":{"claude":"y"}},"fremd":1}"#)
+        let before = try organizeJSON()
+        try pool.setModel("opus", role: .bauen, drive: "claude", project: nil)
+        var after = try organizeJSON()
+        let models = try XCTUnwrap(after["modelle"] as? [String: Any])
+        XCTAssertEqual((models["bauen"] as? [String: Any])?["claude"] as? String, "opus")
+        XCTAssertEqual((models["bauen"] as? [String: Any])?["neue-ki"] as? String, "x", "an unknown AI stays")
+        XCTAssertEqual((models["zaubern"] as? [String: Any])?["claude"] as? String, "y", "an unknown role stays")
+        after["modelle"] = nil
+        var rest = before
+        rest["modelle"] = nil
+        XCTAssertEqual(try canonical(after), try canonical(rest), "everything but this key stays as it was")
+        XCTAssertEqual(pool.loadOrganization().models.global[.bauen]?["claude"], "opus")
+
+        try pool.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
+        try pool.setModel("", role: .planen, drive: "claude", project: "wetterstation")
+        let org = pool.loadOrganization()
+        XCTAssertEqual(org.models.perProject["wetterstation"]?[.bauen]?["claude"], "sonnet")
+        XCTAssertEqual(org.models.perProject["wetterstation"]?[.planen]?["claude"], "")
+        XCTAssertEqual(ModelChoice.resolve(role: .planen, drive: "claude", project: "wetterstation", explicit: nil,
+                                           settings: org.models).source, .project)
+
+        // nil removes the entry and the levels that become empty
+        try pool.setModel(nil, role: .bauen, drive: "claude", project: "wetterstation")
+        try pool.setModel(nil, role: .planen, drive: "claude", project: "wetterstation")
+        XCTAssertNil(try organizeJSON()["modelleJeProjekt"])
+        try pool.setModel(nil, role: .bauen, drive: "claude", project: nil)
+        XCTAssertEqual(try canonical(try organizeJSON()["modelle"]), try canonical(before["modelle"]))
+    }
+
+    func testSetModelRefusesWrongNamesAndWritesNothing() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude"}}"#)
+        let bytes = try organizeBytes()
+        func assertInvalidModel(_ block: () throws -> Void, line: UInt = #line) {
+            XCTAssertThrowsError(try block(), line: line) { error in
+                guard case TaskPool.PoolError.invalidModel = error else { return XCTFail("\(error)", line: line) }
+            }
+        }
+        assertInvalidModel { try pool.setModel("", role: .bauen, drive: "claude", project: nil) }
+        assertInvalidModel { try pool.setModel("--dangerously-skip-permissions", role: .bauen, drive: "claude", project: nil) }
+        assertInvalidModel { try pool.setModel("a b", role: .bauen, drive: "claude", project: "wetterstation") }
+        XCTAssertThrowsError(try pool.setModel("opus", role: .bauen, drive: "claude", project: "../x"))
+        XCTAssertThrowsError(try pool.setModel("opus", role: .bauen, drive: "gemini3", project: nil))
+        XCTAssertEqual(try organizeBytes(), bytes)
+        XCTAssertEqual(
+            (TaskPool.PoolError.invalidModel(ModelName.problem("a b") ?? "")).localizedDescription, ModelName.problem("a b"))
+    }
+
+    func testSetProjectDriveWritesOnlyItsEntry() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","plan":"claude","review":"agy","design":"codex"},"kiJeProjekt":{"wetterstation":{"zaubern":"x","planen":7},"andere":{"bauen":"neue-ki"}}}"#)
+        let cliBefore = try canonical(try organizeJSON()["cli"])
+        XCTAssertNil(try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: DriveKind.allCases),
+                     "agy may review codex's work: the reviewer stays")
+        let json = try organizeJSON()
+        XCTAssertEqual(try canonical(json["cli"]), cliBefore, "cli stays byte for byte")
+        let entries = try XCTUnwrap((json["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entries["bauen"] as? String, "codex")
+        XCTAssertEqual(entries["zaubern"] as? String, "x", "an unknown role word stays")
+        XCTAssertEqual(entries["planen"] as? Int, 7, "a foreign value stays")
+        XCTAssertNil(entries["pruefen"])
+        XCTAssertEqual(((json["kiJeProjekt"] as? [String: Any])?["andere"] as? [String: Any])?["bauen"] as? String, "neue-ki")
+
+        let drives = pool.drives(project: "wetterstation")
+        XCTAssertEqual(drives.config.develop, .codex)
+        XCTAssertEqual(drives.sources[.bauen], .project)
+        XCTAssertEqual(pool.drives(project: "rezeptbuch").config.develop, .claude)
+        XCTAssertEqual(pool.drives(project: nil).config, pool.loadOrganization().cli)
+        XCTAssertNotNil(pool.drives(project: "andere").problem(.bauen))
+
+        // an alias is stored as the short name; design takes claude-design
+        _ = try pool.setProjectDrive("gemini", role: .planen, project: "wetterstation", installed: [])
+        _ = try pool.setProjectDrive("claude-design", role: .design, project: "wetterstation", installed: [])
+        let after = try XCTUnwrap((try organizeJSON()["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(after["planen"] as? String, "agy")
+        XCTAssertEqual(after["design"] as? String, "claude-design")
+        XCTAssertEqual(try canonical(try organizeJSON()["cli"]), cliBefore)
+    }
+
+    func testSettingTheProjectBuilderSwitchesTheProjectReviewerToo() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"}}"#)
+        let cliBefore = try canonical(try organizeJSON()["cli"])
+        let reviewer = try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: [.claude, .codex])
+        XCTAssertEqual(reviewer, .claude, "the first allowed reviewer that is installed")
+        let entries = try XCTUnwrap((try organizeJSON()["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entries["bauen"] as? String, "codex")
+        XCTAssertEqual(entries["pruefen"] as? String, "claude")
+        XCTAssertEqual(try canonical(try organizeJSON()["cli"]), cliBefore, "all projects keep their AIs")
+        let drives = pool.drives(project: "wetterstation")
+        XCTAssertEqual(drives.config.review, .claude)
+        XCTAssertEqual(drives.sources[.pruefen], .project)
+        XCTAssertEqual(pool.drives(project: "andere").config.review, .codex)
+    }
+
+    func testAReviewerOfTheProjectBuildersVendorIsRefused() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"kiJeProjekt":{"wetterstation":{"bauen":"codex","pruefen":"claude"}}}"#)
+        let bytes = try organizeBytes()
+        XCTAssertThrowsError(try pool.setProjectDrive("codex", role: .pruefen, project: "wetterstation", installed: [])) { error in
+            guard case TaskPool.PoolError.invalidDrive(let sentence) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(sentence, "Prüfen muss in wetterstation eine KI eines anderen Herstellers sein als Bauen (dort: ChatGPT (Codex)).")
+        }
+        XCTAssertThrowsError(try pool.setProjectDrive("copilot", role: .pruefen, project: "wetterstation", installed: []))
+        XCTAssertThrowsError(try pool.setProjectDrive("claude", role: .design, project: "wetterstation", installed: []))
+        XCTAssertThrowsError(try pool.setProjectDrive("neue-ki", role: .bauen, project: "wetterstation", installed: []))
+        XCTAssertThrowsError(try pool.setProjectDrive("codex", role: .bauen, project: "a/b", installed: []))
+        XCTAssertEqual(try organizeBytes(), bytes, "nothing was written")
+    }
+
+    func testRemovingAProjectDriveDropsTheEmptyLevel() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"kiJeProjekt":{"wetterstation":{"planen":"agy"}}}"#)
+        XCTAssertNil(try pool.setProjectDrive(nil, role: .planen, project: "wetterstation", installed: []))
+        XCTAssertNil(try organizeJSON()["kiJeProjekt"])
+        XCTAssertEqual(pool.drives(project: "wetterstation").config, pool.loadOrganization().cli)
+        // removing what isn't there writes nothing
+        let bytes = try organizeBytes()
+        _ = try pool.setProjectDrive(nil, role: .bauen, project: "wetterstation", installed: [])
+        XCTAssertEqual(try organizeBytes(), bytes)
+    }
+
+    /// `saveOrganization` and `updateOrganization` – of this version and of 1.0.1, which only knew `categories` and
+    /// `cli` – keep the three keys exactly as they are.
+    func testSavingTheOrganizationKeepsModelsAndProjectDrives() throws {
+        let three = #"{"modelle":{"bauen":{"claude":"opus"},"neu":{"x":"y"}},"modelleJeProjekt":{"w":{"planen":{"claude":""}}},"kiJeProjekt":{"w":{"bauen":"codex","doku":"bau-ki"}}}"#
+        let pool = try writeOrganize(three)
+        let keys = ["modelle", "modelleJeProjekt", "kiJeProjekt"]
+        let before = try keys.map { try canonical(try organizeJSON()[$0]) }
+        func assertKept(_ step: String) throws {
+            XCTAssertEqual(try keys.map { try canonical(try organizeJSON()[$0]) }, before, step)
+        }
+        var org = pool.loadOrganization()
+        XCTAssertEqual(org.drives.perProject["w"]?[.bauen], "codex")
+        org.cli.plan = .agy
+        org.models = ModelSettings()
+        org.drives = DriveSettings()
+        try pool.saveOrganization(org)
+        try assertKept("saveOrganization")
+        try pool.updateOrganization { $0.cli.review = .agy; $0.models = ModelSettings(); $0.drives = DriveSettings() }
+        try assertKept("updateOrganization")
+
+        // what 1.0.1 does: encode its own two keys and lay them over the raw file
+        struct OldOrganization: Encodable { var categories: [ProjectCategory]; var cli: CLIDriveConfig }
+        var raw = try organizeJSON()
+        let old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(OldOrganization(categories: [], cli: CLIDriveConfig())))
+        for (k, v) in (old as? [String: Any]) ?? [:] { raw[k] = v }
+        try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+            .write(to: tmp.appendingPathComponent("organize.json"))
+        try assertKept("a 1.0.1 writing categories and cli")
+    }
+
+    func testRemovingAProjectRemovesItsModelsAndDrives() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation"), ProjectEntry(name: "andere")])
+        try pool.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
+        try pool.setModel("opus", role: .bauen, drive: "claude", project: "andere")
+        _ = try pool.setProjectDrive("agy", role: .planen, project: "wetterstation", installed: [])
+        XCTAssertTrue(try pool.removeProject(named: "wetterstation"))
+        let json = try organizeJSON()
+        XCTAssertNil((json["modelleJeProjekt"] as? [String: Any])?["wetterstation"])
+        XCTAssertNotNil((json["modelleJeProjekt"] as? [String: Any])?["andere"])
+        XCTAssertNil(json["kiJeProjekt"])
+    }
+
+    func testOnlineOnlyOrganizeJSONIsNeverWrittenForModelsOrDrives() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"}}"#)
+        let bytes = try organizeBytes()
+        PoolFile.presenceOverride = { $0.lastPathComponent == "organize.json" ? .onlineOnly(.oneDrive) : nil }
+        XCTAssertThrowsError(try pool.setModel("opus", role: .bauen, drive: "claude", project: nil))
+        XCTAssertThrowsError(try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: []))
+        PoolFile.presenceOverride = nil
+        XCTAssertEqual(try organizeBytes(), bytes)
+    }
+
     // MARK: conflict copies of projects.conf
 
     private func writeConf(_ name: String, _ projects: [String]) throws {

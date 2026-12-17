@@ -968,7 +968,7 @@ enum WorkflowCommands {
             : "Die Prüf-KI liest nur – Tests führt sie nicht aus. Einschalten: rb antriebe setzen pruef-befehle an"
     }
 
-    static let copilotCannotReview = "GitHub Copilot kann nicht prüfen: Die Copilot-CLI kann mit Modellen mehrerer Hersteller laufen, und Relaybox sieht nicht, mit welchem. Erlaubt: claude, codex, agy (anderer Hersteller als gebaut)."
+    static let copilotCannotReview = DriveRules.copilotCannotReview
 
     static func runDesign(ctx: CLIContext, project: ProjectEntry, ref: String, driveOverride: DesignDrive?) -> Int32 {
         let drive = driveOverride ?? ctx.pool.loadOrganization().cli.effectiveDesign

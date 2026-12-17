@@ -341,6 +341,10 @@ public enum DriveRules {
         return families(of: reviewer).isDisjoint(with: families(of: dev))
     }
 
+    /// The sentence when Copilot is to review (`rb antriebe setzen pruefen copilot`, `rb pruefen --mit copilot`, a
+    /// project's entry).
+    public static let copilotCannotReview = "GitHub Copilot kann nicht prüfen: Die Copilot-CLI kann mit Modellen mehrerer Hersteller laufen, und Relaybox sieht nicht, mit welchem. Erlaubt: claude, codex, agy (anderer Hersteller als gebaut)."
+
     public static func allowedReviewDrives(developedWith: DriveKind?) -> [DriveKind] {
         DriveKind.allCases.filter { canReview(reviewer: $0, developedWith: developedWith) }
     }

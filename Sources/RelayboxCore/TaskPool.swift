@@ -198,8 +198,14 @@ public final class TaskPool: Sendable {
         /// Writing, deleting or moving a pool file started but didn't end in time (name): whether it was done is open –
         /// the run is `stalled`, and there is no second try (the given-up thread may still write).
         case writeUnclear(String)
+        /// An AI that can't be entered for a role (the sentence says why) – nothing was written.
+        case invalidDrive(String)
+        /// A model name of the wrong form (the sentence says why) – nothing was written.
+        case invalidModel(String)
         public var errorDescription: String? {
             switch self {
+            case .invalidDrive(let sentence), .invalidModel(let sentence):
+                sentence
             case .writeUnclear(let file):
                 PoolPresenceNotice.writeUnclearError(file: file)
             case .notLocal(let file, let service):
@@ -290,6 +296,16 @@ public final class TaskPool: Sendable {
                 org.categories[i].projects.removeAll { $0 == name }
             }
         }
+        // its models and AIs go with it (archiving keeps them: a reactivated project has them again)
+        let raw = try readOrganizationRaw()
+        if (raw[Self.modelsPerProjectKey] as? [String: Any])?[name] != nil
+            || (raw[Self.drivesPerProjectKey] as? [String: Any])?[name] != nil {
+            try updateOrganizationRaw { raw in
+                for key in [Self.modelsPerProjectKey, Self.drivesPerProjectKey] {
+                    Self.setNested(&raw, [key, name], nil)
+                }
+            }
+        }
         return true
     }
 
@@ -340,7 +356,8 @@ public final class TaskPool: Sendable {
     /// Read-modify-write of `organize.json`: reads it fresh, applies `change` and writes back only what changed –
     /// `categories` as a whole, and in `cli` only the roles whose value changed. A value this version doesn't know
     /// (e.g. a newer AI name) stays in the file until exactly that role is set anew. Throws without writing when the
-    /// file exists but can't be read.
+    /// file exists but can't be read. Changes to `models` and `drives` are not written here – that is `setModel` and
+    /// `setProjectDrive`.
     public func updateOrganization(_ change: (inout Organization) throws -> Void) throws {
         try refuseIfMoved(writing: "organize.json")
         var raw = try readOrganizationRaw()
@@ -365,6 +382,101 @@ public final class TaskPool: Sendable {
             raw["cli"] = cli
         }
         try writeOrganizationRaw(raw)
+    }
+
+    /// Read-modify-write of the raw `organize.json` (for the keys written entry by entry): reads it fresh, applies
+    /// `change` and writes it back. Throws without writing when the file exists but can't be read.
+    private func updateOrganizationRaw(_ change: (inout [String: Any]) throws -> Void) throws {
+        try refuseIfMoved(writing: "organize.json")
+        let before = try readOrganizationRaw()
+        var raw = before
+        try change(&raw)
+        func canonical(_ object: [String: Any]) -> Data? { try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) }
+        if let a = canonical(before), let b = canonical(raw), a == b { return }  // nothing changed: nothing is written
+        try writeOrganizationRaw(raw)
+    }
+
+    static let modelsKey = "modelle"
+    static let modelsPerProjectKey = "modelleJeProjekt"
+    static let drivesPerProjectKey = "kiJeProjekt"
+
+    /// Sets (or with nil removes) the value at `path` inside nested objects; levels that become empty are removed, a
+    /// level that isn't an object is replaced only when a value is set.
+    static func setNested(_ object: inout [String: Any], _ path: [String], _ value: Any?) {
+        guard let key = path.first else { return }
+        if path.count == 1 {
+            object[key] = value
+            return
+        }
+        var child = object[key] as? [String: Any] ?? [:]
+        if value == nil, object[key] as? [String: Any] == nil { return }
+        setNested(&child, Array(path.dropFirst()), value)
+        object[key] = child.isEmpty ? nil : child
+    }
+
+    // MARK: - AIs and models per role and project
+
+    /// The AIs that apply in `project` (nil = for all projects): `kiJeProjekt` → `cli`, all rules applied. From Stapel E
+    /// on, this is the only way `rb`, cockpit, app and service learn the AI of a role.
+    public func drives(project: String?) -> EffectiveDrives {
+        let org = loadOrganization()
+        return DriveChoice.effective(cli: org.cli, project: project, settings: org.drives)
+    }
+
+    /// Enters `raw` as the AI of `role` in `project` (`kiJeProjekt`); nil removes the entry (the project uses the AI for
+    /// all projects again). An AI the role's rule forbids → `PoolError.invalidDrive`, nothing written. Setting `bauen` to
+    /// an AI the project's reviewer may not check also enters a new reviewer for the project in the same step (the
+    /// first allowed one that is `installed`, as `CLIDriveConfig.settingDevelop`) and returns it; `cli` stays untouched.
+    @discardableResult
+    public func setProjectDrive(_ raw: String?, role: DriveRole, project: String, installed: [DriveKind]) throws -> DriveKind? {
+        try Self.checkName(project)
+        var switchedReviewer: DriveKind?
+        try updateOrganizationRaw { raw0 in
+            let org = Self.decodeOrganization(raw0)
+            let base = DriveChoice.effective(cli: org.cli, project: project, settings: org.drives)
+            guard let raw else {
+                Self.setNested(&raw0, [Self.drivesPerProjectKey, project, role.rawValue], nil)
+                return
+            }
+            if let problem = DriveChoice.problem(setting: role, to: raw, base: base) { throw PoolError.invalidDrive(problem) }
+            let slug: String
+            switch role {
+            case .design: slug = DesignDrive.fromCLI(raw)?.cliSlug ?? raw
+            default: slug = DriveKind.fromCLI(raw)?.cliSlug ?? raw
+            }
+            Self.setNested(&raw0, [Self.drivesPerProjectKey, project, role.rawValue], slug)
+            if role == .bauen, let kind = DriveKind.fromCLI(raw),
+               let reviewer = base.config.settingDevelop(kind, installed: installed).changedReviewer {
+                Self.setNested(&raw0, [Self.drivesPerProjectKey, project, DriveRole.pruefen.rawValue], reviewer.cliSlug)
+                switchedReviewer = reviewer
+            }
+        }
+        return switchedReviewer
+    }
+
+    /// Enters the model of `role` for the AI `drive` (its short name: `claude`, `codex`, `agy`, `copilot`,
+    /// `claude-design`), for all projects (`modelle`) or for `project` (`modelleJeProjekt`). nil removes the entry
+    /// (inherit); `""` (the AI's own default even when all projects have another) only with a project; anything else
+    /// must be a `ModelName`, else `PoolError.invalidModel` and nothing is written. Only this one entry is written.
+    public func setModel(_ model: String?, role: DriveRole, drive: String, project: String?) throws {
+        if let project { try Self.checkName(project) }
+        let known = DriveKind.allCases.map(\.cliSlug) + DesignDrive.allCases.map(\.cliSlug)
+        guard known.contains(drive) else { throw PoolError.invalidDrive(DriveChoice.unknownDrive(drive)) }
+        var value: String?
+        if let model {
+            if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard project != nil else { throw PoolError.invalidModel(ModelName.problem("") ?? "") }
+                value = ""
+            } else {
+                guard let name = ModelName(model) else { throw PoolError.invalidModel(ModelName.problem(model) ?? "") }
+                value = name.value
+            }
+        }
+        let path = project.map { [Self.modelsPerProjectKey, $0, role.rawValue, drive] }
+            ?? [Self.modelsKey, role.rawValue, drive]
+        try updateOrganizationRaw { raw in
+            Self.setNested(&raw, path, value)
+        }
     }
 
     private static func decodeOrganization(_ raw: [String: Any]) -> Organization {
