@@ -202,8 +202,12 @@ public final class TaskPool: Sendable {
         case invalidDrive(String)
         /// A model name of the wrong form (the sentence says why) – nothing was written.
         case invalidModel(String)
+        /// A name that can't be the branch of a shared backlog (`BacklogSetting.isValidBranch`) – nothing was written.
+        case invalidBranch(String)
         public var errorDescription: String? {
             switch self {
+            case .invalidBranch(let name):
+                "„\(name)“ kann kein Zweig-Name sein (keine Leerzeichen, kein „..“, nicht mit „-“ oder „/“ beginnend) – es wurde nichts geändert."
             case .invalidDrive(let sentence), .invalidModel(let sentence):
                 sentence
             case .writeUnclear(let file):
@@ -298,7 +302,10 @@ public final class TaskPool: Sendable {
                 org.categories[i].projects.removeAll { $0 == name }
             }
         }
-        if !keepSettings { try? resetProjectSettings(project: name) }
+        if !keepSettings {
+            try? resetProjectSettings(project: name)
+            try? setBacklogSetting(.private, for: name)
+        }
         return true
     }
 
@@ -505,6 +512,37 @@ public final class TaskPool: Sendable {
             ?? [Self.modelsKey, role.rawValue, drive]
         try updateOrganizationRaw { raw in
             Self.setNested(&raw, path, value)
+        }
+    }
+
+    // MARK: - Backlog per project (private in the pool | shared in the project's repository)
+
+    static let backlogsKey = "backlogs"
+
+    /// Where `project`'s backlog lies, read fresh from `organize.json`: private when the file or a usable entry is
+    /// missing. Throws when the file exists but can't be read (only online, cut off, no answer in time) – whether the
+    /// backlog is shared is unknown then, and nothing may be written as if it were private.
+    public func backlogSetting(of project: String) throws -> BacklogSetting {
+        let raw = try readOrganizationRaw()
+        return Organization.backlogs(raw: raw[Self.backlogsKey])[project] ?? .private
+    }
+
+    /// Enters where `project`'s backlog lies (`organize.json › backlogs › <Projekt>`): shared writes `art` and `zweig`
+    /// over the entry (keys this version doesn't know stay), private removes the entry. Only this one entry is
+    /// written; nothing when it doesn't change. A branch name that can't be one → `PoolError.invalidBranch`; a file
+    /// that can't be read → its error – nothing written either way.
+    public func setBacklogSetting(_ setting: BacklogSetting, for project: String) throws {
+        try Self.checkName(project)
+        if setting.isShared, !BacklogSetting.isValidBranch(setting.branch) { throw PoolError.invalidBranch(setting.branch) }
+        try updateOrganizationRaw { raw in
+            guard setting.isShared else {
+                Self.setNested(&raw, [Self.backlogsKey, project], nil)
+                return
+            }
+            var entry = (raw[Self.backlogsKey] as? [String: Any])?[project] as? [String: Any] ?? [:]
+            entry["art"] = BacklogSetting.sharedWord
+            entry["zweig"] = setting.branch
+            Self.setNested(&raw, [Self.backlogsKey, project], entry)
         }
     }
 

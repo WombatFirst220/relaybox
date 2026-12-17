@@ -835,6 +835,147 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try organizeBytes(), bytes)
     }
 
+    // MARK: backlog per project (organize.json › backlogs, RF-16)
+
+    func testBacklogSettingRoundTripWritesOnlyItsEntry() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"kiJeProjekt":{"w":{"bauen":"codex"}},"fremd":{"a":1}}"#)
+        let before = try organizeJSON()
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private, "no entry: private")
+        try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+        try pool.setBacklogSetting(BacklogSetting(isShared: true, branch: "team/backlog"), for: "rezeptbuch")
+        var json = try organizeJSON()
+        let backlogs = try XCTUnwrap(json["backlogs"] as? [String: Any])
+        XCTAssertEqual(backlogs["wetterstation"] as? [String: String], ["art": "gemeinsam", "zweig": "relaybox/backlog"])
+        XCTAssertEqual(backlogs["rezeptbuch"] as? [String: String], ["art": "gemeinsam", "zweig": "team/backlog"])
+        for key in ["cli", "kiJeProjekt", "fremd", "categories"] {
+            XCTAssertEqual(try canonical(json[key]), try canonical(before[key]), key)
+        }
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), BacklogSetting(isShared: true, branch: "relaybox/backlog"))
+        XCTAssertEqual(pool.loadOrganization().backlogSetting(of: "rezeptbuch").branch, "team/backlog")
+        XCTAssertEqual(pool.loadOrganization().backlogs.count, 2)
+        // the same again writes nothing
+        let bytes = try organizeBytes()
+        try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+        XCTAssertEqual(try organizeBytes(), bytes)
+        // private removes the entry, the empty level goes
+        try pool.setBacklogSetting(.private, for: "wetterstation")
+        try pool.setBacklogSetting(.private, for: "rezeptbuch")
+        json = try organizeJSON()
+        XCTAssertNil(json["backlogs"])
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private)
+        // a name that can't be a branch or a project: nothing written
+        XCTAssertThrowsError(try pool.setBacklogSetting(BacklogSetting(isShared: true, branch: "--upload-pack=x"), for: "wetterstation")) {
+            XCTAssertTrue($0.localizedDescription.contains("Zweig"), $0.localizedDescription)
+        }
+        XCTAssertThrowsError(try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "../x"))
+        XCTAssertEqual(try canonical(try organizeJSON()), try canonical(json))
+    }
+
+    func testBacklogSettingKeepsUnknownKeysOfItsEntry() throws {
+        let pool = try writeOrganize(#"{"backlogs":{"wetterstation":{"art":"privat","server":"tfs","zweig":"alt"},"andere":{"art":"gemeinsam","neu":[1]}}}"#)
+        XCTAssertEqual(try pool.backlogSetting(of: "andere"), BacklogSetting(isShared: true), "no zweig: the default branch")
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private)
+        try pool.setBacklogSetting(BacklogSetting(isShared: true, branch: "neu/zweig"), for: "wetterstation")
+        let backlogs = try XCTUnwrap(try organizeJSON()["backlogs"] as? [String: Any])
+        let entry = try XCTUnwrap(backlogs["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entry["server"] as? String, "tfs", "a key this version doesn't know stays")
+        XCTAssertEqual(entry["art"] as? String, "gemeinsam")
+        XCTAssertEqual(entry["zweig"] as? String, "neu/zweig")
+        XCTAssertEqual((backlogs["andere"] as? [String: Any])?["neu"] as? [Int], [1], "another project's entry stays as it is")
+    }
+
+    /// `saveOrganization`/`updateOrganization` of this version and what 1.0.1 does (only `categories` and `cli`) keep
+    /// the entries.
+    func testSavingTheOrganizationKeepsTheBacklogSettings() throws {
+        let pool = try writeOrganize(#"{"backlogs":{"wetterstation":{"art":"gemeinsam","zweig":"relaybox/backlog","x":1}}}"#)
+        let before = try canonical(try organizeJSON()["backlogs"])
+        var org = pool.loadOrganization()
+        org.backlogs = [:]
+        org.cli.plan = .agy
+        try pool.saveOrganization(org)
+        XCTAssertEqual(try canonical(try organizeJSON()["backlogs"]), before, "saveOrganization")
+        try pool.updateOrganization { $0.cli.review = .agy; $0.backlogs = [:] }
+        XCTAssertEqual(try canonical(try organizeJSON()["backlogs"]), before, "updateOrganization")
+
+        struct OldOrganization: Encodable { var categories: [ProjectCategory]; var cli: CLIDriveConfig }
+        var raw = try organizeJSON()
+        let old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(OldOrganization(categories: [], cli: CLIDriveConfig())))
+        for (k, v) in (old as? [String: Any]) ?? [:] { raw[k] = v }
+        try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+            .write(to: tmp.appendingPathComponent("organize.json"))
+        XCTAssertEqual(try canonical(try organizeJSON()["backlogs"]), before, "a 1.0.1 writing categories and cli")
+        XCTAssertTrue(try pool.backlogSetting(of: "wetterstation").isShared)
+    }
+
+    func testBrokenBacklogEntriesArePrivateWithoutAnError() throws {
+        let broken = [
+            #""gemeinsam""#, #"{"art":"irgendwas"}"#, #"{"zweig":"relaybox/backlog"}"#, #"{"art":1}"#,
+            #"{"art":"gemeinsam","zweig":3}"#, #"{"art":"gemeinsam","zweig":"-x"}"#, #"{"art":"gemeinsam","zweig":""}"#,
+            #"{"art":"gemeinsam","zweig":"a..b"}"#, #"[1]"#, "null",
+        ]
+        for entry in broken {
+            let pool = try writeOrganize(#"{"backlogs":{"wetterstation":"# + entry + #","andere":{"art":"gemeinsam"}}}"#)
+            XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private, entry)
+            XCTAssertEqual(pool.loadOrganization().backlogSetting(of: "wetterstation"), .private, entry)
+            XCTAssertTrue(try pool.backlogSetting(of: "andere").isShared, "the other entry still counts (\(entry))")
+        }
+        for whole in [#""x""#, "[]", "3"] {
+            let pool = try writeOrganize(#"{"backlogs":"# + whole + "}")
+            XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private, whole)
+            XCTAssertTrue(pool.loadOrganization().backlogs.isEmpty, whole)
+            try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+            XCTAssertTrue(try pool.backlogSetting(of: "wetterstation").isShared, "a broken level is replaced when set (\(whole))")
+        }
+    }
+
+    func testUnreadableOrOnlineOnlyOrganizeJSONIsNeverWrittenForTheBacklog() throws {
+        let pool = try writeOrganize(#"{"backlogs":{"wetterstation":{"art":"gemeinsam"}}}"#)
+        let bytes = try organizeBytes()
+        PoolFile.presenceOverride = { $0.lastPathComponent == "organize.json" ? .onlineOnly(.oneDrive) : nil }
+        XCTAssertThrowsError(try pool.backlogSetting(of: "wetterstation"), "unknown is never private")
+        XCTAssertThrowsError(try pool.setBacklogSetting(.private, for: "wetterstation"))
+        XCTAssertThrowsError(try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "andere"))
+        PoolFile.presenceOverride = nil
+        XCTAssertEqual(try organizeBytes(), bytes)
+
+        let cut = Data(#"{"backlogs":{"wetterstation":{"art":"#.utf8)
+        try cut.write(to: tmp.appendingPathComponent("organize.json"))
+        XCTAssertThrowsError(try pool.backlogSetting(of: "wetterstation"))
+        XCTAssertThrowsError(try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "andere"))
+        XCTAssertEqual(try organizeBytes(), cut)
+
+        try FileManager.default.removeItem(at: tmp.appendingPathComponent("organize.json"))
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private, "no organize.json at all (new pool): private")
+    }
+
+    func testRemovingAProjectRemovesItsBacklogSettingUnlessKept() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation"), ProjectEntry(name: "andere"), ProjectEntry(name: "archiv")])
+        for name in ["wetterstation", "andere", "archiv"] { try pool.setBacklogSetting(BacklogSetting(isShared: true), for: name) }
+        XCTAssertTrue(try pool.removeProject(named: "wetterstation"))
+        XCTAssertFalse(try pool.backlogSetting(of: "wetterstation").isShared)
+        XCTAssertTrue(try pool.backlogSetting(of: "andere").isShared)
+        XCTAssertTrue(try pool.removeProject(named: "archiv", keepSettings: true))
+        XCTAssertTrue(try pool.backlogSetting(of: "archiv").isShared, "archiving: a reactivated project is shared again")
+    }
+
+    func testBacklogSettingCodableAndBranchNames() throws {
+        let shared = BacklogSetting(isShared: true, branch: "team/backlog")
+        let data = try JSONEncoder().encode(shared)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: data) as? [String: String], ["art": "gemeinsam", "zweig": "team/backlog"])
+        XCTAssertEqual(try JSONDecoder().decode(BacklogSetting.self, from: data), shared)
+        XCTAssertEqual(try JSONDecoder().decode(BacklogSetting.self, from: Data(#"{"art":"gemeinsam"}"#.utf8)).branch, "relaybox/backlog")
+        XCTAssertThrowsError(try JSONDecoder().decode(BacklogSetting.self, from: Data(#"{"art":"geteilt"}"#.utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(BacklogSetting.self, from: Data(#"{"art":"gemeinsam","zweig":"a b"}"#.utf8)))
+        for good in ["relaybox/backlog", "backlog", "team-1/back_log.v2", "Ä/ü"] {
+            XCTAssertTrue(BacklogSetting.isValidBranch(good), good)
+        }
+        for bad in ["", "-x", "/a", "a/", "a//b", "a..b", "a.", "@", "a@{1}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[b",
+                    "a\\b", ".a", "a/.b", "a.lock", "a/b.lock/c", "a\u{7}b", "a\tb", String(repeating: "x", count: 201)] {
+            XCTAssertFalse(BacklogSetting.isValidBranch(bad), bad)
+        }
+    }
+
     // MARK: conflict copies of projects.conf
 
     private func writeConf(_ name: String, _ projects: [String]) throws {

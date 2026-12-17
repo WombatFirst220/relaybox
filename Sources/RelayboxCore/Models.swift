@@ -577,6 +577,90 @@ public struct ProjectCategory: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Where a project's backlog lies (`organize.json › backlogs › <Projekt>`): privately in the pool (no entry) or shared
+/// in the project's repository on a branch of its own (`{"art": "gemeinsam", "zweig": "relaybox/backlog"}`). A setting
+/// per person in the pool, never part of the shared backlog itself.
+public struct BacklogSetting: Codable, Sendable, Equatable {
+    public var isShared: Bool
+    /// The branch the shared backlog lies on (only meaningful when `isShared`).
+    public var branch: String
+
+    public static let defaultBranch = "relaybox/backlog"
+    /// The words under `art`.
+    public static let sharedWord = "gemeinsam"
+    public static let privateWord = "privat"
+
+    public static let `private` = BacklogSetting(isShared: false)
+
+    public init(isShared: Bool, branch: String = BacklogSetting.defaultBranch) {
+        self.isShared = isShared
+        self.branch = branch
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isShared = "art"
+        case branch = "zweig"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let art = try c.decode(String.self, forKey: .isShared)
+        switch art {
+        case Self.sharedWord: isShared = true
+        case Self.privateWord: isShared = false
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .isShared, in: c, debugDescription: "unbekannte Art „\(art)“")
+        }
+        let branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? Self.defaultBranch
+        guard Self.isValidBranch(branch) else {
+            throw DecodingError.dataCorruptedError(forKey: .branch, in: c, debugDescription: "ungültiger Zweig")
+        }
+        self.branch = branch
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(isShared ? Self.sharedWord : Self.privateWord, forKey: .isShared)
+        try c.encode(branch, forKey: .branch)
+    }
+
+    /// Read tolerantly from the raw value of one entry under `backlogs` (it comes from the pool, written by other
+    /// machines and versions): nil – „private“ – when it isn't an object, `art` isn't a known word or `zweig` isn't a
+    /// usable branch name. A missing `zweig` is the default branch; unknown keys are passed over (they stay in the file).
+    public init?(raw: Any?) {
+        guard let object = raw as? [String: Any], let art = object["art"] as? String else { return nil }
+        switch art {
+        case Self.sharedWord: isShared = true
+        case Self.privateWord: isShared = false
+        default: return nil
+        }
+        if let value = object["zweig"] {
+            guard let text = value as? String, Self.isValidBranch(text) else { return nil }
+            branch = text
+        } else {
+            branch = Self.defaultBranch
+        }
+    }
+
+    /// A branch name Relaybox hands to git: the rules of `git check-ref-format --branch` (no `..`, no `@{`, no control
+    /// characters, spaces or `~^:?*[\`, no part beginning with `.` or ending in `.lock`, no `/` at either end or twice,
+    /// not `@`) and – because the name comes from the shared pool and goes into git command lines – never beginning with
+    /// `-`; at most 200 characters.
+    public static func isValidBranch(_ name: String) -> Bool {
+        guard !name.isEmpty, name.count <= 200, name != "@", !name.hasPrefix("-"), !name.hasPrefix("/"),
+              !name.hasSuffix("/"), !name.hasSuffix("."), !name.contains(".."), !name.contains("//"),
+              !name.contains("@{") else { return false }
+        for scalar in name.unicodeScalars {
+            if scalar.value < 0x20 || scalar.value == 0x7F { return false }
+            if " ~^:?*[\\".unicodeScalars.contains(scalar) { return false }
+        }
+        for part in name.split(separator: "/") where part.hasPrefix(".") || part.hasSuffix(".lock") {
+            return false
+        }
+        return true
+    }
+}
+
 public struct Organization: Codable, Equatable, Sendable {
     public var categories: [ProjectCategory]
     /// The AI of each role for all projects. To learn which AI a role uses, ask `TaskPool.drives(project:)` – only
@@ -586,17 +670,23 @@ public struct Organization: Codable, Equatable, Sendable {
     public var models: ModelSettings
     /// The AIs per project (`kiJeProjekt`) – read only; written by `TaskPool.setProjectDrive`.
     public var drives: DriveSettings
+    /// Where each project's backlog lies (`backlogs`; only usable entries – a project without one is private) – read
+    /// only; written by `TaskPool.setBacklogSetting`.
+    public var backlogs: [String: BacklogSetting]
 
     public init(categories: [ProjectCategory] = [], cli: CLIDriveConfig = CLIDriveConfig(),
-                models: ModelSettings = ModelSettings(), drives: DriveSettings = DriveSettings()) {
+                models: ModelSettings = ModelSettings(), drives: DriveSettings = DriveSettings(),
+                backlogs: [String: BacklogSetting] = [:]) {
         self.categories = categories
         self.cli = cli
         self.models = models
         self.drives = drives
+        self.backlogs = backlogs
     }
 
     /// Only these two are written by `saveOrganization`/`updateOrganization`: the keys for models and AIs per project
-    /// are written entry by entry over the raw file, so unknown roles and AIs in them stay.
+    /// and for the backlogs are written entry by entry over the raw file, so what this version doesn't know in them
+    /// stays.
     private enum CodingKeys: String, CodingKey { case categories, cli }
 
     private struct AnyKey: CodingKey {
@@ -618,6 +708,21 @@ public struct Organization: Codable, Equatable, Sendable {
         }
         models = ModelSettings(rawGlobal: loose("modelle"), rawPerProject: loose("modelleJeProjekt"))
         drives = DriveSettings(raw: loose("kiJeProjekt"))
+        backlogs = Self.backlogs(raw: loose("backlogs"))
+    }
+
+    /// The usable entries of the raw `backlogs` value (see `BacklogSetting.init(raw:)`); private ones are left out.
+    static func backlogs(raw: Any?) -> [String: BacklogSetting] {
+        var out: [String: BacklogSetting] = [:]
+        for (project, value) in (raw as? [String: Any]) ?? [:] {
+            if let setting = BacklogSetting(raw: value), setting.isShared { out[project] = setting }
+        }
+        return out
+    }
+
+    /// Where `project`'s backlog lies – private when there is no usable entry.
+    public func backlogSetting(of project: String) -> BacklogSetting {
+        backlogs[project] ?? .private
     }
 
     public func encode(to encoder: Encoder) throws {
