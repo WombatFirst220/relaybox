@@ -82,6 +82,14 @@ public enum GitSync {
     }
 
     #if !os(iOS)
+    /// The state of the project folder `dir` for a session note (`ab:`, RF-89): `git rev-parse --short=12 HEAD`. Nil
+    /// without git, without a commit yet, or when git doesn't answer within 20 s – then the note carries none.
+    public static func startCommit(in dir: String) -> String? {
+        let r = runGit(["rev-parse", "--verify", "--quiet", "--short=12", "HEAD"], cwd: dir, timeout: 20)
+        let value = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.ok && ItemNote.isStartCommit(value) ? value : nil
+    }
+
     /// Runs git in `cwd`. `timeout` replaces the time limit of `networkTimeout(for:)` (e.g. a shorter one for the
     /// shared backlog); without it, calls that talk to the server get theirs and local calls none. Every call with a
     /// time limit belongs to `networkCancelGroup`.

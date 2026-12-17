@@ -789,7 +789,8 @@ enum WorkflowCommands {
         }
         if let picked = selectedItem {
             let note = WorkItem.sessionNote(drive: chosenKind, machine: ctx.config.machineName,
-                                            model: passedModel(model.model, to: chosenKind))
+                                            model: passedModel(model.model, to: chosenKind),
+                                            startCommit: GitSync.startCommit(in: cwd))
             stageBefore = picked.stage
             sessionNoteID = note.id
             // A pool that can't be written (moved away, file not readable) would lose the session's state: stop first.
@@ -1306,7 +1307,8 @@ enum WorkflowCommands {
         var sessionNoteID: String?
         if let picked = item {
             let note = WorkItem.designSessionNote(drive: drive, machine: ctx.config.machineName,
-                                                  model: passedModel(model.model, to: drive.cli))
+                                                  model: passedModel(model.model, to: drive.cli),
+                                                  startCommit: GitSync.startCommit(in: cwd))
             do {
                 _ = try ctx.pool.update(id: picked.id, project: picked.project) { $0.notes.append(note) }
             } catch {

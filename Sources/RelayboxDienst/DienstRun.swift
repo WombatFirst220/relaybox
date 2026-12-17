@@ -311,6 +311,7 @@ public final class DienstRun: @unchecked Sendable {
         if case .localBranch(let branch) = prepared.rescue {
             note(DienstMarker.rescuedLocally(dienst: name, branch: branch), claim: claim, journal: journal)
         }
+        markStart(claim: claim, commit: prepared.baseCommit)
 
         journal.begin(DienstRunRecord.Phase.bauen.rawValue, at: clock())
         record.phaseValue = DienstRunRecord.Phase.bauen.rawValue
@@ -473,8 +474,9 @@ public final class DienstRun: @unchecked Sendable {
                         entry.offen = reworked.answer.open
                     }
                     // the new code was built in a session of its own: the cross review counts it
-                    note(WorkItem.sessionNote(drive: claim.drive, machine: name, model: claim.model).text, claim: claim,
-                         journal: journal)
+                    note(WorkItem.sessionNote(drive: claim.drive, machine: name, model: claim.model,
+                                              startCommit: Self.shortCommit(result.head)).text,
+                         claim: claim, journal: journal)
                 }
             }
         }
@@ -1233,6 +1235,38 @@ public final class DienstRun: @unchecked Sendable {
 
     /// Appends `text` (blackened by `LogRedaction`) to the item; kept in the journal as owed when the pool can't be
     /// written – and so is every later note of the run, so they reach the item in their order (`catchUp`).
+    /// The first 12 hex digits of `commit` for `ab:` at a session note – nil for anything else.
+    static func shortCommit(_ commit: String) -> String? {
+        let short = String(commit.prefix(12))
+        return ItemNote.isStartCommit(short) ? short : nil
+    }
+
+    /// The session note of the claim was written before anything was cloned: now that the base is known, it gets the
+    /// state the build starts from (`ab:`, RF-89) – only this dienst's newest session note, only when it has none yet
+    /// (a run taken up again after a restart keeps its value). Not writable: it stays without (the file list of the
+    /// documentation then says „nicht sicher zuordenbar“), the run goes on.
+    func markStart(claim: DienstQueue.Claim, commit: String) {
+        guard let short = Self.shortCommit(commit) else { return }
+        func session(in item: WorkItem) -> Int? {
+            guard let index = item.notes.lastIndex(where: { note in
+                guard note.machine == name, case .sessionStarted(let drive?) = note.kind else { return false }
+                return drive == claim.drive
+            }), item.notes[index].startCommit == nil else { return nil }
+            return index
+        }
+        // read first: nothing is written when the note already has its value
+        guard let current = pool.loadItem(id: claim.item.id, project: claim.project), session(in: current) != nil else { return }
+        var changed = false
+        _ = try? pool.update(id: claim.item.id, project: claim.project) { item in
+            guard let index = session(in: item) else { return }
+            let note = item.notes[index]
+            item.notes[index].text = ItemNote.sessionNoteText(drive: claim.drive, text: note.restWithoutSuffix,
+                                                              model: note.model.flatMap(ModelName.init), startCommit: short)
+            changed = true
+        }
+        if changed, isShared(claim.project) { carry(claim.project) }
+    }
+
     func note(_ text: String, claim: DienstQueue.Claim, journal: DienstRunJournal?) {
         let date = clock()
         let clean = LogRedaction.clean(text, secrets: secrets)

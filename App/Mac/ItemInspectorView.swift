@@ -373,6 +373,8 @@ struct ItemInspectorView: View {
         case .reviewPassed: ("checkmark.seal.fill", .green)
         case .reviewRejected: ("xmark.octagon.fill", .red)
         case .dienst: ("server.rack", .secondary)
+        case .documented: ("doc.text", .secondary)
+        case .documentationFailed: ("doc.text", .orange)
         }
         let when = DisplayDate.dayAndTime(n.date)
         return VStack(alignment: .leading, spacing: 2) {

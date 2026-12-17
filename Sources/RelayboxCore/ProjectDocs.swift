@@ -242,7 +242,7 @@ public enum DocPaths {
         }
         let kinds = DocKind.allCases.filter { values[$0.rawValue] != nil }
         guard kinds.count == 1, let kind = kinds.first, let id = values[kind.rawValue], isValidID(id),
-              let sum = values["pruefsumme"], sum.count == 16, sum.allSatisfy(\.isHexDigit) else { return nil }
+              let sum = values["pruefsumme"], sum.count == 16, sum.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         return DocHeader(kind: kind, id: id, stand: values["stand"].flatMap(parseStand), checksum: sum.lowercased())
     }
 

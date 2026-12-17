@@ -155,6 +155,25 @@ public enum NoteKind: Equatable, Sendable {
     /// `[dienst:<Ereignis>:<Dienst>] …` – a step of the Relaybox-Dienst or a person's word to it (`DienstEvent`); the
     /// state it adds up to is `DienstState.of`.
     case dienst(DienstEvent, dienst: String)
+    /// `[doku:ok:<KI>] <Pfad>` – Relaybox wrote the documentation of the item (`by` as written, e.g. `claude`).
+    case documented(by: String)
+    /// `[doku:fehler:<KI>] <Satz>` – a documentation run didn't give one; the item's state doesn't change by it.
+    case documentationFailed(by: String)
+}
+
+/// The markers of the documentation (`[doku:ok:…]`, `[doku:fehler:…]`) – written by `rb` and the dienst. A version
+/// without them shows them as ordinary text; notes survive saving and merging.
+public enum DocMarker {
+    /// `[doku:ok:<KI>] <Pfad>`, with `(Modell: …)` at the end when Relaybox handed the AI a model.
+    public static func written(drive: DriveKind, model: ModelName?, path: String) -> String {
+        let suffix = ItemNote.suffix(ItemNote.modelPairs(model))
+        return "[doku:ok:\(drive.cliSlug)] \(TerminalText.line(path))" + (suffix.isEmpty ? "" : " \(suffix)")
+    }
+
+    /// `[doku:fehler:<KI>] <ein Satz>` (on one line).
+    public static func failed(drive: DriveKind, sentence: String) -> String {
+        "[doku:fehler:\(drive.cliSlug)] " + TerminalText.line(sentence).trimmingCharacters(in: .whitespaces)
+    }
 }
 
 public extension ItemNote {
@@ -174,6 +193,8 @@ public extension ItemNote {
         if let t = tagged("[pruefung:ok:") { return (.reviewPassed(reviewer: t.value), t.rest) }
         if let t = tagged("[pruefung:zurueck:") { return (.reviewRejected(reviewer: t.value), t.rest) }
         if let t = tagged("[ungeprueft]") { return (.unreviewed, t.rest) }
+        if let t = tagged("[doku:ok:") { return (.documented(by: t.value), t.rest) }
+        if let t = tagged("[doku:fehler:") { return (.documentationFailed(by: t.value), t.rest) }
         if let t = tagged("[dienst:"), let parsed = DienstMarker.parse(t.value) {
             return (.dienst(parsed.event, dienst: parsed.dienst), t.rest)
         }
@@ -186,12 +207,20 @@ public extension ItemNote {
 
     /// The key of the model in a note's suffix: `(Modell: opus)`.
     static let modelKey = "Modell"
+    /// The key of the project's state when a session started: `(Modell: opus · ab: 1a2b3c4d5e6f)` (RF-89).
+    static let startCommitKey = "ab"
 
     /// The keys this version reads from a suffix, each with the check its value must pass (nil: skipped). Pairs with
     /// other keys are kept as written in `suffixValues` but say nothing to this version.
     static let knownSuffixKeys: [String: @Sendable (String) -> String?] = [
         modelKey: { ModelName($0)?.value },
+        startCommitKey: { ItemNote.isStartCommit($0) ? $0 : nil },
     ]
+
+    /// True for a commit as it may stand after `ab:` – 7 to 40 hex digits.
+    static func isStartCommit(_ value: String) -> Bool {
+        (7...40).contains(value.count) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
 
     /// The suffix Relaybox puts at a note to say what it knows about a run: a round bracket with `Schlüssel: Wert`
     /// pairs separated by ` · ` – `(Modell: opus)`, later also `(Modell: opus · ab: 1a2b3c4d)`. Empty without pairs
@@ -208,9 +237,11 @@ public extension ItemNote {
         model.map { [(key: modelKey, value: $0.value)] } ?? []
     }
 
-    /// The text of a session note: `[entwickelt-mit:<KI>] <text>` plus the suffix at the end, when there is one.
-    static func sessionNoteText(drive: DriveKind, text: String, model: ModelName?) -> String {
-        let suffix = suffix(modelPairs(model))
+    /// The text of a session note: `[entwickelt-mit:<KI>] <text>` plus the suffix at the end, when there is one – the
+    /// model and the state of the project when the session started (`ab:`; only a valid one, `isStartCommit`).
+    static func sessionNoteText(drive: DriveKind, text: String, model: ModelName?, startCommit: String? = nil) -> String {
+        let start = startCommit.flatMap { isStartCommit($0) ? [(key: startCommitKey, value: $0)] : nil } ?? []
+        let suffix = suffix(modelPairs(model) + start)
         return "[entwickelt-mit:\(drive.cliSlug)] \(text)" + (suffix.isEmpty ? "" : " \(suffix)")
     }
 
@@ -226,7 +257,7 @@ public extension ItemNote {
     private var suffixParts: (content: String, remainder: String)? {
         let (kind, rest) = marker
         switch kind {
-        case .sessionStarted:
+        case .sessionStarted, .documented:
             guard rest.hasSuffix(")"), let open = rest.lastIndex(of: "(") else { return nil }
             let content = String(rest[rest.index(after: open)..<rest.index(before: rest.endIndex)])
             return (content, String(rest[..<open]).trimmingCharacters(in: .whitespaces))
@@ -263,6 +294,9 @@ public extension ItemNote {
     /// The model Relaybox handed the AI of this session or review (`(Modell: opus)`); nil without one.
     var model: String? { suffixValues[Self.modelKey] }
 
+    /// The state of the project when this session started (`ab: 1a2b3c4d5e6f`, 7 – 40 hex digits); nil without one.
+    public var startCommit: String? { suffixValues[Self.startCommitKey] }
+
     /// The text after the marker without the suffix – only when the bracket holds something this version reads (a valid
     /// model); otherwise the bracket is ordinary text (a summary may start with one) and stays.
     var restWithoutSuffix: String {
@@ -298,6 +332,10 @@ public extension ItemNote {
         case .reviewPassed(let reviewer): return withRest("Prüfung bestanden (\(name(reviewer)))")
         case .reviewRejected(let reviewer): return withRest("Prüfung: zurückgegeben (\(name(reviewer)))")
         case .dienst(let event, let dienst): return Self.dienstText(event, dienst: dienst, rest: rest)
+        case .documented(let drive): return withRest("Doku geschrieben (\(name(drive)))")
+        case .documentationFailed(let drive):
+            return rest.isEmpty ? "Doku nicht geschrieben (\(DriveKind.displayName(drive)))"
+                : "Doku nicht geschrieben (\(DriveKind.displayName(drive))): \(rest)"
         }
     }
 
@@ -461,14 +499,20 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     /// counts for the cross review like any build session. It names the program that runs (`drive.cli` – `claude`
     /// for Claude Design), which older versions understand as well.
     /// `model`: the model handed to the AI (the note then carries the suffix `(Modell: …)`), nil when none was.
-    public static func designSessionNote(drive: DesignDrive, machine: String, model: ModelName? = nil) -> ItemNote {
-        ItemNote(machine: machine, text: ItemNote.sessionNoteText(drive: drive.cli, text: designSessionText, model: model))
+    /// `startCommit`: the state of the project folder when the session started (`ab:`), nil when there is none.
+    public static func designSessionNote(drive: DesignDrive, machine: String, model: ModelName? = nil,
+                                         startCommit: String? = nil) -> ItemNote {
+        ItemNote(machine: machine, text: ItemNote.sessionNoteText(drive: drive.cli, text: designSessionText, model: model,
+                                                                  startCommit: startCommit))
     }
 
     /// The note a build session leaves (`[entwickelt-mit:<KI>] Sitzung gestartet`, with `(Modell: …)` when Relaybox
-    /// handed the AI a model).
-    public static func sessionNote(drive: DriveKind, machine: String, model: ModelName? = nil) -> ItemNote {
-        ItemNote(machine: machine, text: ItemNote.sessionNoteText(drive: drive, text: sessionText, model: model))
+    /// handed the AI a model and `ab: <Commit>` for the state of the project when it started – `(Modell: opus · ab:
+    /// 1a2b3c4d5e6f)`, without a model `(ab: …)`).
+    public static func sessionNote(drive: DriveKind, machine: String, model: ModelName? = nil,
+                                   startCommit: String? = nil) -> ItemNote {
+        ItemNote(machine: machine, text: ItemNote.sessionNoteText(drive: drive, text: sessionText, model: model,
+                                                                  startCommit: startCommit))
     }
 
     /// The text after the marker of a build session note (`sessionNote`).
@@ -494,7 +538,7 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
             switch n.kind {
             case .sessionStarted:
                 sawNewerSession = true
-            case .plain, .dienst:
+            case .plain, .dienst, .documented, .documentationFailed:
                 continue
             case _ where sawNewerSession:
                 // a verdict older than the newest build session
@@ -517,10 +561,53 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
             switch n.kind {
             case .sessionStarted: return nil
             case .reviewPassed, .reviewRejected, .unreviewed: return n.id
-            case .plain, .dienst: continue
+            case .plain, .dienst, .documented, .documentationFailed: continue
             }
         }
         return nil
+    }
+}
+
+// MARK: - Documentation and the state a session started from (RF-89)
+
+/// Whether an item has documentation and whether it still fits (`WorkItem.docState`).
+public enum DocState: Equatable, Sendable {
+    /// No `[doku:ok:…]` note.
+    case none
+    /// The newest `[doku:ok:…]` note: the path it names and when.
+    case written(path: String, date: Date)
+    /// Written, but a build session or a review came after it – the documentation may describe an older state.
+    case outdated(path: String, date: Date)
+}
+
+public extension WorkItem {
+    /// From the newest `[doku:ok:…]` note: `.written`, or `.outdated` when a build session (`[entwickelt-mit:…]`) or a
+    /// review result (`[pruefung:…]`) came after it. A `[doku:fehler:…]` changes nothing.
+    var docState: DocState {
+        guard let index = notes.lastIndex(where: { if case .documented = $0.kind { true } else { false } }) else {
+            return .none
+        }
+        let note = notes[index]
+        let path = note.restWithoutSuffix
+        let later = notes[notes.index(after: index)...].contains { n in
+            switch n.kind {
+            case .sessionStarted, .reviewPassed, .reviewRejected: return true
+            default: return false
+            }
+        }
+        return later ? .outdated(path: path, date: note.date) : .written(path: path, date: note.date)
+    }
+
+    /// The state of the project when work on this item began: the `ab:` value of the oldest session note that carries
+    /// one (by date; on equal dates the earlier in the list) – over all notes. Nil when none does (sessions of older
+    /// versions): then which files belong to the item can't be said for sure.
+    var firstStartCommit: String? {
+        var best: (date: Date, commit: String)?
+        for n in notes {
+            guard case .sessionStarted = n.kind, let commit = n.startCommit else { continue }
+            if best == nil || n.date < best!.date { best = (n.date, commit) }
+        }
+        return best?.commit
     }
 }
 

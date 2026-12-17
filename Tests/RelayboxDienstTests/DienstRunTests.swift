@@ -722,7 +722,9 @@ final class DienstRunTests: XCTestCase {
 
         let texts = notes(claim)
         XCTAssertTrue(texts.contains("[dienst:start:bauserver] Bau gestartet (Claude Code, Modell opus)"), "\(texts)")
-        XCTAssertTrue(texts.contains("[entwickelt-mit:claude] Sitzung gestartet (Modell: opus)"), "\(texts)")
+        // the session note got the state the build started from once the base was known (RF-89)
+        XCTAssertTrue(texts.contains("[entwickelt-mit:claude] Sitzung gestartet (Modell: opus · ab: \(result.baseCommit.prefix(12)))"),
+                      "\(texts)")
         XCTAssertTrue(texts.contains("[pruefung:ok:codex] (Modell: gpt-x.1) passt"), "\(texts)")
         XCTAssertEqual(try item(claim).reviewBadge, .passed(reviewer: "codex", summary: "passt", model: "gpt-x.1"))
         let record = try XCTUnwrap(try pool.dienstRuns(project: "wetterstation").first)
@@ -844,9 +846,15 @@ final class DienstRunTests: XCTestCase {
         stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen|OK"
         try setDienstModel("opus", role: .bauen, drive: .claude)
         let claim = try claimed("Regenmesser")
-        _ = try built(runner().buildAndReview(claim))
-        XCTAssertEqual(notes(claim).filter { $0.hasPrefix("[entwickelt-mit:") },
-                       ["[entwickelt-mit:claude] Sitzung gestartet (Modell: opus)", "[entwickelt-mit:claude] Sitzung gestartet (Modell: opus)"])
+        let result = try built(runner().buildAndReview(claim))
+        let sessions = try item(claim).notes.filter { if case .sessionStarted = $0.kind { true } else { false } }
+        XCTAssertEqual(sessions.map(\.model), ["opus", "opus"])
+        // the first session starts from the base, the rework from the first build's commit (RF-89)
+        XCTAssertEqual(sessions.first?.startCommit, String(result.baseCommit.prefix(12)))
+        let reworkStart = try XCTUnwrap(sessions.last?.startCommit)
+        XCTAssertNotEqual(reworkStart, sessions.first?.startCommit)
+        XCTAssertFalse(result.baseCommit.hasPrefix(reworkStart))
+        XCTAssertEqual(try item(claim).firstStartCommit, String(result.baseCommit.prefix(12)))
         XCTAssertEqual(buildCalls().map { value(after: "--model", in: $0.arguments) }, ["opus", "opus"])
     }
 
