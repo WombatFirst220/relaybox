@@ -15,11 +15,13 @@ extension DienstRun {
 
     /// Stops the running build: the AI ends with its whole process group (`Shell.cancel(group:)`) and the run keeps its
     /// intermediate state. `.terminating` wins over `.requested` (the dienst ends – the run waits for the next start).
+    /// A deploy that has begun (RF-60) is ended only when the dienst itself ends – never by a stop asked for at the item.
     public func requestStop(_ reason: StopReason) {
         stateLock.lock()
         if stopValue != .terminating { stopValue = reason }
         stateLock.unlock()
         Shell.cancel(group: Self.cancelGroup)
+        if reason == .terminating { Shell.cancel(group: Self.deployCancelGroup) }
     }
 
     /// A new run begins: an earlier stop no longer counts (unless the dienst is being ended), the AI may start again.
@@ -30,7 +32,10 @@ extension DienstRun {
         lastKept = nil
         currentRecord = (claim.project, claim.record)
         stateLock.unlock()
-        if !terminating { Shell.resetCancel(group: Self.cancelGroup) }
+        if !terminating {
+            Shell.resetCancel(group: Self.cancelGroup)
+            Shell.resetCancel(group: Self.deployCancelGroup)
+        }
     }
 
     /// True when a `[dienst:stopp:<Dienst>]` note of this dienst came after its newest `[dienst:start:<Dienst>]` note.

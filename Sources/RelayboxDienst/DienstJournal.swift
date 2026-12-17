@@ -139,6 +139,9 @@ public final class DienstRunJournal: @unchecked Sendable {
         /// The branch once it is on the server, and the address of the proposal to take it over.
         public var hochgeladen: String?
         public var vorschlag: String?
+        /// The deploy step (RF-60): `ausgeliefert`, or the sentence of `[dienst:ausliefern-fehler:…]`; nil when nothing
+        /// was deployed.
+        public var ausgeliefert: String?
         /// True while the run has ended but its run file couldn't be taken out of the pool yet (caught up later).
         public var laufDateiOffen: Bool?
         /// `ORDNER:`, `FERTIG:` and `OFFEN:` of the AI's answer (the newest build).

@@ -1527,3 +1527,247 @@ extension DienstRunTests {
         XCTAssertFalse(notes.contains { $0.hasPrefix("[dienst:abgebrochen:") || $0.hasPrefix("[dienst:fehler:") }, "\(notes)")
     }
 }
+
+// MARK: - Deploying (RF-60)
+
+/// The deploy step after a passed review: only with the project's switch, the server's own command and a passed review;
+/// the command runs through the real `/bin/sh` in the working copy (or, for time limit and end of the dienst, through
+/// an injected runner).
+extension DienstRunTests {
+    private func deployRunner(deployRun: DienstRun.AIRun? = nil) -> DienstRun {
+        DienstRun(name: "bauserver", config: config, pool: pool, data: scratch.data, programs: programs,
+                  isShared: { _ in false }, carry: { _ in }, deployRun: deployRun ?? DienstRun.loggedDeployRun,
+                  environment: dienstEnvironment)
+    }
+
+    private func switchDeploy(_ on: Bool) throws {
+        try pool.updateDienstPermission(project: "wetterstation") { $0.setDeploy(on, for: "bauserver") }
+    }
+
+    private func deployCommand(_ command: String) {
+        configExtra += "\nPROJEKT.wetterstation.AUSLIEFERN=\"\(command)\""
+    }
+
+    private var deployMarker: URL { scratch.root.appendingPathComponent("ausgeliefert.txt") }
+
+    func testDeploysFromTheReviewedBranchWithAFixedEnvironment() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let envDump = scratch.root.appendingPathComponent("ausliefern-umgebung.txt")
+        let where_ = scratch.root.appendingPathComponent("ausliefern-ort.txt")
+        deployCommand("env > '\(envDump.path)'; { pwd; git rev-parse HEAD; cat regen.txt; } > '\(where_.path)'; echo Vorschau bereit")
+        dienstEnvironment["VORSCHAU_ZUGANG"] = "aus-der-umgebungsdatei"
+        let claim = try claimed("Regenmesser")
+        try switchDeploy(true)
+
+        let result = try built(deployRunner().run(claim))
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:ok:codex]",
+                                        "[dienst:fertig:bauserver]", "[dienst:ausgeliefert:bauserver]"])
+        XCTAssertEqual(notes(claim).last, DienstMarker.delivered(
+            dienst: "bauserver", "Ausgeliefert vom Zweig \(result.branch) (noch nicht übernommen)."))
+        XCTAssertEqual(DienstState.of(try item(claim)).phase, .fertig("bauserver", adresse: nil), "deploying only adds to „fertig“")
+
+        let env = try String(contentsOf: envDump, encoding: .utf8).components(separatedBy: "\n")
+        for line in ["RELAYBOX_PROJEKT=wetterstation", "RELAYBOX_VORHABEN=\(claim.item.tag)", "RELAYBOX_ZWEIG=\(result.branch)",
+                     "RELAYBOX_COMMIT=\(result.head)", "VORSCHAU_ZUGANG=aus-der-umgebungsdatei"] {
+            XCTAssertTrue(env.contains(line), "\(line) in \(env)")
+        }
+        XCTAssertFalse(env.contains { $0.hasPrefix("RELAYBOX_DIENST_") }, "no RELAYBOX_DIENST_* reaches the command: \(env)")
+
+        let place = try String(contentsOf: where_, encoding: .utf8).components(separatedBy: "\n")
+        XCTAssertEqual(URL(fileURLWithPath: place[0]).resolvingSymlinksInPath().path, work.resolvingSymlinksInPath().path,
+                       "in the working copy")
+        XCTAssertEqual(place[1], result.head, "on the reviewed commit")
+        XCTAssertEqual(place[2], "von claude, Bau 1")
+
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "hochladen", "ausliefern"])
+        XCTAssertEqual(journal.entry.ausgeliefert, "ausgeliefert")
+        XCTAssertEqual(journal.entry.ergebnis, "fertig")
+        let log = try String(contentsOf: result.journal.appendingPathComponent("ausliefern.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("Vorschau bereit"), log)
+        XCTAssertNil(try runRecord(claim), "the run file is gone")
+        XCTAssertEqual(git(["rev-parse", "HEAD"], in: work), result.baseCommit, "the working copy is back on the base")
+    }
+
+    func testACommandInAPreparedDienstJsonIsNeverRun() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        // someone who may write the project's backlog puts a command into dienst.json – only the switch counts
+        let url = try pool.dienstPermissionURL(project: "wetterstation")
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var services = raw["dienste"] as? [String: Any] ?? [:]
+        var own = services["bauserver"] as? [String: Any] ?? [:]
+        own["ausliefern"] = true
+        own["ausliefernBefehl"] = "touch '\(deployMarker.path)'"
+        services["bauserver"] = own
+        raw["dienste"] = services
+        raw["ausliefernBefehl"] = "touch '\(deployMarker.path)'"
+        raw["befehl"] = "touch '\(deployMarker.path)'"
+        try JSONSerialization.data(withJSONObject: raw).write(to: url)
+
+        let result = try built(deployRunner().run(claim))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deployMarker.path), "the command of dienst.json never runs")
+        XCTAssertEqual(failureNotes(claim), [DienstMarker.failed(
+            dienst: "bauserver", sentence: "Ausliefern ist für wetterstation eingeschaltet, aber auf „bauserver“ ist kein Befehl hinterlegt.")])
+        XCTAssertEqual(markers(claim).suffix(2), ["[dienst:fehler:bauserver]", "[dienst:fertig:bauserver]"],
+                       "the failure note stands before the closing note – the item stays „fertig“")
+        XCTAssertEqual(DienstState.of(try item(claim)).phase, .fertig("bauserver", adresse: nil))
+        XCTAssertFalse(markers(claim).contains("[dienst:ausgeliefert:bauserver]"))
+        XCTAssertNil(DienstRunJournal.load(folder: result.journal)?.entry.ausgeliefert)
+    }
+
+    func testNoDeployWithoutAPassedReviewOrWithoutTheSwitch() throws {
+        deployCommand("touch '\(deployMarker.path)'")
+        configExtra += "\nNACHBESSERN=\"0\""
+        try switchDeploy(true)
+
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen"
+        let rejected = try claimed("Regenmesser")
+        XCTAssertEqual(try built(deployRunner().run(rejected)).review, .rejected(reviewer: .codex, summary: "Tests fehlen"))
+
+        stubEnvironment["KI_TEST_ABGEMELDET"] = "codex,agy"
+        stubEnvironment["KI_TEST_DATEI"] = "wind.txt"
+        let unreviewed = try claimed("Windmesser")
+        XCTAssertEqual(try built(deployRunner().run(unreviewed)).review,
+                       .unreviewed("Keine Prüf-KI eines anderen Herstellers einsatzbereit."))
+
+        stubEnvironment["KI_TEST_ABGEMELDET"] = nil
+        stubEnvironment["KI_TEST_URTEILE"] = "OK"
+        stubEnvironment["KI_TEST_DATEI"] = "sonne.txt"
+        try switchDeploy(false)
+        let switchedOff = try claimed("Sonnenmesser")
+        XCTAssertEqual(try built(deployRunner().run(switchedOff)).review, .passed(reviewer: .codex, summary: ""))
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deployMarker.path))
+        for claim in [rejected, unreviewed, switchedOff] {
+            XCTAssertFalse(markers(claim).contains { $0.hasPrefix("[dienst:ausgeliefert:") || $0.hasPrefix("[dienst:ausliefern-fehler:") },
+                           "\(markers(claim))")
+            XCTAssertEqual(markers(claim).last, "[dienst:fertig:bauserver]")
+        }
+        XCTAssertFalse(failureNotes(switchedOff).contains { $0.contains("Ausliefern") })
+    }
+
+    func testAFailedDeployUndoesNothingOfTheBuild() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        deployCommand("echo kaputt >&2; exit 3")
+        let claim = try claimed("Regenmesser")
+        try switchDeploy(true)
+
+        let result = try built(deployRunner().run(claim))
+        XCTAssertEqual(notes(claim).last, DienstMarker.deliveryFailed(dienst: "bauserver", reason: "Der Befehl endete mit Code 3."))
+        XCTAssertEqual(serverBranch(result.branch), result.head, "the branch stays on the server")
+        XCTAssertEqual(DienstState.of(try item(claim)).phase, .fertig("bauserver", adresse: nil))
+        XCTAssertEqual(DienstRunJournal.load(folder: result.journal)?.entry.ausgeliefert, "Der Befehl endete mit Code 3.")
+        XCTAssertNil(try runRecord(claim))
+    }
+
+    func testADeployGetsItsTimeLimitAndEndsWhenTooLong() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        deployCommand("./vorschau.sh")
+        configExtra += "\nZEIT_AUSLIEFERN_MIN=\"7\""
+        let claim = try claimed("Regenmesser")
+        try switchDeploy(true)
+        let calls = CallBox()
+        let runner = deployRunner(deployRun: { executable, arguments, cwd, _, log, timeout in
+            calls.add([executable] + arguments + [cwd, log.lastPathComponent, String(Int(timeout))])
+            var result = GitSync.ShellResult(exitCode: -1, stdout: "", stderr: "")
+            result.timedOut = true
+            return result
+        })
+        let result = try built(runner.run(claim))
+        XCTAssertEqual(calls.all, [["/bin/sh", "-c", "./vorschau.sh", work.path, "ausliefern.log", "420"]])
+        XCTAssertEqual(notes(claim).last, DienstMarker.deliveryFailed(
+            dienst: "bauserver", reason: "Das Ausliefern hat länger als 7 Minuten gedauert und wurde beendet."))
+        XCTAssertTrue(result.uploaded)
+    }
+
+    func testTheEndOfTheDienstEndsADeployAndItIsNotRepeated() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        deployCommand("sleep 30; touch '\(deployMarker.path)'")
+        let claim = try claimed("Regenmesser")
+        try switchDeploy(true)
+        let box = RunnerBox()
+        let runner = deployRunner(deployRun: { executable, arguments, cwd, environment, log, timeout in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { box.runner?.requestStop(.terminating) }
+            return DienstRun.loggedDeployRun(executable, arguments, cwd, environment, log, timeout)
+        })
+        box.runner = runner
+        defer {
+            Shell.resetCancel(group: DienstRun.cancelGroup)
+            Shell.resetCancel(group: DienstRun.deployCancelGroup)
+        }
+        let started = Date()
+        _ = try built(runner.run(claim))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 25, "the command was ended")
+        XCTAssertEqual(notes(claim).last, DienstMarker.deliveryFailed(
+            dienst: "bauserver", reason: "Das Ausliefern wurde unterbrochen und nicht wiederholt."))
+        XCTAssertNil(try runRecord(claim), "never repeated: the run is closed")
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deployMarker.path))
+    }
+
+    func testAStopAskedForBeforeTheDeployStartsNothing() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        deployCommand("touch '\(deployMarker.path)'")
+        let claim = try claimed("Regenmesser")
+        try switchDeploy(true)
+        let runner = deployRunner()
+        let local = try built(runner.buildAndReview(claim))
+        runner.requestStop(.requested)
+        defer { Shell.resetCancel(group: DienstRun.cancelGroup) }
+
+        _ = try built(runner.upload(local, claim: claim))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deployMarker.path))
+        XCTAssertEqual(notes(claim).last, DienstMarker.deliveryFailed(
+            dienst: "bauserver", reason: "Das Ausliefern entfiel, weil der Abbruch angefordert wurde."))
+    }
+
+    func testAnInterruptedDeployIsNotRunAgainAfterARestart() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        deployCommand("touch '\(deployMarker.path)'")
+        let claim = try claimed("Regenmesser")
+        try switchDeploy(true)
+        let local = try built(deployRunner().buildAndReview(claim))
+        DienstScratch.git(["push", "-q", "origin", "\(local.branch):\(local.branch)"], in: work)
+        DienstRunJournal.load(folder: local.journal)?.update { $0.hochgeladen = local.branch }
+        var record = try XCTUnwrap(try runRecord(claim))
+        record.phaseValue = DienstRunRecord.Phase.ausliefern.rawValue
+        try pool.writeDienstRun(record, project: "wetterstation")
+
+        XCTAssertEqual(deployRunner().resume(project: "wetterstation", record: record),
+                       .failed("Das Ausliefern wurde unterbrochen und nicht wiederholt."))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deployMarker.path), "the command never runs again by itself")
+        XCTAssertNil(try runRecord(claim))
+    }
+
+    func testDeliveryResult() {
+        func result(_ code: Int32, timedOut: Bool = false, cancelled: Bool = false) -> GitSync.ShellResult {
+            var r = GitSync.ShellResult(exitCode: code, stdout: "", stderr: "")
+            r.timedOut = timedOut
+            r.cancelled = cancelled
+            return r
+        }
+        typealias R = DienstRun.DeliveryResult
+        XCTAssertEqual(DienstRun.deliveryResult(result(0), branch: "relaybox/dienst/V-3", minutes: 15),
+                       R.delivered("Ausgeliefert vom Zweig relaybox/dienst/V-3 (noch nicht übernommen)."))
+        XCTAssertEqual(DienstRun.deliveryResult(result(2), branch: "b", minutes: 15), R.failure("Der Befehl endete mit Code 2."))
+        XCTAssertEqual(DienstRun.deliveryResult(result(-1, timedOut: true), branch: "b", minutes: 15),
+                       R.failure("Das Ausliefern hat länger als 15 Minuten gedauert und wurde beendet."))
+        XCTAssertEqual(DienstRun.deliveryResult(result(-1, cancelled: true), branch: "b", minutes: 15),
+                       R.failure("Das Ausliefern wurde unterbrochen und nicht wiederholt."))
+        XCTAssertEqual(DienstRun.deliveryResult(result(-1), branch: "b", minutes: 15), R.failure("Der Befehl ließ sich nicht starten."))
+    }
+}
+
+private final class CallBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [[String]] = []
+    func add(_ call: [String]) { lock.lock(); calls.append(call); lock.unlock() }
+    var all: [[String]] { lock.lock(); defer { lock.unlock() }; return calls }
+}
+
+private final class RunnerBox: @unchecked Sendable {
+    var runner: DienstRun?
+}

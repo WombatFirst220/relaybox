@@ -47,6 +47,11 @@ import RelayboxCore
 /// the review's summary); otherwise only the branch (enough for TFS/Azure DevOps Server). Closing: `[dienst:fertig:…]`,
 /// the run file goes, the working copy goes back to the base.
 ///
+/// Deploying (RF-60, `DienstDeploy.swift`): after the closing note, only when the project switches it on for this dienst
+/// (`dienst.json`), the server has a command for the project (`PROJEKT.<Name>.AUSLIEFERN` in `dienst.conf` – never from
+/// the pool) and the review passed; `/bin/sh -c <Befehl>` in the working copy on the reviewed branch, log
+/// `ausliefern.log`, time limit `ZEIT_AUSLIEFERN_MIN`. A failed deploy undoes nothing of the build.
+///
 /// Stopping (RF-59): while `run` goes on, a watcher reads the item every 30 seconds; `[dienst:stopp:<Dienst>]` after the
 /// start (rb, the app, the web page) ends the AI with its whole process group (`Shell.cancel(group:)`), the intermediate
 /// state is kept (park ref on the server, else a local rescue branch – the note says where) and the item gets
@@ -80,6 +85,15 @@ public final class DienstRun: @unchecked Sendable {
     public static let loggedAIRun: AIRun = { executable, arguments, cwd, environment, log, timeout in
         Shell.runLogged(executable: executable, arguments: arguments, cwd: cwd, environment: environment,
                         replaceEnvironment: true, logURL: log, timeout: timeout, cancelGroup: DienstRun.cancelGroup)
+    }
+
+    /// The deploy command (RF-60) runs in a cancel group of its own: a stop asked for at the item ends the build, never
+    /// a deploy that has begun; only the end of the dienst (SIGTERM) ends it.
+    public static let deployCancelGroup = "rb-dienst-ausliefern"
+
+    public static let loggedDeployRun: AIRun = { executable, arguments, cwd, environment, log, timeout in
+        Shell.runLogged(executable: executable, arguments: arguments, cwd: cwd, environment: environment,
+                        replaceEnvironment: true, logURL: log, timeout: timeout, cancelGroup: DienstRun.deployCancelGroup)
     }
 
     /// What the review of a run came to.
@@ -154,6 +168,8 @@ public final class DienstRun: @unchecked Sendable {
     let isShared: (String) -> Bool
     let carry: (String) -> Void
     let aiRun: AIRun
+    /// What the deploy command is started with (`/bin/sh -c <Befehl>`, log `ausliefern.log`).
+    let deployRun: AIRun
     /// The environment of the dienst itself – the AI gets it without `RELAYBOX_DIENST_*`.
     let environment: [String: String]
     let calendar: Calendar
@@ -176,6 +192,7 @@ public final class DienstRun: @unchecked Sendable {
     public init(name: String, config: DienstConfig, pool: TaskPool, data: URL, programs: DienstPrograms,
                 clock: @escaping () -> Date = Date.init, isShared: ((String) -> Bool)? = nil,
                 carry: ((String) -> Void)? = nil, aiRun: @escaping AIRun = DienstRun.loggedAIRun,
+                deployRun: @escaping AIRun = DienstRun.loggedDeployRun,
                 environment: [String: String] = ProcessInfo.processInfo.environment, calendar: Calendar = .current,
                 accessCode: String? = nil, gitHub: GitHubCLI? = nil,
                 phaseChanged: @escaping (DienstStatus.Running?) -> Void = { _ in },
@@ -196,6 +213,7 @@ public final class DienstRun: @unchecked Sendable {
             carryOnce(project)
         }
         self.aiRun = aiRun
+        self.deployRun = deployRun
         self.environment = environment
         self.calendar = calendar
         self.secrets = LogRedaction.secretValues(environment: environment.merging(programs.environment) { _, new in new },
@@ -1014,8 +1032,18 @@ public final class DienstRun: @unchecked Sendable {
                 note(DienstMarker.failed(dienst: name, sentence: sentence), claim: claim, journal: journal)
             }
         }
+        // the deploy step (RF-60) is decided before the closing note: a missing command is a failure note and must stand
+        // before `[dienst:fertig:…]` (after it, it would hide the finished state)
+        let delivery = deliveryPlan(built)
+        if case .missingCommand = delivery {
+            note(DienstMarker.failed(dienst: name, sentence: Self.missingDeployCommandSentence(project: built.project, dienst: name)),
+                 claim: claim, journal: journal)
+        }
         journal.finishStep("ok", at: clock())
         note(DienstMarker.finished(dienst: name, branch: branch, proposal: proposal), claim: claim, journal: journal)
+        if case .run(let command) = delivery {
+            deliver(command, built: built, record: &record, claim: claim, journal: journal)
+        }
         journal.update { entry in
             entry.ergebnis = "fertig"
             entry.phase = "fertig"
