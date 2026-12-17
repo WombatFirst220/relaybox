@@ -106,9 +106,13 @@ public enum PoolMigration {
         case targetInsideSource
         case verificationFailed(file: String)
         case copyFailed(file: String, reason: String)
+        /// Files of the old pool lie only online (how many, the most frequent service) – nothing was copied.
+        case notAllLocal(count: Int, service: OnDemandService)
 
         public var errorDescription: String? {
             switch self {
+            case .notAllLocal(let count, let service):
+                PoolPresenceNotice.moveRefused(count: count, service: service)
             case .sameLocation:
                 "Ziel- und Quellordner sind identisch."
             case .sourceMissing(let p):
@@ -273,8 +277,8 @@ public enum PoolMigration {
         }
         // a file the sync service keeps only online would be loaded by copying (or block it): refuse before the target
         // is touched – it stays as it is
-        if let notLocal = try PoolFile.firstNotLocal(below: srcURL) {
-            throw TaskPool.PoolError.notLocal(notLocal.path, notLocal.service)
+        if let notLocal = try PoolFile.notLocalSummary(below: srcURL) {
+            throw MigrationError.notAllLocal(count: notLocal.count, service: notLocal.service)
         }
         if fm.fileExists(atPath: dstURL.path) {
             // what an earlier, broken-off move left behind is no reason to refuse – it goes

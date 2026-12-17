@@ -124,6 +124,10 @@ public final class TaskPool: Sendable {
             return nil
         } catch PoolError.unreadable(_, let reason) {
             return "Die Projektliste im Pool lässt sich gerade nicht lesen (\(reason)). Ist der Sync-Ordner fertig geladen?"
+        } catch PoolError.notLocal(_, let service) {
+            return PoolPresenceNotice.projectListNotLocal(service: service)
+        } catch PoolError.timedOut(let file) {
+            return PoolPresenceNotice.notAnswering(file: file)
         } catch {
             return error.localizedDescription
         }
@@ -193,10 +197,10 @@ public final class TaskPool: Sendable {
         case timedOut(String)
         public var errorDescription: String? {
             switch self {
-            case .notLocal(let file, _):
-                "„\(file)“ liegt nur online beim Sync-Dienst und ist noch nicht auf diesem Rechner – es wurde nichts geändert."
+            case .notLocal(let file, let service):
+                PoolPresenceNotice.notLocalError(file: file, service: service)
             case .timedOut(let file):
-                "„\(file)“ ließ sich nicht rechtzeitig lesen."
+                PoolPresenceNotice.timedOutError(file: file)
             case .moved(let folder):
                 "Dieser Pool ist umgezogen (neuer Ordner: „\(folder)“) – hier wird nichts mehr geändert. Bitte den neuen Ordner verbinden."
             case .invalidName(let name):
@@ -373,10 +377,13 @@ public final class TaskPool: Sendable {
         public var notLocalCount = 0
         /// Files the sync service is loading right now.
         public var loadingCount = 0
-        /// The service of the first such file, as far as it could be made out.
+        /// The service most of them belong to (on a tie the one seen first), as far as it could be made out – a pool
+        /// put together from folders of several services names the most frequent.
         public var service: OnDemandService?
         /// Up to three of them, as paths inside the pool (a folder as „Ordner <Pfad>“).
         public var examples: [String] = []
+        /// The folders among them (each counted once in `notLocalCount`), as paths inside the pool.
+        public var notLocalFolders: [String] = []
         /// The pool folder itself lies only online.
         public var poolNotLocal = false
 
@@ -389,16 +396,25 @@ public final class TaskPool: Sendable {
     public func availability() -> PoolAvailability {
         var result = PoolAvailability()
         let memo = PoolFile.FolderMemo()
-        func count(_ presence: FilePresence, _ label: String) {
+        var perService: [OnDemandService: Int] = [:]
+        func count(_ presence: FilePresence, _ label: String, folder: String? = nil) {
+            let service: OnDemandService
             switch presence {
-            case .onlineOnly(let service):
+            case .onlineOnly(let s):
                 result.notLocalCount += 1
-                if result.service == nil { result.service = service }
-            case .loading(let service):
+                service = s
+                if let folder { result.notLocalFolders.append(folder) }
+            case .loading(let s):
                 result.loadingCount += 1
-                if result.service == nil { result.service = service }
+                service = s
             case .local, .missing:
                 return
+            }
+            perService[service, default: 0] += 1
+            if let current = result.service {
+                if perService[service, default: 0] > perService[current, default: 0] { result.service = service }
+            } else {
+                result.service = service
             }
             if result.examples.count < 3 { result.examples.append(label) }
         }
@@ -406,7 +422,7 @@ public final class TaskPool: Sendable {
             do {
                 return try PoolFile.list(dir, root: rootURL, memo: memo)
             } catch PoolError.notLocal(_, let service) {
-                count(.onlineOnly(service), "Ordner \(rel)")
+                count(.onlineOnly(service), "Ordner \(rel)", folder: rel)
                 return []
             } catch {
                 return []
@@ -441,7 +457,7 @@ public final class TaskPool: Sendable {
             let rel = "projects/\(name)"
             switch (try? PoolFile.presence(of: project, root: rootURL, memo: memo)) ?? .missing {
             case .onlineOnly(let service):
-                count(.onlineOnly(service), "Ordner \(rel)")
+                count(.onlineOnly(service), "Ordner \(rel)", folder: rel)
             case .loading(let service):
                 count(.loading(service), "Ordner \(rel)")
             case .missing:

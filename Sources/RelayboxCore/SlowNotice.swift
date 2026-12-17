@@ -41,15 +41,255 @@ public final class SlowNotice: @unchecked Sendable {
 /// The words for a slow read of the pool (a sync folder that still downloads its files), for `rb` and the cockpit.
 public enum PoolLoadNotice {
     /// The first line, after two seconds.
-    public static let first = "Lese den Pool … Das dauert, wenn der Sync-Ordner Dateien erst herunterladen muss "
-        + "(z. B. iCloud Drive auf einem frisch verbundenen Rechner)."
+    public static let first = "Lese den Pool … Das dauert, wenn der Sync-Ordner langsam antwortet oder Dateien erst herunterlädt."
 
     /// Every ten seconds after that.
     public static func later(seconds: Int) -> String { "… lese weiter (\(seconds) s)" }
 
     /// The cockpit's bottom line: one line that keeps the explanation and counts the seconds.
     public static func statusLine(seconds: Int) -> String {
-        "Lese den Pool (\(seconds) s) … Das dauert, wenn der Sync-Ordner Dateien erst herunterladen muss "
-            + "(z. B. iCloud Drive auf einem frisch verbundenen Rechner)."
+        "Lese den Pool (\(seconds) s) … Das dauert, wenn der Sync-Ordner langsam antwortet oder Dateien erst herunterlädt."
+    }
+}
+
+/// The system a text is meant for (menu words differ: Finder, Explorer, none on Linux).
+public enum HostSystem: Sendable, Equatable, CaseIterable {
+    case macOS, linux, windows
+
+    /// The system this program runs on.
+    public static var current: HostSystem {
+        #if os(macOS)
+        .macOS
+        #elseif os(Windows)
+        .windows
+        #else
+        .linux
+        #endif
+    }
+}
+
+/// The one place for the sentences about pool files a sync service keeps only online and about a pool that doesn't
+/// answer – the same for `rb`, the cockpit and the app: with the name of the service when it can be made out
+/// (otherwise in general words), and with that service's own menu words for keeping the folder on this machine.
+/// Pure functions; `system` is the running system unless a test names another.
+///
+/// Lists of lines (`warning`, `stalled`, `listNotLocal`): the first line is the heading (`rb` puts `!` or `✗` in
+/// front), every further line a point of its own (`•`) – the markers are not part of the text.
+public enum PoolPresenceNotice {
+    /// The name of a service in a sentence; „der Sync-Dienst“ when nothing is known about it.
+    public static func serviceName(_ service: OnDemandService?, system: HostSystem = .current) -> String {
+        switch service {
+        case .kDrive: system == .windows ? "kDrive" : "kDrive Lite Sync"
+        case .iCloud: "iCloud Drive"
+        case .oneDrive: "OneDrive"
+        case .dropbox: "Dropbox"
+        case .googleDrive: "Google Drive"
+        case .box: "Box"
+        case .nextcloud: "Nextcloud (virtuelle Dateien)"
+        case .ownCloud: "ownCloud (virtuelle Dateien)"
+        case .other(let name?) where !name.isEmpty: name
+        case .other, nil: "der Sync-Dienst"
+        }
+    }
+
+    /// Whether anything about the service is known (a name to show).
+    static func isNamed(_ service: OnDemandService?) -> Bool {
+        switch service {
+        case nil: false
+        case .other(let name): !(name ?? "").isEmpty
+        default: true
+        }
+    }
+
+    /// „ (OneDrive)“ – nothing when the service is unknown.
+    static func inBrackets(_ service: OnDemandService?, system: HostSystem) -> String {
+        isNamed(service) ? " (\(serviceName(service, system: system)))" : ""
+    }
+
+    /// When nothing is known about the service (a time limit ran out).
+    public static let generalHowTo = "Stelle im Sync-Programm ein, dass der Pool-Ordner immer vollständig auf diesem Rechner liegt."
+
+    /// How the pool folder stays on this machine for good, in the words of the service's own menu. `nil`: nothing is
+    /// known about the service; `.other`: a placeholder was seen, the service isn't known by name.
+    public static func howToKeepLocal(service: OnDemandService?, system: HostSystem = .current) -> String {
+        let finder = "Im Finder: Rechtsklick auf den Pool-Ordner › "
+        let explorer = "Im Explorer: Rechtsklick auf den Pool-Ordner › "
+        func menu(_ words: String) -> String {
+            switch system {
+            case .macOS: finder + words + "."
+            case .windows: explorer + words + "."
+            case .linux: generalHowTo
+            }
+        }
+        switch service {
+        case nil:
+            return generalHowTo
+        case .kDrive:
+            return system == .macOS ? finder + "kDrive › „Immer lokal verfügbar machen“." : menu("„Immer lokal verfügbar machen“")
+        case .iCloud:
+            return system == .macOS ? menu("„Laden und behalten“") : menu("„Immer auf diesem Gerät behalten“")
+        case .oneDrive:
+            return menu("„Immer auf diesem Gerät behalten“")
+        case .dropbox, .box:
+            return menu("„Offline verfügbar machen“")
+        case .googleDrive:
+            return system == .windows
+                ? explorer + "„Offlinezugriff“ › „Offline verfügbar“ – oder in Google Drive „Dateien spiegeln“ einstellen."
+                : menu("„Offlinezugriff“ › „Offline verfügbar“")
+        case .nextcloud, .ownCloud:
+            let program = service == .nextcloud ? "Nextcloud" : "ownCloud"
+            switch system {
+            case .linux:
+                return "Im \(program)-Programm die virtuellen Dateien für den Pool-Ordner abschalten – unter Linux lädt "
+                    + "\(program) sie sonst nur auf Anforderung im eigenen Programm."
+            case .macOS, .windows:
+                return (system == .macOS ? finder : explorer) + "„Immer lokal verfügbar machen“ – oder im \(program)-Programm "
+                    + "die virtuellen Dateien für diesen Ordner abschalten."
+            }
+        case .other:
+            switch system {
+            case .macOS:
+                return "Im Finder: Rechtsklick auf den Pool-Ordner und ihn dauerhaft auf diesen Mac laden (bei den meisten "
+                    + "Diensten „Immer auf diesem Gerät behalten“ oder „Offline verfügbar machen“)."
+            case .windows:
+                return explorer + "„Immer auf diesem Gerät behalten“."
+            case .linux:
+                return generalHowTo
+            }
+        }
+    }
+
+    /// The warning about pool files that lie only online (nothing when everything is local). `keptLocal`: the pool
+    /// folder is set to stay on this machine already (`PoolFile.keptLocal`) – then the service is still loading.
+    public static func warning(availability: TaskPool.PoolAvailability, poolPath: String, keptLocal: Bool? = nil,
+                               system: HostSystem = .current) -> [String] {
+        guard !availability.isComplete else { return [] }
+        let service = availability.service
+        let brackets = inBrackets(service, system: system)
+        var heads: [String] = []
+        let folders = availability.poolNotLocal ? [] : availability.notLocalFolders
+        let files = availability.poolNotLocal ? 0 : max(0, availability.notLocalCount - folders.count)
+        if availability.poolNotLocal {
+            heads.append("Der Pool-Ordner liegt nur online\(brackets) und ist auf diesem Rechner noch nicht geladen.")
+        }
+        if files == 1 {
+            heads.append("1 Datei im Pool liegt nur online\(brackets) und ist auf diesem Rechner noch nicht geladen.")
+        } else if files > 1 {
+            heads.append("\(files) Dateien im Pool liegen nur online\(brackets) und sind auf diesem Rechner noch nicht geladen.")
+        }
+        for folder in folders.prefix(3) {
+            heads.append("\(folderPhrase(folder)) liegt nur online\(brackets).")
+        }
+        let loading = availability.loadingCount
+        if loading > 0 {
+            heads.append(loading == 1
+                ? "1 Datei im Pool wird gerade geladen\(brackets) – gleich nochmal versuchen."
+                : "\(loading) Dateien im Pool werden gerade geladen\(brackets) – gleich nochmal versuchen.")
+        }
+        guard availability.notLocalCount > 0 else { return heads }
+        let one = files == 0 && folders.count + (availability.poolNotLocal ? 1 : 0) == 1
+        var lines = heads
+        lines.append(one
+            ? "Relaybox öffnet ihn nicht, sonst bliebe rb stehen, bis der Sync-Dienst ihn geladen hat."
+            : "Relaybox öffnet sie nicht, sonst bliebe rb stehen, bis der Sync-Dienst sie geladen hat.")
+        lines.append("Ordner: \(ProjectArchive.displayPath(poolPath))")
+        lines.append(keptLocal == true
+            ? stillLoading(service, system: system)
+            : howToKeepLocal(service: service, system: system) + " Danach den Befehl wiederholen.")
+        return lines
+    }
+
+    /// The pool folder is set to stay on this machine already – the service is still loading.
+    public static func stillLoading(_ service: OnDemandService?, system: HostSystem = .current) -> String {
+        "Der Pool-Ordner ist schon so eingestellt, dass er auf diesem Rechner bleibt – \(serviceName(service, system: system)) "
+            + "lädt noch. In ein paar Minuten nochmal versuchen."
+    }
+
+    /// „Der Ordner „tasks“ von wetterstation“ for a folder path inside the pool.
+    static func folderPhrase(_ relative: String) -> String {
+        let parts = relative.split(separator: "/").map(String.init)
+        if parts.count >= 3, parts[0] == "projects" { return "Der Ordner „\(parts[parts.count - 1])“ von \(parts[1])" }
+        if parts.count == 2, parts[0] == "projects" { return "Der Ordner von \(parts[1])" }
+        return "Der Ordner „\(parts.last ?? relative)“"
+    }
+
+    /// The short form for the cockpit and the app's notice: „12 Dateien im Pool nur online (OneDrive)“.
+    public static func short(availability: TaskPool.PoolAvailability, system: HostSystem = .current) -> String {
+        let brackets = inBrackets(availability.service, system: system)
+        if availability.poolNotLocal { return "Pool-Ordner nur online\(brackets)" }
+        let count = availability.notLocalCount
+        guard count > 0 else {
+            let loading = availability.loadingCount
+            return loading == 1 ? "1 Datei im Pool wird geladen\(brackets)" : "\(loading) Dateien im Pool werden geladen\(brackets)"
+        }
+        return count == 1 ? "1 Datei im Pool nur online\(brackets)" : "\(count) Dateien im Pool nur online\(brackets)"
+    }
+
+    /// The project list (`projects.conf`) or the settings (`organize.json`) lie only online – for `rb`.
+    public static func listNotLocal(file: String, service: OnDemandService?, system: HostSystem = .current) -> [String] {
+        let brackets = inBrackets(service, system: system)
+        let head = file == "organize.json"
+            ? "Die Einstellungen im Pool liegen nur online\(brackets) – rb kann sie nicht lesen, ohne stehen zu bleiben."
+            : "Die Projektliste im Pool liegt nur online\(brackets) – rb kann sie nicht lesen, ohne stehen zu bleiben."
+        return [head, howToKeepLocal(service: service, system: system)]
+    }
+
+    /// The project list lies only online – the sentence of `TaskPool.projectsProblem()` (the app).
+    public static func projectListNotLocal(service: OnDemandService?, system: HostSystem = .current) -> String {
+        "Die Projektliste im Pool liegt nur online\(inBrackets(service, system: system)) und ist auf "
+            + "\(system == .macOS ? "diesem Mac" : "diesem Rechner") noch nicht geladen."
+    }
+
+    /// The time limit in words („5 Sekunden“).
+    static var limitWords: String {
+        let seconds = Int(PoolFile.defaultLimit.rounded())
+        return seconds == 1 ? "1 Sekunde" : "\(seconds) Sekunden"
+    }
+
+    /// „Der Pool antwortet nicht: „projects.conf“ ließ sich in 5 Sekunden nicht lesen.“
+    public static func notAnswering(file: String) -> String {
+        "Der Pool antwortet nicht: „\(file)“ ließ sich in \(limitWords) nicht lesen."
+    }
+
+    /// A time limit ran out (`PoolError.timedOut`): what happened, and – as far as anything is known about where the
+    /// pool lies – what helps. `location` comes from `PoolFile.location` (RF-72; until then nil). `mount` is shown as
+    /// it is given: the words for the kind of drive come with `location`.
+    public static func stalled(file: String, location: PoolLocation?, system: HostSystem = .current) -> [String] {
+        let head = notAnswering(file: file) + " Relaybox überspringt die übrigen Dateien dieses Laufs."
+        if let service = location?.service, isNamed(service) {
+            return [head, "Der Pool liegt in \(serviceName(service, system: system)). \(howToKeepLocal(service: service, system: system))"]
+        }
+        if let mount = location?.mount, !mount.isEmpty {
+            return [head, "Der Pool liegt auf einem verbundenen Laufwerk: \(mount). Ist es erreichbar? Für Relaybox muss der "
+                + "Pool-Ordner vollständig auf diesem Rechner liegen oder das Laufwerk zügig antworten."]
+        }
+        return [head, generalHowTo]
+    }
+
+    /// Moving the pool is refused while files lie only online.
+    public static func moveRefused(count: Int, service: OnDemandService?, system: HostSystem = .current) -> String {
+        "Umziehen geht erst, wenn der ganze Pool auf diesem Rechner liegt – \(countPhrase(count, service, system))."
+    }
+
+    /// Taking over an older pool is refused while files in it lie only online.
+    public static func importRefused(count: Int, service: OnDemandService?, system: HostSystem = .current) -> String {
+        "Übernehmen geht erst, wenn der ganze alte Pool auf diesem Rechner liegt – \(countPhrase(count, service, system))."
+    }
+
+    private static func countPhrase(_ count: Int, _ service: OnDemandService?, _ system: HostSystem) -> String {
+        let brackets = inBrackets(service, system: system)
+        return count == 1 ? "1 Datei ist nur online\(brackets)" : "\(count) Dateien sind nur online\(brackets)"
+    }
+
+    /// `PoolError.notLocal`: „„V-3.json“ liegt nur online (OneDrive) und ist auf diesem Rechner noch nicht geladen – es
+    /// wurde nichts geändert.“
+    public static func notLocalError(file: String, service: OnDemandService?, system: HostSystem = .current) -> String {
+        "„\(file)“ liegt nur online\(inBrackets(service, system: system)) und ist auf diesem Rechner noch nicht geladen – "
+            + "es wurde nichts geändert."
+    }
+
+    /// `PoolError.timedOut`.
+    public static func timedOutError(file: String) -> String {
+        "„\(file)“ ließ sich in \(limitWords) nicht lesen – es wurde nichts geändert."
     }
 }

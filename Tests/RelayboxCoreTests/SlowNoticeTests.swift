@@ -50,4 +50,187 @@ final class SlowNoticeTests: XCTestCase {
         XCTAssertEqual(PoolLoadNotice.later(seconds: 12), "… lese weiter (12 s)")
         XCTAssertTrue(PoolLoadNotice.statusLine(seconds: 22).hasPrefix("Lese den Pool (22 s) … "))
     }
+
+    // MARK: PoolPresenceNotice
+
+    private static let allServices: [OnDemandService] = [
+        .kDrive, .iCloud, .oneDrive, .dropbox, .googleDrive, .box, .nextcloud, .ownCloud,
+        .other(name: "ProtonDrive"), .other(name: nil),
+    ]
+    /// Words that name a service – no sentence for one service may name another.
+    private static let serviceWords: [(OnDemandService, String)] = [
+        (.kDrive, "kDrive"), (.iCloud, "iCloud"), (.oneDrive, "OneDrive"), (.dropbox, "Dropbox"), (.googleDrive, "Google"),
+        (.box, "Box"), (.nextcloud, "Nextcloud"), (.ownCloud, "ownCloud"), (.other(name: "ProtonDrive"), "ProtonDrive"),
+    ]
+
+    private func availability(notLocal: Int = 0, loading: Int = 0, service: OnDemandService? = nil, folders: [String] = [],
+                              poolNotLocal: Bool = false) -> TaskPool.PoolAvailability {
+        var a = TaskPool.PoolAvailability()
+        a.notLocalCount = notLocal
+        a.loadingCount = loading
+        a.service = service
+        a.notLocalFolders = folders
+        a.poolNotLocal = poolNotLocal
+        return a
+    }
+
+    func testServiceNames() {
+        XCTAssertEqual(PoolPresenceNotice.serviceName(.kDrive, system: .macOS), "kDrive Lite Sync")
+        XCTAssertEqual(PoolPresenceNotice.serviceName(.kDrive, system: .windows), "kDrive")
+        XCTAssertEqual(PoolPresenceNotice.serviceName(.iCloud), "iCloud Drive")
+        XCTAssertEqual(PoolPresenceNotice.serviceName(.googleDrive), "Google Drive")
+        XCTAssertEqual(PoolPresenceNotice.serviceName(.nextcloud), "Nextcloud (virtuelle Dateien)")
+        XCTAssertEqual(PoolPresenceNotice.serviceName(.ownCloud), "ownCloud (virtuelle Dateien)")
+        XCTAssertEqual(PoolPresenceNotice.serviceName(.other(name: "ProtonDrive")), "ProtonDrive")
+        XCTAssertEqual(PoolPresenceNotice.serviceName(.other(name: nil)), "der Sync-Dienst")
+        XCTAssertEqual(PoolPresenceNotice.serviceName(nil), "der Sync-Dienst")
+    }
+
+    func testEveryServiceOnEverySystemHasItsOwnSentence() {
+        for service in Self.allServices {
+            for system in HostSystem.allCases {
+                let text = PoolPresenceNotice.howToKeepLocal(service: service, system: system)
+                XCTAssertFalse(text.isEmpty, "\(service) \(system)")
+                XCTAssertTrue(text.hasSuffix("."), "\(service) \(system): a whole sentence")
+                if system == .macOS { XCTAssertTrue(text.contains("Finder"), "\(service) macOS: \(text)") }
+                if system == .windows { XCTAssertTrue(text.contains("Explorer"), "\(service) Windows: \(text)") }
+                if system == .linux { XCTAssertFalse(text.contains("Finder") || text.contains("Explorer"), "\(service) Linux: \(text)") }
+                for (other, word) in Self.serviceWords where other != service {
+                    XCTAssertFalse(text.contains(word), "\(service) \(system) names \(word): \(text)")
+                }
+            }
+        }
+    }
+
+    func testMenuWordsPerService() {
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .kDrive, system: .macOS),
+                       "Im Finder: Rechtsklick auf den Pool-Ordner › kDrive › „Immer lokal verfügbar machen“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .kDrive, system: .windows),
+                       "Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .iCloud, system: .macOS),
+                       "Im Finder: Rechtsklick auf den Pool-Ordner › „Laden und behalten“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .iCloud, system: .windows),
+                       "Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .oneDrive, system: .macOS),
+                       "Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .dropbox, system: .windows),
+                       "Im Explorer: Rechtsklick auf den Pool-Ordner › „Offline verfügbar machen“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .googleDrive, system: .macOS),
+                       "Im Finder: Rechtsklick auf den Pool-Ordner › „Offlinezugriff“ › „Offline verfügbar“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .googleDrive, system: .windows),
+                       "Im Explorer: Rechtsklick auf den Pool-Ordner › „Offlinezugriff“ › „Offline verfügbar“ – oder in Google Drive „Dateien spiegeln“ einstellen.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .box, system: .macOS),
+                       "Im Finder: Rechtsklick auf den Pool-Ordner › „Offline verfügbar machen“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .nextcloud, system: .macOS),
+                       "Im Finder: Rechtsklick auf den Pool-Ordner › „Immer lokal verfügbar machen“ – oder im Nextcloud-Programm die virtuellen Dateien für diesen Ordner abschalten.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .ownCloud, system: .linux),
+                       "Im ownCloud-Programm die virtuellen Dateien für den Pool-Ordner abschalten – unter Linux lädt ownCloud sie sonst nur auf Anforderung im eigenen Programm.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .other(name: nil), system: .macOS),
+                       "Im Finder: Rechtsklick auf den Pool-Ordner und ihn dauerhaft auf diesen Mac laden (bei den meisten Diensten „Immer auf diesem Gerät behalten“ oder „Offline verfügbar machen“).")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .other(name: "ProtonDrive"), system: .windows),
+                       "Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“.")
+        XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: .other(name: nil), system: .linux), PoolPresenceNotice.generalHowTo)
+        for system in HostSystem.allCases {
+            XCTAssertEqual(PoolPresenceNotice.howToKeepLocal(service: nil, system: system),
+                           "Stelle im Sync-Programm ein, dass der Pool-Ordner immer vollständig auf diesem Rechner liegt.")
+        }
+    }
+
+    func testWarningForManyFilesOfOneService() {
+        let pool = RelayboxPaths.home + "/Library/CloudStorage/OneDrive-Privat/Relaybox-Pool"
+        let lines = PoolPresenceNotice.warning(availability: availability(notLocal: 12, service: .oneDrive), poolPath: pool, system: .macOS)
+        XCTAssertEqual(lines, [
+            "12 Dateien im Pool liegen nur online (OneDrive) und sind auf diesem Rechner noch nicht geladen.",
+            "Relaybox öffnet sie nicht, sonst bliebe rb stehen, bis der Sync-Dienst sie geladen hat.",
+            "Ordner: ~/Library/CloudStorage/OneDrive-Privat/Relaybox-Pool",
+            "Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. Danach den Befehl wiederholen.",
+        ])
+        XCTAssertEqual(PoolPresenceNotice.short(availability: availability(notLocal: 12, service: .oneDrive)),
+                       "12 Dateien im Pool nur online (OneDrive)")
+    }
+
+    func testWarningForOneFileLoadingFolderAndUnknownService() {
+        let one = PoolPresenceNotice.warning(availability: availability(notLocal: 1, service: .dropbox), poolPath: "/pool", system: .macOS)
+        XCTAssertEqual(one.first, "1 Datei im Pool liegt nur online (Dropbox) und ist auf diesem Rechner noch nicht geladen.")
+        XCTAssertEqual(PoolPresenceNotice.short(availability: availability(notLocal: 1, service: .dropbox)), "1 Datei im Pool nur online (Dropbox)")
+
+        let loading = PoolPresenceNotice.warning(availability: availability(loading: 3, service: .iCloud), poolPath: "/pool", system: .macOS)
+        XCTAssertEqual(loading, ["3 Dateien im Pool werden gerade geladen (iCloud Drive) – gleich nochmal versuchen."])
+
+        let folder = PoolPresenceNotice.warning(
+            availability: availability(notLocal: 1, service: .googleDrive, folders: ["projects/wetterstation/tasks"]),
+            poolPath: "/pool", system: .macOS)
+        XCTAssertEqual(folder.first, "Der Ordner „tasks“ von wetterstation liegt nur online (Google Drive).")
+        XCTAssertEqual(folder[1], "Relaybox öffnet ihn nicht, sonst bliebe rb stehen, bis der Sync-Dienst ihn geladen hat.")
+
+        let unknown = PoolPresenceNotice.warning(availability: availability(notLocal: 12, service: .other(name: nil)),
+                                                 poolPath: "/pool", system: .linux)
+        XCTAssertEqual(unknown.first, "12 Dateien im Pool liegen nur online und sind auf diesem Rechner noch nicht geladen.")
+        XCTAssertEqual(unknown.last, PoolPresenceNotice.generalHowTo + " Danach den Befehl wiederholen.")
+        XCTAssertEqual(PoolPresenceNotice.short(availability: availability(notLocal: 2, service: nil)), "2 Dateien im Pool nur online")
+
+        let whole = PoolPresenceNotice.warning(availability: availability(notLocal: 1, service: .iCloud, poolNotLocal: true),
+                                               poolPath: "/pool", system: .macOS)
+        XCTAssertEqual(whole.first, "Der Pool-Ordner liegt nur online (iCloud Drive) und ist auf diesem Rechner noch nicht geladen.")
+        XCTAssertEqual(whole.last, "Im Finder: Rechtsklick auf den Pool-Ordner › „Laden und behalten“. Danach den Befehl wiederholen.")
+
+        XCTAssertEqual(PoolPresenceNotice.warning(availability: availability(), poolPath: "/pool"), [])
+    }
+
+    func testWarningWhenTheFolderIsSetToStayLocalAlready() {
+        let lines = PoolPresenceNotice.warning(availability: availability(notLocal: 4, service: .kDrive), poolPath: "/pool",
+                                               keptLocal: true, system: .macOS)
+        XCTAssertEqual(lines.last, "Der Pool-Ordner ist schon so eingestellt, dass er auf diesem Rechner bleibt – kDrive Lite Sync lädt noch. In ein paar Minuten nochmal versuchen.")
+        XCTAssertFalse(lines.contains { $0.contains("Finder") })
+    }
+
+    func testProjectListAndSettingsThatLieOnlyOnline() {
+        XCTAssertEqual(PoolPresenceNotice.listNotLocal(file: "projects.conf", service: .oneDrive, system: .windows), [
+            "Die Projektliste im Pool liegt nur online (OneDrive) – rb kann sie nicht lesen, ohne stehen zu bleiben.",
+            "Im Explorer: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“.",
+        ])
+        XCTAssertEqual(PoolPresenceNotice.listNotLocal(file: "organize.json", service: nil, system: .linux).first,
+                       "Die Einstellungen im Pool liegen nur online – rb kann sie nicht lesen, ohne stehen zu bleiben.")
+        XCTAssertEqual(PoolPresenceNotice.projectListNotLocal(service: .iCloud, system: .macOS),
+                       "Die Projektliste im Pool liegt nur online (iCloud Drive) und ist auf diesem Mac noch nicht geladen.")
+        XCTAssertEqual(PoolPresenceNotice.projectListNotLocal(service: .nextcloud, system: .linux),
+                       "Die Projektliste im Pool liegt nur online (Nextcloud (virtuelle Dateien)) und ist auf diesem Rechner noch nicht geladen.")
+    }
+
+    func testThreeVersionsOfThePoolDoesntAnswer() {
+        let head = "Der Pool antwortet nicht: „projects.conf“ ließ sich in 5 Sekunden nicht lesen. Relaybox überspringt die übrigen Dateien dieses Laufs."
+        XCTAssertEqual(PoolPresenceNotice.stalled(file: "projects.conf", location: PoolLocation(service: .oneDrive), system: .macOS), [
+            head, "Der Pool liegt in OneDrive. Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“.",
+        ])
+        XCTAssertEqual(PoolPresenceNotice.stalled(file: "projects.conf", location: PoolLocation(mount: "Netzlaufwerk (SMB)"), system: .linux), [
+            head, "Der Pool liegt auf einem verbundenen Laufwerk: Netzlaufwerk (SMB). Ist es erreichbar? Für Relaybox muss der Pool-Ordner vollständig auf diesem Rechner liegen oder das Laufwerk zügig antworten.",
+        ])
+        for location in [nil, PoolLocation(), PoolLocation(service: .other(name: nil))] {
+            XCTAssertEqual(PoolPresenceNotice.stalled(file: "projects.conf", location: location), [
+                head, "Stelle im Sync-Programm ein, dass der Pool-Ordner immer vollständig auf diesem Rechner liegt.",
+            ])
+        }
+        for text in PoolPresenceNotice.stalled(file: "x", location: PoolLocation(mount: "Netzlaufwerk (NFS)")) {
+            XCTAssertFalse(text.contains("eingehängt"))
+        }
+    }
+
+    func testErrorTextsMoveAndImport() {
+        XCTAssertEqual(TaskPool.PoolError.notLocal("V-3.json", .oneDrive).localizedDescription,
+                       "„V-3.json“ liegt nur online (OneDrive) und ist auf diesem Rechner noch nicht geladen – es wurde nichts geändert.")
+        XCTAssertEqual(TaskPool.PoolError.notLocal("V-3.json", .other(name: nil)).localizedDescription,
+                       "„V-3.json“ liegt nur online und ist auf diesem Rechner noch nicht geladen – es wurde nichts geändert.")
+        XCTAssertEqual(TaskPool.PoolError.timedOut("organize.json").localizedDescription,
+                       "„organize.json“ ließ sich in 5 Sekunden nicht lesen – es wurde nichts geändert.")
+        XCTAssertEqual(PoolPresenceNotice.moveRefused(count: 12, service: .box),
+                       "Umziehen geht erst, wenn der ganze Pool auf diesem Rechner liegt – 12 Dateien sind nur online (Box).")
+        XCTAssertEqual(PoolPresenceNotice.moveRefused(count: 1, service: .other(name: nil)),
+                       "Umziehen geht erst, wenn der ganze Pool auf diesem Rechner liegt – 1 Datei ist nur online.")
+        XCTAssertEqual(PoolPresenceNotice.importRefused(count: 2, service: .iCloud),
+                       "Übernehmen geht erst, wenn der ganze alte Pool auf diesem Rechner liegt – 2 Dateien sind nur online (iCloud Drive).")
+    }
+
+    func testNewPoolLoadWords() {
+        XCTAssertEqual(PoolLoadNotice.first, "Lese den Pool … Das dauert, wenn der Sync-Ordner langsam antwortet oder Dateien erst herunterlädt.")
+    }
 }

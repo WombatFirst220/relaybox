@@ -21,9 +21,12 @@ public struct StatusRow: Equatable, Sendable {
     public let stateNeedsAttention: Bool
     /// „N offen“.
     public let items: String
+    /// „N nur online“: item files of the project the sync service keeps only online (not opened, not counted in
+    /// `items`) – nil when there are none.
+    public let notLocal: String?
 
     public init(project: String, existsLocally: Bool, branch: String, dirtyCount: Int, aheadCount: Int, behindCount: Int,
-                hasUpstream: Bool, openItems: Int) {
+                hasUpstream: Bool, openItems: Int, notLocalItems: Int = 0) {
         self.project = TerminalText.fit(project, width: Self.projectWidth, fill: nil)
         self.existsLocally = existsLocally
         self.branch = existsLocally ? TerminalText.fit(branch, width: Self.branchWidth, fill: nil) : "–"
@@ -32,6 +35,7 @@ public struct StatusRow: Equatable, Sendable {
         self.state = TerminalText.fit(Self.stateText(ahead: aheadCount, behind: behindCount, hasUpstream: hasUpstream), width: Self.stateWidth, fill: nil)
         self.stateNeedsAttention = existsLocally && hasUpstream && (aheadCount > 0 || behindCount > 0)
         self.items = "\(openItems) offen"
+        self.notLocal = notLocalItems > 0 ? "\(notLocalItems) nur online" : nil
     }
 
     /// How the branch stands against its upstream (as of the last fetch – `rb status` never asks the server).

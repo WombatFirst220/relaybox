@@ -18,6 +18,14 @@ final class StatusRowTests: XCTestCase {
         XCTAssertEqual(r.branch, "main")
     }
 
+    func testItemsThatLieOnlyOnline() {
+        XCTAssertNil(row().notLocal)
+        let r = StatusRow(project: "wetterstation", existsLocally: true, branch: "main", dirtyCount: 0, aheadCount: 0,
+                          behindCount: 0, hasUpstream: true, openItems: 4, notLocalItems: 3)
+        XCTAssertEqual(r.notLocal, "3 nur online")
+        XCTAssertEqual(r.items, "4 offen")
+    }
+
     func testOneChangedFile() {
         let r = row(dirty: 1)
         XCTAssertEqual(r.files, "1 geändert")

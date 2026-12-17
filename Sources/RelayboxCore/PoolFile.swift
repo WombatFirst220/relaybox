@@ -9,7 +9,7 @@ import Glibc
 /// observed – an attribute of the file, the `dataless` flag together with a folder the system names
 /// (`…/Library/CloudStorage/<Dienst>-…`, `…/Library/Mobile Documents/…`), a file ending – never from a folder name a
 /// person chose (`~/Dropbox` says nothing about placeholders).
-public enum OnDemandService: Sendable, Equatable {
+public enum OnDemandService: Sendable, Hashable {
     case kDrive, iCloud, oneDrive, dropbox, googleDrive, box, nextcloud, ownCloud
     /// A placeholder was seen, but the service isn't one of the above: `name` is what was observed (e.g. the folder
     /// below `CloudStorage`), or nil.
@@ -23,6 +23,23 @@ public enum FilePresence: Equatable, Sendable {
     case loading(OnDemandService)
     /// The clear answer of the file system „there is no such file“ – and no placeholder (`<Datei>.nextcloud`) next to it.
     case missing
+}
+
+/// What is known about where the pool lies – for the message when it doesn't answer (`PoolPresenceNotice.stalled`).
+/// Filled by `PoolFile.location` (RF-72); nil fields: not known.
+public struct PoolLocation: Equatable, Sendable {
+    /// The sync service of the pool folder, when it can be made out.
+    public var service: OnDemandService?
+    /// The kind of drive, when it isn't an ordinary local one (network drive, connected cloud storage).
+    public var mount: String?
+    /// Whether the service loads files only on demand there (true), keeps them local (false), or nil: not known.
+    public var onDemand: Bool?
+
+    public init(service: OnDemandService? = nil, mount: String? = nil, onDemand: Bool? = nil) {
+        self.service = service
+        self.mount = mount
+        self.onDemand = onDemand
+    }
 }
 
 /// The one place that looks at pool files before they are opened. Opening a file that a sync service keeps only
@@ -337,23 +354,43 @@ public enum PoolFile {
     /// for another reason are left to whoever reads them next. Throws `PoolError.timedOut` when the pool doesn't
     /// answer in time – that is never „everything is local“.
     static func firstNotLocal(below root: URL) throws -> (path: String, service: OnDemandService)? {
+        try notLocal(below: root, all: false).first
+    }
+
+    /// Every entry below `root` that isn't local: how many, the most frequent service and the first one (path
+    /// relative to `root`). A folder that isn't local counts once (it isn't listed). Nil when everything is local.
+    static func notLocalSummary(below root: URL) throws -> (count: Int, service: OnDemandService, first: String)? {
+        let found = try notLocal(below: root, all: true)
+        guard let first = found.first else { return nil }
+        var counts: [OnDemandService: Int] = [:]
+        for entry in found { counts[entry.service, default: 0] += 1 }
+        // the most frequent; on a tie the one seen first
+        var best = first.service
+        for entry in found where counts[entry.service, default: 0] > counts[best, default: 0] { best = entry.service }
+        return (found.count, best, first.path)
+    }
+
+    private static func notLocal(below root: URL, all: Bool) throws -> [(path: String, service: OnDemandService)] {
         let memo = FolderMemo()
         let rootPath = root.standardizedFileURL.path
+        var found: [(path: String, service: OnDemandService)] = []
         func relative(_ url: URL) -> String {
             let path = url.standardizedFileURL.path
             return path.hasPrefix(rootPath + "/") ? String(path.dropFirst(rootPath.count + 1)) : url.lastPathComponent
         }
-        func walk(_ dir: URL) throws -> (path: String, service: OnDemandService)? {
+        /// false: stop (the first one is enough)
+        func walk(_ dir: URL) throws -> Bool {
             let entries: [URL]
             do {
                 entries = try list(dir, root: root, memo: memo)
             } catch TaskPool.PoolError.notLocal(_, let service) {
-                return (relative(dir), service)
+                found.append((relative(dir), service))
+                return all
             } catch let error as TaskPool.PoolError {
                 if case .timedOut = error { throw error }
-                return nil
+                return true
             } catch {
-                return nil
+                return true
             }
             for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 let presence: FilePresence
@@ -365,26 +402,28 @@ public enum PoolFile {
                 }
                 switch presence {
                 case .onlineOnly(let service), .loading(let service):
-                    return (relative(entry), service)
+                    found.append((relative(entry), service))
+                    if !all { return false }
                 case .missing:
                     continue
                 case .local:
-                    if case .found(_, directory: true) = lstatOutcome(entry.standardizedFileURL.path), let hit = try walk(entry) {
-                        return hit
+                    if case .found(_, directory: true) = lstatOutcome(entry.standardizedFileURL.path), !(try walk(entry)) {
+                        return false
                     }
                 }
             }
-            return nil
+            return true
         }
         do {
             switch try presence(of: root) {
-            case .onlineOnly(let service), .loading(let service): return (root.lastPathComponent, service)
+            case .onlineOnly(let service), .loading(let service): return [(root.lastPathComponent, service)]
             case .local, .missing: break
             }
         } catch let error as TaskPool.PoolError {
             if case .timedOut = error { throw error }
         }
-        return try walk(root)
+        _ = try walk(root)
+        return found
     }
 
     // MARK: - Looking without opening

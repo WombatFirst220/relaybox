@@ -332,6 +332,26 @@ final class PoolFileTests: XCTestCase {
         XCTAssertEqual(try PoolFile.firstNotLocal(below: tmp)?.path, "a/b")
     }
 
+    func testNotLocalSummaryCountsEverythingAndNamesTheMostFrequentService() throws {
+        _ = try write("a/b/c.json")
+        _ = try write("a/d.json")
+        _ = try write("a/e.json")
+        _ = try write("f/g.json")
+        XCTAssertNil(try PoolFile.notLocalSummary(below: tmp))
+        PoolFile.presenceOverride = { url in
+            switch url.lastPathComponent {
+            case "c.json": .onlineOnly(.box)
+            case "d.json", "e.json": .onlineOnly(.iCloud)
+            case "f": .onlineOnly(.iCloud)
+            default: nil
+            }
+        }
+        let summary = try XCTUnwrap(try PoolFile.notLocalSummary(below: tmp))
+        XCTAssertEqual(summary.count, 4, "three files and one folder")
+        XCTAssertEqual(summary.service, .iCloud)
+        XCTAssertEqual(summary.first, "a/b/c.json")
+    }
+
     // MARK: time limit (one reader thread)
 
     private func assertTimedOut(_ name: String, file: StaticString = #filePath, line: UInt = #line, _ body: () throws -> Void) {

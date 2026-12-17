@@ -24,9 +24,12 @@ public enum LegacyPoolImport {
     public enum ImportError: LocalizedError, Sendable {
         case notALegacyPool(String)
         case sameLocation
+        /// Files of the old pool lie only online (how many, the most frequent service) – nothing was taken over.
+        case notAllLocal(count: Int, service: OnDemandService)
 
         public var errorDescription: String? {
             switch self {
+            case .notAllLocal(let count, let service): PoolPresenceNotice.importRefused(count: count, service: service)
             case .notALegacyPool(let p): "In \(p) liegt kein älterer Pool (keine Vorhaben-Ordner mit task.md gefunden)."
             case .sameLocation: "Quelle und Ziel sind derselbe Ordner. Bitte zuerst einen neuen Pool setzen (rb pool setzen <Pfad>)."
             }
@@ -69,8 +72,8 @@ public enum LegacyPoolImport {
         guard isLegacyPool(src.path) else { throw ImportError.notALegacyPool(src.path) }
         // a file the sync service keeps only online would be missing from the import (or block it): refuse before
         // anything is written into the new pool
-        if let notLocal = try PoolFile.firstNotLocal(below: src) {
-            throw TaskPool.PoolError.notLocal(notLocal.path, notLocal.service)
+        if let notLocal = try PoolFile.notLocalSummary(below: src) {
+            throw ImportError.notAllLocal(count: notLocal.count, service: notLocal.service)
         }
         var report = Report()
 

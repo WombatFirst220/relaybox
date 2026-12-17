@@ -2023,7 +2023,7 @@ final class PoolAndSyncTests: XCTestCase {
             onlineOnly(["projects.conf"], service)
             assertNotLocal("projects.conf") { _ = try pool.readProjects() }
             assertNotLocal("projects.conf") { try pool.addProject(ProjectEntry(name: "B")) }
-            XCTAssertNotNil(pool.projectsProblem())
+            XCTAssertEqual(pool.projectsProblem(), PoolPresenceNotice.projectListNotLocal(service: service))
             XCTAssertEqual(try Data(contentsOf: conf), before)
         }
     }
@@ -2041,7 +2041,7 @@ final class PoolAndSyncTests: XCTestCase {
         }
         XCTAssertTrue(PoolFile.stalled)
         XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "B")))
-        XCTAssertNotNil(pool.projectsProblem())
+        XCTAssertEqual(pool.projectsProblem(), "Der Pool antwortet nicht: „projects.conf“ ließ sich in 5 Sekunden nicht lesen.")
         XCTAssertEqual(try Data(contentsOf: conf), before)
         // items that can't be looked at in time give no number either
         XCTAssertThrowsError(try pool.createItem(project: "A", title: "Neu"))
@@ -2159,6 +2159,11 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(seen.loadingCount, 0)
         XCTAssertFalse(seen.poolNotLocal)
         XCTAssertEqual(Set(seen.examples), ["archive.json", "projects/demo/tasks/\(a.id).json", "Ordner projects/demo/features"])
+        XCTAssertEqual(seen.notLocalFolders, ["projects/demo/features"])
+        XCTAssertEqual(seen.service, .oneDrive, "the most frequent service, not the first one seen (Nextcloud)")
+        let lines = PoolPresenceNotice.warning(availability: seen, poolPath: tmp.path, system: .macOS)
+        XCTAssertEqual(lines.first, "2 Dateien im Pool liegen nur online (OneDrive) und sind auf diesem Rechner noch nicht geladen.")
+        XCTAssertTrue(lines.contains("Der Ordner „features“ von demo liegt nur online (OneDrive)."))
 
         let rootPath = tmp.standardizedFileURL.path
         PoolFile.presenceOverride = { url in url.standardizedFileURL.path == rootPath ? .onlineOnly(.iCloud) : nil }
@@ -2178,9 +2183,9 @@ final class PoolAndSyncTests: XCTestCase {
         for service in [OnDemandService.kDrive, .other(name: nil)] {
             onlineOnly(["\(item.id).json"], service)
             XCTAssertThrowsError(try PoolMigration.movePool(from: src.path, to: dst.path)) { error in
-                guard case TaskPool.PoolError.notLocal("projects/Demo/tasks/\(item.id).json", service) = error else {
-                    return XCTFail("\(error)")
-                }
+                guard case PoolMigration.MigrationError.notAllLocal(1, service) = error else { return XCTFail("\(error)") }
+                XCTAssertEqual(error.localizedDescription, PoolPresenceNotice.moveRefused(count: 1, service: service))
+                XCTAssertTrue(error.localizedDescription.hasPrefix("Umziehen geht erst, wenn der ganze Pool auf diesem Rechner liegt – 1 Datei ist nur online"))
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path))
             XCTAssertNil(PoolMigration.movedMarker(in: src.path))
@@ -2197,7 +2202,11 @@ final class PoolAndSyncTests: XCTestCase {
         try "Demo Demo git@github.com:example/demo.git\n".write(to: old.appendingPathComponent("projects.conf"), atomically: true, encoding: .utf8)
         onlineOnly(["projects.conf"])
         let newPool = TaskPool(poolPath: tmp.appendingPathComponent("new").path, machineName: "m")
-        assertNotLocal("projects.conf") { _ = try LegacyPoolImport.run(from: old.path, into: newPool) }
+        XCTAssertThrowsError(try LegacyPoolImport.run(from: old.path, into: newPool)) { error in
+            guard case LegacyPoolImport.ImportError.notAllLocal(1, .kDrive) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(error.localizedDescription,
+                           "Übernehmen geht erst, wenn der ganze alte Pool auf diesem Rechner liegt – 1 Datei ist nur online (kDrive Lite Sync).")
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: newPool.rootURL.path))
     }
 
