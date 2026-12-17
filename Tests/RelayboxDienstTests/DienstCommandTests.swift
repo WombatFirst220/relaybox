@@ -33,7 +33,7 @@ final class DienstCommandTests: XCTestCase {
         let bytes = try Data(contentsOf: scratch.configURL)
 
         XCTAssertEqual(scratch.run("laeufe"), 0)
-        XCTAssertEqual(scratch.lines, ["Läufe je Tag: höchstens 10."])
+        XCTAssertEqual(scratch.lines, ["Läufe je Tag: höchstens 10 (heute begonnen: 0)."])
         XCTAssertEqual(try Data(contentsOf: scratch.configURL), bytes, "showing writes nothing")
 
         XCTAssertEqual(scratch.run("laeufe", "25"), 0)
@@ -43,7 +43,7 @@ final class DienstCommandTests: XCTestCase {
                        before.replacingOccurrences(of: "LAEUFE_PRO_TAG=\"10\"", with: "LAEUFE_PRO_TAG=\"25\""))
         XCTAssertEqual(PrivateFiles.rights(scratch.configURL), 0o600)
         XCTAssertEqual(scratch.run("laeufe"), 0)
-        XCTAssertEqual(scratch.lines, ["Läufe je Tag: höchstens 25."])
+        XCTAssertEqual(scratch.lines, ["Läufe je Tag: höchstens 25 (heute begonnen: 0)."])
 
         XCTAssertEqual(scratch.run("laeufe", "keine"), 0)
         XCTAssertEqual(scratch.lines, [
@@ -53,7 +53,7 @@ final class DienstCommandTests: XCTestCase {
         ])
         XCTAssertTrue(try String(contentsOf: scratch.configURL, encoding: .utf8).contains("LAEUFE_PRO_TAG=\"0\""))
         XCTAssertEqual(scratch.run("laeufe"), 0)
-        XCTAssertEqual(scratch.lines, ["Läufe je Tag: keine Grenze."])
+        XCTAssertEqual(scratch.lines, ["Läufe je Tag: keine Grenze (heute begonnen: 0)."])
 
         XCTAssertEqual(scratch.run("laeufe", "standard"), 0)
         XCTAssertEqual(scratch.lines.first, "Gespeichert: „bauserver“ beginnt höchstens 10 Läufe je Tag (Standard).")
@@ -83,7 +83,7 @@ final class DienstCommandTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: scratch.configURL.path))
         try scratch.writeConfig("NAME=\"bauserver\"\n")
         XCTAssertEqual(scratch.run("laeufe"), 0)
-        XCTAssertEqual(scratch.lines, ["Läufe je Tag: höchstens 10."], "missing line: 10")
+        XCTAssertEqual(scratch.lines, ["Läufe je Tag: höchstens 10 (heute begonnen: 0)."], "missing line: 10")
         XCTAssertEqual(scratch.run("laeufe", "5"), 0)
         XCTAssertEqual(try String(contentsOf: scratch.configURL, encoding: .utf8), "NAME=\"bauserver\"\nLAEUFE_PRO_TAG=\"5\"\n")
     }
@@ -324,6 +324,6 @@ final class DienstCommandTests: XCTestCase {
         held.release()
         XCTAssertEqual(scratch.run("status"), 0)
         XCTAssertTrue(scratch.output.contains("Läuft gerade nicht auf diesem Server"), scratch.output)
-        XCTAssertTrue(scratch.output.contains("Läufe je Tag: höchstens 10."), scratch.output)
+        XCTAssertTrue(scratch.output.contains("Läufe je Tag: höchstens 10 (heute begonnen: 0)."), scratch.output)
     }
 }

@@ -24,6 +24,10 @@ public final class DienstDaemon: @unchecked Sendable {
     private var loginsAsked: Date?
     /// The last error that kept the sign of life from being written (said once in the log, not on every round).
     private(set) var lastWriteProblem: String?
+    /// The daily limit, read anew when `dienst.conf` changed.
+    public let limit: DienstRunLimit
+    /// Runs begun today.
+    public let journal: DienstJournal
 
     /// Why the dienst can't start – each with the sentence for the terminal.
     public enum StartProblem: Error, Equatable {
@@ -59,6 +63,8 @@ public final class DienstDaemon: @unchecked Sendable {
         self.data = data
         self.programs = programs
         self.lock = lock
+        self.limit = DienstRunLimit(configURL: configURL, initial: config)
+        self.journal = DienstJournal(data: data)
     }
 
     /// Checks everything a start needs and takes the lock: a name, a pool that is there, the data folder; no other
@@ -108,8 +114,16 @@ public final class DienstDaemon: @unchecked Sendable {
 
     /// The sign of life as it is now.
     func status(now: Date) -> DienstStatus {
-        DienstStatus(name: name, version: RelayboxVersion.current, instance: instance, heartbeat: now,
-                     running: nil, waiting: 0, runsToday: 0, runsPerDay: config.runsPerDay, logins: logins, lastError: nil)
+        DienstStatus(name: name, version: RelayboxVersion.current, instance: instance, heartbeat: now, running: nil,
+                     waiting: DienstQueue.released(pool: pool, name: name, projects: config.projects).count,
+                     runsToday: journal.runsToday(now: now), runsPerDay: limit.current().limit, logins: logins,
+                     lastError: nil)
+    }
+
+    /// The queue of this dienst (claims items; the run itself follows in RF-58).
+    public func queue(clock: @escaping () -> Date, sleep: @escaping (TimeInterval) -> Void) -> DienstQueue {
+        DienstQueue(name: name, projects: config.projects, pool: pool, journal: journal, limit: limit,
+                    settleSeconds: config.settleSeconds, clock: clock, sleep: sleep)
     }
 
     /// Asks the CLIs whether they are signed in, at most once an hour.

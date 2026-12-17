@@ -389,9 +389,14 @@ public enum DienstCLI {
         return 0
     }
 
-    /// „Läufe je Tag: höchstens 10.“ / „Läufe je Tag: keine Grenze.“
+    /// „Läufe je Tag: höchstens 10 (heute begonnen: 3).“ / „Läufe je Tag: keine Grenze (heute begonnen: 3).“ – the
+    /// count from the journal of the running dienst (`DATEN/laeufe.json`).
     static func runsPerDayLine(_ config: DienstConfig, env: DienstEnvironment) -> String {
-        "Läufe je Tag: \(DienstConfig.runsPerDayWords(config.runsPerDay))."
+        var today = 0
+        if let data = config.dataDir, PathRules.isAbsolute(data) {
+            today = DienstJournal(data: URL(fileURLWithPath: data)).runsToday(now: env.now())
+        }
+        return "Läufe je Tag: \(DienstConfig.runsPerDayWords(config.runsPerDay)) (heute begonnen: \(today))."
     }
 
     // MARK: status
