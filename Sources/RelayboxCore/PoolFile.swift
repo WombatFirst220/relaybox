@@ -4,6 +4,9 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
+#if os(Windows)
+import WinSDK
+#endif
 
 /// A sync service that keeps files only online until they are needed (placeholders). Found only from what can be
 /// observed – an attribute of the file, the `dataless` flag together with a folder the system names
@@ -26,11 +29,12 @@ public enum FilePresence: Equatable, Sendable {
 }
 
 /// What is known about where the pool lies – for the message when it doesn't answer (`PoolPresenceNotice.stalled`).
-/// Filled by `PoolFile.location` (RF-72); nil fields: not known.
+/// Filled by `PoolFile.location`; nil fields: not known.
 public struct PoolLocation: Equatable, Sendable {
     /// The sync service of the pool folder, when it can be made out.
     public var service: OnDemandService?
-    /// The kind of drive, when it isn't an ordinary local one (network drive, connected cloud storage).
+    /// The kind of drive, when it isn't an ordinary local one (network drive, connected cloud storage) – the raw name
+    /// of the file system (`smbfs`, `fuse.rclone`, Windows `DRIVE_REMOTE`); in words: `PoolPresenceNotice.mountLabel`.
     public var mount: String?
     /// Whether the service loads files only on demand there (true), keeps them local (false), or nil: not known.
     public var onDemand: Bool?
@@ -116,12 +120,7 @@ public enum PoolFile {
         let pin = (try? onReader(folder.lastPathComponent, limit: limit) {
             attribute(kDrivePinAttribute, at: folder.path, followLinks: true)
         }) ?? nil
-        guard let pin, let first = pin.first else { return nil }
-        switch first {
-        case "P": return true
-        case "U", "E": return false
-        default: return nil
-        }
+        return keptLocal(pin: pin)
     }
 
     /// The service `RELAYBOX_DEBUG_NUR_ONLINE` pretends for a path part named `name`, or nil.
@@ -909,6 +908,244 @@ extension PoolFile {
             return TaskPool.PoolError.notLocal(url.lastPathComponent, datalessService(url, root: root, memo: nil))
         }
         return error
+    }
+}
+
+// MARK: - Where the pool lies
+
+extension PoolFile {
+    /// How long finding out where the pool lies may take (`location`, the suggestions for a pool folder).
+    public static let locationLimit: TimeInterval = 2
+
+    /// The questions `location` asks the system – injectable, so every case can be tested on any system.
+    public struct LocationQueries: Sendable {
+        /// The pool folder with every link resolved.
+        public var resolve: @Sendable (URL) -> URL
+        /// An extended attribute of a folder (macOS), nil when there is none.
+        public var attribute: @Sendable (_ name: String, _ path: String) -> String?
+        /// macOS: the name of the file system a path lies on (`statfs().f_fstypename`: `apfs`, `smbfs`, `macfuse` …).
+        public var fileSystemType: @Sendable (_ path: String) -> String?
+        /// Linux: the content of `/proc/self/mountinfo`.
+        public var mountInfo: @Sendable () -> String?
+        /// Windows: the provider name of the sync folder a path lies in (Cloud Files API – RF-41), nil when none.
+        public var syncProviderName: @Sendable (_ path: String) -> String?
+        /// Windows: whether the drive of a path is a network drive, and the name of its file system.
+        public var windowsDrive: @Sendable (_ path: String) -> (remote: Bool, fileSystem: String?)?
+
+        public init(resolve: @escaping @Sendable (URL) -> URL,
+                    attribute: @escaping @Sendable (_ name: String, _ path: String) -> String?,
+                    fileSystemType: @escaping @Sendable (_ path: String) -> String?,
+                    mountInfo: @escaping @Sendable () -> String?,
+                    syncProviderName: @escaping @Sendable (_ path: String) -> String?,
+                    windowsDrive: @escaping @Sendable (_ path: String) -> (remote: Bool, fileSystem: String?)?) {
+            self.resolve = resolve
+            self.attribute = attribute
+            self.fileSystemType = fileSystemType
+            self.mountInfo = mountInfo
+            self.syncProviderName = syncProviderName
+            self.windowsDrive = windowsDrive
+        }
+
+        /// The real questions on the running system.
+        public static let system = LocationQueries(
+            resolve: { $0.resolvingSymlinksInPath() },
+            attribute: { name, path in PoolFile.attribute(name, at: path, followLinks: true) },
+            fileSystemType: { PoolFile.fileSystemTypeName($0) },
+            mountInfo: {
+                #if os(Linux)
+                return try? String(contentsOfFile: "/proc/self/mountinfo", encoding: .utf8)
+                #else
+                return nil
+                #endif
+            },
+            syncProviderName: { _ in nil },  // RF-41: CfGetSyncRootInfoByPath
+            windowsDrive: { PoolFile.windowsDriveInfo($0) }
+        )
+    }
+
+    /// Where the pool lies, from what can be observed (never from a folder name a person chose – `~/Dropbox` says
+    /// nothing): the sync service, the kind of drive when it isn't an ordinary local one, and whether files are loaded
+    /// only on demand there. `availability` (when the caller has it): a placeholder seen in the pool names the service
+    /// and means „on demand“.
+    ///
+    /// Asked on a thread of its own with `limit` – not on the reader thread: it must answer also when the run is
+    /// `stalled` (the message about a pool that doesn't answer uses it), and a question on a dead drive must not hang
+    /// itself. No answer in time: everything nil.
+    public static func location(of poolRoot: URL, limit: TimeInterval = PoolFile.locationLimit,
+                                availability: TaskPool.PoolAvailability? = nil, system: HostSystem = .current,
+                                queries: LocationQueries = .system) -> PoolLocation {
+        withinLimit(limit) {
+            evaluateLocation(of: poolRoot, availability: availability, system: system, queries: queries)
+        } ?? PoolLocation()
+    }
+
+    /// The evaluation itself (see `location`).
+    static func evaluateLocation(of poolRoot: URL, availability: TaskPool.PoolAvailability?, system: HostSystem,
+                                 queries: LocationQueries) -> PoolLocation {
+        let resolved = queries.resolve(poolRoot).standardizedFileURL.path
+        var location = PoolLocation()
+        // 1. the service
+        if let service = fileProviderService(path: resolved) ?? fileProviderService(path: poolRoot.standardizedFileURL.path) {
+            location.service = service
+        } else if system == .macOS,
+                  queries.attribute(kDrivePinAttribute, resolved) != nil || queries.attribute(kDriveStatusAttribute, resolved) != nil {
+            location.service = .kDrive
+        } else if system == .windows, let provider = queries.syncProviderName(resolved), !provider.isEmpty {
+            location.service = service(fromProviderName: provider)
+        } else if let seen = availability?.service {
+            location.service = seen
+        }
+        // 2. the kind of drive
+        switch system {
+        case .macOS:
+            location.mount = queries.fileSystemType(resolved).flatMap(macOSMountKind)
+        case .linux:
+            location.mount = queries.mountInfo().flatMap { mountKind(mountInfo: $0, path: resolved) }
+        case .windows:
+            location.mount = queries.windowsDrive(resolved).flatMap { windowsMountKind(remote: $0.remote, fileSystem: $0.fileSystem) }
+        }
+        // 3. on demand?
+        if let availability, availability.notLocalCount > 0 || availability.loadingCount > 0 {
+            location.onDemand = true
+        } else if system == .macOS, keptLocal(pin: queries.attribute(kDrivePinAttribute, resolved)) == true {
+            location.onDemand = false
+        }
+        return location
+    }
+
+    /// What a kDrive pin state says about keeping a folder on this machine (see `keptLocal(folder:)`).
+    static func keptLocal(pin: String?) -> Bool? {
+        guard let pin, let first = pin.first else { return nil }
+        switch first {
+        case "P": return true
+        case "U", "E": return false
+        default: return nil
+        }
+    }
+
+    /// The service a Windows sync provider name stands for („OneDrive – Persönlich“ → OneDrive); a provider Relaybox
+    /// doesn't know keeps its name.
+    public static func service(fromProviderName name: String) -> OnDemandService {
+        let low = name.lowercased()
+        let known: [(String, OnDemandService)] = [
+            ("onedrive", .oneDrive), ("dropbox", .dropbox), ("icloud", .iCloud), ("google", .googleDrive),
+            ("nextcloud", .nextcloud), ("owncloud", .ownCloud), ("kdrive", .kDrive), ("box", .box),
+        ]
+        for (word, service) in known where low.contains(word) { return service }
+        return .other(name: name.trimmingCharacters(in: .whitespaces).isEmpty ? nil : name)
+    }
+
+    /// macOS: the file system's name when it isn't an ordinary local one, else nil.
+    static func macOSMountKind(_ type: String) -> String? {
+        let local: Set<String> = ["apfs", "hfs", "exfat", "msdos"]
+        let low = type.lowercased()
+        return low.isEmpty || local.contains(low) ? nil : low
+    }
+
+    /// Windows: `DRIVE_REMOTE` for a network drive, otherwise the name of the file system when it isn't an ordinary
+    /// local one (`NTFS`, `ReFS`, `exFAT`, `FAT32`), else nil.
+    static func windowsMountKind(remote: Bool, fileSystem: String?) -> String? {
+        if remote { return windowsRemoteDrive }
+        guard let fileSystem, !fileSystem.isEmpty else { return nil }
+        let local: Set<String> = ["ntfs", "refs", "exfat", "fat32", "fat"]
+        return local.contains(fileSystem.lowercased()) ? nil : fileSystem
+    }
+
+    /// The raw kind a Windows network drive gets (`PoolPresenceNotice.mountLabel` says „Netzlaufwerk“).
+    static let windowsRemoteDrive = "DRIVE_REMOTE"
+
+    /// Linux: the file system of the longest mount point in `mountInfo` (`/proc/self/mountinfo`) that holds `path` –
+    /// nil when it is an ordinary local one (`ext4`, `btrfs`, `xfs`, `zfs`, `tmpfs`, `overlay` …). FUSE file systems
+    /// keep their kind (`fuse.rclone`).
+    public static func mountKind(mountInfo: String, path: String) -> String? {
+        var best: (point: String, type: String)?
+        for line in mountInfo.split(separator: "\n") {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            guard fields.count >= 7, let dash = fields.firstIndex(of: "-"), dash + 1 < fields.count, dash > 4 else { continue }
+            let point = unescapeMountField(fields[4])
+            guard isInside(path, mountPoint: point) else { continue }
+            if best == nil || point.count >= best!.point.count { best = (point, fields[dash + 1]) }
+        }
+        guard let type = best?.type else { return nil }
+        let local: Set<String> = [
+            "ext2", "ext3", "ext4", "btrfs", "xfs", "zfs", "tmpfs", "overlay", "f2fs", "jfs", "reiserfs", "vfat", "exfat",
+            "ntfs", "ntfs3", "fuseblk", "bcachefs", "ramfs",
+        ]
+        return local.contains(type.lowercased()) ? nil : type
+    }
+
+    /// `\040` (space), `\011` (tab), `\012` (newline), `\134` (backslash) in a field of `mountinfo`.
+    static func unescapeMountField(_ field: String) -> String {
+        guard field.contains("\\") else { return field }
+        var out = ""
+        var chars = Array(field)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 3 < chars.count, let code = UInt8(String(chars[(i + 1)...(i + 3)]), radix: 8) {
+                out.append(Character(UnicodeScalar(code)))
+                i += 4
+            } else {
+                out.append(chars[i])
+                i += 1
+            }
+        }
+        chars = []
+        return out
+    }
+
+    /// Whether `path` lies at or below `mountPoint` (whole path parts only: `/mnt/wolke2` is not in `/mnt/wolke`).
+    static func isInside(_ path: String, mountPoint: String) -> Bool {
+        if mountPoint == "/" { return path.hasPrefix("/") }
+        let point = mountPoint.hasSuffix("/") ? String(mountPoint.dropLast()) : mountPoint
+        return path == point || path.hasPrefix(point + "/")
+    }
+
+    /// macOS: `statfs().f_fstypename` of a path.
+    static func fileSystemTypeName(_ path: String) -> String? {
+        #if canImport(Darwin)
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return nil }
+        return withUnsafePointer(to: &info.f_fstypename) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MFSTYPENAMELEN)) { String(cString: $0) }
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    /// Windows: network drive or not, and the file system's name, of the volume a path lies on.
+    /// [unbelegt – nicht auf Windows gebaut; RF-35 (l), RF-41]
+    static func windowsDriveInfo(_ path: String) -> (remote: Bool, fileSystem: String?)? {
+        #if os(Windows)
+        var volume = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
+        let found = path.withCString(encodedAs: UTF16.self) { GetVolumePathNameW($0, &volume, DWORD(volume.count)) }
+        guard found else { return nil }
+        let remote = GetDriveTypeW(volume) == UINT(DRIVE_REMOTE)
+        var name = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
+        let named = GetVolumeInformationW(volume, nil, 0, nil, nil, nil, &name, DWORD(name.count))
+        let fileSystem = named ? String(decodingCString: name, as: UTF16.self) : nil
+        return (remote, fileSystem)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Runs `work` on a thread of its own and waits at most `limit` seconds for it – nil when it doesn't end in time
+    /// (the thread is left to itself). macOS: the thread never makes a sync service load a dataless entry.
+    static func withinLimit<T>(_ limit: TimeInterval, _ work: @escaping @Sendable () -> T) -> T? {
+        let box = ResultBox<T>()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            #if canImport(Darwin)
+            _ = setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+            #endif
+            box.result = .success(work())
+            done.signal()
+        }
+        thread.name = "relaybox.pool-location"
+        thread.start()
+        guard done.wait(timeout: .now() + max(0, limit)) == .success else { return nil }
+        return try? box.result?.get()
     }
 }
 

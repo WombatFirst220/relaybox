@@ -129,8 +129,22 @@ public enum PoolMigration {
         }
     }
 
-    /// Detects common sync folders on macOS and Linux.
-    public static func detectSyncFolders(home: String = RelayboxPaths.home) -> [DetectedFolder] {
+    /// Tests only: runs on the helper thread before the folders are looked at.
+    nonisolated(unsafe) static var beforeDetectHook: (@Sendable () -> Void)?
+
+    /// Common sync folders on macOS and Linux – only **suggestions** for choosing a pool folder, found from folder
+    /// names; never the service of a message (that comes only from what can be observed: `PoolFile.location`).
+    /// Looked for on a thread of its own with `PoolFile.locationLimit` (a dead drive below `~` must not hang the
+    /// caller): no answer in time → an empty list.
+    public static func detectSyncFolders(home: String = RelayboxPaths.home,
+                                         limit: TimeInterval = PoolFile.locationLimit) -> [DetectedFolder] {
+        PoolFile.withinLimit(limit) {
+            beforeDetectHook?()
+            return lookForSyncFolders(home: home)
+        } ?? []
+    }
+
+    private static func lookForSyncFolders(home: String) -> [DetectedFolder] {
         let fm = FileManager.default
         var found: [DetectedFolder] = []
         var seen = Set<String>()
@@ -165,6 +179,7 @@ public enum PoolMigration {
                 else if entry.hasPrefix("OneDrive") { add("OneDrive", full) }
                 else if entry.hasPrefix("Dropbox") { add("Dropbox", full) }
                 else if entry.hasPrefix("Nextcloud") { add("Nextcloud", full) }
+                else if entry.hasPrefix("Box") { add("Box", full) }
             }
         }
 

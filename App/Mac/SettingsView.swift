@@ -105,6 +105,13 @@ struct SettingsView: View {
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
                     }
+                    // where the pool lies (sync service, network or cloud drive) – nothing for an ordinary local folder
+                    if store.config != nil, let line = PoolPresenceNotice.settingsLine(store.poolLocation) {
+                        Text(line)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(store.poolLocation.mount.map { "Dateisystem \($0)" } ?? "")
+                    }
                     HStack(spacing: 10) {
                         Button("Pool umziehen …") {
                             pickFolder(title: "Neuen Pool-Ordner wählen") { movePool(to: $0) }

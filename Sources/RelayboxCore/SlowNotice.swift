@@ -252,18 +252,79 @@ public enum PoolPresenceNotice {
     }
 
     /// A time limit ran out (`PoolError.timedOut`): what happened, and – as far as anything is known about where the
-    /// pool lies – what helps. `location` comes from `PoolFile.location` (RF-72; until then nil). `mount` is shown as
-    /// it is given: the words for the kind of drive come with `location`.
+    /// pool lies – what helps. `location` comes from `PoolFile.location` (it answers also in a run that is `stalled`);
+    /// its `mount` is the raw name of the file system and is said in words (`mountLabel`).
     public static func stalled(file: String, location: PoolLocation?, system: HostSystem = .current) -> [String] {
         let head = notAnswering(file: file) + " Relaybox überspringt die übrigen Dateien dieses Laufs."
         if let service = location?.service, isNamed(service) {
             return [head, "Der Pool liegt in \(serviceName(service, system: system)). \(howToKeepLocal(service: service, system: system))"]
         }
         if let mount = location?.mount, !mount.isEmpty {
-            return [head, "Der Pool liegt auf einem verbundenen Laufwerk: \(mount). Ist es erreichbar? Für Relaybox muss der "
-                + "Pool-Ordner vollständig auf diesem Rechner liegen oder das Laufwerk zügig antworten."]
+            return [head, "Der Pool liegt auf einem verbundenen Laufwerk: \(mountLabel(mount, system: system)). Ist es erreichbar? "
+                + "Für Relaybox muss der Pool-Ordner vollständig auf diesem Rechner liegen oder das Laufwerk zügig antworten."]
         }
         return [head, generalHowTo]
+    }
+
+    /// The kind of drive in words – never the raw name of the file system, never „eingehängt“ (only Linux people know
+    /// the word): `smbfs`/`cifs` → „Netzlaufwerk (SMB)“, `fuse.rclone` → „verbundener Cloud-Speicher (rclone)“,
+    /// anything unknown → „verbundenes Laufwerk“.
+    public static func mountLabel(_ raw: String, system: HostSystem = .current) -> String {
+        let low = raw.lowercased()
+        switch low {
+        case "smbfs", "cifs", "smb3", "smb2": return "Netzlaufwerk (SMB)"
+        case "nfs", "nfs4": return "Netzlaufwerk (NFS)"
+        case "webdav", "davfs": return "Netzlaufwerk (WebDAV)"
+        case "afpfs": return "Netzlaufwerk (AFP)"
+        case PoolFile.windowsRemoteDrive.lowercased(): return "Netzlaufwerk"
+        default: break
+        }
+        if low.hasPrefix("fuse."), raw.count > 5 {
+            return "verbundener Cloud-Speicher (\(raw.dropFirst(5)))"
+        }
+        return "verbundenes Laufwerk"
+    }
+
+    /// The line under the pool path in `rb pool` (nil: nothing known – an ordinary local folder):
+    /// „Sync-Dienst: OneDrive – lädt Dateien bei Bedarf. <Anleitung>“, „Sync-Dienst: kDrive Lite Sync – der Pool-Ordner
+    /// bleibt auf diesem Rechner.“ or „Laufwerk: verbundener Cloud-Speicher (rclone) – antwortet es nicht, meldet rb das
+    /// nach 5 Sekunden.“
+    public static func locationLine(_ location: PoolLocation, system: HostSystem = .current) -> String? {
+        if let service = location.service, isNamed(service) {
+            let name = serviceName(service, system: system)
+            switch location.onDemand {
+            case true?: return "Sync-Dienst: \(name) – lädt Dateien bei Bedarf. \(howToKeepLocal(service: service, system: system))"
+            case false?: return "Sync-Dienst: \(name) – der Pool-Ordner bleibt auf diesem Rechner."
+            case nil: return "Sync-Dienst: \(name) – kann Dateien bei Bedarf laden. \(howToKeepLocal(service: service, system: system))"
+            }
+        }
+        if let mount = location.mount, !mount.isEmpty {
+            return "Laufwerk: \(mountLabel(mount, system: system)) – antwortet es nicht, meldet rb das nach \(limitWords)."
+        }
+        return nil
+    }
+
+    /// `rb pool --details`: the kind of drive with the raw name of the file system – nil for an ordinary local drive.
+    public static func mountDetailLine(_ location: PoolLocation, system: HostSystem = .current) -> String? {
+        guard let mount = location.mount, !mount.isEmpty else { return nil }
+        return "Laufwerk: \(mountLabel(mount, system: system)) · Dateisystem \(mount)"
+    }
+
+    /// The app's settings, under the pool path – nil when nothing is known. A service: how the folder stays on this
+    /// Mac; a network or cloud drive: what happens when it doesn't answer.
+    public static func settingsLine(_ location: PoolLocation, system: HostSystem = .current) -> String? {
+        if let service = location.service, isNamed(service) {
+            if location.onDemand == false {
+                return "Dieser Ordner gehört zu \(serviceName(service, system: system)) und bleibt auf diesem Mac."
+            }
+            return "Dieser Ordner gehört zu \(serviceName(service, system: system)). Damit Relaybox alle Vorhaben sieht: "
+                + howToKeepLocal(service: service, system: system)
+        }
+        if let mount = location.mount, !mount.isEmpty {
+            return "Dieser Ordner liegt auf einem verbundenen Laufwerk: \(mountLabel(mount, system: system)). Antwortet es "
+                + "nicht, meldet Relaybox das nach \(limitWords)."
+        }
+        return nil
     }
 
     /// Moving the pool is refused while files lie only online.

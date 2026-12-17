@@ -81,9 +81,12 @@ final class RelayboxStore {
         return (setting ?? true) && environment["RELAYBOX_POOL"] == nil
         #endif
     }
-    /// Sync folders found on this Mac (kDrive, OneDrive, iCloud Drive …) – looked for once at the start; offered as
-    /// starting points for the pool on the welcome screen and in the settings.
-    let detectedSyncFolders = PoolMigration.detectSyncFolders()
+    /// Sync folders found on this Mac (kDrive, OneDrive, iCloud Drive …) – looked for once at the start, in the
+    /// background (at most 2 seconds); offered as starting points for the pool on the welcome screen and in the
+    /// settings as soon as they are there.
+    private(set) var detectedSyncFolders: [PoolMigration.DetectedFolder] = []
+    /// Where the pool lies (sync service, kind of drive) – found with every read of the pool (`PoolFile.location`).
+    private(set) var poolLocation = PoolLocation()
 
     /// „OneDrive“, or „OneDrive (OneDrive-Firma)“ when more than one OneDrive folder was found.
     func label(for folder: PoolMigration.DetectedFolder) -> String {
@@ -194,6 +197,9 @@ final class RelayboxStore {
         reload()
         #endif
         Task {
+            detectedSyncFolders = await Task.detached { PoolMigration.detectSyncFolders() }.value
+        }
+        Task {
             terminalChoices = await Task.detached { Self.findTerminalChoices() }.value
             #if DEBUG
             if DebugStart.logsTerminalCommands { DebugStart.logTerminalProgram(terminalChoices.map(\.name).joined(separator: ", "), choices: true) }
@@ -284,6 +290,7 @@ final class RelayboxStore {
         var projectsProblem: String?
         /// Unreadable item files per list (key `""`: the inbox).
         var unreadable: [String: Int]
+        var location: PoolLocation
     }
 
     /// Reads the whole pool – every item of every project, file by file. Slow on a big pool or a sync folder that
@@ -312,7 +319,8 @@ final class RelayboxStore {
             isLegacyPool: LegacyPoolImport.isLegacyPool(cfg.poolPath),
             movedMarker: PoolMigration.movedMarker(in: cfg.poolPath),
             projectsProblem: pool.projectsProblem(),
-            unreadable: unreadable
+            unreadable: unreadable,
+            location: PoolFile.location(of: pool.rootURL)
         )
     }
 
@@ -352,6 +360,7 @@ final class RelayboxStore {
             organization = Organization()
             isLegacyPool = false
             movedMarker = nil
+            poolLocation = PoolLocation()
             unreadableCounts = [:]
             unreadableItemCount = 0
             isLoadingPool = false
@@ -371,6 +380,7 @@ final class RelayboxStore {
             organization = Organization()
             isLegacyPool = false
             movedMarker = nil
+            poolLocation = PoolLocation()
         }
         isLoadingPool = true
         pendingPoolPath = cfg.poolPath
@@ -402,6 +412,7 @@ final class RelayboxStore {
 
     private func apply(_ snap: PoolSnapshot, poolPath: String) {
         loadedPoolPath = poolPath
+        poolLocation = snap.location
         isLegacyPool = snap.isLegacyPool
         movedMarker = snap.movedMarker
         // tell about an unreadable project list once, not with every read

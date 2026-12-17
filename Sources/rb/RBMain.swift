@@ -279,12 +279,24 @@ struct RBMain {
         return WorkflowCommands.status(ctx: ctx)
     }
 
+    /// After `rb pool setzen`/`umziehen`: once, where the new pool folder lies – when a sync service or a network or
+    /// cloud drive is recognized there.
+    private static func showLocationOnce(of path: String) {
+        let location = PoolFile.location(of: URL(fileURLWithPath: path))
+        if let line = PoolPresenceNotice.locationLine(location) { UI.info(UI.t(line)) }
+    }
+
     private static func poolCommand(args: [String]) -> Int32 {
         let current = RelayboxConfig.load()?.poolPath
         let sub = args.first?.lowercased() ?? ""
         // `--projekte` belongs to `setzen` only – elsewhere it would be ignored without a word
         if sub != "setzen", sub != "set", CLIArguments.has("--projekte", in: args) {
             UI.err("--projekte gibt es nur bei rb pool setzen. Nur den Projekte-Ordner ändern: rb pool projekte <Ordner>")
+            return 2
+        }
+        let details = CLIArguments.has("--details", in: args)
+        if details, !sub.isEmpty, sub != "--details" {
+            UI.err("--details gibt es nur bei rb pool (ohne weiteren Befehl).")
             return 2
         }
 
@@ -308,6 +320,7 @@ struct RBMain {
                 }
                 try PoolMigration.setPool(path: path, projectsDir: projects)
                 UI.ok("Pool gesetzt auf: \(UI.t(RelayboxConfig.expandTilde(path)))")
+                showLocationOnce(of: RelayboxConfig.expandTilde(path))
                 if let projects { projectsFolderSet(projects) }
                 return 0
             } catch {
@@ -338,6 +351,7 @@ struct RBMain {
             do {
                 let rep = try PoolMigration.movePool(from: from, to: args[1])
                 UI.ok("\(rep.copiedFiles) Dateien kopiert, geprüft und umgestellt → \(rep.to)")
+                showLocationOnce(of: rep.to)
                 UI.info("Auf anderen Rechnern einfach ausführen: rb pool setzen \"\(rep.to)\"")
                 if rep.markerWritten {
                     UI.info("Der alte Ordner ist als umgezogen markiert; andere Rechner bekommen dort einen Hinweis.")
@@ -377,6 +391,26 @@ struct RBMain {
         UI.header("Relaybox Pool", subtitle: "Sync-Ordner für alle Macs & Linux-Rechner")
         let missing = RelayboxConfig.load().map { !$0.poolFolderExists } ?? false
         print("  \(UI.pad("Aktueller Pool", to: 20)) \(current.map(UI.bold) ?? UI.dim("nicht eingerichtet"))\(missing ? " " + UI.yellow("(Ordner fehlt)") : "")")
+        if let current, !missing {
+            // where the pool lies (service, kind of drive) – from what can be observed, within 2 seconds
+            let root = URL(fileURLWithPath: RelayboxConfig.expandTilde(current))
+            let availability = UI.whilePoolLoads { () -> TaskPool.PoolAvailability in
+                try? PoolFile.probe(root)  // knock first (see `CLIContext.load`)
+                return TaskPool(poolPath: current).availability()
+            }
+            let location = PoolFile.location(of: root, availability: availability)
+            var lines: [String] = []
+            if details {
+                if location.service != nil, let line = PoolPresenceNotice.locationLine(PoolLocation(service: location.service,
+                                                                                                  onDemand: location.onDemand)) {
+                    lines.append(line)
+                }
+                if let line = PoolPresenceNotice.mountDetailLine(location) { lines.append(line) }
+            } else if let line = PoolPresenceNotice.locationLine(location) {
+                lines.append(line)
+            }
+            for line in lines { print("  \(UI.pad("", to: 20)) \(UI.dim(UI.t(line)))") }
+        }
         if let projects = RelayboxConfig.load()?.projectsDir {
             var isDir: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: projects, isDirectory: &isDir) && isDir.boolValue

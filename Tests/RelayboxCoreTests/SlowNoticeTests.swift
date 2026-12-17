@@ -202,7 +202,7 @@ final class SlowNoticeTests: XCTestCase {
         XCTAssertEqual(PoolPresenceNotice.stalled(file: "projects.conf", location: PoolLocation(service: .oneDrive), system: .macOS), [
             head, "Der Pool liegt in OneDrive. Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“.",
         ])
-        XCTAssertEqual(PoolPresenceNotice.stalled(file: "projects.conf", location: PoolLocation(mount: "Netzlaufwerk (SMB)"), system: .linux), [
+        XCTAssertEqual(PoolPresenceNotice.stalled(file: "projects.conf", location: PoolLocation(mount: "cifs"), system: .linux), [
             head, "Der Pool liegt auf einem verbundenen Laufwerk: Netzlaufwerk (SMB). Ist es erreichbar? Für Relaybox muss der Pool-Ordner vollständig auf diesem Rechner liegen oder das Laufwerk zügig antworten.",
         ])
         for location in [nil, PoolLocation(), PoolLocation(service: .other(name: nil))] {
@@ -210,8 +210,9 @@ final class SlowNoticeTests: XCTestCase {
                 head, "Stelle im Sync-Programm ein, dass der Pool-Ordner immer vollständig auf diesem Rechner liegt.",
             ])
         }
-        for text in PoolPresenceNotice.stalled(file: "x", location: PoolLocation(mount: "Netzlaufwerk (NFS)")) {
+        for text in PoolPresenceNotice.stalled(file: "x", location: PoolLocation(mount: "nfs4")) {
             XCTAssertFalse(text.contains("eingehängt"))
+            XCTAssertFalse(text.contains("nfs4"), "the raw name only in `rb pool --details`")
         }
     }
 
