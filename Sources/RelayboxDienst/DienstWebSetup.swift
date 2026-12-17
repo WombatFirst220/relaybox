@@ -62,6 +62,14 @@ public enum DienstWebSetup {
         return (host, port)
     }
 
+    /// `ADRESSE` set, but no address with http:// or https:// – every request under that name would get 421, every
+    /// form 403. Nil when it is fine or not set.
+    public static func addressProblem(_ config: DienstConfig) -> String? {
+        guard let address = config.address, DienstWeb.origin(address) == nil else { return nil }
+        return "ADRESSE=„\(String(TerminalText.line(address).prefix(60)))“ ist keine Adresse mit http:// oder https:// – "
+            + "unter diesem Namen weist die Web-Seite jede Anfrage ab. Beheben: z. B. ADRESSE=\"https://bauserver.example.ts.net\""
+    }
+
     static func invalidNetworkSentence(_ entry: String) -> String {
         "ERLAUBTE_NETZE: „\(String(TerminalText.line(entry).prefix(60)))“ ist kein Netz (z. B. 100.64.0.0/10 oder ::1) – "
             + "es wird übergangen."

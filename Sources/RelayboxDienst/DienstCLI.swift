@@ -531,6 +531,10 @@ public enum DienstCLI {
         for entry in IPNetwork.parseList(config.allowedNetworks).invalid {
             io.warn(DienstWebSetup.invalidNetworkSentence(entry))
         }
+        if let problem = DienstWebSetup.addressProblem(config) { io.warn(problem) }
+        if IPNetwork.parseList(config.allowedNetworks).networks.isEmpty {
+            io.warn("In ERLAUBTE_NETZE steht kein Netz – die Web-Seite weist jeden ab.")
+        }
         let settings = DienstWebSetup.settings(config: config, configURL: configURL, data: daemon.data, name: daemon.name,
                                                listen: listen)
         let accessLog = AccessLogFile(data: daemon.data)

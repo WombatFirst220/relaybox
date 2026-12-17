@@ -103,8 +103,10 @@ public struct DienstConfig: Equatable, Sendable {
     public var listen: String { value("LAUSCHT") ?? Self.defaultListen }
     public var listenEverywhere: Bool { Self.yes(value("LAUSCHT_UEBERALL")) }
     public var address: String? { value("ADRESSE") }
+    /// `ERLAUBTE_NETZE`; without the line the default networks. A line left empty on purpose means no network (the web
+    /// page turns everyone away – `rb-dienst pruefen` says so), never the defaults.
     public var allowedNetworks: [String] {
-        guard let raw = value("ERLAUBTE_NETZE") else { return Self.defaultNetworks }
+        guard let raw = values["ERLAUBTE_NETZE"] else { return Self.defaultNetworks }
         return raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 

@@ -497,6 +497,25 @@ final class DienstWebTests: XCTestCase {
         XCTAssertTrue(scratch.output.contains("Web-Seite: http://127.0.0.1:"), scratch.output)
     }
 
+    /// Two values that must not fail open or silently (Stapel-D-Nachprüfung): an empty ERLAUBTE_NETZE line means no
+    /// network, not the defaults; ADRESSE without http(s) is named by pruefen.
+    func testAnEmptyNetworkListBlocksAndAnAddressWithoutSchemeIsNamed() throws {
+        XCTAssertEqual(DienstConfig.parse("ERLAUBTE_NETZE=\"\"\n").allowedNetworks, [])
+        XCTAssertEqual(DienstConfig.parse("ERLAUBTE_NETZE=\" \"\n").allowedNetworks, [])
+        XCTAssertEqual(DienstConfig.parse("NAME=\"bauserver\"\n").allowedNetworks, DienstConfig.defaultNetworks, "no line: the defaults")
+        try scratch.writeConfig(scratch.basicConfig(extra: "ERLAUBTE_NETZE=\"\""))
+        XCTAssertEqual(scratch.run("pruefen"), 1)
+        XCTAssertTrue(scratch.output.contains("In ERLAUBTE_NETZE steht kein Netz – die Web-Seite weist jeden ab."), scratch.output)
+
+        try scratch.writeConfig(scratch.basicConfig(extra: "ADRESSE=\"bauserver.example.ts.net\""))
+        XCTAssertEqual(scratch.run("pruefen"), 1)
+        XCTAssertTrue(scratch.output.contains("ADRESSE=„bauserver.example.ts.net“ ist keine Adresse mit http:// oder https://"),
+                      scratch.output)
+        try scratch.writeConfig(scratch.basicConfig(extra: "ADRESSE=\"https://bauserver.example.ts.net\""))
+        scratch.run("pruefen")
+        XCTAssertFalse(scratch.output.contains("ist keine Adresse mit http://"), scratch.output)
+    }
+
     /// Listening on every address without ADRESSE: called under the VPN address every request would get 421.
     func testCheckWarnsWhenListeningEverywhereWithoutAddress() throws {
         try scratch.writeConfig(scratch.basicConfig(extra: "LAUSCHT=\"0.0.0.0:8787\"\nLAUSCHT_UEBERALL=\"ja\""))

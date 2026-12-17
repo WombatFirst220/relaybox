@@ -120,6 +120,9 @@ public enum DienstCheck {
         case .failure(let problem):
             lines.append(DienstCheckLine(.fail, problem.sentence))
         }
+        if let problem = DienstWebSetup.addressProblem(config) {
+            lines.append(DienstCheckLine(.fail, problem))
+        }
         let networks = IPNetwork.parseList(config.allowedNetworks)
         for entry in networks.invalid {
             lines.append(DienstCheckLine(.fail, DienstWebSetup.invalidNetworkSentence(entry)))
