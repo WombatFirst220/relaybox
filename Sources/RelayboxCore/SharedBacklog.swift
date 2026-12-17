@@ -548,17 +548,17 @@ extension SharedBacklog {
         for key in ["user.name", "user.email"] {
             var value = ""
             if let projectFolder {
-                value = GitSync.runGit(["config", "--get", key], cwd: projectFolder.path).stdout
+                value = git(["config", "--get", key], in: projectFolder).stdout
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             }
             if value.isEmpty {
-                value = GitSync.runGit(["config", "--global", "--get", key], cwd: fallbackFolder.path).stdout
+                value = git(["config", "--global", "--get", key], in: fallbackFolder).stdout
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             }
             if !value.isEmpty { out.append((key, value)) }
         }
         if let projectFolder {
-            let r = GitSync.runGit(["config", "--local", "-z", "--get-regexp", "."], cwd: projectFolder.path)
+            let r = git(["config", "--local", "-z", "--get-regexp", "."], in: projectFolder)
             if r.ok { out += configKeysToCopy(r.stdout.components(separatedBy: "\0")) }
         }
         return out
@@ -566,15 +566,19 @@ extension SharedBacklog {
 
     // MARK: Small helpers
 
-    /// git in `dir`; `environment` is added for this one call (`GIT_INDEX_FILE`). Calls with a time limit belong to
-    /// `GitSync.networkCancelGroup` (the app's „Abbrechen“).
+    /// git in `dir`; `environment` is added for this one call (`GIT_INDEX_FILE`). A call that talks to the server
+    /// gives its `timeout` and belongs to `GitSync.networkCancelGroup` (the app's „Abbrechen“); a local one gets
+    /// `localTimeout` – a hanging local git doesn't hold the lock for ever, and waiting with a time limit is much
+    /// quicker than `Process.waitUntilExit` (a carrying run makes many small git calls).
     static func git(_ args: [String], in dir: URL, timeout: TimeInterval? = nil,
                     environment: [String: String] = [:]) -> GitSync.ShellResult {
-        if environment.isEmpty { return GitSync.runGit(args, cwd: dir.path, timeout: timeout) }
         let assignments = environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         return Shell.run(executable: "/usr/bin/env", arguments: assignments + ["git"] + args, cwd: dir.path,
-                         timeout: timeout, cancelGroup: timeout == nil ? nil : GitSync.networkCancelGroup)
+                         timeout: timeout ?? localTimeout, cancelGroup: timeout == nil ? nil : GitSync.networkCancelGroup)
     }
+
+    /// The time limit of a local git call in a copy.
+    static let localTimeout: TimeInterval = 120
 
     /// The folder holds anything at all.
     static func isNonEmptyFolder(_ dir: URL) -> Bool {
@@ -695,7 +699,8 @@ extension SharedBacklog {
     /// Makes the backlog branch: a new copy at `copy` with the marker (`relaybox-backlog.json`), `LIESMICH.md`,
     /// `.gitattributes` and the given items, features and attachments, one first commit without shared history with
     /// the code, uploaded with `git push origin HEAD:refs/heads/<Zweig>` – never with `--force`. Same settings and
-    /// origin as `connect`. Fails without leaving a copy behind; a server with a branch in the way (`relaybox` for
+    /// origin as `connect`. Has someone made the branch meanwhile, the copy fetches it and merges into it like
+    /// `sync`. Fails without leaving a copy behind; a server with a branch in the way (`relaybox` for
     /// `relaybox/backlog`) gets the sentence asking for another name.
     public static func create(remote: String, branch: String = BacklogSetting.defaultBranch, into copy: URL,
                               items: [WorkItem], features: [Feature], attachments: [BacklogAttachment],
@@ -752,11 +757,16 @@ extension SharedBacklog {
                                    reason: GitSync.errorReason(push.stderr, exitCode: push.exitCode))
             }
             if isRace(push.stderr) {
-                removeHalfCopy(copy)
-                return otherResult("\(name): Inzwischen hat jemand das gemeinsame Backlog angelegt – bitte nochmal "
-                    + "verbinden. Es wurde nichts geändert.",
-                    app: "Inzwischen hat jemand das gemeinsame Backlog angelegt – bitte nochmal verbinden.",
-                    short: "Backlog inzwischen angelegt – nochmal verbinden")
+                // someone made the branch meanwhile: fetch it and merge ours into it, like carrying (without shared
+                // history every file counts as added on both sides) – never overwrite it
+                do {
+                    try writeOrigin(remote, copy: copy)
+                } catch {
+                    return fail(error.localizedDescription)
+                }
+                let merged = carry(project: name, copy: copy, branch: branch, machine: RelayboxConfig.defaultMachineName())
+                if !merged.ok { removeHalfCopy(copy) }
+                return merged
             }
             removeHalfCopy(copy)
             let issue = networkIssue(push)
@@ -852,6 +862,673 @@ extension SharedBacklog {
         }
         let present = r.stdout.split(whereSeparator: \.isNewline).contains { $0.hasSuffix("\trefs/heads/\(branch)") }
         return present ? .present : .absent
+    }
+}
+#endif
+
+// MARK: - Carrying: fetch, merge per item, upload (RF-19)
+
+/// What a commit of the backlog did to an item or feature – for its message.
+public enum BacklogChange: Sendable, Equatable {
+    case created, changed, removed
+
+    var word: String {
+        switch self {
+        case .created: "angelegt"
+        case .changed: "geändert"
+        case .removed: "entfernt"
+        }
+    }
+}
+
+#if !os(iOS)
+extension SharedBacklog {
+    /// How often `sync` fetches, merges and uploads again when someone else was faster, before it gives up for now.
+    public static let maxRounds = 3
+
+    /// Test hook: runs after the merged commit was made and noted, before the copy's branch is moved to it. Throwing
+    /// stands for a crash there (RF-19 tests).
+    nonisolated(unsafe) static var afterMergeCommitHook: (() throws -> Void)?
+
+    /// One entry of a tree: mode and object.
+    struct TreeEntry: Equatable {
+        var mode: String
+        var oid: String
+    }
+
+    /// Carries the shared backlog of `project` (its copy at `copy`, normally `copyDir(project:stateDir:)` of `pool`):
+    /// commits what changed here, fetches the branch (time limit `networkTimeout`), merges per item when both sides
+    /// changed – never git's text merge – and uploads, never with `--force`; at most `maxRounds` rounds when someone
+    /// else uploads meanwhile. All of it under the copy's lock (`withLock`). Without network nothing is lost: the
+    /// copy keeps what waits (`pending`) and the next run carries it. The copy's branch moves to a merged commit only
+    /// once that commit is complete (`.git/relaybox-merge` notes the move; a run that broke off in it is repaired by
+    /// the next). `projectFolder`: when the pool has no address for the project, the copy's origin is compared with
+    /// that folder's. The caller then writes the mirror (`pool.syncBacklogFile`).
+    public static func sync(project: String, in copy: URL, branch: String = BacklogSetting.defaultBranch,
+                            pool: TaskPool, projectFolder: URL? = nil) -> BacklogSyncResult {
+        let place = pool.place(project)
+        if place.root.standardizedFileURL.path == copy.standardizedFileURL.path || !place.isShared {
+            switch place.readProblem {
+            case .backlogSettingUnreadable?: return result(.settingUnreadable, project: project, branch: branch)
+            case .sharedBacklogForeign(_, let address)?:
+                return result(.foreignCopy, project: project, branch: branch, address: address)
+            case .sharedBacklogMissing?: return result(.notConnected, project: project, branch: branch)
+            default: break
+            }
+        }
+        if let projectFolder, FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path),
+           (pool.loadProjects().first { $0.name == project }?.remote ?? "").isEmpty {
+            let mine = originURL(of: copy)
+            let theirs = originURL(of: projectFolder)
+            if !mine.isEmpty, !theirs.isEmpty, normalizedRemote(mine) != normalizedRemote(theirs) {
+                return result(.foreignCopy, project: project, branch: branch, address: normalizedRemote(mine))
+            }
+        }
+        let outcome = carry(project: project, copy: copy, branch: branch, machine: pool.machineName)
+        pool.forgetBacklogPlaces()
+        return outcome
+    }
+
+    /// `sync` without looking at a pool: under the lock of `copy`. `machine` names our attachment when both sides
+    /// put a different file under the same name.
+    static func carry(project: String, copy: URL, branch: String, machine: String,
+                      lockTimeout: TimeInterval = SharedBacklog.lockTimeout) -> BacklogSyncResult {
+        do {
+            return try withLock(copy: copy, timeout: lockTimeout) { carryLocked(project: project, copy: copy, branch: branch, machine: machine) }
+        } catch TaskPool.PoolError.sharedBacklogBusy {
+            return result(.busy, project: project, branch: branch)
+        } catch {
+            return otherResult("\(project): \(error.localizedDescription)", short: "Backlog nicht abgeglichen",
+                               reason: error.localizedDescription)
+        }
+    }
+
+    static func carryLocked(project p: String, copy: URL, branch: String, machine: String) -> BacklogSyncResult {
+        guard FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path) else {
+            return result(.notConnected, project: p, branch: branch)
+        }
+        let remote = originURL(of: copy)
+        repairInterruptedMerge(in: copy)
+        if let data = try? Data(contentsOf: copy.appendingPathComponent(markerFileName)),
+           let found = markerFormat(data), found > format {
+            return result(.newerFormat, project: p, branch: branch, pending: pendingCount(in: copy))
+        }
+        // 1. what changed here becomes one commit – the copy is the queue for „no network“
+        if let problem = commitLocalChanges(in: copy) {
+            return otherResult("\(p): Die Änderungen am gemeinsamen Backlog ließen sich hier nicht festhalten (\(problem)).",
+                               app: "Die Änderungen am gemeinsamen Backlog ließen sich nicht festhalten.",
+                               short: "Backlog-Änderungen nicht festgehalten", reason: problem, pending: pendingCount(in: copy))
+        }
+        let serverRef = "refs/remotes/origin/\(branch)"
+        var received = Set<String>()
+        func failed(_ r: GitSync.ShellResult) -> BacklogSyncResult {
+            let pending = pendingCount(in: copy)
+            if r.cancelled { return otherResult(GitSync.cancelledMessage(p), short: "Abgebrochen", pending: pending) }
+            return result(networkIssue(r), project: p, branch: branch, remote: remote,
+                          reason: GitSync.errorReason(r.stderr, exitCode: r.exitCode), pending: pending)
+        }
+        func done(sent: Int) -> BacklogSyncResult {
+            noteLastSync(in: copy)
+            return result(.none, project: p, branch: branch, received: unitKeys(Array(received), otherFiles: false).count,
+                          sent: sent, pending: 0)
+        }
+        for _ in 1...maxRounds {
+            // 2. fetch
+            let fetch = git(["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/\(branch):\(serverRef)"], in: copy,
+                            timeout: networkTimeout)
+            guard fetch.ok else {
+                if !fetch.cancelled, isMissingBranch(fetch.stderr) {
+                    return result(.branchGone, project: p, branch: branch, pending: pendingCount(in: copy))
+                }
+                return failed(fetch)
+            }
+            guard let theirs = revParse(serverRef, in: copy), let ours = revParse("HEAD", in: copy) else {
+                return otherResult("\(p): Der Stand des gemeinsamen Backlogs ließ sich nicht lesen.",
+                                   short: "Backlog-Stand nicht lesbar", pending: pendingCount(in: copy))
+            }
+            if let raw = blobData("\(theirs):\(markerFileName)", in: copy), let found = markerFormat(raw), found > format {
+                return result(.newerFormat, project: p, branch: branch, pending: pendingCount(in: copy))
+            }
+            // 3. who is ahead?
+            if ours == theirs { return done(sent: 0) }
+            if isAncestor(ours, of: theirs, in: copy) {
+                let before = lsTree(ours, in: copy), after = lsTree(theirs, in: copy)
+                let reset = git(["reset", "--quiet", "--hard", theirs], in: copy)
+                guard reset.ok else { return failed(reset) }
+                received.formUnion(changedPaths(before, after))
+                return done(sent: 0)
+            }
+            if !isAncestor(theirs, of: ours, in: copy) {
+                // 4. apart: merge per file
+                do {
+                    let merged = try merge(ours: ours, theirs: theirs, in: copy, machine: machine)
+                    received.formUnion(merged.theirsChanged)
+                } catch {
+                    return otherResult("\(p): Das gemeinsame Backlog ließ sich nicht zusammenführen (\(error.localizedDescription)) "
+                                       + "– deine Änderungen bleiben hier gespeichert.",
+                                       app: "Das gemeinsame Backlog ließ sich nicht zusammenführen – deine Änderungen "
+                                            + "bleiben hier gespeichert.",
+                                       short: "Backlog nicht zusammengeführt", reason: error.localizedDescription,
+                                       pending: pendingCount(in: copy))
+                }
+            }
+            // 5. upload – never with --force
+            let push = git(["push", "--quiet", "--no-verify", "origin", "HEAD:refs/heads/\(branch)"], in: copy,
+                           timeout: networkTimeout)
+            if push.ok {
+                let sent = unitKeys(changedPaths(lsTree(theirs, in: copy), lsTree("HEAD", in: copy)), otherFiles: false).count
+                _ = git(["update-ref", serverRef, "HEAD"], in: copy)
+                return done(sent: sent)
+            }
+            if !push.cancelled, !push.timedOut, isRace(push.stderr), !isRefnameConflict(push.stderr) { continue }
+            if push.cancelled || push.timedOut || networkIssue(push) != .other { return failed(push) }
+            return result(.rejected, project: p, branch: branch, remote: remote,
+                          reason: GitSync.errorReason(push.stderr, exitCode: push.exitCode), pending: pendingCount(in: copy))
+        }
+        let n = pendingCount(in: copy)
+        let waiting = "\(changes(n)) \(n == 1 ? "wartet" : "warten")"
+        return otherResult("\(p): Das gemeinsame Backlog ändert sich gerade zu schnell – \(waiting), später nochmal.",
+                           app: "Das gemeinsame Backlog ändert sich gerade zu schnell – \(waiting), später nochmal.",
+                           short: "Backlog ändert sich gerade zu schnell – später nochmal", pending: n)
+    }
+
+    // MARK: Step 1: commit what changed here
+
+    /// `git add -A` and – when there is anything – one commit named after the items it touches. nil when done (or
+    /// nothing to do), else git's reason.
+    static func commitLocalChanges(in copy: URL) -> String? {
+        let add = git(["add", "-A"], in: copy)
+        guard add.ok else { return GitSync.errorReason(add.stderr, exitCode: add.exitCode) }
+        let quiet = git(["diff", "--cached", "--quiet"], in: copy)
+        if quiet.exitCode == 0 { return nil }
+        guard quiet.exitCode == 1 else { return GitSync.errorReason(quiet.stderr, exitCode: quiet.exitCode) }
+        let tree = git(["write-tree"], in: copy)
+        guard tree.ok else { return GitSync.errorReason(tree.stderr, exitCode: tree.exitCode) }
+        let message = commitMessage(describe(from: lsTree("HEAD", in: copy),
+                                             to: lsTree(tree.stdout.trimmingCharacters(in: .whitespacesAndNewlines), in: copy),
+                                             in: copy))
+        let commit = git(identityArguments(in: copy) + ["commit", "--quiet", "--no-verify", "-m", message], in: copy)
+        return commit.ok ? nil : GitSync.errorReason(commit.stderr, exitCode: commit.exitCode)
+    }
+
+    /// The message of a commit of the backlog: `Backlog: V-12 angelegt, B-3 geändert [skip ci]` (at most five tags,
+    /// then „und <n> weitere“; without any „abgeglichen“) with the body line `***NO_CI***`.
+    public static func commitMessage(_ changes: [(tag: String, change: BacklogChange)]) -> String {
+        guard !changes.isEmpty else { return commitText(subject: "abgeglichen") }
+        var subject = changes.prefix(5).map { "\($0.tag) \($0.change.word)" }.joined(separator: ", ")
+        if changes.count > 5 { subject += " und \(changes.count - 5) weitere" }
+        return commitText(subject: subject)
+    }
+
+    /// The items and features that differ between two trees, with their tags (read from the files), in the order of
+    /// their tags (V-2 before V-10).
+    static func describe(from old: [String: TreeEntry], to new: [String: TreeEntry],
+                         in copy: URL) -> [(tag: String, change: BacklogChange)] {
+        var units: [String: (path: String?, change: BacklogChange)] = [:]
+        for path in changedPaths(old, new) {
+            guard let unit = unitKey(path) else { continue }
+            let fileOfUnit = !unit.hasPrefix("item:") || (path.hasPrefix("tasks/") && !path.contains(".konflikt-"))
+            if fileOfUnit {
+                let change: BacklogChange = old[path] == nil ? .created : (new[path] == nil ? .removed : .changed)
+                units[unit] = (path, change)
+            } else if units[unit] == nil {
+                units[unit] = (nil, .changed)
+            }
+        }
+        var out: [(tag: String, change: BacklogChange)] = []
+        for (unit, entry) in units {
+            if unit.hasPrefix("datei:") {
+                // another file of the branch (`dienst.json` …): its path
+                let path = String(unit.dropFirst("datei:".count))
+                out.append((path, old[path] == nil ? .created : (new[path] == nil ? .removed : .changed)))
+                continue
+            }
+            let kind = unit.hasPrefix("feature:") ? "feature" : "item"
+            let id = String(unit.drop { $0 != ":" }.dropFirst())
+            let path = entry.path ?? (kind == "item" ? "tasks/\(id).json" : "features/\(id).json")
+            let oid = (entry.change == .removed ? old[path] : new[path] ?? old[path])?.oid
+            var tag = String(id.prefix(8))
+            if let oid, let data = blobData(oid, in: copy) {
+                if kind == "item", let item = TaskPool.decodeItem(data, fileDate: nil) { tag = item.tag }
+                if kind == "feature", let feature = try? TaskPool.decoder.decode(Feature.self, from: data) { tag = feature.tag }
+            }
+            out.append((tag, entry.change))
+        }
+        return out.sorted { tagOrder($0.tag) < tagOrder($1.tag) }
+    }
+
+    /// Sorts `V-2` before `V-10`: letter, number, text.
+    static func tagOrder(_ tag: String) -> (String, Int, String) {
+        let parts = tag.split(separator: "-", maxSplits: 1)
+        if parts.count == 2, let n = Int(parts[1]) { return (String(parts[0]), n, tag) }
+        return ("~", Int.max, tag)
+    }
+
+    // MARK: Reading the copy
+
+    /// `remote.origin.url` of a repository (empty without one).
+    static func originURL(of dir: URL) -> String {
+        let r = git(["remote", "get-url", "origin"], in: dir)
+        return r.ok ? r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
+    static func revParse(_ rev: String, in copy: URL) -> String? {
+        let r = git(["rev-parse", "--verify", "--quiet", "\(rev)^{commit}"], in: copy)
+        let oid = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.ok && !oid.isEmpty ? oid : nil
+    }
+
+    static func isAncestor(_ a: String, of b: String, in copy: URL) -> Bool {
+        git(["merge-base", "--is-ancestor", a, b], in: copy).exitCode == 0
+    }
+
+    /// Every file of a tree (`git ls-tree -r -z --full-tree`) – empty when the tree can't be read.
+    static func lsTree(_ rev: String, in copy: URL) -> [String: TreeEntry] {
+        let r = git(["ls-tree", "-r", "-z", "--full-tree", rev], in: copy)
+        guard r.ok else { return [:] }
+        var out: [String: TreeEntry] = [:]
+        for record in r.stdout.split(separator: "\0") {
+            guard let tab = record.firstIndex(of: "\t") else { continue }
+            let head = record[..<tab].split(separator: " ")
+            guard head.count == 3, head[1] == "blob" else { continue }
+            out[String(record[record.index(after: tab)...])] = TreeEntry(mode: String(head[0]), oid: String(head[2]))
+        }
+        return out
+    }
+
+    /// The content of an object (`<oid>` or `<rev>:<Pfad>`) – only for text files (items, features, settings).
+    static func blobData(_ object: String, in copy: URL) -> Data? {
+        let r = git(["cat-file", "blob", object], in: copy)
+        return r.ok ? Data(r.stdout.utf8) : nil
+    }
+
+    static func changedPaths(_ a: [String: TreeEntry], _ b: [String: TreeEntry]) -> [String] {
+        Set(a.keys).union(b.keys).filter { a[$0] != b[$0] }.sorted()
+    }
+
+    /// What a path belongs to: `item:<id>` (its file, a conflict file next to it, its attachments), `feature:<id>`,
+    /// `datei:<Pfad>` for any other file except the branch's own (marker, LIESMICH, .gitattributes) – nil for those.
+    static func unitKey(_ path: String) -> String? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 2, parts[0] == "tasks", parts[1].hasSuffix(".json") {
+            var stem = String(parts[1].dropLast(5))
+            if let conflict = stem.range(of: ".konflikt-") { stem = String(stem[..<conflict.lowerBound]) }
+            return "item:\(stem)"
+        }
+        if parts.count == 3, parts[0] == "attachments" { return "item:\(parts[1])" }
+        if parts.count == 2, parts[0] == "features", parts[1].hasSuffix(".json") { return "feature:\(parts[1].dropLast(5))" }
+        if [markerFileName, "LIESMICH.md", ".gitattributes"].contains(path) { return nil }
+        return "datei:\(path)"
+    }
+
+    /// The units of `paths` (see `unitKey`); without other files only items and features.
+    static func unitKeys(_ paths: [String], otherFiles: Bool) -> Set<String> {
+        Set(paths.compactMap(unitKey).filter { otherFiles || !$0.hasPrefix("datei:") })
+    }
+
+    /// What waits in the copy to be uploaded: open changes and commits the server doesn't have – without network.
+    static func pendingUnits(in copy: URL) -> Set<String> {
+        guard FileManager.default.fileExists(atPath: copy.appendingPathComponent(".git").path) else { return [] }
+        var paths: [String] = []
+        let status = git(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], in: copy)
+        for record in status.stdout.split(separator: "\0") where record.count > 3 {
+            paths.append(String(record.dropFirst(3)))
+        }
+        let branch = git(["symbolic-ref", "--short", "-q", "HEAD"], in: copy).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !branch.isEmpty, revParse("refs/remotes/origin/\(branch)", in: copy) != nil {
+            let diff = git(["diff", "--name-only", "-z", "--no-renames", "refs/remotes/origin/\(branch)", "HEAD"], in: copy)
+            paths += diff.stdout.split(separator: "\0").map(String.init)
+        } else {
+            paths += git(["ls-files", "-z"], in: copy).stdout.split(separator: "\0").map(String.init)
+        }
+        return unitKeys(paths, otherFiles: true)
+    }
+
+    /// How many changes (items, features, other files) wait in the copy to be uploaded. Without network.
+    public static func pendingCount(in copy: URL) -> Int {
+        pendingUnits(in: copy).count
+    }
+
+    /// The ids of the items whose changes wait in the copy. Without network.
+    public static func pendingItemIDs(in copy: URL) -> [String] {
+        pendingUnits(in: copy).filter { $0.hasPrefix("item:") }.map { String($0.dropFirst(5)) }.sorted()
+    }
+
+    // MARK: Step 4: merge per file, safe against a crash
+
+    /// Merges `ours` and `theirs` per file into one commit `M` whose only parent is `theirs` and moves the copy's
+    /// branch to it. The branch stays on `ours` until `M` is complete; the move is noted in `.git/relaybox-merge`.
+    /// Returns the paths the server's side changed.
+    static func merge(ours: String, theirs: String, in copy: URL, machine: String) throws -> (commit: String, theirsChanged: [String]) {
+        let gitDir = copy.appendingPathComponent(".git")
+        let baseCommit = git(["merge-base", ours, theirs], in: copy)
+        let baseOID = baseCommit.ok ? baseCommit.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let base = baseOID.isEmpty ? [:] : lsTree(baseOID, in: copy)
+        let mine = lsTree(ours, in: copy)
+        let server = lsTree(theirs, in: copy)
+        guard !server.isEmpty, !mine.isEmpty else { throw MergeError("Stand nicht lesbar") }
+
+        // (a) the result in memory
+        var plan = MergePlan(result: server, machine: safeFileNamePart(machine))
+        for path in Set(base.keys).union(mine.keys).union(server.keys).sorted() {
+            let b = base[path], l = mine[path], r = server[path]
+            if l == b { continue }                       // only the server changed it (or nobody): theirs
+            if r == b { plan.result[path] = l; continue } // only we changed it: ours (nil = removed)
+            if l == r { continue }
+            guard let l else { continue }                // removed here, changed there: the changed one stays
+            guard let r else { plan.result[path] = l; continue }
+            plan.mergeBoth(path: path, base: b, ours: l, theirs: r, in: copy)
+        }
+        plan.addRenamedAttachments(in: copy)
+
+        // (b) objects for the new files
+        let scratch = gitDir.appendingPathComponent("relaybox-merge-objects")
+        let indexFile = gitDir.appendingPathComponent("relaybox-merge-index")
+        defer {
+            try? FileManager.default.removeItem(at: scratch)
+            try? FileManager.default.removeItem(at: indexFile)
+        }
+        try? FileManager.default.removeItem(at: scratch)
+        try? FileManager.default.removeItem(at: indexFile)
+        if !plan.newData.isEmpty {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let paths = plan.newData.keys.sorted()
+            var files: [String] = []
+            for (i, path) in paths.enumerated() {
+                let file = scratch.appendingPathComponent("\(i)")
+                try plan.newData[path]!.write(to: file)
+                files.append(file.path)
+            }
+            let hashed = git(["hash-object", "-w", "--no-filters", "--"] + files, in: copy)
+            let oids = hashed.stdout.split(whereSeparator: \.isNewline).map(String.init)
+            guard hashed.ok, oids.count == paths.count else { throw MergeError(GitSync.errorReason(hashed.stderr)) }
+            for (path, oid) in zip(paths, oids) {
+                plan.result[path] = TreeEntry(mode: plan.result[path]?.mode ?? "100644", oid: oid)
+            }
+        }
+
+        // (c) the tree, in an index of its own
+        let env = ["GIT_INDEX_FILE": indexFile.path]
+        let read = git(["read-tree", theirs], in: copy, environment: env)
+        guard read.ok else { throw MergeError(GitSync.errorReason(read.stderr)) }
+        let added = plan.result.keys.sorted().filter { plan.result[$0] != server[$0] }
+        let removed = server.keys.sorted().filter { plan.result[$0] == nil }
+        for chunk in stride(from: 0, to: added.count, by: 200).map({ Array(added[$0..<min($0 + 200, added.count)]) }) {
+            var args = ["update-index", "--add"]
+            for path in chunk {
+                let entry = plan.result[path]!
+                args += ["--cacheinfo", "\(entry.mode),\(entry.oid),\(path)"]
+            }
+            let update = git(args, in: copy, environment: env)
+            guard update.ok else { throw MergeError(GitSync.errorReason(update.stderr)) }
+        }
+        if !removed.isEmpty {
+            let update = git(["update-index", "--force-remove", "--"] + removed, in: copy, environment: env)
+            guard update.ok else { throw MergeError(GitSync.errorReason(update.stderr)) }
+        }
+        let tree = git(["write-tree"], in: copy, environment: env)
+        guard tree.ok else { throw MergeError(GitSync.errorReason(tree.stderr)) }
+
+        // (d) the commit with one parent: the server's
+        let message = commitMessage(describe(from: server, to: plan.result, in: copy))
+        let commit = git(identityArguments(in: copy) + ["commit-tree", tree.stdout.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                         "-p", theirs, "-m", message], in: copy)
+        let merged = commit.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard commit.ok, !merged.isEmpty else { throw MergeError(GitSync.errorReason(commit.stderr)) }
+
+        // (e) only now move the branch (noted, so a crash in it is repaired by the next run)
+        let note = mergeNoteFile(in: copy)
+        try Data("\(ours)\n\(merged)\n".utf8).write(to: note, options: .atomic)
+        try afterMergeCommitHook?()
+        let reset = git(["reset", "--quiet", "--hard", merged], in: copy)
+        guard reset.ok else { throw MergeError(GitSync.errorReason(reset.stderr)) }
+        try? FileManager.default.removeItem(at: note)
+        return (merged, changedPaths(base, server))
+    }
+
+    struct MergeError: LocalizedError {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+        var errorDescription: String? { reason }
+    }
+
+    /// `.git/relaybox-merge`: two lines, the commit the branch stood on and the merged one it is being moved to.
+    static func mergeNoteFile(in copy: URL) -> URL {
+        copy.appendingPathComponent(".git/relaybox-merge")
+    }
+
+    /// A move of the branch to a merged commit that broke off (`.git/relaybox-merge` is still there): every file the
+    /// move would change and that still has the content of where it came from is set to where it went (the branch
+    /// moved already) – or the other way round (the branch didn't move yet; the next merge does it again). A file
+    /// with a third content was changed afterwards and stays as it is.
+    static func repairInterruptedMerge(in copy: URL) {
+        let note = mergeNoteFile(in: copy)
+        guard let text = try? String(contentsOf: note, encoding: .utf8) else { return }
+        defer { try? FileManager.default.removeItem(at: note) }
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        guard lines.count >= 2, let head = revParse("HEAD", in: copy) else { return }
+        let from: String, to: String
+        if head == lines[1] {
+            (from, to) = (lines[0], lines[1])
+        } else if head == lines[0] {
+            (from, to) = (lines[1], lines[0])
+        } else {
+            return
+        }
+        let old = lsTree(from, in: copy), new = lsTree(to, in: copy)
+        for path in changedPaths(old, new) {
+            let file = copy.appendingPathComponent(path)
+            let now: String?
+            if FileManager.default.fileExists(atPath: file.path) {
+                let r = git(["hash-object", "--no-filters", "--", path], in: copy)
+                now = r.ok ? r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            } else {
+                now = nil
+            }
+            guard now == old[path]?.oid else { continue }
+            if new[path] != nil {
+                _ = git(["checkout", to, "--", path], in: copy)
+            } else {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    /// A machine name as part of a file name (no folder separators).
+    static func safeFileNamePart(_ text: String) -> String {
+        let cleaned = String(text.map { "/\\:".contains($0) ? "-" : $0 })
+        return cleaned.isEmpty ? "rechner" : cleaned
+    }
+
+    /// The merged result of step 4 while it is being formed.
+    struct MergePlan {
+        /// Every file of the result: starts as the server's tree.
+        var result: [String: TreeEntry]
+        var machine: String
+        /// Contents of files the merge made itself (hashed into objects later).
+        var newData: [String: Data] = [:]
+        /// Attachments of ours renamed next to the server's file of the same name: to add to their item.
+        var renamedAttachments: [(itemID: String, name: String)] = []
+
+        init(result: [String: TreeEntry], machine: String) {
+            self.result = result
+            self.machine = machine
+        }
+
+        /// Both sides changed the file, differently.
+        mutating func mergeBoth(path: String, base: TreeEntry?, ours: TreeEntry, theirs: TreeEntry, in copy: URL) {
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            if parts.count == 2, parts[0] == "tasks", parts[1].hasSuffix(".json"), !parts[1].contains(".konflikt-") {
+                mergeItem(path: path, id: String(parts[1].dropLast(5)), ours: ours, theirs: theirs, in: copy)
+            } else if parts.count == 2, parts[0] == "features", parts[1].hasSuffix(".json") {
+                pickFeature(path: path, ours: ours, theirs: theirs, in: copy)
+            } else if parts.count == 3, parts[0] == "attachments" {
+                renameAttachment(itemID: parts[1], name: parts[2], ours: ours)
+            } else if path == "dienst.json" {
+                mergeServiceSettings(path: path, base: base, ours: ours, theirs: theirs, in: copy)
+            }
+            // dienst-laeufe/*, doku.json, the branch's own files and everything unknown: the server's
+        }
+
+        /// `TaskPool.mergeAll` of both versions, the number always the server's; keys this version doesn't know stay
+        /// from the newer file. One unreadable: the readable one. Both: the server's, ours as
+        /// `tasks/<id>.konflikt-<Rechner>.json` next to it.
+        mutating func mergeItem(path: String, id: String, ours: TreeEntry, theirs: TreeEntry, in copy: URL) {
+            let oursData = SharedBacklog.blobData(ours.oid, in: copy)
+            let theirsData = SharedBacklog.blobData(theirs.oid, in: copy)
+            let mine = oursData.flatMap { TaskPool.decodeItem($0, fileDate: nil) }
+            let server = theirsData.flatMap { TaskPool.decodeItem($0, fileDate: nil) }
+            switch (mine, server) {
+            case let (mine?, server?):
+                var merged = TaskPool.mergeAll([mine, server])
+                merged.number = server.number
+                guard let fresh = try? TaskPool.encoder.encode(merged) else { return }
+                let newerIsMine = TaskPool.isNewer(mine, than: server)
+                let newer = (newerIsMine ? oursData : theirsData).flatMap(SharedBacklog.jsonObject)
+                let older = (newerIsMine ? theirsData : oursData).flatMap(SharedBacklog.jsonObject)
+                newData[path] = SharedBacklog.overlaid(fresh, newer: newer, older: older, known: WorkItem.codingKeyNames,
+                                                       nested: ["notes": ItemNote.codingKeyNames,
+                                                                "criteria": Criterion.codingKeyNames])
+            case (_?, nil):
+                result[path] = ours
+            case (nil, _?):
+                break
+            case (nil, nil):
+                var name = "tasks/\(id).konflikt-\(machine).json"
+                var n = 2
+                while result[name] != nil { name = "tasks/\(id).konflikt-\(machine)-\(n).json"; n += 1 }
+                result[name] = ours
+            }
+        }
+
+        /// The newer `updated` wins; without a date on either side the server's. One unreadable: the readable one.
+        mutating func pickFeature(path: String, ours: TreeEntry, theirs: TreeEntry, in copy: URL) {
+            let mine = SharedBacklog.blobData(ours.oid, in: copy).flatMap { try? TaskPool.decoder.decode(Feature.self, from: $0) }
+            let server = SharedBacklog.blobData(theirs.oid, in: copy).flatMap { try? TaskPool.decoder.decode(Feature.self, from: $0) }
+            switch (mine, server) {
+            case let (mine?, server?):
+                if let a = mine.updated, let b = server.updated, a > b { result[path] = ours }
+            case (_?, nil):
+                result[path] = ours
+            default:
+                break
+            }
+        }
+
+        /// The server's file keeps the name; ours becomes `<Name>-<Rechner>.<Endung>` and is added to its item.
+        mutating func renameAttachment(itemID: String, name: String, ours: TreeEntry) {
+            let dot = name.lastIndex(of: ".").flatMap { $0 == name.startIndex ? nil : $0 }
+            let stem = dot.map { String(name[..<$0]) } ?? name
+            let ext = dot.map { String(name[$0...]) } ?? ""
+            var candidate = "\(stem)-\(machine)\(ext)"
+            var n = 2
+            while result["attachments/\(itemID)/\(candidate)"] != nil {
+                candidate = "\(stem)-\(machine)-\(n)\(ext)"
+                n += 1
+            }
+            result["attachments/\(itemID)/\(candidate)"] = ours
+            renamedAttachments.append((itemID, candidate))
+        }
+
+        /// Adds the renamed attachments to their items (in the merged or the server's file).
+        mutating func addRenamedAttachments(in copy: URL) {
+            for itemID in Set(renamedAttachments.map(\.itemID)).sorted() {
+                let path = "tasks/\(itemID).json"
+                guard let data = newData[path] ?? result[path].flatMap({ SharedBacklog.blobData($0.oid, in: copy) }),
+                      var item = TaskPool.decodeItem(data, fileDate: nil) else { continue }
+                for added in renamedAttachments where added.itemID == itemID && !item.attachments.contains(added.name) {
+                    item.attachments.append(added.name)
+                }
+                guard let fresh = try? TaskPool.encoder.encode(item) else { continue }
+                newData[path] = SharedBacklog.overlaid(fresh, newer: SharedBacklog.jsonObject(data), older: nil,
+                                                       known: WorkItem.codingKeyNames,
+                                                       nested: ["notes": ItemNote.codingKeyNames,
+                                                                "criteria": Criterion.codingKeyNames])
+            }
+        }
+
+        /// `dienst.json` (Stapel D): per service the entry of the side that changed it – when both did, the one with
+        /// the newer `am`; every other key the server's. One side unreadable: the readable one.
+        mutating func mergeServiceSettings(path: String, base: TreeEntry?, ours: TreeEntry, theirs: TreeEntry, in copy: URL) {
+            let mine = SharedBacklog.blobData(ours.oid, in: copy).flatMap(SharedBacklog.jsonObject)
+            let server = SharedBacklog.blobData(theirs.oid, in: copy).flatMap(SharedBacklog.jsonObject)
+            guard let server else {
+                if mine != nil { result[path] = ours }
+                return
+            }
+            guard let mine else { return }
+            let before = base.flatMap { SharedBacklog.blobData($0.oid, in: copy) }.flatMap(SharedBacklog.jsonObject)
+            let mineServices = mine["dienste"] as? [String: Any] ?? [:]
+            let serverServices = server["dienste"] as? [String: Any] ?? [:]
+            let baseServices = before?["dienste"] as? [String: Any] ?? [:]
+            var services: [String: Any] = [:]
+            for key in Set(mineServices.keys).union(serverServices.keys) {
+                let m = mineServices[key], s = serverServices[key], b = baseServices[key]
+                let chosen: Any?
+                if SharedBacklog.sameJSON(m, b) {
+                    chosen = s
+                } else if SharedBacklog.sameJSON(s, b) {
+                    chosen = m
+                } else if m == nil || s == nil {
+                    chosen = m ?? s
+                } else {
+                    chosen = SharedBacklog.serviceDate(m) > SharedBacklog.serviceDate(s) ? m : s
+                }
+                if let chosen { services[key] = chosen }
+            }
+            var out = server
+            if !services.isEmpty || server["dienste"] != nil { out["dienste"] = services }
+            if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+                newData[path] = data
+            }
+        }
+    }
+
+    static func jsonObject(_ data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// Two JSON values (or both missing) are the same.
+    static func sameJSON(_ a: Any?, _ b: Any?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (a?, b?):
+            let wrap: (Any) -> Data? = { try? JSONSerialization.data(withJSONObject: ["v": $0], options: [.sortedKeys]) }
+            return wrap(a) == wrap(b)
+        default: return false
+        }
+    }
+
+    /// The `am` of an entry of `dienst.json` – the distant past when it can't be read.
+    static func serviceDate(_ entry: Any?) -> Date {
+        guard let text = (entry as? [String: Any])?["am"] as? String else { return .distantPast }
+        let plain = ISO8601DateFormatter()
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return plain.date(from: text) ?? fractional.date(from: text) ?? .distantPast
+    }
+
+    /// `fresh` (this version's encoding of a merged item) laid over the raw JSON of the newer file: keys this version
+    /// doesn't know stay; in the lists `nested` an entry keeps its unknown keys from whichever file had it (the newer
+    /// first). Without anything unknown the bytes are exactly `fresh`.
+    static func overlaid(_ fresh: Data, newer: [String: Any]?, older: [String: Any]?, known: [String],
+                         nested: [String: [String]]) -> Data {
+        guard var old = newer ?? older, let new = jsonObject(fresh) else { return fresh }
+        if let newer, let older {
+            for key in nested.keys {
+                let first = newer[key] as? [Any] ?? []
+                let ids = Set(first.compactMap { ($0 as? [String: Any])?["id"] as? String })
+                let more = (older[key] as? [Any] ?? []).filter {
+                    guard let id = ($0 as? [String: Any])?["id"] as? String else { return false }
+                    return !ids.contains(id)
+                }
+                if !first.isEmpty || !more.isEmpty { old[key] = first + more }
+            }
+        }
+        let merged = TaskPool.overlay(new, on: old, known: known, nested: nested)
+        let canonical: ([String: Any]) -> Data? = { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
+        if let a = canonical(merged), let b = canonical(new), a == b { return fresh }
+        return (try? JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])) ?? fresh
     }
 }
 #endif

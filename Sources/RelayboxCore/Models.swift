@@ -470,6 +470,9 @@ public struct Feature: Codable, Equatable, Identifiable, Sendable {
     public var details: String
     public var created: Date
     public var isDiscarded: Bool
+    /// When the feature was last saved (`TaskPool.saveFeature` sets it) – nil in files of older versions. Carrying a
+    /// shared backlog keeps the newer of two changed versions by it (without a date: the server's).
+    public var updated: Date?
 
     public init(
         id: String = UUID().uuidString,
@@ -478,7 +481,8 @@ public struct Feature: Codable, Equatable, Identifiable, Sendable {
         title: String,
         details: String = "",
         created: Date = Date(),
-        isDiscarded: Bool = false
+        isDiscarded: Bool = false,
+        updated: Date? = nil
     ) {
         self.id = id
         self.number = number
@@ -487,9 +491,10 @@ public struct Feature: Codable, Equatable, Identifiable, Sendable {
         self.details = details
         self.created = created
         self.isDiscarded = isDiscarded
+        self.updated = updated
     }
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case id, number, project, title, details, created, isDiscarded }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case id, number, project, title, details, created, isDiscarded, updated }
     /// The keys this version writes (a shared backlog keeps every other key of the file, `TaskPool.overlay`).
     static var codingKeyNames: [String] { CodingKeys.allCases.map(\.stringValue) }
 
@@ -503,7 +508,8 @@ public struct Feature: Codable, Equatable, Identifiable, Sendable {
             title: try c.decode(String.self, forKey: .title),
             details: c.lenient(String.self, .details) ?? "",
             created: c.lenient(Date.self, .created) ?? decoder.fallbackDate,
-            isDiscarded: c.lenient(Bool.self, .isDiscarded) ?? false
+            isDiscarded: c.lenient(Bool.self, .isDiscarded) ?? false,
+            updated: c.lenient(Date.self, .updated)
         )
     }
 

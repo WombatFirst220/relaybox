@@ -1574,26 +1574,30 @@ public final class TaskPool: Sendable {
             if let blocker = scan.numberingBlocker { throw blocker }
             let existing = scan.features.compactMap(\.number) + scan.looseNumbers
             let feat = Feature(number: (existing.max() ?? 0) + 1, project: project, title: title, details: details)
-            try saveFeature(feat)
-            return feat
+            return try saveFeature(feat)
         }
     }
 
-    /// In a shared project over the raw JSON of the file, like `saveItem`.
-    public func saveFeature(_ feature: Feature) throws {
+    /// In a shared project over the raw JSON of the file, like `saveItem`. Stamps `updated` (whole seconds, as the
+    /// file keeps it) and returns the feature as written.
+    @discardableResult
+    public func saveFeature(_ feature: Feature) throws -> Feature {
         try refuseIfMoved(writing: "\(feature.id).json")
         try Self.checkName(feature.id)
         try Self.checkName(feature.project)
-        try writing([feature.project]) {
+        return try writing([feature.project]) {
+            var stamped = feature
+            stamped.updated = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
             let place = place(feature.project)
             let dir = place.root.appendingPathComponent("features")
             try PoolFile.makeFolder(dir, root: place.fileRoot)
             let url = dir.appendingPathComponent("\(feature.id).json")
-            var data = try Self.encoder.encode(feature)
+            var data = try Self.encoder.encode(stamped)
             if place.isShared {
                 data = Self.overlaid(data, onFileAt: url, root: place.fileRoot, known: Feature.codingKeyNames, nested: [:])
             }
             try PoolFile.write(data, to: url, root: place.fileRoot)
+            return stamped
         }
     }
 

@@ -306,13 +306,14 @@ final class SharedBacklogTests: XCTestCase {
         var feature = try pool.createFeature(project: "wetterstation", title: "Messwerte")
         let url = copyDir.appendingPathComponent("features/\(feature.id).json")
         var raw = try json(url)
-        raw["updated"] = "2026-12-16T10:00:00Z"
+        raw["zukunft"] = "2026-12-16T10:00:00Z"
         try JSONSerialization.data(withJSONObject: raw).write(to: url)
         feature.title = "Messwerte 2"
         try pool.saveFeature(feature)
         raw = try json(url)
-        XCTAssertEqual(raw["updated"] as? String, "2026-12-16T10:00:00Z")
+        XCTAssertEqual(raw["zukunft"] as? String, "2026-12-16T10:00:00Z")
         XCTAssertEqual(raw["title"] as? String, "Messwerte 2")
+        XCTAssertNotNil(raw["updated"] as? String, "saving stamps the feature (RF-19)")
     }
 
     /// Without anything unknown in the file, a shared item is written byte for byte like a private one.
@@ -474,7 +475,7 @@ final class SharedBacklogTests: XCTestCase {
 
     @discardableResult
     private func git(_ args: [String], in dir: URL) throws -> String {
-        let r = GitSync.runGit(args, cwd: dir.path)
+        let r = SharedBacklog.git(args, in: dir)
         guard r.ok else { throw NSError(domain: "git", code: Int(r.exitCode), userInfo: [NSLocalizedDescriptionKey: "git \(args): \(r.stderr)"]) }
         return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -742,6 +743,502 @@ final class SharedBacklogTests: XCTestCase {
         XCTAssertFalse(SharedBacklog.create(remote: server.path, branch: "-x", into: tmp.appendingPathComponent("b/c"),
                                             items: [], features: [], attachments: []).ok, "never a branch that can't be one")
     }
+    // MARK: - carrying (RF-19)
+
+    /// One person working on the shared backlog of `wetterstation`: an own pool, state folder and copy.
+    private struct Person {
+        let name: String
+        let pool: TaskPool
+        let copy: URL
+    }
+
+    /// A person with `wetterstation` set to shared; `creates` makes the branch on `server`, else connects to it.
+    private func person(_ name: String, server: URL, creates: Bool = false) throws -> Person {
+        let poolURL = tmp.appendingPathComponent("pool-\(name)")
+        let stateURL = tmp.appendingPathComponent("state-\(name)")
+        try FileManager.default.createDirectory(at: poolURL, withIntermediateDirectories: true)
+        let setup = TaskPool(poolPath: poolURL.path, machineName: name, stateDir: stateURL)
+        try setup.saveProjects([ProjectEntry(name: "wetterstation", remote: server.path)])
+        try setup.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: stateURL)
+        let made = creates
+            ? SharedBacklog.create(remote: server.path, into: copy, items: [], features: [], attachments: [], project: "wetterstation")
+            : SharedBacklog.connect(remote: server.path, into: copy, project: "wetterstation")
+        XCTAssertTrue(made.ok, made.message)
+        return Person(name: name, pool: TaskPool(poolPath: poolURL.path, machineName: name, stateDir: stateURL), copy: copy)
+    }
+
+    @discardableResult
+    private func sync(_ p: Person, file: StaticString = #filePath, line: UInt = #line) -> BacklogSyncResult {
+        SharedBacklog.sync(project: "wetterstation", in: p.copy, pool: p.pool)
+    }
+
+    private func item(_ p: Person, _ id: String) -> WorkItem? {
+        p.pool.loadItem(id: id, project: "wetterstation")
+    }
+
+    /// Every commit on the server's backlog branch has at most one parent.
+    private func assertNoMergeCommits(_ server: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+        let parents = try git(["log", "--format=%P", BacklogSetting.defaultBranch], in: server).split(separator: "\n")
+        for p in parents { XCTAssertLessThanOrEqual(p.split(separator: " ").count, 1, "\(p)", file: file, line: line) }
+    }
+
+    private func serverHead(_ server: URL) throws -> String {
+        try git(["rev-parse", BacklogSetting.defaultBranch], in: server)
+    }
+
+    func testTwoPeopleChangingDifferentItemsBothArrive() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let y = try anna.pool.createItem(project: "wetterstation", title: "Windfahne")
+        let first = sync(anna)
+        XCTAssertTrue(first.ok, first.message)
+        XCTAssertEqual(first.sent, 2)
+        XCTAssertEqual(try git(["log", "-1", "--format=%s", BacklogSetting.defaultBranch], in: server),
+                       "Backlog: V-1 angelegt, V-2 angelegt [skip ci]")
+        let ben = try person("ben-mac", server: server)
+        XCTAssertEqual(ben.pool.loadItems(project: "wetterstation").count, 2)
+
+        _ = try anna.pool.update(id: x.id, project: "wetterstation") { $0.title = "Regenmesser (beheizt)" }
+        XCTAssertTrue(sync(anna).ok)
+        _ = try ben.pool.update(id: y.id, project: "wetterstation") { $0.stage = .build }
+        let merged = sync(ben)
+        XCTAssertTrue(merged.ok, merged.message)
+        XCTAssertEqual(merged.received, 1)
+        XCTAssertEqual(merged.sent, 1)
+        XCTAssertEqual(merged.message, "wetterstation: gemeinsames Backlog abgeglichen (1 geholt, 1 übertragen).")
+        let back = sync(anna)
+        XCTAssertTrue(back.ok, back.message)
+        XCTAssertEqual(back.received, 1)
+        for p in [anna, ben] {
+            XCTAssertEqual(item(p, x.id)?.title, "Regenmesser (beheizt)", p.name)
+            XCTAssertEqual(item(p, y.id)?.stage, .build, p.name)
+            XCTAssertEqual(SharedBacklog.pendingCount(in: p.copy), 0, p.name)
+        }
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: anna.copy), try serverHead(server))
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: ben.copy), try serverHead(server))
+        XCTAssertTrue(sync(anna).message.hasSuffix("(nichts Neues)."))
+        XCTAssertNotNil(SharedBacklog.lastSync(in: anna.copy))
+        try assertNoMergeCommits(server)
+    }
+
+    func testTheSameItemChangedByBothKeepsNotesCriteriaAndTheOtherTitle() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        XCTAssertTrue(sync(anna).ok)
+        let ben = try person("ben-mac", server: server)
+        _ = try anna.pool.update(id: x.id, project: "wetterstation") {
+            $0.title = "Regenmesser Anna"
+            $0.notes.append(ItemNote(machine: "anna-mac", text: "Notiz von Anna"))
+            $0.criteria.append(Criterion(text: "misst Regen"))
+        }
+        XCTAssertTrue(sync(anna).ok)
+        // Ben's change is the newer one (a minute later – the files keep whole seconds)
+        var bens = try XCTUnwrap(item(ben, x.id))
+        bens.title = "Regenmesser Ben"
+        bens.notes.append(ItemNote(machine: "ben-mac", text: "Notiz von Ben"))
+        bens.criteria.append(Criterion(text: "meldet Frost"))
+        bens.updated = Date().addingTimeInterval(60)
+        try ben.pool.saveItem(bens, keepUpdated: true)
+        let r = sync(ben)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertTrue(sync(anna).ok)
+        for p in [anna, ben] {
+            let merged = try XCTUnwrap(item(p, x.id))
+            XCTAssertEqual(merged.title, "Regenmesser Ben", "the newer version wins the title")
+            XCTAssertEqual(merged.number, 1)
+            XCTAssertTrue(merged.notes.contains { $0.text == "Notiz von Anna" }, p.name)
+            XCTAssertTrue(merged.notes.contains { $0.text == "Notiz von Ben" }, p.name)
+            XCTAssertTrue(merged.notes.contains { $0.text.contains("Titel: „Regenmesser Anna“") }, "the other title as a note")
+            XCTAssertEqual(Set(merged.criteria.map(\.text)), ["misst Regen", "meldet Frost"])
+        }
+        try assertNoMergeCommits(server)
+    }
+
+    func testRemovedAgainstChangedKeepsTheChangedItem() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let y = try anna.pool.createItem(project: "wetterstation", title: "Windfahne")
+        XCTAssertTrue(sync(anna).ok)
+        let ben = try person("ben-mac", server: server)
+        // Anna removes x and changes y; Ben changes x and removes y
+        try FileManager.default.removeItem(at: anna.copy.appendingPathComponent("tasks/\(x.id).json"))
+        _ = try anna.pool.update(id: y.id, project: "wetterstation") { $0.title = "Windfahne neu" }
+        XCTAssertTrue(sync(anna).ok)
+        XCTAssertEqual(try git(["log", "-1", "--format=%s", BacklogSetting.defaultBranch], in: server),
+                       "Backlog: V-1 entfernt, V-2 geändert [skip ci]")
+        _ = try ben.pool.update(id: x.id, project: "wetterstation") { $0.title = "Regenmesser neu" }
+        try FileManager.default.removeItem(at: ben.copy.appendingPathComponent("tasks/\(y.id).json"))
+        XCTAssertTrue(sync(ben).ok)
+        XCTAssertTrue(sync(anna).ok)
+        for p in [anna, ben] {
+            XCTAssertEqual(item(p, x.id)?.title, "Regenmesser neu", p.name)
+            XCTAssertEqual(item(p, y.id)?.title, "Windfahne neu", p.name)
+        }
+    }
+
+    /// A `pre-receive` hook on the server that slips in a commit of someone else before the upload lands – the first
+    /// time only, or every time.
+    private func raceHook(on server: URL, everyTime: Bool) throws {
+        let flag = tmp.appendingPathComponent("race-done").path
+        let script = """
+        #!/bin/sh
+        \(everyTime ? "" : "[ -e '\(flag)' ] && exit 0\ntouch '\(flag)'")
+        unset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+        ref=refs/heads/\(BacklogSetting.defaultBranch)
+        cur=$(git rev-parse "$ref") || exit 0
+        tree=$(git rev-parse "$cur^{tree}")
+        new=$(echo "jemand anderes" | GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.invalid git commit-tree "$tree" -p "$cur")
+        git update-ref "$ref" "$new" "$cur"
+        exit 0
+        """
+        let hook = server.appendingPathComponent("hooks/pre-receive")
+        try script.write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+    }
+
+    #if !os(Windows)
+    func testSomeoneFasterMeansAnotherRoundAndAfterThreeRoundsLater() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        try raceHook(on: server, everyTime: false)
+        let r = sync(anna)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertTrue(try filesOnServer(server).contains("tasks/\(x.id).json"))
+        XCTAssertEqual(try git(["log", "-1", "--format=%P", BacklogSetting.defaultBranch], in: server).split(separator: " ").count, 1)
+        XCTAssertEqual(try git(["log", "--format=%an", BacklogSetting.defaultBranch], in: server).split(separator: "\n").filter { $0 == "x" }.count,
+                       1, "the commit slipped in stays")
+        try assertNoMergeCommits(server)
+
+        try raceHook(on: server, everyTime: true)
+        _ = try anna.pool.update(id: x.id, project: "wetterstation") { $0.title = "zu schnell" }
+        let tooFast = sync(anna)
+        XCTAssertEqual(tooFast.issue, .other)
+        XCTAssertEqual(tooFast.pending, 1)
+        XCTAssertEqual(tooFast.message, "wetterstation: Das gemeinsame Backlog ändert sich gerade zu schnell – 1 Änderung wartet, später nochmal.")
+        XCTAssertEqual(item(anna, x.id)?.title, "zu schnell", "nothing lost")
+    }
+
+    func testAServerRuleThatRefusesTheBranchIsRejectedWithItsReason() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        _ = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let hook = server.appendingPathComponent("hooks/update")
+        try "#!/bin/sh\necho 'TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.' >&2\nexit 1\n"
+            .write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        let r = sync(anna)
+        XCTAssertEqual(r.issue, .rejected, r.message)
+        XCTAssertEqual(r.reason, "TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.")
+        XCTAssertTrue(r.message.contains("(TF402455: Pushes to this branch are not permitted;"), r.message)
+        XCTAssertEqual(r.pending, 1)
+    }
+    #endif
+
+    func testWithoutTheServerEverythingWaitsAndIsCarriedLater() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let y = try anna.pool.createItem(project: "wetterstation", title: "Windfahne")
+        try git(["remote", "set-url", "origin", tmp.appendingPathComponent("weg.git").path], in: anna.copy)
+        let before = files(below: anna.copy).filter { !$0.hasPrefix(".git/") }
+        let r = sync(anna)
+        XCTAssertEqual(r.issue, .offline, r.message)
+        XCTAssertEqual(r.pending, 2)
+        XCTAssertEqual(r.message, "wetterstation: Der Git-Server ist nicht erreichbar (VPN an?). 2 Änderungen am gemeinsamen "
+                       + "Backlog sind hier gespeichert und werden beim nächsten „Stand holen“ übertragen.")
+        XCTAssertEqual(files(below: anna.copy).filter { !$0.hasPrefix(".git/") }, before, "the files stay as they are")
+        XCTAssertEqual(SharedBacklog.pendingCount(in: anna.copy), 2)
+        XCTAssertEqual(SharedBacklog.pendingItemIDs(in: anna.copy), [x.id, y.id].sorted())
+        XCTAssertEqual(try git(["rev-list", "--count", BacklogSetting.defaultBranch], in: server), "1", "nothing reached the server")
+        // reachable again: everything goes
+        try git(["remote", "set-url", "origin", server.path], in: anna.copy)
+        let later = sync(anna)
+        XCTAssertTrue(later.ok, later.message)
+        XCTAssertEqual(later.sent, 2)
+        XCTAssertTrue(try filesOnServer(server).contains("tasks/\(y.id).json"))
+        XCTAssertEqual(SharedBacklog.pendingCount(in: anna.copy), 0)
+    }
+
+    func testOnlyOwnCommitsAreUploaded() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        XCTAssertTrue(sync(anna).ok)
+        _ = try anna.pool.update(id: x.id, project: "wetterstation") { $0.title = "zweiter Commit" }
+        // committed here already (an earlier run that couldn't upload), the server unchanged
+        XCTAssertNil(SharedBacklog.commitLocalChanges(in: anna.copy))
+        let local = try git(["rev-parse", "HEAD"], in: anna.copy)
+        XCTAssertNotEqual(local, try serverHead(server))
+        XCTAssertEqual(SharedBacklog.pendingItemIDs(in: anna.copy), [x.id], "a commit the server lacks waits")
+        let r = sync(anna)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(r.sent, 1)
+        XCTAssertEqual(try serverHead(server), local, "exactly the own commit, nothing merged")
+    }
+
+    func testABranchGoneFromTheServerIsSaidAndTheCopyStays() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        XCTAssertTrue(sync(anna).ok)
+        try git(["update-ref", "-d", "refs/heads/\(BacklogSetting.defaultBranch)"], in: server)
+        let r = sync(anna)
+        XCTAssertEqual(r.issue, .branchGone, r.message)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: anna.copy.appendingPathComponent("tasks/\(x.id).json").path))
+        XCTAssertTrue(GitSync.runGit(["rev-parse", "--verify", "refs/heads/\(BacklogSetting.defaultBranch)"], cwd: server.path).exitCode != 0,
+                      "nothing made anew")
+    }
+
+    func testABacklogOfANewerFormatChangesNothing() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let ben = try person("ben-mac", server: server)
+        // Anna's newer Relaybox moved the branch to format 2
+        try #"{"angelegt": "2026-12-16T10:00:00Z", "format": 2}"#.write(to: anna.copy.appendingPathComponent(SharedBacklog.markerFileName),
+                                                                       atomically: true, encoding: .utf8)
+        try git(["commit", "--quiet", "-am", "Format 2"], in: anna.copy)
+        try git(["push", "--quiet", "origin", "HEAD:refs/heads/\(BacklogSetting.defaultBranch)"], in: anna.copy)
+        let y = try ben.pool.createItem(project: "wetterstation", title: "Windfahne")
+        let headBefore = try git(["rev-parse", "HEAD"], in: ben.copy)
+        let r = sync(ben)
+        XCTAssertEqual(r.issue, .newerFormat, r.message)
+        XCTAssertEqual(r.message, "Das gemeinsame Backlog von „wetterstation“ wurde mit einer neueren Relaybox angelegt – "
+                       + "bitte Relaybox aktualisieren. Es wurde nichts geändert.")
+        XCTAssertFalse(try filesOnServer(server).contains("tasks/\(y.id).json"))
+        XCTAssertNotEqual(try git(["rev-parse", "HEAD^{tree}"], in: ben.copy), try git(["rev-parse", "\(headBefore)^{tree}"], in: ben.copy),
+                          "Ben's change is kept as a commit of his copy")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ben.copy.appendingPathComponent("tasks/\(y.id).json").path))
+        XCTAssertEqual(SharedBacklog.pendingItemIDs(in: ben.copy), [y.id])
+    }
+
+    func testTheCommitMessage() {
+        let two = SharedBacklog.commitMessage([("V-12", .created), ("B-3", .changed)])
+        XCTAssertEqual(two, "Backlog: V-12 angelegt, B-3 geändert [skip ci]\n\n***NO_CI***")
+        let seven = SharedBacklog.commitMessage((1...7).map { ("V-\($0)", BacklogChange.removed) })
+        XCTAssertEqual(seven.split(separator: "\n").first, "Backlog: V-1 entfernt, V-2 entfernt, V-3 entfernt, V-4 entfernt, V-5 entfernt und 2 weitere [skip ci]")
+        XCTAssertTrue(seven.hasSuffix("***NO_CI***"))
+        XCTAssertEqual(SharedBacklog.commitMessage([]), "Backlog: abgeglichen [skip ci]\n\n***NO_CI***")
+        XCTAssertTrue(SharedBacklog.tagOrder("V-2") < SharedBacklog.tagOrder("V-10"))
+    }
+
+    /// Anna and Ben change different items, so Ben's next carrying has to merge.
+    private func twoPeopleApart(_ server: URL) throws -> (anna: Person, ben: Person, x: WorkItem, y: WorkItem) {
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let y = try anna.pool.createItem(project: "wetterstation", title: "Windfahne")
+        XCTAssertTrue(sync(anna).ok)
+        let ben = try person("ben-mac", server: server)
+        _ = try anna.pool.update(id: x.id, project: "wetterstation") { $0.title = "Anna war da" }
+        XCTAssertTrue(sync(anna).ok)
+        _ = try ben.pool.update(id: y.id, project: "wetterstation") { $0.title = "Ben war da" }
+        return (anna, ben, x, y)
+    }
+
+    func testACrashBetweenTheMergedCommitAndMovingTheBranchLosesNothing() throws {
+        let server = try makeServer()
+        let (_, ben, x, y) = try twoPeopleApart(server)
+        defer { SharedBacklog.afterMergeCommitHook = nil }
+        SharedBacklog.afterMergeCommitHook = { throw NSError(domain: "absturz", code: 1) }
+        let crashed = sync(ben)
+        XCTAssertFalse(crashed.ok)
+        SharedBacklog.afterMergeCommitHook = nil
+        let note = try String(contentsOf: SharedBacklog.mergeNoteFile(in: ben.copy), encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: ben.copy), String(note[0]), "the branch still stands on Ben's own commit")
+        XCTAssertEqual(item(ben, y.id)?.title, "Ben war da")
+        XCTAssertEqual(try git(["status", "--porcelain"], in: ben.copy), "", "no file missing or changed")
+        let r = sync(ben)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.mergeNoteFile(in: ben.copy).path))
+        XCTAssertEqual(item(ben, x.id)?.title, "Anna war da")
+        XCTAssertEqual(item(ben, y.id)?.title, "Ben war da")
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: ben.copy), try serverHead(server), "everything carried")
+        try assertNoMergeCommits(server)
+    }
+
+    func testACrashWhileMovingTheBranchIsRepairedByTheNextRun() throws {
+        // the branch already moved, the files only half
+        let server = try makeServer()
+        let (_, ben, x, y) = try twoPeopleApart(server)
+        defer { SharedBacklog.afterMergeCommitHook = nil }
+        SharedBacklog.afterMergeCommitHook = { throw NSError(domain: "absturz", code: 1) }
+        XCTAssertFalse(sync(ben).ok)
+        SharedBacklog.afterMergeCommitHook = nil
+        let note = try String(contentsOf: SharedBacklog.mergeNoteFile(in: ben.copy), encoding: .utf8).split(separator: "\n").map(String.init)
+        try git(["update-ref", "refs/heads/\(BacklogSetting.defaultBranch)", note[1]], in: ben.copy)
+        // Anna's change to x was never written into Ben's files: git sees it as a change back
+        XCTAssertFalse(try git(["status", "--porcelain"], in: ben.copy).isEmpty)
+        let r = sync(ben)
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertEqual(item(ben, x.id)?.title, "Anna war da", "the half move is finished, not taken for Ben's change")
+        XCTAssertEqual(item(ben, y.id)?.title, "Ben war da")
+        let onServer = try XCTUnwrap(TaskPool.decodeItem(Data(try git(["show", "\(BacklogSetting.defaultBranch):tasks/\(x.id).json"], in: server).utf8), fileDate: nil))
+        XCTAssertEqual(onServer.title, "Anna war da")
+    }
+
+    func testACrashBeforeTheBranchMovedWithHalfTheFilesWrittenIsRepaired() throws {
+        let server = try makeServer()
+        let (_, ben, x, y) = try twoPeopleApart(server)
+        defer { SharedBacklog.afterMergeCommitHook = nil }
+        SharedBacklog.afterMergeCommitHook = { throw NSError(domain: "absturz", code: 1) }
+        XCTAssertFalse(sync(ben).ok)
+        SharedBacklog.afterMergeCommitHook = nil
+        let note = try String(contentsOf: SharedBacklog.mergeNoteFile(in: ben.copy), encoding: .utf8).split(separator: "\n").map(String.init)
+        // the move wrote one file and broke off before moving the branch; later Ben adds an item by hand
+        try git(["checkout", note[1], "--", "tasks/\(x.id).json"], in: ben.copy)
+        let z = try ben.pool.createItem(project: "wetterstation", title: "Thermometer")
+        let r = sync(ben)
+        XCTAssertTrue(r.ok, r.message)
+        for id in [x.id, y.id, z.id] { XCTAssertTrue(try filesOnServer(server).contains("tasks/\(id).json")) }
+        XCTAssertEqual(item(ben, x.id)?.title, "Anna war da")
+        XCTAssertEqual(item(ben, y.id)?.title, "Ben war da")
+        XCTAssertEqual(item(ben, z.id)?.title, "Thermometer", "a change made after the crash stays")
+        try assertNoMergeCommits(server)
+    }
+
+    func testServiceSettingsKeepTheNewerEntryPerServiceAndRunFilesTheServers() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        func write(_ p: Person, _ path: String, _ text: String) throws {
+            let url = p.copy.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        try write(anna, "dienst.json", #"{"version": 1, "bauen": "claude", "dienste": {"bauserver": {"am": "2026-12-16T10:00:00Z", "erlaubt": true}, "nachtserver": {"am": "2026-12-16T10:00:00Z", "erlaubt": true}}}"#)
+        try write(anna, "dienst-laeufe/x.bauserver.json", #"{"phase": "wartet"}"#)
+        XCTAssertTrue(sync(anna).ok)
+        let ben = try person("ben-mac", server: server)
+        try write(anna, "dienst.json", #"{"version": 1, "bauen": "codex", "dienste": {"bauserver": {"am": "2026-12-16T11:00:00Z", "erlaubt": false}, "nachtserver": {"am": "2026-12-16T10:00:00Z", "erlaubt": true}}}"#)
+        try write(anna, "dienst-laeufe/x.bauserver.json", #"{"phase": "bauen"}"#)
+        XCTAssertTrue(sync(anna).ok)
+        try write(ben, "dienst.json", #"{"version": 1, "bauen": "agy", "dienste": {"bauserver": {"am": "2026-12-16T10:30:00Z", "erlaubt": true, "ausliefern": true}, "nachtserver": {"am": "2026-12-16T12:00:00Z", "erlaubt": false}, "neu": {"am": "2026-12-16T09:00:00Z", "erlaubt": true}}}"#)
+        try write(ben, "dienst-laeufe/x.bauserver.json", #"{"phase": "pruefen"}"#)
+        let r = sync(ben)
+        XCTAssertTrue(r.ok, r.message)
+        let settings = try json(ben.copy.appendingPathComponent("dienst.json"))
+        XCTAssertEqual(settings["bauen"] as? String, "codex", "other keys: the server's")
+        let services = try XCTUnwrap(settings["dienste"] as? [String: [String: Any]])
+        XCTAssertEqual(services["bauserver"]?["erlaubt"] as? Bool, false, "Anna's entry is newer")
+        XCTAssertNil(services["bauserver"]?["ausliefern"])
+        XCTAssertEqual(services["nachtserver"]?["erlaubt"] as? Bool, false, "only Ben changed it")
+        XCTAssertEqual(services["neu"]?["erlaubt"] as? Bool, true, "only Ben added it")
+        XCTAssertEqual(try String(contentsOf: ben.copy.appendingPathComponent("dienst-laeufe/x.bauserver.json"), encoding: .utf8),
+                       #"{"phase": "bauen"}"#, "someone was faster")
+        XCTAssertEqual(try git(["log", "-1", "--format=%s", BacklogSetting.defaultBranch], in: server),
+                       "Backlog: dienst.json geändert [skip ci]")
+    }
+
+    func testFeaturesAttachmentsAndUnreadableItemsWhenBothChangedThem() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "Regenmesser")
+        let broken = try anna.pool.createItem(project: "wetterstation", title: "kaputt")
+        let older = Feature(id: "f-alt", number: 1, project: "wetterstation", title: "Anfang", updated: Date(timeIntervalSince1970: 1_000))
+        let undated = Feature(id: "f-ohne", number: 2, project: "wetterstation", title: "Anfang")
+        for f in [older, undated] {
+            try FileManager.default.createDirectory(at: anna.copy.appendingPathComponent("features"), withIntermediateDirectories: true)
+            try TaskPool.encoder.encode(f).write(to: anna.copy.appendingPathComponent("features/\(f.id).json"))
+        }
+        _ = try anna.pool.saveAttachment(data: Data("eins".utf8), filename: "skizze.png", to: x)
+        XCTAssertTrue(sync(anna).ok)
+        let ben = try person("ben-mac", server: server)
+        func feature(_ p: Person, _ f: Feature, title: String, updated: Date?) throws {
+            var g = f
+            g.title = title
+            g.updated = updated
+            try TaskPool.encoder.encode(g).write(to: p.copy.appendingPathComponent("features/\(f.id).json"))
+        }
+        // Anna (first on the server): f-alt older than Ben's, f-ohne without date
+        try feature(anna, older, title: "Anna", updated: Date(timeIntervalSince1970: 2_000))
+        try feature(anna, undated, title: "Anna", updated: nil)
+        try Data("anna".utf8).write(to: anna.copy.appendingPathComponent("attachments/\(x.id)/skizze.png"))
+        try "{ kaputt von Anna".write(to: anna.copy.appendingPathComponent("tasks/\(broken.id).json"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(sync(anna).ok)
+        try feature(ben, older, title: "Ben", updated: Date(timeIntervalSince1970: 3_000))
+        try feature(ben, undated, title: "Ben", updated: Date(timeIntervalSince1970: 3_000))
+        try Data("ben".utf8).write(to: ben.copy.appendingPathComponent("attachments/\(x.id)/skizze.png"))
+        try "{ kaputt von Ben".write(to: ben.copy.appendingPathComponent("tasks/\(broken.id).json"), atomically: true, encoding: .utf8)
+        let r = sync(ben)
+        XCTAssertTrue(r.ok, r.message)
+        let features = Dictionary(uniqueKeysWithValues: ben.pool.loadFeatures(project: "wetterstation").map { ($0.id, $0.title) })
+        XCTAssertEqual(features["f-alt"], "Ben", "the newer date wins")
+        XCTAssertEqual(features["f-ohne"], "Anna", "without a date on one side: the server's")
+        XCTAssertEqual(try Data(contentsOf: ben.copy.appendingPathComponent("attachments/\(x.id)/skizze.png")), Data("anna".utf8))
+        XCTAssertEqual(try Data(contentsOf: ben.copy.appendingPathComponent("attachments/\(x.id)/skizze-ben-mac.png")), Data("ben".utf8))
+        XCTAssertEqual(item(ben, x.id)?.attachments, ["skizze.png", "skizze-ben-mac.png"])
+        XCTAssertEqual(try String(contentsOf: ben.copy.appendingPathComponent("tasks/\(broken.id).json"), encoding: .utf8), "{ kaputt von Anna")
+        XCTAssertEqual(try String(contentsOf: ben.copy.appendingPathComponent("tasks/\(broken.id).konflikt-ben-mac.json"), encoding: .utf8),
+                       "{ kaputt von Ben")
+        try assertNoMergeCommits(server)
+    }
+
+    func testCreatingWhenSomeoneElseJustCreatedTheBranchMergesInsteadOfOverwriting() throws {
+        let server = try makeServer()
+        let anna = try person("anna-mac", server: server, creates: true)
+        let x = try anna.pool.createItem(project: "wetterstation", title: "von Anna")
+        XCTAssertTrue(sync(anna).ok)
+        // Ben thought there was no backlog yet
+        let mine = WorkItem(number: 7, project: "wetterstation", title: "von Ben")
+        let copy = SharedBacklog.copyDir(project: "wetterstation", stateDir: tmp.appendingPathComponent("state-ben"))
+        let r = SharedBacklog.create(remote: server.path, into: copy, items: [mine], features: [], attachments: [],
+                                     project: "wetterstation")
+        XCTAssertTrue(r.ok, r.message)
+        XCTAssertTrue(try filesOnServer(server).contains("tasks/\(x.id).json"), "Anna's backlog stays")
+        XCTAssertTrue(try filesOnServer(server).contains("tasks/\(mine.id).json"))
+        XCTAssertEqual(try git(["rev-parse", "HEAD"], in: copy), try serverHead(server))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: SharedBacklog.originFile(copy: copy).path))
+        try assertNoMergeCommits(server)
+    }
+
+    func testSyncSaysWhatKeepsItFromCarrying() throws {
+        let server = try makeServer()
+        // no copy yet
+        let pool = try sharedPool(remote: server.path, copy: false)
+        XCTAssertEqual(SharedBacklog.sync(project: "wetterstation", in: copyDir, pool: pool).issue, .notConnected)
+        // a copy of another repository
+        let foreign = try sharedPool(remote: server.path, origin: "https://github.com/ben/wetterstation.git")
+        let r = SharedBacklog.sync(project: "wetterstation", in: copyDir, pool: foreign)
+        XCTAssertEqual(r.issue, .foreignCopy)
+        XCTAssertTrue(r.message.contains("github.com/ben/wetterstation"), r.message)
+        // the settings can't be read
+        try "{ kaputt".write(to: poolDir.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)
+        let unreadable = TaskPool(poolPath: poolDir.path, machineName: "buero-mac", stateDir: state)
+        XCTAssertEqual(SharedBacklog.sync(project: "wetterstation", in: copyDir, pool: unreadable).issue, .settingUnreadable)
+        // another window carries it right now
+        let anna = try person("anna-mac", server: server, creates: true)
+        let busy = try SharedBacklog.withLock(copy: anna.copy) {
+            let done = DispatchSemaphore(value: 0)
+            let box = ResultBox()
+            let p = anna
+            Thread.detachNewThread {
+                box.value = SharedBacklog.carry(project: "wetterstation", copy: p.copy, branch: BacklogSetting.defaultBranch,
+                                                machine: "x", lockTimeout: 0.3)
+                done.signal()
+            }
+            done.wait()
+            return box.value
+        }
+        XCTAssertEqual(busy?.issue, .busy)
+    }
+
+    func testMergedItemsKeepUnknownKeysOfBothFiles() throws {
+        let newer: [String: Any] = ["id": "a", "title": "neu", "zukunft": 1, "notes": [["id": "n1", "text": "x", "farbe": "rot"]]]
+        let older: [String: Any] = ["id": "a", "title": "alt", "alt": true, "notes": [["id": "n2", "text": "y", "stern": true]]]
+        let fresh = try JSONSerialization.data(withJSONObject: ["id": "a", "title": "neu",
+                                                                "notes": [["id": "n1", "text": "x"], ["id": "n2", "text": "y"]]])
+        let out = try XCTUnwrap(JSONSerialization.jsonObject(with: SharedBacklog.overlaid(fresh, newer: newer, older: older,
+                                                                                          known: ["id", "title", "notes"],
+                                                                                          nested: ["notes": ["id", "text"]])) as? [String: Any])
+        XCTAssertEqual(out["zukunft"] as? Int, 1, "unknown keys of the newer file stay")
+        XCTAssertNil(out["alt"])
+        let notes = out["notes"] as? [[String: Any]] ?? []
+        XCTAssertEqual(notes.first?["farbe"] as? String, "rot")
+        XCTAssertEqual(notes.last?["stern"] as? Bool, true, "a note keeps its unknown keys from whichever file had it")
+    }
 }
 
 /// A counter several threads may add to.
@@ -750,4 +1247,14 @@ private final class Counter: @unchecked Sendable {
     private var count = 0
     func add() { lock.lock(); count += 1; lock.unlock() }
     var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+}
+
+/// A result one thread hands to another.
+private final class ResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: BacklogSyncResult?
+    var value: BacklogSyncResult? {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
+    }
 }
