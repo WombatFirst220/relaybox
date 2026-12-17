@@ -2214,6 +2214,39 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".git").path))
     }
 
+    /// RF-95: under „Features“ the mirror names each feature's documentation in the project – so AI sessions find
+    /// what is built already; a feature without one stays as before.
+    func testBacklogMirrorNamesTheFeatureDocumentation() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
+        let documented = try pool.createFeature(project: "Demo", title: "Auswertung")
+        let plain = try pool.createFeature(project: "Demo", title: "Anzeige")
+        var item = try pool.createItem(project: "Demo", title: "Diagramm")
+        item.featureID = documented.id
+        try pool.saveItem(item)
+        let mirror = repo.appendingPathComponent(".relaybox/backlog.md")
+        func features() throws -> String {
+            let text = try String(contentsOf: mirror, encoding: .utf8)
+            let part = try XCTUnwrap(text.components(separatedBy: "## Features\n\n").last)
+            // features made in the same second come in the order of their IDs: sorted by line
+            return (part.components(separatedBy: "\n\n").first ?? "").components(separatedBy: "\n").sorted().joined(separator: "\n")
+        }
+
+        pool.syncBacklogFile(project: ProjectEntry(name: "Demo"), projectsDir: dev.path)
+        XCTAssertEqual(try features(), "- **F-1 · Auswertung** (1 offen: V-1)\n- **F-2 · Anzeige** (0 offen)")
+
+        let docDir = repo.appendingPathComponent("docs/features")
+        try FileManager.default.createDirectory(at: docDir, withIntermediateDirectories: true)
+        try Data(DocPaths.compose(kind: .feature, id: documented.id, stand: Date(), body: "# F-1 · Auswertung\n").utf8)
+            .write(to: docDir.appendingPathComponent("F-1-auswertung.md"))
+        pool.syncBacklogFile(project: ProjectEntry(name: "Demo"), projectsDir: dev.path)
+        XCTAssertEqual(try features(), "- **F-1 · Auswertung** (1 offen: V-1) · Doku: docs/features/F-1-auswertung.md\n"
+                       + "- **F-2 · Anzeige** (0 offen)")
+        XCTAssertEqual(plain.tag, "F-2")
+    }
+
     func testCommittedBacklogMirrorNeverCountsAsChange() throws {
         let remote = tmp.appendingPathComponent("remote.git")
         try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)

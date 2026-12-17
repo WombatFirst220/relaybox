@@ -267,4 +267,25 @@ final class DocOverviewTests: XCTestCase {
                        "GitHub Copilot kann Relaybox nicht auf „nur lesen“ stellen – bitte für Dokumentieren eine andere KI wählen: "
                            + "rb antriebe setzen doku <KI>")
     }
+
+    // MARK: The line in rb show and in the cockpit (RF-95)
+
+    func testTheDocumentationLineForEveryState() {
+        let path = "docs/vorhaben/V-12-messwerte-als-diagramm.md"
+        XCTAssertEqual(DocItemState.written(path: path, date: start).line(tag: "V-12", documentable: true, timeZone: utc),
+                       "Doku: docs/vorhaben/V-12-messwerte-als-diagramm.md (15.01.2027)")
+        XCTAssertEqual(DocItemState.outdated(path: path, date: start).line(tag: "V-12", documentable: true, timeZone: utc),
+                       "Doku: veraltet – seit dem 15.01.2027 wurde weitergebaut (rb doku V-12)")
+        XCTAssertEqual(DocItemState.missing.line(tag: "V-12", documentable: true, timeZone: utc), "Doku: fehlt (rb doku V-12)")
+        XCTAssertEqual(DocItemState.notHere(path: path, date: start).line(tag: "V-12", documentable: true, timeZone: utc),
+                       "Doku: docs/vorhaben/V-12-messwerte-als-diagramm.md – auf diesem Rechner noch nicht da (Stand holen)")
+        // an item still being built without documentation: no line
+        XCTAssertNil(DocItemState.missing.line(tag: "V-12", documentable: false, timeZone: utc))
+        // but a documentation written while it was still being built is named
+        XCTAssertNotNil(DocItemState.written(path: path, date: start).line(tag: "V-12", documentable: false, timeZone: utc))
+        XCTAssertTrue(DocItemState.written(path: path, date: start).canShow)
+        XCTAssertTrue(DocItemState.outdated(path: path, date: start).canShow)
+        XCTAssertFalse(DocItemState.notHere(path: path, date: start).canShow)
+        XCTAssertFalse(DocItemState.missing.canShow)
+    }
 }

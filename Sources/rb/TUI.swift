@@ -183,6 +183,11 @@ final class RelayboxTUI {
     private var sharedProjects: Set<String> = []
     /// Where the backlog of the project shown on the right lies and what waits in it – nil for a private one.
     private var backlogStatus: BacklogStatus?
+    /// The documentation settings of the project shown on the right (nil: `doku.json` can't be read – then no
+    /// documentation line) and its item documentation files (nil: the project folder isn't on this machine) – read with
+    /// its items (RF-95).
+    private var docSettings: DocSettings?
+    private var docIndex: DocIndex?
     /// The end of `status.text` that stays whole when the line is too narrow (the keys of a question), see `say`.
     private var statusTail: String?
     /// The results shown in the bottom line after `status.text` (their short form); go with the message.
@@ -374,6 +379,8 @@ final class RelayboxTUI {
                         if saved { say(.ok, "\(targets.count) Vorhaben als Fertig markiert.") }
                     }
                 }
+            case .char("t"), .char("T"):
+                if let item = focusedItem { openDoc(item) } else { sayChooseItemFirst() }
             case .char("b"), .char("B"):
                 toggleRelease()
             case .char("/"): filterBeforeEdit = filterText; inputMode = .filter
@@ -670,6 +677,8 @@ final class RelayboxTUI {
                 if saved { say(.ok, "\(item.tag) als Fertig markiert.") }
             case .char("x"), .char("X"):
                 pendingDelete = [item]; overlay = .confirmDelete
+            case .char("t"), .char("T"):
+                openDoc(item)
             default: break
             }
         case .addCriterion:
@@ -716,6 +725,36 @@ final class RelayboxTUI {
     /// „Stand sichern“ (`rb park`) for the selected project, outside the cockpit.
     private func park() {
         runExternal { proj in _ = WorkflowCommands.park(ctx: ctx, project: proj?.name) }
+    }
+
+    // MARK: - Documentation (RF-95)
+
+    /// The state of `it`'s documentation in the project shown (nil: its settings can't be read).
+    private func docState(_ it: WorkItem) -> DocItemState? {
+        guard let settings = docSettings else { return nil }
+        return DocOverview.state(of: it, index: docIndex, settings: settings)
+    }
+
+    /// `t`: the documentation of `item` – shown like `rb doku zeigen` when it is here, else written like `rb doku <Nr>`
+    /// with its questions (outside the cockpit, back with Enter). Only on another machine so far: a hint, no AI.
+    private func openDoc(_ item: WorkItem) {
+        guard requireProject() != nil else { return }
+        guard let state = docState(item) else {
+            say(.error, "Die Doku-Einstellungen des Projekts lassen sich gerade nicht lesen.")
+            return
+        }
+        if case .notHere = state {
+            say(.hint, "Die Doku zu \(item.tag) liegt bisher nur auf einem anderen Rechner – erst Stand holen ([s]).")
+            return
+        }
+        runExternal { proj in
+            guard let proj else { return }
+            if state.canShow {
+                _ = DocCommands.run(ctx: ctx, call: .show(ref: item.tag), project: proj)
+            } else {
+                _ = DocCommands.run(ctx: ctx, call: .write(ref: item.tag, drive: nil, model: nil, fresh: false), project: proj)
+            }
+        }
     }
 
     private func saveForm(isEdit: Bool) {
@@ -1205,9 +1244,13 @@ final class RelayboxTUI {
             say(.hint, "Markierung aufgehoben (Projekt gewechselt).")
         }
         itemsProject = selectedProject?.name
-        guard let proj = selectedProject else { items = []; backlogStatus = nil; return }
+        guard let proj = selectedProject else { items = []; backlogStatus = nil; docSettings = nil; docIndex = nil; return }
         items = whilePoolLoads { ctx.pool.loadItems(project: proj.name) }.filter { !$0.isDiscarded }
         backlogStatus = sharedStatus(proj.name)
+        docSettings = whilePoolLoads { try? ctx.pool.loadDocSettings(project: proj.name) }
+        docIndex = docSettings.flatMap { settings in
+            DocCommands.folderHere(ctx, proj).map { DocIndex.read(kind: .vorhaben, projectDir: $0, settings: settings) }
+        }
         // the counter behind the project name follows at once (no reading of the other projects, no git)
         itemCounts[proj.name] = items.filter { $0.stage != .done }.count
         markedItemIDs.removeAll()
@@ -1298,7 +1341,7 @@ final class RelayboxTUI {
     /// Key bar of the item pane, most important first.
     private static let itemKeys = [
         "[↑↓] Wählen", "[Tab] Projekte", "[o] Details", "[n] Neu", "[f] Fertig", "[Enter] KI starten",
-        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design"
+        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design", "[t] Doku"
     ]
     /// Always at the right end of the key bar, whatever the width.
     private static let alwaysKeys = ["[?] Hilfe", "[q] Ende"]
@@ -1520,7 +1563,18 @@ final class RelayboxTUI {
                     let dienst = DienstState.of(it).badge.map { " [\($0.text)]" } ?? ""
                     let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(working)\(dienst)\(badge)\(waits)", sel)
                     let fg = it.isBug ? pal.err : (it.stage == .build ? pal.warn : (it.stage == .done ? pal.ok : pal.text))
-                    return "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")\(padPlain(txt, rightW))\(pal.reset)"
+                    let lead = "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")"
+                    // „Fertig“ with an outdated documentation: a dimmed „Doku alt“ behind it (RF-95)
+                    if it.stage == .done, case .outdated? = docState(it) {
+                        let mark = " Doku alt"
+                        let room = rightW - TerminalText.width(mark)
+                        if room >= 8 {
+                            let shown = TerminalText.width(TerminalText.line(txt)) <= room ? TerminalText.line(txt) : padPlain(txt, room)
+                            let rest = max(0, room - TerminalText.width(shown))
+                            return "\(lead)\(shown)\(pal.muted)\(mark)\(String(repeating: " ", count: rest))\(pal.reset)"
+                        }
+                    }
+                    return "\(lead)\(padPlain(txt, rightW))\(pal.reset)"
                 }
             }()
 
@@ -1682,6 +1736,7 @@ final class RelayboxTUI {
         "  a              Vorhaben ausarbeiten lassen",
         "  p              Von einer zweiten KI prüfen lassen",
         "  d              Design oder Bild (GPT, Gemini oder Claude Design)",
+        "  t              Doku ansehen oder schreiben lassen",
         "  R              Neue Fassung veröffentlichen",
         "Stand",
         "  s              Stand holen (rb sync)",
@@ -1702,6 +1757,7 @@ final class RelayboxTUI {
         "  [✓ KI]         geprüft",
         "  [✗ KI]         zurückgegeben",
         "  [? ungeprüft]  wartet auf Prüfung",
+        "  Doku alt       seit der Doku wurde weitergebaut (t)",
         "  [wartet]       noch nicht ins gemeinsame Backlog übertragen",
         "  [bei Name]     jemand anderes baut gerade daran",
         "  [freigegeben]  für den Relaybox-Dienst zum Bauen freigegeben",
@@ -1767,7 +1823,7 @@ final class RelayboxTUI {
 
     /// The fixed key lines under the scrollable part of the detail view.
     private static let detailKeys = [
-        "e Bearbeiten · g Bild anhängen · f Fertig · x Löschen",
+        "e Bearbeiten · g Bild anhängen · t Doku · f Fertig · x Löschen",
         "c Kriterium · Leer Abhaken · - Kriterium entfernen"
     ]
 
@@ -1888,6 +1944,10 @@ final class RelayboxTUI {
         case .rejected(let r, let s, let m): add("Zurückgegeben (\(ItemNote.withModel(r, m))): \(s)", pal.err, lead: "✗ ")
         case .unreviewed: add("Fertig gebaut – wartet auf Zweit-KI-Prüfung", pal.warn, lead: "? ")
         case .none: break
+        }
+        // the documentation in the project, as in `rb show` (RF-95)
+        if let state = docState(it), let line = state.line(tag: it.tag, documentable: DocOverview.isDocumentable(it)) {
+            if case .written = state { add(line, pal.muted) } else { add(line, pal.warn) }
         }
         if let me = workingMe(it), let line = it.workingLine(me: me) { add(line, pal.warn) }
         let dienst = DienstState.of(it)

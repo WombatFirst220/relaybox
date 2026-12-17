@@ -445,6 +445,10 @@ enum WorkflowCommands {
         case .unreviewed: UI.warn("Fertig gebaut – wartet auf Zweit-KI-Prüfung")
         case .none: break
         }
+        // the documentation in the project (RF-95)
+        if let (state, line) = DocCommands.stateLine(ctx: ctx, item: item) {
+            if case .written = state { UI.info(UI.t(line)) } else { UI.warn(UI.t(line)) }
+        }
         // the Relaybox-Dienst: released, building, built, failed
         let dienst = DienstState.of(item)
         if let summary = dienst.summary {

@@ -4,7 +4,8 @@
 # Meldung), Rückfragen (erste Doku, von Hand geändert, noch in Arbeit), eine Doku-KI, die etwas verändert, die Doku-KI
 # des Projekts, ansehen, Ordner und „wann“; die Doku nach bestandener Prüfung (fragen, immer, nie, scheitert,
 # zurückgegeben, gesperrt) und der Hinweis bei rb fertig; die Feature-Doku (ohne KI zusammengesetzt, aufgefrischt nach
-# einer Vorhaben-Doku und mit rb doku auffrischen, der Überblick von der Doku-KI mit rb doku F-Nr).
+# einer Vorhaben-Doku und mit rb doku auffrischen, der Überblick von der Doku-KI mit rb doku F-Nr); die Doku-Zeile in
+# rb show und der Hinweis auf die Feature-Doku im Backlog-Spiegel.
 #
 # Nutzung: scripts/pruefe-doku.sh [--rb <Pfad zu rb>] [--behalten]
 #   --rb        dieses rb nehmen (sonst: swift build --product rb, dann .build/debug/rb)
@@ -183,6 +184,9 @@ if head -1 "$DOC" | grep -q '^<!-- relaybox-doku: vorhaben='; then ok; else bad 
 if grep -q '^## Prüfergebnisse' "$DOC" && grep -q 'Messwerte sollen als Diagramm erscheinen.' "$DOC"; then ok; else bad "Aufbau der Datei"; fi
 rbin wetterstation show "$W1"
 expect_out "Doku geschrieben (Claude Code): docs/vorhaben/$W1-messwerte-als-diagramm.md"
+expect_out "Doku: docs/vorhaben/$W1-messwerte-als-diagramm.md ("
+rbin wetterstation show "$W2"
+expect_not_out "Doku:"
 
 step "zweites Schreiben ohne Änderung von Hand: keine Frage"
 rbin wetterstation doku "$W1"
@@ -317,6 +321,8 @@ rbin wetterstation doku
 expect_out "(Ordner: doku · "
 expect_out "nicht hier"
 expect_out "auf diesem Rechner nicht im Doku-Ordner"
+rbin wetterstation show "$W1"
+expect_out "– auf diesem Rechner noch nicht da (Stand holen)"
 rbin wetterstation doku ordner docs
 expect_exit 0
 expect_not_out "Die vorhandenen Dokus bleiben"
@@ -437,12 +443,17 @@ rbin wetterstation fertig "$P9"
 expect_exit 0
 expect_out "Doku fehlt noch: rb doku $P9"
 expect_nothing_ran
+rbin wetterstation show "$P9"
+expect_out "Doku: fehlt (rb doku $P9)"
 rbin wetterstation fertig "$P1"
 expect_not_out "Doku"
 rbin wetterstation claude "$P1"
 rbin wetterstation fertig "$P1"
 expect_out "Doku ist älter als der letzte Stand: rb doku $P1"
 expect_nothing_ran
+rbin wetterstation show "$P1"
+expect_out "Doku: veraltet – seit dem "
+expect_out "wurde weitergebaut (rb doku $P1)"
 
 # --- Feature-Doku (RF-94) --------------------------------------------------------------------------------------------
 
@@ -522,6 +533,9 @@ expect_exit 0
 expect_out "Feature-Doku F-1 aufgefrischt: docs/features/F-1-auswertung.md"
 if grep -qF "Das Feature wertet die Messwerte aus." "$FDOC"; then ok; else bad "Überblick ging beim Auffrischen verloren"; fi
 if grep -qF "2 dokumentiert" "$FDOC"; then ok; else bad "zweite Vorhaben-Doku fehlt in der Feature-Doku"; fi
+# der Backlog-Spiegel nennt die Feature-Doku (RF-95)
+if grep -qF "**F-1 · Auswertung** (0 offen) · Doku: docs/features/F-1-auswertung.md" "$PROJ/wetterstation/.relaybox/backlog.md"; then ok
+else bad "Backlog-Spiegel ohne Feature-Doku: $(grep -F 'F-1' "$PROJ/wetterstation/.relaybox/backlog.md")"; fi
 
 step "Feature-Doku von Hand geändert: bleibt"
 printf 'Von Hand ergänzt.\n' >> "$FDOC"

@@ -1883,10 +1883,20 @@ public final class TaskPool: Sendable {
 
         if !features.isEmpty {
             md += "\n## Features\n\n"
+            // where a feature's documentation lies in the project – so AI sessions find what is built already (RF-95);
+            // a doku.json that can't be read names no documentation rather than a wrong folder
+            let docSettings = try? loadDocSettings(project: project.name)
+            let docIndex = docSettings.map {
+                DocIndex.read(kind: .feature, projectDir: URL(fileURLWithPath: projectDir, isDirectory: true), settings: $0)
+            }
             for f in features {
                 let parts = items.filter { $0.featureID == f.id }
                 let tags = parts.map(\.tag).joined(separator: ", ")
-                md += "- **\(f.tag) · \(f.title)** (\(parts.count) offen\(tags.isEmpty ? "" : ": \(tags)"))\n"
+                var line = "- **\(f.tag) · \(f.title)** (\(parts.count) offen\(tags.isEmpty ? "" : ": \(tags)"))"
+                if let docSettings, let path = docIndex?.relativePath(of: f.id, kind: .feature, settings: docSettings) {
+                    line += " · Doku: \(path)"
+                }
+                md += line + "\n"
             }
         }
 

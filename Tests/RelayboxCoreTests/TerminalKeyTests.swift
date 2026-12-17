@@ -323,7 +323,7 @@ final class KeyBarTests: XCTestCase {
     /// The lists of the cockpit's item pane (`RelayboxTUI.itemKeys`, `alwaysKeys`).
     private let itemKeys = [
         "[↑↓] Wählen", "[Tab] Projekte", "[o] Details", "[n] Neu", "[f] Fertig", "[Enter] KI starten",
-        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design"
+        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design", "[t] Doku"
     ]
     private let right = ["[?] Hilfe", "[q] Ende"]
 

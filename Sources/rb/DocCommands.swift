@@ -395,6 +395,15 @@ enum DocCommands {
                 model: choice.model, source: choice.source, fresh: false, afterReview: true)
     }
 
+    /// The state of `item`'s documentation and its line for `rb show` and the cockpit's details (RF-95); nil without
+    /// a project, when the project's documentation settings can't be read, or when there is nothing to say.
+    static func stateLine(ctx: CLIContext, item: WorkItem) -> (DocItemState, String)? {
+        guard let name = item.project, let project = ctx.projects.first(where: { $0.name == name }),
+              let settings = try? ctx.pool.loadDocSettings(project: name) else { return nil }
+        let state = DocOverview.state(of: item, projectDir: folderHere(ctx, project), settings: settings)
+        return state.line(tag: item.tag, documentable: DocOverview.isDocumentable(item)).map { (state, $0) }
+    }
+
     /// After `rb fertig`: no AI – only, when the documentation is missing or older than the last state and the person
     /// didn't set `nie`, the grey line with the command.
     static func hintAfterDone(ctx: CLIContext, item: WorkItem) {

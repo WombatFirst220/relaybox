@@ -22,6 +22,30 @@ public enum DocItemState: Equatable, Sendable {
         case .written, .outdated: false
         }
     }
+
+    /// The line under the review badge in `rb show` and in the cockpit's details (RF-95): where the documentation lies
+    /// and from when, that it is outdated, that it lies only on another machine so far, or – for an item that is done
+    /// or reviewed (`documentable`) – that it is missing; nil otherwise (no line).
+    public func line(tag: String, documentable: Bool, timeZone: TimeZone = .current) -> String? {
+        switch self {
+        case .written(let path, let date):
+            return "Doku: \(path) (\(ItemDoc.day(date, timeZone: timeZone)))"
+        case .outdated(_, let date):
+            return "Doku: veraltet – seit dem \(ItemDoc.day(date, timeZone: timeZone)) wurde weitergebaut (rb doku \(tag))"
+        case .notHere(let path, _):
+            return "Doku: \(path) – auf diesem Rechner noch nicht da (Stand holen)"
+        case .missing:
+            return documentable ? "Doku: fehlt (rb doku \(tag))" : nil
+        }
+    }
+
+    /// The documentation file is in the project folder on this machine (written or outdated) – it can be shown.
+    public var canShow: Bool {
+        switch self {
+        case .written, .outdated: true
+        case .missing, .notHere: false
+        }
+    }
 }
 
 /// The documentation files of one kind in a project, by the ID in their first line (`DocPaths.existing` for many at
