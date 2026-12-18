@@ -1030,11 +1030,35 @@ Meldungen beim Übertragen (der Kern liefert `message` fürs Terminal und `appMe
 - **Abhängigkeiten:** RF-36 – RF-44.
 - **Stand (18.12.2026):** `continue-on-error` ist aus `ci.yml` entfernt, ebenso der Spike (`spike/windows/`, `windows-spike.yml`; Ergebnisse am Ende dieses Plans). Laufzeit des Jobs 17 min 25 s (Lauf 50232242197 zu `38bacd9`) und 17 min 40 s (Lauf 50239795075 zu `1a5dc68`, der erste mit Pflicht) – beide grün; der dritte grüne Lauf in Folge ist der zu diesem Eintrag. Beim Eigentümer: `test-windows` (mit den anderen Jobs) unter *Settings › Rules* als geforderte Prüfung für `main` eintragen – beschrieben in `docs/release.md` › Voraussetzungen.
 
-### RF-47 · Abnahme am echten Windows (gesperrt: Hauptsitzung mit dem Eigentümer)
+### RF-47 · Abnahme am echten Windows (erledigt am 18.12.2026)
 - **Priorität:** P1 · **Bereich:** Abnahme
 - **Soll:** Auf Windows 11 (VM genügt), je einmal in Windows Terminal + PowerShell 7, Windows Terminal + `cmd`, conhost + Windows PowerShell 5.1, Git Bash: Umlaute ein/aus; Größe ändern; mehrzeiligen Text einfügen; Strg-C; Fenster schließen, während das Cockpit läuft; KI-Sitzung starten und beenden (Konsole danach in Ordnung?); `rb pruefen` mit Strg-C abbrechen; `rb sync`/`rb park` gegen ein Wegwerf-Repo; Archivieren mit Papierkorb (dazu: Ordner mit einer offen gehaltenen Datei → kein Fenster, Meldung „blieb liegen“ mit Fehlercode, dank `FOF_NOERRORUI`; Ordner größer als der Papierkorb → erscheint die Frage vor dem endgültigen Löschen trotz `FOF_NOERRORUI`, und meldet `rb` nach „Ja“ „ist weg, aber nicht im Papierkorb“ statt „im Papierkorb“?); Bild aus der Zwischenablage; Platzhalter in einem Wegwerf-Ordner von kDrive und OneDrive und – soweit zur Hand – Dropbox, iCloud für Windows, Nextcloud, Box und Google Drive (virtuelles Laufwerk): je Dienst notieren, welche der drei Attribute gesetzt sind, welchen Anbieternamen `CfGetSyncRootInfoByPath` meldet, ob `rb` stehen bleibt, und ob der Explorer-Wortlaut aus RF-4a stimmt; SmartScreen-Verhalten des Pakets; README-Befehle einmal durchgespielt. Echte KI-CLIs nur mit Freigabe und nur im Wegwerf-Repo (`agy` erst nach Freigabe des Ordners dort).
 - **Abnahme:** Protokoll mit Befunden; Fehler werden Karten. **Erst danach erscheint die erste Windows-Fassung.**
 - **Abhängigkeiten:** RF-36 – RF-46.
+- **Protokoll (18.12.2026, Windows 11 Pro 26300 als VM, `rb` 1.0.1 aus dem CI-Paket des Branches, installiert mit `install-windows.ps1 -Quelle`):**
+
+  | Prüfung | Ergebnis |
+  |---|---|
+  | Installation per Skript, `rb` im Suchpfad | ✓ |
+  | Windows Terminal + PowerShell 7 · Windows Terminal + `cmd` · conhost + Windows PowerShell 5.1 · Git Bash: Cockpit, Umlaute, Größe ändern, mehrzeiliges Einfügen, Strg-C, Fenster schließen während das Cockpit läuft | ✓ in allen vier (Eigentümer an der Konsole); danach keine `rb`-Prozesse übrig |
+  | `rb park` / `rb sync` mit zwei Rechnern über ein Wegwerf-Repo, Ordner mit Leerzeichen, Umlaute im Titel | ✓; bei offenen Änderungen bricht `rb sync` mit „bitte erst mit `rb park` sichern“ ab |
+  | Archivieren mit Papierkorb (privates Wegwerf-Repo auf GitHub) | ✓ Ordner im Papierkorb, Repo archiviert und privat, `rb archiv` zeigt es; `rb reaktivieren` holt es zurück (auch wenn der Ordner noch liegt) |
+  | … mit offen gehaltener Datei | ✓ kein Fenster; „blieb liegen: … (Fehler 0x7c) – vielleicht hält ein anderes Programm eine Datei darin offen“ |
+  | … Ordner größer als der Papierkorb (Papierkorb auf 1 MB) | ✓ Windows fragt trotz `FOF_NOERRORUI`; nach „Ja“: „ist weg, aber nicht im Papierkorb“ |
+  | Bild aus der Zwischenablage | nicht geprüft |
+  | Platzhalter von Sync-Diensten, KI-Sitzung starten/beenden, `rb pruefen` mit Strg-C, SmartScreen | nicht geprüft – auf Wunsch des Eigentümers für diese Fassung ausgelassen; kommt in die Notizen zur Fassung |
+
+  **Befunde (keine blockiert die Fassung):** (1) Pfade erscheinen gemischt, z. B. `C:/rbprobe/A\relaybox-probe-win` – Anzeige vereinheitlichen (RF-47a). (2) `rb reaktivieren` bleibt ohne Ausgabe stehen, wenn die Standardeingabe eine offene Leitung ist (über SSH); mit `< NUL` läuft es sofort durch, an der Konsole tritt es nicht auf (RF-47b).
+
+### RF-47a · Windows: Pfade in Meldungen einheitlich mit `\`
+- **Priorität:** P3 · **Bereich:** Windows
+- **Soll:** Wo `rb` Projekt- und Pool-Pfade zeigt (Archivieren, Reaktivieren, `rb projekt add`, `rb pool`), unter Windows durchgehend `\` – nie `C:/…\…` gemischt.
+- **Abnahme:** Test für die Anzeige; Blick in die Ausgabe unter Windows.
+
+### RF-47b · `rb reaktivieren` hängt bei offener Standardeingabe
+- **Priorität:** P3 · **Bereich:** Windows
+- **Soll:** Herausfinden, welcher Schritt die Standardeingabe liest (Kindprozess erbt sie?) und Kindprozessen unter Windows `NUL` als Eingabe geben, wo keine Eingabe gebraucht wird.
+- **Abnahme:** `ssh <windows> rb reaktivieren <Projekt>` läuft ohne `< NUL` durch.
 
 ### RF-70 · Stapel C veröffentlichen (mit Freigabe; erst nach RF-47)
 - **Priorität:** P2 · **Bereich:** Release
