@@ -156,7 +156,8 @@ extension DienstRun {
             }
             next.attempt += 1
         case .hochladen?:
-            if let built = rebuilt(project: project, item: item, record: record, journal: journal) {
+            // past the documenting step: its commit (or why it is missing) counts as it did before the interruption
+            if let built = rebuilt(project: project, item: item, record: record, journal: journal, afterDocumenting: true) {
                 let claim = DienstQueue.Claim(project: project, item: item, drive: built.drive,
                                               model: record.buildModel.flatMap(ModelName.init), record: record)
                 beginRun(claim)
@@ -200,12 +201,15 @@ extension DienstRun {
         item.notes.last { if case .dienst(.start, dienst) = $0.kind { return true } else { return false } }
     }
 
-    /// The build of a run that stood in `hochladen`, from its journal and run file – nil when something is missing.
-    func rebuilt(project: String, item: WorkItem, record: DienstRunRecord, journal: DienstRunJournal?) -> Built? {
+    /// The build of a run that stood in `hochladen` or `dokumentieren`, from its journal and run file – nil when
+    /// something is missing. `afterDocumenting` (`hochladen`): the head is the documentation commit when there is one,
+    /// and a documentation that failed is missing again in the proposal; otherwise the head is the reviewed commit.
+    func rebuilt(project: String, item: WorkItem, record: DienstRunRecord, journal: DienstRunJournal?,
+                 afterDocumenting: Bool = false) -> Built? {
         guard let journal, let folder = workFolder(project: project),
               let drive = record.buildDrive.flatMap(DriveKind.fromCLI) ?? DriveKind.fromCLI(journal.entry.bauKI),
               let base = journal.entry.basis, let baseCommit = journal.entry.basisCommit,
-              let branch = record.branch ?? journal.entry.zweig, let head = journal.entry.commit,
+              let branch = record.branch ?? journal.entry.zweig, let reviewed = journal.entry.commit,
               let remote = pool.loadProjects().first(where: { $0.name == project })?.remote else { return nil }
         let review: Review
         let reviewer = (record.reviewDrive ?? journal.entry.pruefKI).flatMap(DriveKind.fromCLI)
@@ -214,10 +218,13 @@ extension DienstRun {
         case ("zurückgegeben"?, let reviewer?): review = .rejected(reviewer: reviewer, summary: journal.entry.pruefSatz ?? "")
         default: review = .unreviewed(journal.entry.fehler ?? "")
         }
-        return Built(project: project, item: item, drive: drive, remote: remote, folder: folder.path, base: base,
-                     baseCommit: baseCommit, branch: branch, head: head,
-                     answer: BuildPrompt.Result(folder: journal.entry.ordner, done: journal.entry.fertig, open: journal.entry.offen),
-                     record: record, journal: journal.folder, review: review, rounds: journal.entry.runde ?? 0)
+        var built = Built(project: project, item: item, drive: drive, remote: remote, folder: folder.path, base: base,
+                          baseCommit: baseCommit, branch: branch,
+                          head: afterDocumenting ? (journal.entry.dokuCommit ?? reviewed) : reviewed,
+                          answer: BuildPrompt.Result(folder: journal.entry.ordner, done: journal.entry.fertig, open: journal.entry.offen),
+                          record: record, journal: journal.folder, review: review, rounds: journal.entry.runde ?? 0)
+        if afterDocumenting { built.docMissing = journal.entry.dokuFehler }
+        return built
     }
 
     /// A run that stood in `ausliefern`: never repeated. The closing note (the branch is on the server), then

@@ -2132,6 +2132,49 @@ extension DienstRunTests {
         XCTAssertNil(try runRecord(claim))
     }
 
+    func testAnInterruptedUploadAfterTheDocumentationUploadsAndDeploysItsCommit() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        deployCommand("git rev-parse HEAD > '\(deployMarker.path)'")
+        let claim = try claimed("Regenmesser")
+        try switchDeploy(true)
+        let local = try built(deployRunner().buildAndReview(claim))
+        guard case .proceed(let documented) = deployRunner().document(local, claim: claim) else { return XCTFail("documented") }
+        XCTAssertNotEqual(documented.head, local.head, "the documentation commit")
+        // the dienst ends before the upload
+        var record = try XCTUnwrap(try runRecord(claim))
+        record.phaseValue = DienstRunRecord.Phase.hochladen.rawValue
+        try pool.writeDienstRun(record, project: "wetterstation")
+
+        let result = try built(XCTUnwrap(deployRunner().resume(project: "wetterstation", record: record)))
+        XCTAssertEqual(result.head, documented.head)
+        XCTAssertEqual(serverBranch(local.branch), documented.head)
+        XCTAssertEqual(notes(claim).last, DienstMarker.delivered(
+            dienst: "bauserver", "Ausgeliefert vom Zweig \(local.branch) (noch nicht übernommen)."))
+        XCTAssertEqual(try String(contentsOf: deployMarker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                       documented.head, "deployed from the documentation commit")
+        XCTAssertEqual(docCalls().count, 1, "not documented again")
+    }
+
+    func testAnInterruptedUploadAfterAFailedDocumentationStillSaysItIsMissing() throws {
+        try useGitHubAddress()
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_DOKU_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        let local = try built(runner().buildAndReview(claim))
+        guard case .proceed(let documented) = runner().document(local, claim: claim) else { return XCTFail("documented") }
+        let sentence = try XCTUnwrap(documented.docMissing)
+        var record = try XCTUnwrap(try runRecord(claim))
+        record.phaseValue = DienstRunRecord.Phase.hochladen.rawValue
+        try pool.writeDienstRun(record, project: "wetterstation")
+
+        let result = try built(XCTUnwrap(runner().resume(project: "wetterstation", record: record)))
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(result.head, local.head)
+        XCTAssertEqual(result.docMissing, sentence)
+        let body = try String(contentsOf: URL(fileURLWithPath: aiLog.path + ".pr-rumpf"), encoding: .utf8)
+        XCTAssertTrue(body.contains("Doku fehlt: \(sentence)"), body)
+    }
+
     func testTheProposalSaysWhenTheDocumentationIsMissing() {
         let item = WorkItem(title: "Regenmesser")
         let body = DienstRun.proposalBody(item: item, dienst: "bauserver", drive: .claude, model: nil, reviewer: .codex,

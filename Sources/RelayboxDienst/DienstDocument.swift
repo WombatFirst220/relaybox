@@ -42,6 +42,11 @@ extension DienstRun {
                                    versuch: built.record.attempt, begonnen: clock(), phase: "", schritte: [], notizen: []))
         var record = built.record
         journal.begin(DienstRunRecord.Phase.dokumentieren.rawValue, at: clock())
+        // taken up again: what an earlier try of this step left counts no more
+        journal.update {
+            $0.dokuCommit = nil
+            $0.dokuFehler = nil
+        }
         record.phaseValue = DienstRunRecord.Phase.dokumentieren.rawValue
         record.heartbeat = clock()
         var done = built
