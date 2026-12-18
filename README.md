@@ -551,9 +551,12 @@ Wartet `rb` länger als zwei Sekunden auf den Pool, sagt es das. Was gerade nur 
 (Zeile „Verfügbarkeit“); `rb status` nennt es je Projekt. Für den Moment lässt `rb pool laden` die fehlenden Dateien
 einmal laden (Nextcloud unter Linux geht nur über das Nextcloud-Programm) – dauerhaft hilft nur die Einstellung oben.
 
-Die Menü-Wortlaute von kDrive und iCloud Drive unter macOS und von Dropbox stammen aus den deutschen Texten der
-Hersteller; die übrigen sind aus deren englischer Hilfe übertragen und noch nicht am echten Dienst nachgesehen –
-heißt der Eintrag bei dir etwas anders, ist der sinngemäß gleiche gemeint.
+**Am echten Dienst geprüft** (18.12.2026, macOS 27, je ein Wegwerf-Ordner, der im Finder auf „nur online“ gestellt
+war): **iCloud Drive**, **OneDrive** und **kDrive** (Lite Sync) – erkannt als der richtige Dienst, `rb status`, `rb pool`
+und `rb neu` melden es in unter 0,1 s und laden nichts, die Mac-App zeigt den Hinweis, die Menü-Wortlaute im Finder
+stimmen. `rb pool laden` lädt bei iCloud Drive und OneDrive. Dropbox, Google Drive, Box, Nextcloud und ownCloud: nicht
+am echten Dienst geprüft – es gilt die Zeitgrenze; ihre Wortlaute sind aus den Texten der Hersteller übertragen. Heißt
+der Eintrag bei dir etwas anders, ist der sinngemäß gleiche gemeint.
 
 **Aktualisieren:** macOS – neue ZIP von den Releases; Linux – `git pull && ./scripts/install-linux.sh`; Windows – das
 Installationsskript erneut ausführen. Ob es eine neuere Fassung gibt, zeigt `rb update`. **Entfernen:** App in den
