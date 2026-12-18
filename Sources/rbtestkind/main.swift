@@ -62,20 +62,56 @@ func flood(_ handle: FileHandle, _ count: Int) {
     }
 }
 
+#if os(Windows)
+/// One argument for a Windows command line, quoted the way the C runtime splits it again.
+func quotedForWindows(_ argument: String) -> String {
+    guard argument.isEmpty || argument.contains(where: { " \t\"".contains($0) }) else { return argument }
+    var quoted = "\""
+    var backslashes = 0
+    for character in argument {
+        if character == "\\" {
+            backslashes += 1
+            continue
+        }
+        if character == "\"" {
+            quoted += String(repeating: "\\", count: backslashes * 2 + 1)
+        } else {
+            quoted += String(repeating: "\\", count: backslashes)
+        }
+        backslashes = 0
+        quoted.append(character)
+    }
+    return quoted + String(repeating: "\\", count: backslashes * 2) + "\""
+}
+#endif
+
 /// Starts this program again with `childArguments`, sharing stdout and stderr. POSIX: with `posix_spawn` itself, so the
-/// grandchild stays in this process's group – Foundation would give it a group of its own. Returns a way to wait for it.
+/// grandchild stays in this process's group – Foundation would give it a group of its own. Windows: with
+/// `CreateProcessW` itself and this process's standard handles – Foundation's `Process` would give the grandchild `NUL`
+/// instead, and its manager thread waits for the grandchild, so `verlasse` wouldn't end at once. Returns a way to wait
+/// for it.
 func startSelf(_ childArguments: [String]) -> () -> Void {
     let me = Bundle.main.executablePath ?? CommandLine.arguments[0]
     #if os(Windows)
-    let child = Process()
-    child.executableURL = URL(fileURLWithPath: me)
-    child.arguments = childArguments
-    do {
-        try child.run()
-    } catch {
-        fail("konnte mich nicht selbst starten: \(error.localizedDescription)")
+    var startup = STARTUPINFOW()
+    startup.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+    startup.dwFlags = DWORD(STARTF_USESTDHANDLES)
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE)
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE)
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE)
+    for handle in [startup.hStdInput, startup.hStdOutput, startup.hStdError] {
+        if let handle, handle != INVALID_HANDLE_VALUE {
+            _ = SetHandleInformation(handle, DWORD(HANDLE_FLAG_INHERIT), DWORD(HANDLE_FLAG_INHERIT))
+        }
     }
-    return { child.waitUntilExit() }
+    var info = PROCESS_INFORMATION()
+    var commandLine = Array(([me] + childArguments).map(quotedForWindows).joined(separator: " ").utf16) + [0]
+    guard CreateProcessW(nil, &commandLine, nil, nil, true, 0, nil, nil, &startup, &info) else {
+        fail("konnte mich nicht selbst starten (\(GetLastError()))")
+    }
+    CloseHandle(info.hThread)
+    let process = info.hProcess
+    return { _ = WaitForSingleObject(process, INFINITE) }
     #else
     let argv: [UnsafeMutablePointer<CChar>?] = ([me] + childArguments).map { strdup($0) } + [nil]
     let envp: [UnsafeMutablePointer<CChar>?] = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
