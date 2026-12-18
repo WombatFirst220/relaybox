@@ -36,7 +36,8 @@ enum ProcessControl {
     /// program stops with a trap (exit code 29, from 0xC000001D). An opened handle is made inheritable by `run()`.
     static func nullDevice() -> FileHandle {
         #if os(Windows)
-        return FileHandle(forUpdatingAtPath: "NUL") ?? FileHandle.nullDevice
+        // opened the way Foundation opens it itself (a plain path, never `\\?\` – there `NUL` would be no device)
+        return (try? FileHandle(forUpdating: URL(fileURLWithPath: "NUL", isDirectory: false))) ?? FileHandle.nullDevice
         #else
         return FileHandle.nullDevice
         #endif
