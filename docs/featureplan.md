@@ -1923,6 +1923,7 @@ Eine Fassung ohne Stapel F zeigt beide als gewöhnlichen Text; Notizen überlebe
 - **Tests:** App hat keine Tests – Zustand und Texte liegen im Kern (RF-88 – RF-90).
 - **Abnahme:** App-Build; Fensterbilder hell/dunkel für die drei Startwerte und das Blatt; `RELAYBOX_DEBUG_BEDIENHILFEN=1` ohne „OHNE NAMEN“.
 - **Abhängigkeiten:** RF-92, RF-94. Nach RF-82 (gleiche Dateien).
+- **Umgesetzt mit Abweichung (Soll 2):** Das Board kennt keine Feature-Gruppen – es gibt keinen Kopf, in den das Menü passt. „Feature-Doku öffnen“ und „Überblick schreiben lassen“ stehen deshalb im Inspektor jedes Vorhabens, das zu einem Feature gehört, unter seiner Doku-Zeile. Ein Feature ohne Vorhaben ist dort nicht erreichbar; es hat aber auch keine Doku (RF-94: kein Vorhaben → keine Datei, kein Überblick).
 
 ### RF-97 · Dienst: Doku als Schritt nach bestandener Prüfung
 - **Priorität:** P2 · **Bereich:** Dienst · **letzte Umsetzungskarte von Stapel F** (nach RF-94; Voraussetzung: Stapel D ist gebaut) – erscheint mit RF-100. Wird F vor D gebaut, folgt diese Karte nach RF-58c und erscheint mit RF-71.

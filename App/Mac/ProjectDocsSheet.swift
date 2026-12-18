@@ -80,7 +80,9 @@ struct ProjectDocsSheet: View {
         .frame(width: 520)
         .task {
             let setting = await store.docFolderSetting(project: project)
-            folder = setting.folder
+            // an unusable stored folder leaves the field empty: only what is typed there replaces it, never the
+            // placeholder by itself (with a shared backlog the folder holds for everyone)
+            folder = setting.problem == DocAppText.storedFolderInvalid ? "" : setting.folder
             storedFolder = setting.folder
             readable = setting.readable
             loadProblem = setting.problem
@@ -93,16 +95,21 @@ struct ProjectDocsSheet: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Saves the folder when it changed and is valid. False: it can't be saved (the sentence is shown).
+    /// Saves the folder when it changed and is valid. False: it can't be saved (the sentence is shown). Over an
+    /// unusable stored folder only a folder typed into the field is saved – an empty field saves nothing then.
     @discardableResult
     private func saveFolder() async -> Bool {
         guard let stored = storedFolder, readable else { return true }
+        let replacesInvalid = loadProblem == DocAppText.storedFolderInvalid
         var text = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        // an emptied field means what its placeholder says
-        if text.isEmpty { text = DocPaths.defaultFolder }
+        if text.isEmpty {
+            if replacesInvalid { return true }
+            // an emptied field means what its placeholder says
+            text = DocPaths.defaultFolder
+        }
         if DocPaths.folderProblem(text) != nil { return false }
         let wanted = DocPaths.normalizedFolder(text)
-        guard wanted != stored || loadProblem == DocAppText.storedFolderInvalid else { return true }
+        guard wanted != stored || replacesInvalid else { return true }
         guard let result = await store.saveDocFolder(text, project: project) else { return true }
         if result.ok {
             storedFolder = wanted
