@@ -339,6 +339,42 @@ final class FeatureDocTests: XCTestCase {
                                  })
     }
 
+    func testThePromptStaysWithinWhatOneArgumentMayCarry() throws {
+        // 12 items, each with a doc of almost 20 000 characters (with umlauts: two bytes each in UTF-8)
+        let many = (1...12).map { item(20 + $0, "Teil \($0)", stage: .done) }
+        var docs: [String: FeatureDoc.ItemFile] = [:]
+        for (index, member) in many.enumerated() {
+            let long = String(repeating: "Größe ändern. ", count: 1_400)
+            docs[member.id] = FeatureDoc.ItemFile(path: "docs/vorhaben/\(member.tag).md",
+                                                  text: "<!-- kopf -->\n## Ziel\nZiel \(index).\n\(long)")
+        }
+        // a short one keeps all of it
+        let short = item(40, "Kurz", stage: .done)
+        docs[short.id] = FeatureDoc.ItemFile(path: "docs/vorhaben/V-40.md", text: "<!-- kopf -->\n## Ziel\nNur kurz.")
+        let all = many + [short]
+        for style in [PathStyle.posix, .windows] {
+            let material = FeatureDocPrompt.materialText(feature: feature, items: all, docs: docs, style: style)
+            XCTAssertLessThanOrEqual(DocPrompt.promptSize(material, style: style), DocPrompt.materialBudget(style: style))
+            XCTAssertTrue(material.contains("Doku zu V-40 (docs/vorhaben/V-40.md):\n## Ziel\nNur kurz."), "\(style)")
+            for (index, member) in many.enumerated() {
+                XCTAssertTrue(material.contains("Doku zu \(member.tag)"), "every doc has its part")
+                XCTAssertTrue(material.contains("Ziel \(index)."), "each is shortened from its end")
+            }
+            let prompt = FeatureDocPrompt.text(feature: feature, items: all, docs: docs, style: style)
+            XCTAssertTrue(prompt.hasSuffix(DocPrompt.materialEnd))
+        }
+        // the whole command line fits Windows
+        let prompt = FeatureDocPrompt.text(feature: feature, items: all, docs: docs, style: .windows)
+        let args = try XCTUnwrap(AIRunner.readOnlyArguments(for: .claude, prompt: prompt, model: nil, timeout: 600))
+        let tool = AIRunner.FoundTool(path: "C:\\Programme\\claude\\claude.exe", kind: .executable)
+        guard case .start = AIRunner.launchDecision(tool: tool, arguments: args, hasFreeText: true, style: .windows) else {
+            return XCTFail("refused")
+        }
+        // a few small docs stay as they are
+        let few = FeatureDocPrompt.materialText(feature: feature, items: [short], docs: docs, style: .windows)
+        XCTAssertFalse(few.contains("…"))
+    }
+
     func testFeatureWithoutDocumentedItemRunsNoAI() throws {
         try gitRepo()
         let fake = FakeAI()
