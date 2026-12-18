@@ -249,7 +249,10 @@ final class DocOverviewTests: XCTestCase {
         XCTAssertEqual(DocOverview.skippedLine(reason: "Claude Code ist auf diesem Rechner nicht installiert.", tag: "V-12"),
                        "Doku übersprungen: Claude Code ist auf diesem Rechner nicht installiert. Später: rb doku V-12")
         XCTAssertEqual(DocOverview.doneHint(state: .missing, tag: "V-12"), "Doku fehlt noch: rb doku V-12")
-        XCTAssertEqual(DocOverview.doneHint(state: .notHere(path: "x", date: start), tag: "V-12"), "Doku fehlt noch: rb doku V-12")
+        XCTAssertEqual(DocOverview.doneHint(state: .notHere(path: "x", date: start), tag: "V-12"),
+                       "Doku liegt bisher nur auf einem anderen Rechner – erst Stand holen: rb sync")
+        XCTAssertNil(DocOverview.doneHint(state: .notHere(path: "x", date: start), tag: "V-12", projectHere: false),
+                     "the project folder isn't here: written elsewhere, nothing to do here")
         XCTAssertEqual(DocOverview.doneHint(state: .outdated(path: "x", date: start), tag: "V-12"),
                        "Doku ist älter als der letzte Stand: rb doku V-12")
         XCTAssertNil(DocOverview.doneHint(state: .written(path: "x", date: start), tag: "V-12"))
@@ -279,6 +282,9 @@ final class DocOverviewTests: XCTestCase {
         XCTAssertEqual(DocItemState.missing.line(tag: "V-12", documentable: true, timeZone: utc), "Doku: fehlt (rb doku V-12)")
         XCTAssertEqual(DocItemState.notHere(path: path, date: start).line(tag: "V-12", documentable: true, timeZone: utc),
                        "Doku: docs/vorhaben/V-12-messwerte-als-diagramm.md – auf diesem Rechner noch nicht da (Stand holen)")
+        XCTAssertEqual(DocItemState.notHere(path: path, date: start).line(tag: "V-12", documentable: true, projectHere: false,
+                                                                          timeZone: utc),
+                       "Doku: docs/vorhaben/V-12-messwerte-als-diagramm.md – der Projektordner ist nicht auf diesem Rechner")
         // an item still being built without documentation: no line
         XCTAssertNil(DocItemState.missing.line(tag: "V-12", documentable: false, timeZone: utc))
         // but a documentation written while it was still being built is named
@@ -299,6 +305,8 @@ final class DocOverviewTests: XCTestCase {
         XCTAssertEqual(DocAppText.state(.missing, timeZone: utc), "Noch keine")
         XCTAssertEqual(DocAppText.state(.notHere(path: path, date: day), timeZone: utc),
                        "Am 16.12.2026 auf einem anderen Rechner geschrieben – hier noch nicht da (erst „Stand holen“)")
+        XCTAssertEqual(DocAppText.state(.notHere(path: path, date: day), projectHere: false, timeZone: utc),
+                       "Am 16.12.2026 geschrieben – das Projekt liegt nicht auf diesem Mac")
         XCTAssertEqual(DocAppText.writeButton(.written(path: path, date: day)), "Neu schreiben lassen")
         XCTAssertEqual(DocAppText.writeButton(.outdated(path: path, date: day)), "Neu schreiben lassen")
         XCTAssertEqual(DocAppText.writeButton(.missing), "Schreiben lassen")

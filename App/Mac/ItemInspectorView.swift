@@ -343,7 +343,7 @@ struct ItemInspectorView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("DOKU").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text(look.map { DocAppText.state($0.state) } ?? "…")
+                Text(look.map { DocAppText.state($0.state, projectHere: local) } ?? "…")
                     .font(.caption)
                     .foregroundStyle(look.map(Self.docColor) ?? .secondary)
                     .fixedSize(horizontal: false, vertical: true)

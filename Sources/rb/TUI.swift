@@ -744,7 +744,8 @@ final class RelayboxTUI {
             return
         }
         if case .notHere = state {
-            say(.hint, "Die Doku zu \(item.tag) liegt bisher nur auf einem anderen Rechner – erst Stand holen ([s]).")
+            say(.hint, docIndex == nil ? "\(item.tag): Das Projekt liegt nicht auf diesem Rechner – hier keine Doku."
+                                       : "Die Doku zu \(item.tag) liegt bisher nur auf einem anderen Rechner – erst Stand holen ([s]).")
             return
         }
         runExternal { proj in
@@ -1724,7 +1725,7 @@ final class RelayboxTUI {
         "  n              Neu: Idee, Bug oder Feature",
         "  o  (i)         Details ansehen",
         "                 dort: e Bearbeiten · c Kriterium · g Bild anhängen",
-        "                 Leer Abhaken · - Kriterium entfernen",
+        "                 Leer Abhaken · - Kriterium entfernen · t Doku",
         "  f              Als Fertig markieren",
         "  x              Löschen (mit Rückfrage)",
         "  b              Zum Bauen freigeben / zurücknehmen (Relaybox-Dienst)",
@@ -1946,7 +1947,8 @@ final class RelayboxTUI {
         case .none: break
         }
         // the documentation in the project, as in `rb show` (RF-95)
-        if let state = docState(it), let line = state.line(tag: it.tag, documentable: DocOverview.isDocumentable(it)) {
+        if let state = docState(it),
+           let line = state.line(tag: it.tag, documentable: DocOverview.isDocumentable(it), projectHere: docIndex != nil) {
             if case .written = state { add(line, pal.muted) } else { add(line, pal.warn) }
         }
         if let me = workingMe(it), let line = it.workingLine(me: me) { add(line, pal.warn) }

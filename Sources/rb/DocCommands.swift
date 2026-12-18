@@ -398,8 +398,9 @@ enum DocCommands {
     static func stateLine(ctx: CLIContext, item: WorkItem) -> (DocItemState, String)? {
         guard let name = item.project, let project = ctx.projects.first(where: { $0.name == name }),
               let settings = try? ctx.pool.loadDocSettings(project: name) else { return nil }
-        let state = DocOverview.state(of: item, projectDir: folderHere(ctx, project), settings: settings)
-        return state.line(tag: item.tag, documentable: DocOverview.isDocumentable(item)).map { (state, $0) }
+        let dir = folderHere(ctx, project)
+        let state = DocOverview.state(of: item, projectDir: dir, settings: settings)
+        return state.line(tag: item.tag, documentable: DocOverview.isDocumentable(item), projectHere: dir != nil).map { (state, $0) }
     }
 
     /// After `rb fertig`: no AI – only, when the documentation is missing or older than the last state and the person
@@ -407,8 +408,9 @@ enum DocCommands {
     static func hintAfterDone(ctx: CLIContext, item: WorkItem) {
         guard let name = item.project, let project = ctx.projects.first(where: { $0.name == name }),
               let settings = try? ctx.pool.loadDocSettings(project: name), settings.when != .nie else { return }
-        let state = DocOverview.state(of: item, projectDir: folderHere(ctx, project), settings: settings)
-        if let line = DocOverview.doneHint(state: state, tag: item.tag) { dimLine(line) }
+        let dir = folderHere(ctx, project)
+        let state = DocOverview.state(of: item, projectDir: dir, settings: settings)
+        if let line = DocOverview.doneHint(state: state, tag: item.tag, projectHere: dir != nil) { dimLine(line) }
     }
 
     // MARK: - rb doku zeigen | ordner | wann

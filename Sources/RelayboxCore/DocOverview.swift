@@ -25,15 +25,17 @@ public enum DocItemState: Equatable, Sendable {
 
     /// The line under the review badge in `rb show` and in the cockpit's details (RF-95): where the documentation lies
     /// and from when, that it is outdated, that it lies only on another machine so far, or – for an item that is done
-    /// or reviewed (`documentable`) – that it is missing; nil otherwise (no line).
-    public func line(tag: String, documentable: Bool, timeZone: TimeZone = .current) -> String? {
+    /// or reviewed (`documentable`) – that it is missing; nil otherwise (no line). `projectHere` false: the project
+    /// folder itself isn't on this machine – then a noted documentation says so instead of „Stand holen“.
+    public func line(tag: String, documentable: Bool, projectHere: Bool = true, timeZone: TimeZone = .current) -> String? {
         switch self {
         case .written(let path, let date):
             return "Doku: \(path) (\(ItemDoc.day(date, timeZone: timeZone)))"
         case .outdated(_, let date):
             return "Doku: veraltet – seit dem \(ItemDoc.day(date, timeZone: timeZone)) wurde weitergebaut (rb doku \(tag))"
         case .notHere(let path, _):
-            return "Doku: \(path) – auf diesem Rechner noch nicht da (Stand holen)"
+            return projectHere ? "Doku: \(path) – auf diesem Rechner noch nicht da (Stand holen)"
+                : "Doku: \(path) – der Projektordner ist nicht auf diesem Rechner"
         case .missing:
             return documentable ? "Doku: fehlt (rb doku \(tag))" : nil
         }
@@ -316,10 +318,12 @@ public enum DocOverview {
         "Doku übersprungen: \(withoutFinalStop(reason)). Später: rb doku \(tag)"
     }
 
-    /// The grey line after `rb fertig` when the documentation is missing or older than the last state; nil otherwise.
-    public static func doneHint(state: DocItemState, tag: String) -> String? {
+    /// The grey line after `rb fertig` when the documentation is missing, older than the last state or so far only on
+    /// another machine (`projectHere` false: the project folder isn't here at all – nothing to say then); nil otherwise.
+    public static func doneHint(state: DocItemState, tag: String, projectHere: Bool = true) -> String? {
         switch state {
-        case .missing, .notHere: "Doku fehlt noch: rb doku \(tag)"
+        case .missing: "Doku fehlt noch: rb doku \(tag)"
+        case .notHere: projectHere ? "Doku liegt bisher nur auf einem anderen Rechner – erst Stand holen: rb sync" : nil
         case .outdated: "Doku ist älter als der letzte Stand: rb doku \(tag)"
         case .written: nil
         }
@@ -378,14 +382,16 @@ public enum DocOverview {
 /// at the item's feature. The app has no tests of its own: its words live here. No `rb` commands in them – the app
 /// starts `rb doku` itself (visibly in the Terminal) and has its own buttons.
 public enum DocAppText {
-    /// The state beside „Doku“ in the inspector.
-    public static func state(_ state: DocItemState, timeZone: TimeZone = .current) -> String {
+    /// The state beside „Doku“ in the inspector. `projectHere` false: the project folder isn't on this Mac.
+    public static func state(_ state: DocItemState, projectHere: Bool = true, timeZone: TimeZone = .current) -> String {
         switch state {
         case .written(_, let date): "Geschrieben am \(ItemDoc.day(date, timeZone: timeZone))"
         case .outdated: "Veraltet – seitdem wurde weitergebaut"
         case .missing: "Noch keine"
         case .notHere(_, let date):
-            "Am \(ItemDoc.day(date, timeZone: timeZone)) auf einem anderen Rechner geschrieben – hier noch nicht da (erst „Stand holen“)"
+            projectHere
+                ? "Am \(ItemDoc.day(date, timeZone: timeZone)) auf einem anderen Rechner geschrieben – hier noch nicht da (erst „Stand holen“)"
+                : "Am \(ItemDoc.day(date, timeZone: timeZone)) geschrieben – das Projekt liegt nicht auf diesem Mac"
         }
     }
 
