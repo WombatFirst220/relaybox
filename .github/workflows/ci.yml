@@ -4,7 +4,7 @@ on:
   push:
     # umsetzung/…, technik/…: the work branches of the feature plan – so the Windows job runs before anything reaches main
     branches: [main, "umsetzung/**", "technik/**"]
-    # a release tag: its run of test-windows packs the rb-windows-x64.zip that goes onto the release (docs/release.md)
+    # a release tag: its run of test-windows packs the Relaybox-windows-x64.zip that goes onto the release (docs/release.md)
     tags: ["v*"]
   pull_request:
 
@@ -151,22 +151,22 @@ jobs:
         shell: pwsh
         run: ./scripts/rauchtest-windows.ps1 -Rb .build/debug/rb.exe
       # The package (RF-44): rb.exe with the DLLs of the Swift runtime, LICENSE and HINWEISE-Swift-Laufzeit.txt in a
-      # folder Relaybox\, packed as rb-windows-x64.zip. Packed also after red tests (to look at), uploaded as artifact
+      # folder Relaybox\, packed as Relaybox-windows-x64.zip. Packed also after red tests (to look at), uploaded as artifact
       # only after a fully green job (last step).
       - name: Build rb (release)
         if: ${{ !cancelled() }}
         run: swift build -c release --product rb
-      - name: Pack rb-windows-x64.zip
+      - name: Pack Relaybox-windows-x64.zip
         if: ${{ !cancelled() }}
         shell: pwsh
-        run: ./scripts/paket-windows.ps1 -Rb .build/release/rb.exe -Ziel "$env:RUNNER_TEMP/paket/rb-windows-x64.zip" -Streng
+        run: ./scripts/paket-windows.ps1 -Rb .build/release/rb.exe -Ziel "$env:RUNNER_TEMP/paket/Relaybox-windows-x64.zip" -Streng
       # unpacked into an empty folder, with nothing but System32 in PATH: rb.exe starts from its own folder alone
       - name: Package smoke test
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'paket-rauchtest'
-          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/paket/rb-windows-x64.zip" -DestinationPath $dir
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/paket/Relaybox-windows-x64.zip" -DestinationPath $dir
           Get-ChildItem -LiteralPath (Join-Path $dir 'Relaybox') | Format-Table Name, Length
           $env:Path = Join-Path $env:SystemRoot 'System32'
           $out = (& (Join-Path $dir 'Relaybox\rb.exe') --version | Out-String).Trim()
@@ -180,7 +180,7 @@ jobs:
       - name: Install script with the package
         if: ${{ !cancelled() }}
         shell: powershell
-        run: ./scripts/install-windows.ps1 -Quelle "$env:RUNNER_TEMP/paket/rb-windows-x64.zip"
+        run: ./scripts/install-windows.ps1 -Quelle "$env:RUNNER_TEMP/paket/Relaybox-windows-x64.zip"
       # „a new shell“: the search path as a newly opened terminal gets it – System32 plus the user's PATH from the
       # registry (a step of the runner would still have the old one)
       - name: rb from the user's PATH in a new shell
@@ -197,6 +197,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ success() }}
         with:
-          name: rb-windows-x64
-          path: ${{ runner.temp }}/paket/rb-windows-x64.zip
+          name: Relaybox-windows-x64
+          path: ${{ runner.temp }}/paket/Relaybox-windows-x64.zip
           if-no-files-found: error

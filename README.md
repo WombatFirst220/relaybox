@@ -1,6 +1,6 @@
 # Relaybox
 
-**Dein ruhiges Cockpit für KI-Terminals, Projekt-Backlogs und Multi-Rechner-Git-Sync (macOS, Linux & Windows).**
+**Dein Cockpit für KI-Terminals, Projekt-Backlogs und Git-Stand über alle deine Rechner (macOS, Linux & Windows).**
 
 Webseite: [relaybox.elchkram.de](https://relaybox.elchkram.de) · Releases: [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases)
 
@@ -20,7 +20,13 @@ Relaybox verbindet ein natives Zwei-Spalten-Terminal-Cockpit (`rb`) mit einer sc
 ### macOS (App + `rb` CLI)
 Voraussetzung: macOS 15 oder neuer, `git` und mindestens eine KI-CLI (`claude`, `codex`, `agy` oder `copilot`). Für das Archivieren zusätzlich `gh` (GitHub CLI).
 
-1. Lade die aktuelle `Relaybox-x.y.z.zip` von den [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases) herunter und ziehe `Relaybox.app` nach `/Programme`.
+1. Mit [Homebrew](https://brew.sh):
+   ```bash
+   brew tap wombatfirst220/relaybox
+   brew trust wombatfirst220/relaybox
+   brew install --cask relaybox
+   ```
+   Das legt `Relaybox.app` nach `/Programme` und `rb` in den Suchpfad (`brew trust` verlangt Homebrew für jeden Tap außerhalb der offiziellen Sammlung). Ohne Homebrew: die aktuelle `Relaybox-x.y.z.zip` von den [GitHub Releases](https://github.com/WombatFirst220/relaybox/releases) laden und `Relaybox.app` nach `/Programme` ziehen.
 2. Öffne `Relaybox.app`, wähle deinen Sync-Ordner (z. B. kDrive, Nextcloud, Syncthing oder iCloud Drive) und klicke unter **Einstellungen › KI & Terminal** auf **`rb` in ~/.local/bin installieren**. Liegt `~/.local/bin` noch nicht in deinem `PATH`, ergänze in `~/.zshrc`: `export PATH="$HOME/.local/bin:$PATH"`.
 3. KI-Sitzungen öffnet die App in Terminal; ein anderes Terminal-Programm (z. B. iTerm2) wählst du unter **Einstellungen › KI & Terminal › Sitzungen öffnen in**.
 
@@ -342,7 +348,7 @@ verbunden und aus dem Projekt-Repo geholt.
 
 Die Mac-App fragt beim Start einmal bei GitHub (api.github.com) nach der neuesten Fassung – abschaltbar unter
 **Einstellungen › Pool & Rechner › Updates**; dort sucht auch **Nach neuer Fassung suchen** von Hand und sagt das
-Ergebnis. `rb` fragt nur auf `rb update` hin.
+Ergebnis. `rb` fragt nur auf `rb update` hin. Mit Homebrew installiert: `brew upgrade --cask relaybox`.
 
 `rb install` bringt `rb` je System so in den Suchpfad:
 

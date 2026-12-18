@@ -527,6 +527,24 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(info.version, "1.1.0")
         XCTAssertEqual(info.pageURL.absoluteString, "https://github.com/beispiel/relaybox/releases/tag/v1.1.0")
         XCTAssertNotNil(info.downloadURL)
+        // GitHub lists assets by name: the Windows package can come first – the app still takes the Mac ZIP
+        let both = Data("""
+        {"tag_name": "v1.2.0", "html_url": "https://github.com/beispiel/relaybox/releases/tag/v1.2.0", "assets": [
+         {"name": "rb-windows-x64.zip", "browser_download_url": "https://example.invalid/win.zip"},
+         {"name": "Relaybox-1.2.0.zip", "browser_download_url": "https://example.invalid/mac.zip"}]}
+        """.utf8)
+        guard case .available(let two) = GitHubUpdater.evaluate(status: 200, data: both, currentVersion: "1.1.0") else {
+            return XCTFail("1.2.0 is newer than 1.1.0")
+        }
+        XCTAssertEqual(two.downloadURL?.absoluteString, "https://example.invalid/mac.zip")
+        let onlyWindows = Data("""
+        {"tag_name": "v1.2.0", "html_url": "https://github.com/beispiel/relaybox/releases/tag/v1.2.0", "assets": [
+         {"name": "Relaybox-windows-x64.zip", "browser_download_url": "https://example.invalid/win.zip"}]}
+        """.utf8)
+        guard case .available(let win) = GitHubUpdater.evaluate(status: 200, data: onlyWindows, currentVersion: "1.1.0") else {
+            return XCTFail("1.2.0 is newer than 1.1.0")
+        }
+        XCTAssertNil(win.downloadURL, "no Mac ZIP: the app links the release page instead")
         XCTAssertEqual(GitHubUpdater.evaluate(status: 200, data: Data("{kaputt".utf8), currentVersion: "1.0.0"), .failed)
         XCTAssertEqual(GitHubUpdater.evaluate(status: 200, data: Data(), currentVersion: "1.0.0"), .failed)
     }

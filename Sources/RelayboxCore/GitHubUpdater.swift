@@ -50,7 +50,7 @@ public enum GitHubUpdater {
         let remoteVersion = dto.tag_name.hasPrefix("v") ? String(dto.tag_name.dropFirst()) : dto.tag_name
         guard isNewer(remoteVersion, than: currentVersion) else { return .upToDate }
         guard let pageURL = URL(string: dto.html_url) else { return .failed }
-        let zipAsset = dto.assets?.first { $0.name.hasSuffix(".zip") || $0.name.hasSuffix(".dmg") }
+        let zipAsset = macAsset(in: dto.assets ?? [], version: remoteVersion)
         let dlURL = zipAsset.flatMap { URL(string: $0.browser_download_url) }
         return .available(ReleaseInfo(
             version: remoteVersion,
@@ -59,6 +59,18 @@ public enum GitHubUpdater {
             pageURL: pageURL,
             downloadURL: dlURL
         ))
+    }
+
+    /// The Mac app among a release's assets: `Relaybox-<Fassung>.zip` (or `.dmg`) if it is there, otherwise the first
+    /// ZIP/DMG that is not the Windows package. GitHub lists assets by name, not by upload – the Windows package must
+    /// never be offered to the Mac app because it happens to come first.
+    private static func macAsset(in assets: [GitHubReleaseDTO.Asset], version: String) -> GitHubReleaseDTO.Asset? {
+        let exact = ["Relaybox-\(version).zip", "Relaybox-\(version).dmg"]
+        if let hit = assets.first(where: { exact.contains($0.name) }) { return hit }
+        return assets.first { a in
+            let n = a.name.lowercased()
+            return (n.hasSuffix(".zip") || n.hasSuffix(".dmg")) && !n.contains("windows") && !n.contains("linux")
+        }
     }
 
     // Die Abfrage selbst gibt es nur auf Apple-Systemen: Unter Linux braucht URLSession

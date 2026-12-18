@@ -1,6 +1,6 @@
 # Eine Fassung veröffentlichen
 
-So entsteht eine neue Fassung von Relaybox: die signierte und notarisierte Mac-App als ZIP auf den GitHub Releases, daneben `rb` für Windows als `rb-windows-x64.zip` (gebaut und gepackt von der CI, nicht signiert). Unter Linux gibt es keinen Binär-Download – dort baut jeder aus dem Klon (`git pull && ./scripts/install-linux.sh`).
+So entsteht eine neue Fassung von Relaybox: die signierte und notarisierte Mac-App als ZIP auf den GitHub Releases, daneben `rb` für Windows als `Relaybox-windows-x64.zip` (gebaut und gepackt von der CI, nicht signiert). Unter Linux gibt es keinen Binär-Download – dort baut jeder aus dem Klon (`git pull && ./scripts/install-linux.sh`).
 
 Veröffentlichen (Tag, Release, Push) nur mit Freigabe des Eigentümers. Signieren und Notarisieren nur, wenn jemand am Mac sitzt – der Schlüsselbund fragt nach.
 
@@ -27,12 +27,12 @@ Namen von Identität und Profil gehören nie ins Repo; das Skript liest sie aus 
    git tag v<Fassung> && git push origin v<Fassung>
    gh release create v<Fassung> build/Relaybox-<Fassung>.zip --title "Relaybox <Fassung>" --notes-file <Änderungen>
    ```
-4. **Windows-Paket dazulegen.** Der Push des Tags startet die CI; ihr Job `test-windows` baut `rb` für Windows, packt `rb-windows-x64.zip` (`scripts/paket-windows.ps1`: `rb.exe`, die DLLs der Swift-Laufzeit und der C/C++-Laufzeit, `LICENSE`, `HINWEISE-Swift-Laufzeit.txt`) und legt es als Artefakt `rb-windows-x64` ab – nur, wenn jeder Schritt des Jobs grün war (Tests, Rauchtests, Installationsskript); bei einem roten Windows-Lauf gibt es das Artefakt nicht. Seit RF-46 ist der Job Pflicht: Ist er rot, ist der ganze Lauf rot. Vor dem Herunterladen trotzdem den Job selbst ansehen – `gh run view <Lauf-ID> --json jobs` muss für `test-windows` `"conclusion": "success"` zeigen.
+4. **Windows-Paket dazulegen.** Der Push des Tags startet die CI; ihr Job `test-windows` baut `rb` für Windows, packt `Relaybox-windows-x64.zip` (`scripts/paket-windows.ps1`: `rb.exe`, die DLLs der Swift-Laufzeit und der C/C++-Laufzeit, `LICENSE`, `HINWEISE-Swift-Laufzeit.txt`) und legt es als Artefakt `Relaybox-windows-x64` ab – nur, wenn jeder Schritt des Jobs grün war (Tests, Rauchtests, Installationsskript); bei einem roten Windows-Lauf gibt es das Artefakt nicht. Seit RF-46 ist der Job Pflicht: Ist er rot, ist der ganze Lauf rot. Vor dem Herunterladen trotzdem den Job selbst ansehen – `gh run view <Lauf-ID> --json jobs` muss für `test-windows` `"conclusion": "success"` zeigen.
    ```bash
    gh run list --workflow ci.yml --event push --commit "$(git rev-parse 'v<Fassung>^{commit}')"
    gh run view <Lauf-ID> --json jobs --jq '.jobs[] | select(.name == "test-windows") | .conclusion'   # muss „success“ sein
-   gh run download <Lauf-ID> --name rb-windows-x64 --dir build/windows
-   gh release upload v<Fassung> build/windows/rb-windows-x64.zip
+   gh run download <Lauf-ID> --name Relaybox-windows-x64 --dir build/windows
+   gh release upload v<Fassung> build/windows/Relaybox-windows-x64.zip
    ```
    Die Windows-ZIP immer erst **nach** dem Anlegen des Releases hochladen, nie im selben `gh release create`: Die Mac-App nimmt den ersten Anhang, der auf `.zip` endet (siehe unten).
 5. **Abbild des Relaybox-Dienstes aus dem Tag bauen und prüfen** (es wird nicht in eine Registry gestellt; das Release nennt nur den Bauweg):
@@ -43,7 +43,12 @@ Namen von Identität und Profil gehören nie ins Repo; das Skript liest sie aus 
    git checkout -
    ```
    Erwartet: die neue Fassung. Der CI-Job `dienst-image` baut das Abbild bei jedem Lauf ebenso; dieser Schritt prüft den Stand des Tags auf dem eigenen Rechner.
-6. **Windows-Installation gegen das veröffentlichte Release prüfen** – auf einem Windows-Rechner (eine VM genügt) in PowerShell:
+6. **Homebrew-Cask nachziehen** (Tap `WombatFirst220/homebrew-relaybox`, Datei `Casks/relaybox.rb`): `version` auf die neue Fassung, `sha256` auf `shasum -a 256 build/Relaybox-<Fassung>.zip`, committen und pushen. Prüfen:
+   ```bash
+   brew update && brew audit --cask --online wombatfirst220/relaybox/relaybox && brew fetch --cask wombatfirst220/relaybox/relaybox
+   ```
+   `brew fetch` lädt die ZIP aus dem Release und vergleicht die Prüfsumme. Der Cask muss auf die ZIP **mit** angeheftetem Notar-Ticket zeigen – also die Datei, die im Release liegt.
+7. **Windows-Installation gegen das veröffentlichte Release prüfen** – auf einem Windows-Rechner (eine VM genügt) in PowerShell:
    ```powershell
    irm https://raw.githubusercontent.com/WombatFirst220/relaybox/main/scripts/install-windows.ps1 | iex
    ```
@@ -56,6 +61,6 @@ Zum Probieren ohne Developer ID und ohne Apple: `RELAYBOX_SIGN_IDENTITY=- script
 Die App fragt GitHub nach dem neuesten Release, `rb update` nach den Tags (`Sources/RelayboxCore/GitHubUpdater.swift`). Damit beide eine Fassung finden:
 
 - Tag `vX.Y.Z` (mit `v`, drei Zahlen).
-- Anhang `Relaybox-X.Y.Z.zip` als **erster** Anhang (die App nimmt den ersten Anhang, der auf `.zip` oder `.dmg` endet); `rb-windows-x64.zip` kommt erst danach dazu (Schritt 4). Das Installationsskript für Windows lädt die ZIP über `releases/latest/download/rb-windows-x64.zip` – der Name muss genau so bleiben.
+- Anhang `Relaybox-X.Y.Z.zip`. Ab 1.1.1 nimmt die App genau diesen Anhang (sonst die erste ZIP/DMG, die nicht das Windows-Paket ist). Fassungen bis 1.1.0 nehmen den **ersten** Anhang, der auf `.zip` oder `.dmg` endet – und GitHub sortiert die Anhänge nach dem Namen, nicht nach dem Hochladen. Deshalb heißt das Windows-Paket `Relaybox-windows-x64.zip`: Es steht hinter `Relaybox-X.Y.Z.zip` (bis 1.1.0 hieß es `rb-windows-x64.zip` und stand davor). Nach dem Hochladen prüfen: `gh api repos/WombatFirst220/relaybox/releases/latest --jq '.assets[].name'` – die Mac-ZIP zuerst. Das Installationsskript für Windows lädt die ZIP über `releases/latest/download/Relaybox-windows-x64.zip` – der Name muss genau so bleiben.
 - Das Release **nicht** als „Pre-release“ markieren – sonst sieht die App es nicht.
 - `rb update` meldet jeden Tag `vX.Y.Z` sofort als neue Fassung, auch wenn das Release dazu noch fehlt oder als „Pre-release“ markiert ist (unter macOS schickt es dann auf eine Seite, auf der noch die alte ZIP liegt). Deshalb Tag und Release direkt nacheinander anlegen und eine Vorabfassung nie als `vX.Y.Z` taggen, sondern mit Zusatz (`vX.Y.Z-beta.1`): Solche Tags bietet weder `rb update` noch die App jemandem an, der eine fertige Fassung nutzt.

@@ -1,4 +1,4 @@
-# Installs rb on Windows (docs/featureplan.md, RF-44): loads rb-windows-x64.zip of the newest release (or takes
+# Installs rb on Windows (docs/featureplan.md, RF-44): loads Relaybox-windows-x64.zip of the newest release (or takes
 # -Quelle <ZIP>, or builds from this clone with -AusQuelle), unpacks it to %LOCALAPPDATA%\Programs\Relaybox and lets
 # `rb install` put that folder into the search path (PATH) of the user account.
 #
@@ -65,7 +65,7 @@ function Install-Relaybox([string] $Quelle, [bool] $AusQuelle, [string] $Repo, [
                 Write-Host "rb lie$($ss) sich nicht bauen (siehe Meldungen oben)."
                 return $false
             }
-            $zip = Join-Path $work 'rb-windows-x64.zip'
+            $zip = Join-Path $work 'Relaybox-windows-x64.zip'
             & (Join-Path $ScriptFolder 'paket-windows.ps1') -Rb (Join-Path $root '.build\release\rb.exe') -Ziel $zip
             if ($LASTEXITCODE -ne 0) {
                 Write-Host "rb lie$($ss) sich nicht packen (siehe Meldungen oben)."
@@ -78,8 +78,8 @@ function Install-Relaybox([string] $Quelle, [bool] $AusQuelle, [string] $Repo, [
             }
             $zip = (Resolve-Path -LiteralPath $Quelle).Path
         } else {
-            $url = "https://github.com/$Repo/releases/latest/download/rb-windows-x64.zip"
-            $zip = Join-Path $work 'rb-windows-x64.zip'
+            $url = "https://github.com/$Repo/releases/latest/download/Relaybox-windows-x64.zip"
+            $zip = Join-Path $work 'Relaybox-windows-x64.zip'
             Write-Host "Lade $url"
             try {
                 # Windows PowerShell 5.1 doesn't always offer TLS 1.2 by itself
