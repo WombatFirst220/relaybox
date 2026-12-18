@@ -35,7 +35,15 @@ Namen von Identität und Profil gehören nie ins Repo; das Skript liest sie aus 
    gh release upload v<Fassung> build/windows/rb-windows-x64.zip
    ```
    Die Windows-ZIP immer erst **nach** dem Anlegen des Releases hochladen, nie im selben `gh release create`: Die Mac-App nimmt den ersten Anhang, der auf `.zip` endet (siehe unten).
-5. **Windows-Installation gegen das veröffentlichte Release prüfen** – auf einem Windows-Rechner (eine VM genügt) in PowerShell:
+5. **Abbild des Relaybox-Dienstes aus dem Tag bauen und prüfen** (es wird nicht in eine Registry gestellt; das Release nennt nur den Bauweg):
+   ```bash
+   git checkout v<Fassung>
+   docker build -f packaging/dienst/Dockerfile -t relaybox-dienst:v<Fassung> .
+   docker run --rm relaybox-dienst:v<Fassung> --version
+   git checkout -
+   ```
+   Erwartet: die neue Fassung. Der CI-Job `dienst-image` baut das Abbild bei jedem Lauf ebenso; dieser Schritt prüft den Stand des Tags auf dem eigenen Rechner.
+6. **Windows-Installation gegen das veröffentlichte Release prüfen** – auf einem Windows-Rechner (eine VM genügt) in PowerShell:
    ```powershell
    irm https://raw.githubusercontent.com/WombatFirst220/relaybox/main/scripts/install-windows.ps1 | iex
    ```
