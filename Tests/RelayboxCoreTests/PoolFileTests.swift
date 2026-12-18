@@ -227,6 +227,12 @@ final class PoolFileTests: XCTestCase {
         XCTAssertEqual(PoolFile.keptLocal(folder: folder), false)
         setAttribute(PoolFile.kDrivePinAttribute, "E", at: folder)
         XCTAssertEqual(PoolFile.keptLocal(folder: folder), false)
+        // RF-74 (kDrive, real run): switched to „nur online“, the folder keeps `P` but its own state is `O`
+        setAttribute(PoolFile.kDrivePinAttribute, "P", at: folder)
+        setAttribute(PoolFile.kDriveStatusAttribute, "O", at: folder)
+        XCTAssertEqual(PoolFile.keptLocal(folder: folder), false, "a P left over is no „set to stay, still loading“")
+        setAttribute(PoolFile.kDriveStatusAttribute, "H40", at: folder)
+        XCTAssertEqual(PoolFile.keptLocal(folder: folder), true, "pinned and loading")
     }
     #endif
 

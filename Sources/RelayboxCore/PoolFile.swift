@@ -125,9 +125,17 @@ public enum PoolFile {
             guard case .attributes(let value)? = answer else { return nil }
             return keptLocal(windowsAttributes: value)
         }
-        let pin = (try? onReader(folder.lastPathComponent, limit: limit) {
-            attribute(kDrivePinAttribute, at: folder.path, followLinks: true)
+        let pair = (try? onReader(folder.lastPathComponent, limit: limit) {
+            (attribute(kDrivePinAttribute, at: folder.path, followLinks: true),
+             attribute(kDriveStatusAttribute, at: folder.path, followLinks: true))
         }) ?? nil
+        return keptLocal(pin: pair?.0, status: pair?.1)
+    }
+
+    /// kDrive: the pin state, unless the folder itself lies only online (`O`) – kDrive 3.x keeps a `P` from before
+    /// when the folder is switched to „nur online“ (RF-74), so `P` with `O` isn't „set to stay, still loading“.
+    static func keptLocal(pin: String?, status: String?) -> Bool? {
+        if status?.first == "O" { return false }
         return keptLocal(pin: pin)
     }
 
@@ -1541,7 +1549,8 @@ extension PoolFile {
         // 3. on demand?
         if let availability, availability.notLocalCount > 0 || availability.loadingCount > 0 {
             location.onDemand = true
-        } else if system == .macOS, keptLocal(pin: queries.attribute(kDrivePinAttribute, resolved)) == true {
+        } else if system == .macOS, keptLocal(pin: queries.attribute(kDrivePinAttribute, resolved),
+                                              status: queries.attribute(kDriveStatusAttribute, resolved)) == true {
             location.onDemand = false
         } else if system == .windows, keptLocal(windowsAttributes: queries.windowsAttributes(resolved)) == true {
             location.onDemand = false
