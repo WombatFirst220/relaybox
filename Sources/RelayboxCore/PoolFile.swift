@@ -309,8 +309,9 @@ public enum PoolFile {
     /// Windows: opens with every sharing mode – a sync program or virus scanner that holds the file open doesn't block
     /// reading – and with `FILE_FLAG_OPEN_NO_RECALL`, so opening never makes a cloud service load the file; then looks
     /// at the open file once more (`GetFileInformationByHandle`: a placeholder's attributes – the state may have
-    /// changed since the first look, or that look failed) and only then reads. [unbelegt – nicht auf Windows gebaut;
-    /// RF-35 (j); Abnahme mit echtem Sync-Dienst RF-47]
+    /// changed since the first look, or that look failed) and only then reads. [Spike RF-35 (j), 18.12.2026: opening with
+    /// `FILE_FLAG_OPEN_NO_RECALL` works and reads a file marked `OFFLINE`; ohne echten Sync-Dienst sagt das nichts über
+    /// das Laden – Abnahme mit echtem Sync-Dienst RF-47]
     private static func openAndRead(_ url: URL, root: URL?, memo: FolderMemo?) throws -> Data? {
         let name = url.lastPathComponent
         if let answer = descriptorPresenceOverride?(url) {
@@ -1167,7 +1168,9 @@ extension PoolFile {
     static func isInUse(_ error: Error) -> Bool {
         if let windows = error as? WindowsFileError { return isInUse(windowsCode: windows.code) }
         #if os(Windows)
-        // Foundation names the system's code as the error or as its underlying error [unbelegt – RF-35 (c)]
+        // another Foundation call may name the system's code as the error or as its underlying error. Not Foundation's
+        // atomic write: Spike RF-35 (c) got NSCocoaErrorDomain 513 without an underlying error – the reason why
+        // `atomicAttempt` replaces the file through `MoveFileExW` itself
         var current: NSError? = error as NSError
         while let ns = current {
             if ns.domain.contains("Windows") || ns.domain.contains("Win32"),
@@ -1186,7 +1189,10 @@ extension PoolFile {
 
     /// One try. POSIX: Foundation's atomic write (a temporary file next to it, then renamed – as always). Windows: a
     /// temporary file next to it, then `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`, so the
-    /// system's error code is known; the temporary file is removed when that fails [unbelegt – RF-35 (c)].
+    /// system's error code is known; the temporary file is removed when that fails. Not `Data.write(options: .atomic)`:
+    /// Spike RF-35 (c) – over a file another process holds open, even one that shares deleting, it fails with
+    /// NSCocoaErrorDomain 513 („keine Berechtigung“) and no system code, so the in-use case could not be told apart.
+    /// Tested in the CI under Windows with a holder that shares only reading and one that also shares deleting.
     private static func atomicAttempt(_ data: Data, _ url: URL) throws {
         #if os(Windows)
         let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
@@ -1644,13 +1650,17 @@ extension PoolFile {
     }
 
     /// Windows: network drive or not, and the file system's name, of the volume a path lies on.
-    /// [unbelegt – nicht auf Windows gebaut; RF-35 (l)]
+    /// Spike RF-35 (l): a network drive reports `DRIVE_REMOTE`; for a `subst` drive `GetVolumePathNameW` fails (error
+    /// 87) – then the drive letter itself is asked (`PathRules.windowsVolumeRoot`).
     static func windowsDriveInfo(_ path: String) -> (remote: Bool, fileSystem: String?)? {
         #if os(Windows)
         var volume = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
         let native = PathRules.windowsNativePath(path)
         let found = native.withCString(encodedAs: UTF16.self) { GetVolumePathNameW($0, &volume, DWORD(volume.count)) }
-        guard found else { return nil }
+        if !found {
+            guard let root = PathRules.windowsVolumeRoot(native) else { return nil }
+            volume = Array(root.utf16) + [0]
+        }
         let remote = GetDriveTypeW(volume) == UINT(DRIVE_REMOTE)
         var name = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
         let named = GetVolumeInformationW(volume, nil, 0, nil, nil, nil, &name, DWORD(name.count))

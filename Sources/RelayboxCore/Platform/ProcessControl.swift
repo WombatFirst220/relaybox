@@ -12,7 +12,7 @@ import WinSDK
 /// stays free of POSIX and Windows calls. POSIX (macOS, Linux): signals to the child and its process group, as Relaybox
 /// always did. Windows: the child goes into a job object right after its start; ending it ends the job – the child
 /// and every helper it started (Foundation's `terminate()` is `TerminateProcess` and hits only the one process).
-/// [Windows unbelegt – nicht auf Windows gebaut; RF-35, Tests ab RF-36d in der CI]
+/// [Windows: getestet in der CI (Job `test-windows`, RF-36d) – Zeitgrenze beendet Kind und Enkel]
 enum ProcessControl {
     /// The termination handler for a child whose end `Shell` notices itself (`ended` runs once it ended) instead of
     /// waiting in `waitUntilExit()`. Outside Darwin it first lets go of what Foundation still holds: there `run()`

@@ -9,7 +9,8 @@ import WinSDK
 
 /// What the system says about this machine and the running program – the only place for these system calls.
 /// POSIX: `gethostname`, `getuid`, `_NSGetExecutablePath` (macOS), `/proc/self/exe` (Linux). Windows:
-/// `GetComputerNameExW(ComputerNameDnsHostname)` and `GetModuleFileNameW` [unbelegt – nicht auf Windows gebaut; RF-35].
+/// `GetComputerNameExW(ComputerNameDnsHostname)` and `GetModuleFileNameW` (gebaut und getestet in der CI, Job
+/// `test-windows`).
 public enum HostInfo {
     /// The machine's own host name as the system reports it (as `hostname` prints it); nil when it can't be asked.
     /// Unlike `ProcessInfo.hostName`, which may answer with a reverse-DNS name that changes with the network, this stays

@@ -12,9 +12,10 @@
 //   rbtestkind argumente <…>                    every argument on a line of its own
 //   rbtestkind eingabe                          copies its standard input to stdout, up to its end
 //   rbtestkind umgebung <Name>                  the value of the environment variable (exit 1 when it isn't set)
-//   rbtestkind halte <Datei> <s>                opens <Datei> and holds it open s seconds – under Windows like a sync
+//   rbtestkind halte <Datei> <s> [teilen]       opens <Datei> and holds it open s seconds – under Windows like a sync
 //                                               program or virus scanner (others may read, but neither write nor
-//                                               replace it); once it is open, `<Datei>.offen` appears
+//                                               replace it; with `teilen` they may also write and delete, as a careful
+//                                               sync program allows); once it is open, `<Datei>.offen` appears
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -170,9 +171,13 @@ case "halte":
     var native = path.replacingOccurrences(of: "/", with: "\\")
     let head = Array(native.prefix(3))
     if head.count == 3, head[0] == "\\", head[1].isLetter, head[2] == ":" { native.removeFirst() }
-    // only FILE_SHARE_READ: replacing (MoveFileExW) or writing the file fails while it is open
+    // only FILE_SHARE_READ: replacing (MoveFileExW) or writing the file fails while it is open; `teilen` also shares
+    // writing and deleting
+    let share = arguments.count > 3 && arguments[3] == "teilen"
+        ? DWORD(truncatingIfNeeded: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        : DWORD(truncatingIfNeeded: FILE_SHARE_READ)
     let opened = native.withCString(encodedAs: UTF16.self) {
-        CreateFileW($0, DWORD(truncatingIfNeeded: GENERIC_READ), DWORD(truncatingIfNeeded: FILE_SHARE_READ), nil,
+        CreateFileW($0, DWORD(truncatingIfNeeded: GENERIC_READ), share, nil,
                     DWORD(truncatingIfNeeded: OPEN_EXISTING), DWORD(truncatingIfNeeded: FILE_ATTRIBUTE_NORMAL), nil)
     }
     guard let handle = opened, handle != INVALID_HANDLE_VALUE else { fail("konnte \(path) nicht öffnen (\(GetLastError()))") }

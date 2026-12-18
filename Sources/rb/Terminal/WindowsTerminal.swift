@@ -70,8 +70,9 @@ private func windowsTerminalCtrlHandler(_ event: DWORD) -> WindowsBool {
 /// `TerminalKey.decode` reads them –, window size from `GetConsoleScreenBufferInfo` (`srWindow`), output by `WriteFile`
 /// on the console handle (no line end translation). Code page 65001 and escape sequences are switched on for every
 /// command by `Console.prepare()`.
-/// [unbelegt – nicht auf Windows gebaut; RF-35 (i); Vorabnahme von Hand in RF-47: Start, Pfeile, Tab, Umlaute im
-/// Formular, mehrzeiliges Einfügen, Größe ändern, `q` und Fenster-Schließen]
+/// [Spike RF-35 (i): conhost nimmt `ENABLE_VIRTUAL_TERMINAL_INPUT` an und meldet `?2004` nach dem Einschalten als an;
+/// Vorabnahme von Hand in RF-47: Start, Pfeile, Tab, Umlaute im Formular, mehrzeiliges Einfügen, Größe ändern, `q` und
+/// Fenster-Schließen]
 final class WindowsTerminal: TerminalDriver, @unchecked Sendable {
     /// Wakes a waiting `read(timeoutMs: nil)` from another thread (auto-reset); nil when it couldn't be made – then
     /// only input wakes the cockpit.

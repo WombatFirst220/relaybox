@@ -11,7 +11,8 @@ import WinSDK
 #if !os(iOS)
 /// The console of `rb`: whether a standard stream is a terminal, reading a line, preparing the console at start and
 /// putting it back at the end. The only place for these system calls, so `rb` and the cockpit stay free of them
-/// (`isatty` and friends). Windows: [unbelegt – nicht auf Windows gebaut; RF-35 (h), (i), Abnahme RF-47]
+/// (`isatty` and friends). Windows: [Spike RF-35 (h): im Textmodus wird jedes `\n` zu `\r\n` – darum `_O_BINARY`;
+/// (i): conhost nimmt die Escape-Folgen an, 24-Bit-Farbe bildet es auf die alten 16 Farben ab; Abnahme RF-47]
 extension Console {
     /// One of the three standard streams.
     public enum Stream: Sendable, Hashable {

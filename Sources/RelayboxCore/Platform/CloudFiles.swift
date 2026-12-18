@@ -4,7 +4,10 @@ import WinSDK
 
 /// The real questions behind `PoolFile.WindowsFileQueries` – the only place for the cloud files calls of Windows
 /// (`GetFileAttributesW`, `FindFirstFileExW`, `CfGetSyncRootInfoByPath`). The decisions stay in `PoolFile` as pure
-/// functions. [unbelegt – nicht auf Windows gebaut; RF-35 (j), (k); Abnahme mit echten Sync-Diensten RF-47]
+/// functions. [Spike RF-35 (k): `CfGetSyncRootInfoByPath` steht nicht im Swift-Modul `WinSDK`, lässt sich aber zur
+/// Laufzeit aus `cldapi.dll` laden; für einen gewöhnlichen Ordner kam 0x80070001 statt
+/// `ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT` – darum gilt jedes Fehlschlagen als „kein Sync-Ordner“. (j) siehe
+/// `PoolFile.openAndRead`. Abnahme mit echten Sync-Diensten RF-47]
 extension PoolFile.WindowsFileQueries {
     public static let system = PoolFile.WindowsFileQueries(
         attributes: { path in

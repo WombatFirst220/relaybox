@@ -3,7 +3,8 @@ import Foundation
 /// The picture in the clipboard under Windows (`rb` › Screenshot an ein Vorhaben): Windows PowerShell saves it as PNG to
 /// a temporary file of its own (`Get-Clipboard -Format Image`, `.Save(…, Png)`), `rb` reads that file and removes it.
 /// The steps are pure functions with an injected runner, so every case is tested on every system.
-/// [unbelegt – nicht auf Windows gebaut; RF-35 (f); mit Bild von Hand in RF-47]
+/// [Spike RF-35 (f): Windows PowerShell 5.1 (STA) kennt `Get-Clipboard -Format Image` und speichert ein Bild als PNG;
+/// mit einem echten Bildschirmfoto von Hand in RF-47]
 public enum WindowsClipboard {
     /// How long PowerShell may take (it starts slowly the first time).
     public static let limit: TimeInterval = 15

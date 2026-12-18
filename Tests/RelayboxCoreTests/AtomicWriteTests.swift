@@ -125,11 +125,12 @@ final class AtomicWriteTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tmp.path), ["config"])
     }
 
-    /// Holds `file` open in a second process (`rbtestkind halte`) and returns once it is open.
-    private func holdOpen(_ file: URL, seconds: Double) throws -> Process {
+    /// Holds `file` open in a second process (`rbtestkind halte`) and returns once it is open – with `sharing` the holder
+    /// lets others write and delete too (Windows; elsewhere it makes no difference).
+    private func holdOpen(_ file: URL, seconds: Double, sharing: Bool = false) throws -> Process {
         let holder = Process()
         holder.executableURL = URL(fileURLWithPath: try TestEnvironment.testChildPath())
-        holder.arguments = ["halte", file.path, String(seconds)]
+        holder.arguments = ["halte", file.path, String(seconds)] + (sharing ? ["teilen"] : [])
         try holder.run()
         let marker = file.path + ".offen"
         let start = Date()
@@ -159,6 +160,27 @@ final class AtomicWriteTests: XCTestCase {
         holder.waitUntilExit()
         try PoolFile.writeAtomically(Data("neu".utf8), to: url)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "neu")
+        let left = try FileManager.default.contentsOfDirectory(atPath: tmp.path).filter { $0.hasSuffix(".tmp") }
+        XCTAssertEqual(left, [], "no temporary file left behind")
+    }
+
+    /// Windows, Spike RF-35 (c): Foundation's atomic write failed with „keine Berechtigung“ (513) even over a file whose
+    /// holder shares deleting. Our own replace (`MoveFileExW`) either replaces it or – after the tries – says the file
+    /// is in use; never another error, never a half-written file, no temporary file left. Which of the two the system
+    /// does is written to the log (for docs/featureplan.md).
+    func testFileHeldOpenWithSharedDeleteUnderWindows() throws {
+        let url = tmp.appendingPathComponent("V-2.json")
+        try Data("alt".utf8).write(to: url)
+        let holder = try holdOpen(url, seconds: 3, sharing: true)
+        defer { holder.waitUntilExit() }
+        do {
+            try PoolFile.writeAtomically(Data("neu".utf8), to: url)
+            print("RF-35 (c) mit Löschfreigabe: ersetzt")
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "neu")
+        } catch TaskPool.PoolError.fileInUse("V-2.json") {
+            print("RF-35 (c) mit Löschfreigabe: „wird verwendet“ nach den Wiederholungen")
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "alt")
+        }
         let left = try FileManager.default.contentsOfDirectory(atPath: tmp.path).filter { $0.hasSuffix(".tmp") }
         XCTAssertEqual(left, [], "no temporary file left behind")
     }

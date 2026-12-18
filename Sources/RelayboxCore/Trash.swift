@@ -132,10 +132,11 @@ public enum Trash {
     /// Where in the bin the folder lands isn't known (`.trashed(nil)`). A bin that throws out old entries to make room
     /// still grows by the new one in entries or bytes – except in rare cases, which then read as `.deletedForGood`
     /// (said too cautiously, never the other way round).
-    /// [unbelegt – nicht auf Windows gebaut; der Spike (RF-35 (b), (g): `FileManager.trashItem`, `SHFileOperationW` auf
-    /// `C:`, einem `subst`- und einem Netzlaufwerk) ist noch nicht gelaufen; Abnahme RF-47. Ob die Warnung vor dem
-    /// endgültigen Löschen trotz `FOF_SILENT` und `FOF_NOERRORUI` als Fenster erscheint und ob ein offen gehaltener
-    /// Ordner ohne Fenster mit einem Fehlercode zurückkommt, zeigt erst RF-47.]
+    /// [Spike RF-35, 18.12.2026: (b) `FileManager.trashItem` gibt es unter Windows nicht; (g) `SHFileOperationW` legt
+    /// einen Ordner auf `C:` in den Papierkorb (ein Eintrag mehr), auf einem `subst`- und einem Netzlaufwerk ist er
+    /// danach ebenso weg, aber dort antwortet kein Papierkorb (`SHQueryRecycleBinW` 0x80070003) – darum Schritt 1. Ob
+    /// die Warnung vor dem endgültigen Löschen trotz `FOF_SILENT` und `FOF_NOERRORUI` als Fenster erscheint und ob ein
+    /// offen gehaltener Ordner ohne Fenster mit einem Fehlercode zurückkommt, zeigt erst RF-47.]
     public static func moveToWindowsRecycleBin(_ path: String, using bin: WindowsRecycleBin) -> Outcome {
         let native = PathRules.windowsNativePath(path)
         guard bin.exists(native) else { return .left("\(native) gibt es nicht") }

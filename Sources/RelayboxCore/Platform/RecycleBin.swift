@@ -4,7 +4,7 @@ import WinSDK
 
 /// The real questions behind `Trash.moveToWindowsRecycleBin` – the only place for the recycle bin calls of Windows
 /// (`GetVolumePathNameW`, `GetDriveTypeW`, `SHQueryRecycleBinW`, `SHFileOperationW`). The decisions stay in `Trash` as a
-/// pure function. [unbelegt – nicht auf Windows gebaut; RF-35 (b), (g); Abnahme RF-47]
+/// pure function. [Spike RF-35 (b), (g) – siehe `Trash.moveToWindowsRecycleBin`; Abnahme RF-47]
 extension Trash.WindowsRecycleBin {
     public static let system = Trash.WindowsRecycleBin(
         volumeRoot: { path in
