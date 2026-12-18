@@ -428,7 +428,12 @@ public enum PoolFile {
             return try windowsList(dir, queries: windows, memo: memo)
         }
         do {
-            return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            // by path, not `contentsOfDirectory(at:)`: that one doesn't follow a link at `dir` itself on macOS („Not a
+            // directory“) – a pool folder reached through a link (into a sync folder) would lose its own files, and
+            // `rb` and the app would count differently when one names the pool by the link and the other doesn't
+            return try FileManager.default.contentsOfDirectory(atPath: dir.path).map {
+                dir.appendingPathComponent($0, isDirectory: false)
+            }
         } catch CocoaError.fileReadNoSuchFile {
             return []
         } catch {
@@ -672,7 +677,10 @@ public enum PoolFile {
             return .onlineOnly(datalessService(url, root: root, memo: memo))
         }
         if let kDrive = kDrivePresence(status: attribute(kDriveStatusAttribute, at: path, followLinks: false)) {
-            return kDrive
+            // kDrive marks a folder „nur online“ (`O`) as well – but lists it at once, without loading anything; only
+            // opening one of its files stops the process (probe RF-74). So a folder is looked into, its files decide
+            // one by one (each carries the status itself). A File Provider folder (dataless, below) stays as it is.
+            if case .found(_, directory: true) = lstatOutcome(path) {} else { return kDrive }
         }
         switch lstatOutcome(path) {
         case .failed(let code) where isDatalessError(code):
