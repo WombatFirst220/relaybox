@@ -32,8 +32,9 @@ struct ContentView: View {
         )
     }
 
-    var body: some View {
-        @Bindable var store = store
+    /// The window without its alerts and sheets – a part of its own, so no single expression gets too long for the
+    /// type checker (older compilers gave up on the whole `body`).
+    private var mainWindow: some View {
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250)
@@ -247,6 +248,10 @@ struct ContentView: View {
                 .help(store.config == nil ? Self.noPoolHelp : "Liest Backlog und Projektstände neu ein (⌥⌘R)")
             }
         }
+    }
+
+    var body: some View {
+        mainWindow
         .alert(store.syncReport?.title ?? "", isPresented: Binding(
             get: { store.syncReport != nil },
             set: { if !$0 { store.syncReport = nil } }
@@ -299,16 +304,7 @@ struct ContentView: View {
         } message: { _ in
             Text("Das Projekt verschwindet auf allen deinen Rechnern aus der Projektliste. Der Ordner auf diesem Mac, das Repository und das Backlog im Pool bleiben erhalten. Fügst du den Ordner später wieder hinzu, ist das Backlog wieder da.")
         }
-        .onAppear {
-            guard escapeMonitor == nil else { return }
-            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                // only plain values cross into the main actor (NSEvent isn't Sendable); monitors run on the main thread
-                let isPlainEscape = event.keyCode == 53 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty
-                let windowNumber = event.windowNumber
-                let used = isPlainEscape && MainActor.assumeIsolated { handleEscape(inWindow: windowNumber) }
-                return used ? nil : event
-            }
-        }
+        .onAppear { installEscapeMonitor() }
         .onDisappear {
             if let monitor = escapeMonitor { NSEvent.removeMonitor(monitor) }
             escapeMonitor = nil
@@ -349,6 +345,20 @@ struct ContentView: View {
             }
         }
         #endif
+    }
+
+    /// The key monitor for Esc (`handleEscape`), once. A method of its own rather than inline in `body`: inside the long
+    /// modifier chain the closure made older compilers give up type-checking (Xcode 26.6 in the CI).
+    private func installEscapeMonitor() {
+        guard escapeMonitor == nil else { return }
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { (event: NSEvent) -> NSEvent? in
+            // only plain values cross into the main actor (NSEvent isn't Sendable); monitors run on the main thread
+            let flags: NSEvent.ModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let isPlainEscape: Bool = event.keyCode == 53 && flags.isEmpty
+            let windowNumber: Int = event.windowNumber
+            let used: Bool = isPlainEscape && MainActor.assumeIsolated { handleEscape(inWindow: windowNumber) }
+            return used ? nil : event
+        }
     }
 
     /// Esc in the main window while the details are open: typing in a field (filter, title, description) only
