@@ -1,5 +1,5 @@
 # Packs rb for Windows (docs/featureplan.md, RF-44): rb.exe, the DLLs of the Swift runtime it needs, LICENSE and
-# HINWEISE-Swift-Laufzeit.txt into a folder Relaybox\, then into a ZIP (rb-windows-x64.zip).
+# HINWEISE-Swift-Laufzeit.txt into a folder Relaybox\, then into a ZIP (Relaybox-windows-x64.zip).
 # - The DLLs come from `dumpbin /dependents`, followed recursively: what lies in the runtime folder of the Swift
 #   toolchain is copied (and its own dependencies followed). The Microsoft C/C++ runtime (vcruntime140*.dll,
 #   msvcp140*.dll) is copied from the redistributable folder of Visual Studio, so rb.exe also starts on a machine without

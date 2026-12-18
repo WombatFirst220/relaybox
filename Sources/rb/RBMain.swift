@@ -628,7 +628,7 @@ struct RBMain {
             #if os(Linux)
             print("    Aktualisieren: im Relaybox-Ordner  git pull && ./scripts/install-linux.sh")
             #elseif os(Windows)
-            print("    Laden: https://github.com/\(GitHubUpdater.defaultRepo)/releases/latest (rb-windows-x64.zip) – oder das Installationsskript erneut ausführen.")
+            print("    Laden: https://github.com/\(GitHubUpdater.defaultRepo)/releases/latest (Relaybox-windows-x64.zip) – oder das Installationsskript erneut ausführen.")
             #else
             print("    Laden: https://github.com/\(GitHubUpdater.defaultRepo)/releases/latest")
             #endif
