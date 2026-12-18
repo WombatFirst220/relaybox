@@ -24,6 +24,11 @@ public enum MachineRename {
         /// The server of this project couldn't be asked whether the new name is free (the rename went on anyway, like
         /// for a project whose states can't be moved now): say so, a same-named machine would show up only later.
         public var nameUnchecked = false
+        /// Of the moved states: so many whose old ref the server didn't let go (a server without `--atomic`) – they lie
+        /// under both names (`GitSync.oldParkedRefsKeptMessage`).
+        public var oldKept = 0
+        /// Why the server didn't let them go (git's words, for the terminal).
+        public var oldKeptReason: String?
     }
 
     /// What `run` is doing, as it happens (the terminal prints along).
@@ -77,7 +82,7 @@ public enum MachineRename {
     /// name. `step` tells what happens as it happens. The configuration file gets only `MACHINE=` (nothing of the
     /// environment).
     public static func run(config: RelayboxConfig, projects: [ProjectEntry], newName: String, oldName: String? = nil,
-                           configURL: URL = RelayboxConfig.configURL,
+                           configURL: URL? = RelayboxConfig.configURL,
                            step: (Step) -> Void = { _ in }) -> Report {
         let clean = RelayboxConfig.sanitizedMachineName(newName)
         let typed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -139,7 +144,8 @@ public enum MachineRename {
                 let nameUnchecked = unchecked.contains(p.name)
                 switch GitSync.moveParkedRefs(from: previous, to: clean, in: path(p, config)) {
                 case .success(let move):
-                    result = ProjectResult(name: p.name, outcome: .moved(move.moved), notOurs: move.notOurs, nameUnchecked: nameUnchecked)
+                    result = ProjectResult(name: p.name, outcome: .moved(move.moved), notOurs: move.notOurs, nameUnchecked: nameUnchecked,
+                                           oldKept: move.oldKept, oldKeptReason: move.oldKeptReason)
                 case .failure(let problem):
                     result = ProjectResult(name: p.name, outcome: .failed(problem.reason), nameUnchecked: nameUnchecked)
                 }

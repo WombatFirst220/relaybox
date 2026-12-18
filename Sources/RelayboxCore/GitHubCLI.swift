@@ -68,7 +68,8 @@ public struct GitHubSlug: Codable, Hashable, Sendable, CustomStringConvertible {
     /// The real host name SSH uses for `alias` (`ssh -G` only reads the configuration, it doesn't connect).
     public static func sshHostName(_ alias: String) -> String? {
         guard !alias.isEmpty, !alias.hasPrefix("-"), alias.allSatisfy({ $0.isLetter || $0.isNumber || "-_.".contains($0) }) else { return nil }
-        let r = Shell.run(executable: "/usr/bin/env", arguments: ["ssh", "-G", alias])
+        guard let ssh = AIRunner.findExecutable("ssh") else { return nil }
+        let r = Shell.run(executable: ssh, arguments: ["-G", alias])
         guard r.ok else { return nil }
         for line in r.stdout.split(separator: "\n") where line.hasPrefix("hostname ") {
             return String(line.dropFirst("hostname ".count)).trimmingCharacters(in: .whitespaces)
@@ -119,32 +120,118 @@ public struct GitHubSlug: Codable, Hashable, Sendable, CustomStringConvertible {
 /// its calls instead of touching GitHub.
 public struct GitHubCLI: Sendable {
     public typealias Runner = @Sendable (_ args: [String]) -> GitSync.ShellResult
+    /// A runner that can also hand `gh` its standard input (`--body-file -`); nil: none.
+    public typealias InputRunner = @Sendable (_ args: [String], _ input: Data?) -> GitSync.ShellResult
 
     /// False when `gh` isn't installed on this machine.
     public let isInstalled: Bool
-    private let runner: Runner
+    private let runner: InputRunner
 
+    /// A runner without input: a call that needs input fails instead of running without it.
     public init(isInstalled: Bool = true, runner: @escaping Runner) {
         self.isInstalled = isInstalled
-        self.runner = runner
+        self.runner = { args, input in
+            guard input == nil else {
+                return GitSync.ShellResult(exitCode: -1, stdout: "", stderr: "Dieser Aufruf kann gh keine Eingabe übergeben.")
+            }
+            return runner(args)
+        }
+    }
+
+    public init(isInstalled: Bool = true, inputRunner: @escaping InputRunner) {
+        self.isInstalled = isInstalled
+        self.runner = inputRunner
     }
 
     #if !os(iOS)
     /// The `gh` of this machine (found like the AI CLIs: PATH, ~/.local/bin, Homebrew, /usr/local/bin, /usr/bin).
     /// Prompts are switched off: Relaybox never waits for an answer nobody sees.
     public static func system() -> GitHubCLI {
-        guard let gh = AIRunner.findBinary("gh") else {
+        guard let gh = AIRunner.findExecutable("gh") else {
             return GitHubCLI(isInstalled: false) { _ in
                 GitSync.ShellResult(exitCode: 127, stdout: "", stderr: "gh nicht gefunden")
             }
         }
-        return GitHubCLI { args in
-            Shell.run(executable: "/usr/bin/env", arguments: ["GH_PROMPT_DISABLED=1", "NO_COLOR=1", gh] + args)
+        return GitHubCLI { args, input in
+            Shell.run(executable: gh, arguments: args, environment: ["GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"],
+                      stdin: input.map { .data($0) } ?? .inherit)
         }
     }
     #endif
 
-    public func run(_ args: [String]) -> GitSync.ShellResult { runner(args) }
+    public func run(_ args: [String], input: Data? = nil) -> GitSync.ShellResult { runner(args, input) }
+
+    // MARK: - Vorschlag zum Übernehmen (pull request)
+
+    /// Opens a pull request („Vorschlag zum Übernehmen“) from `head` into `base` in `slug`: `gh pr create` with the body
+    /// on standard input (`--body-file -` – never on the command line, however long it is). Gives the pull request's
+    /// address. Is there one for `head` already, its address (`gh pr view <head> --json url`) – a second run doesn't
+    /// open a second one. Every value goes in the `--name=value` form, so none can be read as an option; a line break
+    /// in the title becomes a space.
+    public func createPullRequest(slug: GitHubSlug, head: String, base: String, title: String,
+                                  body: String) -> Result<String, GitHubProblem> {
+        guard isInstalled else { return .failure(.ghMissing) }
+        for branch in [head, base] where branch.isEmpty || branch.hasPrefix("-") || branch.contains(where: \.isWhitespace) {
+            return .failure(GitHubProblem(
+                "Der Zweig „\(TerminalText.line(String(branch.prefix(60))))“ taugt nicht für einen Vorschlag zum Übernehmen.",
+                appMessage: "Der Vorschlag zum Übernehmen ließ sich nicht anlegen: Der Name des Zweigs passt nicht.",
+                kind: .rejected))
+        }
+        let oneLineTitle = title.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let r = run(["pr", "create", "--repo=\(slug.full)", "--head=\(head)", "--base=\(base)",
+                     "--title=\(oneLineTitle)", "--body-file=-"], input: Data(body.utf8))
+        if r.ok {
+            guard let url = Self.pullRequestURL(in: r.stdout) else {
+                return .failure(GitHubProblem(
+                    "gh hat den Vorschlag zum Übernehmen angelegt, aber keine Adresse genannt.",
+                    appMessage: "GitHub hat den Vorschlag zum Übernehmen angelegt, aber keine Adresse genannt.",
+                    kind: .unexpected))
+            }
+            return .success(url)
+        }
+        if let problem = startOrLoginProblem(r) { return .failure(problem) }
+        let said = r.stderr + "\n" + r.stdout
+        if said.lowercased().contains("already exists") {
+            if let url = Self.pullRequestURL(in: said) { return .success(url) }
+            let view = run(["pr", "view", head, "--repo=\(slug.full)", "--json=url"])
+            struct Answer: Decodable { var url: String }
+            if view.ok, let answer = try? JSONDecoder().decode(Answer.self, from: Data(view.stdout.utf8)),
+               let url = Self.pullRequestURL(in: answer.url) {
+                return .success(url)
+            }
+            return .failure(GitHubProblem(
+                "Für \(head) gibt es schon einen Vorschlag zum Übernehmen, seine Adresse ließ sich aber nicht holen (\(Self.firstLine(view))).",
+                appMessage: "Für diesen Zweig gibt es schon einen Vorschlag zum Übernehmen; seine Adresse ließ sich nicht holen.",
+                kind: .unexpected))
+        }
+        return .failure(GitHubProblem(
+            "GitHub hat den Vorschlag zum Übernehmen nicht angelegt (\(Self.firstLine(r))).",
+            appMessage: "GitHub hat den Vorschlag zum Übernehmen nicht angelegt.",
+            kind: .rejected))
+    }
+
+    /// `gh` didn't start or isn't logged in (exit code 4, or its advice to log in).
+    private func startOrLoginProblem(_ r: GitSync.ShellResult) -> GitHubProblem? {
+        if r.exitCode == 127 || r.exitCode == -1 { return .ghNotStarting }
+        let said = (r.stderr + "\n" + r.stdout).lowercased()
+        if r.exitCode == 4 || said.contains("gh auth login") || said.contains("not logged in")
+            || said.contains("authentication required") {
+            return .notLoggedIn
+        }
+        return nil
+    }
+
+    /// The first `https://…/pull/<Nummer>` address in `text`.
+    static func pullRequestURL(in text: String) -> String? {
+        for word in text.split(whereSeparator: { $0.isWhitespace || $0 == "\"" }) {
+            let candidate = String(word).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:()<>"))
+            guard candidate.hasPrefix("https://"), let range = candidate.range(of: "/pull/"),
+                  let number = candidate[range.upperBound...].split(separator: "/").first,
+                  !number.isEmpty, number.allSatisfy(\.isNumber) else { continue }
+            return candidate
+        }
+        return nil
+    }
 
     /// `PUBLIC` → „öffentlich“, `PRIVATE` → „privat“, `INTERNAL` → „intern“.
     public static func visibilityLabel(_ visibility: String) -> String {
@@ -302,6 +389,45 @@ public struct GitHubCLI: Sendable {
         let line = text.split(separator: "\n").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
         return line.isEmpty ? "Fehler \(r.exitCode)" : line
     }
+}
+
+/// Why a `gh` call for the Relaybox-Dienst (`createPullRequest`) didn't work: `message` for the terminal and the log
+/// (may name `gh` and quote its English answer), `appMessage` in everyday words for notes, the web page and the app –
+/// without `gh`'s words.
+public struct GitHubProblem: Error, Equatable, Sendable {
+    public enum Kind: Sendable, Equatable {
+        /// `gh` is missing or doesn't start.
+        case ghMissing
+        /// `gh` isn't logged in to GitHub.
+        case notLoggedIn
+        /// GitHub refused (no rights, no such branch, …) or the input didn't fit.
+        case rejected
+        /// `gh` answered something Relaybox doesn't understand.
+        case unexpected
+    }
+
+    public let message: String
+    public let appMessage: String
+    public let kind: Kind
+
+    public init(_ message: String, appMessage: String, kind: Kind) {
+        self.message = message
+        self.appMessage = appMessage
+        self.kind = kind
+    }
+
+    static let ghMissing = GitHubProblem(
+        "Das Programm gh (GitHub CLI) fehlt auf diesem Rechner.",
+        appMessage: "Auf diesem Rechner fehlt das Programm für GitHub – der Vorschlag zum Übernehmen ließ sich nicht anlegen.",
+        kind: .ghMissing)
+    static let ghNotStarting = GitHubProblem(
+        "gh (GitHub CLI) ließ sich nicht starten.",
+        appMessage: "Das Programm für GitHub ließ sich auf diesem Rechner nicht starten – der Vorschlag zum Übernehmen ließ sich nicht anlegen.",
+        kind: .ghMissing)
+    static let notLoggedIn = GitHubProblem(
+        "gh ist nicht bei GitHub angemeldet (gh auth login).",
+        appMessage: "Auf diesem Rechner ist niemand bei GitHub angemeldet – der Vorschlag zum Übernehmen ließ sich nicht anlegen.",
+        kind: .notLoggedIn)
 }
 
 /// Why archiving or reactivating can't go ahead: one sentence what is wrong, plus what to do about it – `hint` for

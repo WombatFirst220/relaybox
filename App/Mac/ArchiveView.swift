@@ -240,7 +240,9 @@ struct ArchiveView: View {
         if entry.wasPublic {
             badge("war öffentlich", color: .orange)
         }
-        if entry.isRelayboxProject {
+        if entry.isSharedBacklog {
+            badge("gemeinsames Backlog im Projekt-Repo", color: .accentColor)
+        } else if entry.isRelayboxProject {
             badge(entry.openItems == 1 ? "1 offenes Vorhaben" : "\(entry.openItems) offene Vorhaben", color: .accentColor)
         }
         ForEach(entry.warnings, id: \.self) { warning in
@@ -328,18 +330,24 @@ struct ArchiveConfirmSheet: View {
 
     private var relayboxText: String {
         guard plan.isInRelaybox else { return "In Relaybox ist „\(plan.project.name)“ schon aus der Projektliste genommen." }
-        let items = switch plan.openItems {
-        case 0: "Das Backlog bleibt erhalten und ist nach dem Wieder-Aktivieren wieder da."
-        case 1: "Das offene Vorhaben bleibt erhalten und ist nach dem Wieder-Aktivieren wieder da."
-        default: "Die \(plan.openItems) offenen Vorhaben bleiben erhalten und sind nach dem Wieder-Aktivieren wieder da."
+        let items: String
+        switch (plan.isSharedBacklog, plan.openItems) {
+        case (true, 0): items = "Das gemeinsame Backlog bleibt im Projekt-Repo (nur noch lesbar) und ist nach dem Wieder-Aktivieren wieder da."
+        case (true, 1): items = "Das offene Vorhaben bleibt im gemeinsamen Backlog im Projekt-Repo (nur noch lesbar) und ist nach dem Wieder-Aktivieren wieder da."
+        case (true, _): items = "Die \(plan.openItems) offenen Vorhaben bleiben im gemeinsamen Backlog im Projekt-Repo (nur noch lesbar) und sind nach dem Wieder-Aktivieren wieder da."
+        case (false, 0): items = "Das Backlog bleibt erhalten und ist nach dem Wieder-Aktivieren wieder da."
+        case (false, 1): items = "Das offene Vorhaben bleibt erhalten und ist nach dem Wieder-Aktivieren wieder da."
+        case (false, _): items = "Die \(plan.openItems) offenen Vorhaben bleiben erhalten und sind nach dem Wieder-Aktivieren wieder da."
         }
         return "„\(plan.project.name)“ verschwindet aus der Projektliste\(plan.category.map { " (Kategorie \($0))" } ?? ""). \(items)"
     }
 
     private var folderText: String {
-        plan.folderExists
-            ? "Der Ordner \(ProjectArchive.displayPath(plan.localFolder)) kommt auf diesem Mac in den Papierkorb (nicht gelöscht). Auf anderen Rechnern bleibt er liegen."
+        let folder = plan.folderExists
+            ? "Der Ordner \(ProjectArchive.displayPath(plan.localFolder)) kommt auf diesem Mac in den Papierkorb (nicht gelöscht). Auf anderen Rechnern beim nächsten „Stand holen“, sobald dort alles gesichert ist."
             : "Auf diesem Mac liegt kein Ordner des Projekts – hier kommt nichts in den Papierkorb."
+        guard plan.isSharedBacklog, plan.backlogCopy != nil else { return folder }
+        return folder + " Die Kopie des gemeinsamen Backlogs auf diesem Mac kommt mit in den Papierkorb."
     }
 
     private func step(_ icon: String, _ text: String) -> some View {

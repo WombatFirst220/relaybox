@@ -100,6 +100,36 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertNil(item([]).lastDeveloperDrive)
     }
 
+    func testADesignSessionCountsForTheCrossReview() {
+        let note = WorkItem.designSessionNote(drive: .claudeDesign, machine: "buero-mac")
+        // the program that runs, so older versions understand the marker
+        XCTAssertEqual(note.text, "[entwickelt-mit:claude] Design-Sitzung gestartet")
+        XCTAssertEqual(note.machine, "buero-mac")
+        XCTAssertEqual(note.kind, .sessionStarted(.claude))
+        XCTAssertEqual(note.displayText, "Design-Sitzung mit Claude Code gestartet")
+        XCTAssertEqual(WorkItem.designSessionNote(drive: .codex, machine: "m").text, "[entwickelt-mit:codex] Design-Sitzung gestartet")
+        XCTAssertEqual(WorkItem.designSessionNote(drive: .agy, machine: "m").text, "[entwickelt-mit:agy] Design-Sitzung gestartet")
+
+        // building with Codex, reviewing with Claude: after a Claude Design session Claude may not review
+        var item = WorkItem(project: "wetterstation", title: "Startseite")
+        item.notes = [note]
+        XCTAssertEqual(item.developerDrives, [.claude])
+        let cli = CLIDriveConfig(develop: .codex, review: .claude)
+        let builders = DriveRules.reviewedBuilders(recorded: item.developerDrives, session: nil, override: nil, configured: cli.develop)
+        XCTAssertEqual(builders, [.claude])
+        XCTAssertNotEqual(cli.effectiveReview(developedWith: builders), .claude)
+        XCTAssertNotNil(cli.effectiveReview(developedWith: builders))
+
+        // an older verdict goes out like after any build session
+        var reviewed = WorkItem(project: "wetterstation", title: "Startseite")
+        reviewed.notes = [ItemNote(machine: "m", text: "[entwickelt-mit:codex] Sitzung gestartet"),
+                          ItemNote(machine: "m", text: "[pruefung:ok:claude] passt")]
+        XCTAssertEqual(reviewed.reviewBadge, .passed(reviewer: "claude", summary: "passt"))
+        reviewed.notes.append(WorkItem.designSessionNote(drive: .claudeDesign, machine: "m"))
+        XCTAssertEqual(reviewed.reviewBadge, .unreviewed)
+        XCTAssertNil(reviewed.reviewBadgeNoteID)
+    }
+
     func testChangingTheBuilderSwitchesAReviewerItRulesOut() {
         let cli = CLIDriveConfig(develop: .claude, review: .codex)
         // installed reviewers first, in the order of allowedReviewDrives
@@ -127,13 +157,125 @@ final class RelayboxCoreTests: XCTestCase {
         )
     }
 
-    func testDesignAndAssetsStrictlyGPTorGeminiNeverClaude() {
+    func testDesignAllowsGPTGeminiAndClaudeDesignNeverClaudeCode() {
         XCTAssertFalse(DriveRules.isAllowedForDesign(.claude))
         XCTAssertFalse(DriveRules.isAllowedForDesign(.copilot))
         XCTAssertTrue(DriveRules.isAllowedForDesign(.codex))
         XCTAssertTrue(DriveRules.isAllowedForDesign(.agy))
-        XCTAssertEqual(DriveRules.sanitizedDesignDrive(.claude), .codex)
-        XCTAssertEqual(DriveRules.sanitizedDesignDrive(.agy), .agy)
+        XCTAssertEqual(DriveRules.allowedDesignDrives, [.codex, .agy, .claudeDesign])
+        // Claude Code itself and Copilot are no design AI
+        XCTAssertNil(DesignDrive.fromCLI("claude"))
+        XCTAssertNil(DesignDrive.fromCLI("claude-code"))
+        XCTAssertNil(DesignDrive.fromCLI("copilot"))
+        XCTAssertNil(DesignDrive.fromCLI("quatsch"))
+        XCTAssertEqual(DesignDrive.fromCLI("claude-design"), .claudeDesign)
+        XCTAssertEqual(DesignDrive.fromCLI(" ClaudeDesign "), .claudeDesign)
+        XCTAssertEqual(DesignDrive.fromCLI("design"), .claudeDesign)
+        XCTAssertEqual(DesignDrive.fromCLI("gpt"), .codex)
+        XCTAssertEqual(DesignDrive.fromCLI("gemini"), .agy)
+        // the program that runs
+        XCTAssertEqual(DesignDrive.claudeDesign.cli, .claude)
+        XCTAssertEqual(DesignDrive.codex.cli, .codex)
+        XCTAssertEqual(DesignDrive.agy.cli, .agy)
+        XCTAssertEqual(DesignDrive.allCases.map(\.label), ["ChatGPT (Codex)", "Antigravity (Gemini)", "Claude Design"])
+        XCTAssertEqual(DesignDrive.claudeDesign.rawValue, "claude-design")
+        // the first prompt: Claude Design gets the /design command
+        XCTAssertEqual(DesignDrive.claudeDesign.firstPrompt(brief: "x"), "/design x")
+        XCTAssertEqual(DesignDrive.codex.firstPrompt(brief: "x"), "x")
+        XCTAssertEqual(DesignDrive.agy.firstPrompt(brief: "x"), "x")
+        // a command is no option: it reaches claude as the one first prompt
+        XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "/design -x", interactive: true), ["/design -x"])
+        XCTAssertEqual(CLIDriveConfig().design, .codex)
+        XCTAssertEqual(CLIDriveConfig(design: .claudeDesign).effectiveDesign, .claudeDesign)
+    }
+
+    // MARK: the role „Dokumentieren“ (RF-77)
+
+    private func decodeCLI(_ json: String) throws -> CLIDriveConfig {
+        try JSONDecoder().decode(CLIDriveConfig.self, from: Data(json.utf8))
+    }
+
+    func testDocumentRoleDecodesTolerantly() throws {
+        // missing key: the builder documents
+        let missing = try decodeCLI(#"{"develop":"codex","review":"claude"}"#)
+        XCTAssertNil(missing.document)
+        XCTAssertEqual(missing.effectiveDocument, .codex)
+        // an unknown AI: nil, the other fields keep their values
+        let unknown = try decodeCLI(#"{"develop":"agy","plan":"codex","review":"claude","design":"agy","document":"neue-ki"}"#)
+        XCTAssertNil(unknown.document)
+        XCTAssertEqual(unknown.develop, .agy)
+        XCTAssertEqual(unknown.plan, .codex)
+        XCTAssertEqual(unknown.review, .claude)
+        XCTAssertEqual(unknown.design, .agy)
+        XCTAssertEqual(unknown.effectiveDocument, .agy)
+        let chosen = try decodeCLI(#"{"develop":"claude","document":"agy"}"#)
+        XCTAssertEqual(chosen.document, .agy)
+        XCTAssertEqual(chosen.effectiveDocument, .agy)
+        // encoding without a choice doesn't write the key; with one it does
+        let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CLIDriveConfig())) as? [String: Any]
+        XCTAssertNotNil(plain?["develop"])
+        XCTAssertNil(plain?["document"])
+        let withDoku = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CLIDriveConfig(document: .codex))) as? [String: Any]
+        XCTAssertEqual(withDoku?["document"] as? String, "codex")
+    }
+
+    func testWhoMayDocument() {
+        XCTAssertFalse(DriveRules.canDocument(.copilot))
+        for drive in [DriveKind.claude, .codex, .agy] { XCTAssertTrue(DriveRules.canDocument(drive)) }
+        XCTAssertEqual(DriveRules.allowedDocumentDrives, [.claude, .codex, .agy])
+        let sentence = "GitHub Copilot kann Relaybox nicht auf „nur lesen“ stellen – bitte für Dokumentieren eine andere KI wählen."
+        XCTAssertEqual(DriveRules.documentProblem(.copilot), sentence)
+        XCTAssertNil(DriveRules.documentProblem(.claude))
+        // own choice Copilot, and inherited Copilot (builder Copilot, no choice of its own)
+        XCTAssertEqual(CLIDriveConfig(document: .copilot).documentProblem, sentence)
+        XCTAssertEqual(CLIDriveConfig(develop: .copilot).documentProblem, sentence)
+        XCTAssertNil(CLIDriveConfig(develop: .copilot, document: .claude).documentProblem)
+        XCTAssertNil(CLIDriveConfig().documentProblem)
+    }
+
+    func testClaudeVersionForDesign() {
+        XCTAssertEqual(ClaudeVersion.parse("2.1.349 (Claude Code)"), [2, 1, 349])
+        XCTAssertEqual(ClaudeVersion.parse("2.1.264"), [2, 1, 264])
+        XCTAssertEqual(ClaudeVersion.parse("claude v3.0\n"), [3, 0])
+        XCTAssertNil(ClaudeVersion.parse("Müll"))
+        XCTAssertNil(ClaudeVersion.parse(""))
+        XCTAssertNil(ClaudeVersion.parse("2.x.1"))
+        XCTAssertTrue(ClaudeVersion.supportsDesign("2.1.349 (Claude Code)"))
+        XCTAssertTrue(ClaudeVersion.supportsDesign("2.1.265"))
+        XCTAssertTrue(ClaudeVersion.supportsDesign("2.2.0"))
+        XCTAssertTrue(ClaudeVersion.supportsDesign("3.0"))
+        XCTAssertFalse(ClaudeVersion.supportsDesign("2.1.264"))
+        XCTAssertFalse(ClaudeVersion.supportsDesign("2.1.200 (Claude Code)"))
+        XCTAssertFalse(ClaudeVersion.supportsDesign("1.9.999"))
+        XCTAssertFalse(ClaudeVersion.supportsDesign("Müll"))
+    }
+
+    func testClaudeLoginForDesign() {
+        let claudeAi = #"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"anna@example.com"}"#
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: [:]), .claudeAi)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: "Hinweis\n" + claudeAi + "\n", environment: [:]), .claudeAi)
+        // an API key or a cloud provider in the environment wins over the account
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["ANTHROPIC_API_KEY": "x"]), .other("API-Schlüssel"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["ANTHROPIC_AUTH_TOKEN": "x"]), .other("Gateway-Token"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["CLAUDE_CODE_USE_BEDROCK": "1"]), .other("Amazon Bedrock"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["CLAUDE_CODE_USE_VERTEX": "1"]), .other("Google Vertex"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["CLAUDE_CODE_USE_FOUNDRY": "true"]), .other("Microsoft Foundry"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["ANTHROPIC_API_KEY": ""]), .claudeAi)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: claudeAi, environment: ["CLAUDE_CODE_USE_BEDROCK": "0"]), .claudeAi)
+        // signed in another way
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true,"authMethod":"apiKey"}"#, environment: [:]), .other("API-Schlüssel"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true,"authMethod":"sso"}"#, environment: [:]), .other("sso"))
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock"}"#,
+                                         environment: [:]), .other("Amazon Bedrock"))
+        // signed out
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":false}"#, environment: [:]), .loggedOut)
+        // nothing known
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: "Müll", environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: "", environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: "[1,2]", environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"authMethod":"claude.ai"}"#, environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true}"#, environment: [:]), .unknown)
+        XCTAssertEqual(ClaudeLogin.parse(statusJSON: #"{"loggedIn":true,"authMethod":"claude.ai"}"#, environment: [:]), .unknown)
     }
 
     func testTaskPoolCRUDAndReviewBadges() throws {
@@ -267,6 +409,8 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(realConfigModificationDate(), realBefore)
     }
 
+    // Windows: Dateirechte (posixPermissions 0) sperren dort nichts – ausgenommen.
+    #if !os(Windows)
     func testFailedPoolMigrationLeavesTheTargetEmptyAndCanBeRepeated() throws {
         let (base, src, files) = try migrationFixture()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -293,6 +437,7 @@ final class RelayboxCoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dst.path).sorted(), ["inbox", "organize.json", "projects", "projects.conf"])
         XCTAssertEqual(RelayboxConfig.load()?.poolPath, report.to)
     }
+    #endif
 
     func testPoolMigrationNamesTheFileThatArrivedIncomplete() throws {
         let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-ver-\(UUID().uuidString)")
@@ -421,7 +566,7 @@ final class RelayboxCoreTests: XCTestCase {
         for tag in ["v1.0.0", "v1.1.0", "v1.2.0-beta"] { git(["tag", tag], work) }
         git(["push", "-q", repo.path, "--tags"], work)
         env.set("GIT_CONFIG_COUNT", "1")
-        env.set("GIT_CONFIG_KEY_0", "url.\(tmp.appendingPathComponent("gh").path)/.insteadOf")
+        env.set("GIT_CONFIG_KEY_0", "url.\(TestEnvironment.insteadOfAddress(tmp.appendingPathComponent("gh"))).insteadOf")
         env.set("GIT_CONFIG_VALUE_0", "https://github.com/")
 
         XCTAssertEqual(try GitHubUpdater.checkViaGit(currentVersion: "1.0.0", repo: "beispiel/relaybox").get(), "1.1.0")
@@ -454,6 +599,15 @@ final class RelayboxCoreTests: XCTestCase {
 }
 
 final class AIRunnerArgumentTests: XCTestCase {
+    private let env = TestEnvironment()
+
+    override func tearDown() {
+        env.restore()
+        super.tearDown()
+    }
+
+    // Windows: die Attrappen sind sh-Skripte mit Ausführungsrecht; unter Windows findet findBinary nur .exe/.cmd – ausgenommen (Suche im Windows-Stil: ShellTests).
+    #if !os(Windows)
     /// The app's „Mit KI bearbeiten“ buttons pick from `installedDrives`: only executables in the given folders count.
     func testInstalledDrivesLooksOnlyInTheGivenFolders() throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-drives-\(UUID().uuidString)")
@@ -473,10 +627,12 @@ final class AIRunnerArgumentTests: XCTestCase {
         XCTAssertEqual(AIRunner.findBinary("codex", searchPaths: ["", dir.path]), codex.path)
         XCTAssertNil(AIRunner.findBinary("agy", searchPaths: [dir.path]))
     }
+    #endif
 
     func testArgumentsPerDrive() {
         // Antigravity has no `chat` subcommand: one-shot is the top-level -p, a first interactive prompt is -i.
-        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Prüfe", interactive: false),
+                       ["--settings", AIRunner.agyAllCommands, "-p", "Prüfe"])
         XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Baue", interactive: true), ["-i", "Baue"])
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Prüfe", interactive: false), ["-p", "Prüfe", "--allowedTools", "Bash"])
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Baue", interactive: true), ["Baue"])
@@ -487,7 +643,8 @@ final class AIRunnerArgumentTests: XCTestCase {
         // may the reviewer run commands (tests)? only the switches that were tried out
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "p", interactive: false, allowCommands: true), ["-p", "p", "--allowedTools", "Bash"])
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "p", interactive: false, allowCommands: false), ["-p", "p"])
-        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "p", interactive: false, allowCommands: true), ["-p", "p"])
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "p", interactive: false, allowCommands: true),
+                       ["--settings", AIRunner.agyAllCommands, "-p", "p"])
         XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "p", interactive: false, allowCommands: false), ["--mode", "plan", "-p", "p"])
         for allow in [true, false] {
             XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "p", interactive: false, allowCommands: allow), ["exec", "p"])
@@ -527,4 +684,119 @@ final class AIRunnerArgumentTests: XCTestCase {
             }
         }
     }
+
+    // MARK: AIRunner – model as a start option of its own (RF-76)
+
+    func testModelArgumentsPerDrive() throws {
+        let opus = try XCTUnwrap(ModelName("opus"))
+        XCTAssertEqual(AIRunner.modelArguments(for: .claude, model: opus), ["--model", "opus"])
+        XCTAssertEqual(AIRunner.modelArguments(for: .agy, model: opus), ["--model", "opus"])
+        XCTAssertEqual(AIRunner.modelArguments(for: .copilot, model: opus), ["--model", "opus"])
+        XCTAssertEqual(AIRunner.modelArguments(for: .codex, model: opus), ["-m", "opus"])
+        for d in DriveKind.allCases {
+            XCTAssertEqual(AIRunner.modelArguments(for: d, model: nil), [], "no model: nothing is passed")
+            XCTAssertTrue(AIRunner.takesModel(d))
+        }
+        XCTAssertNil(ModelName("-x"), "a model that would read as an option can't even be made")
+        XCTAssertEqual(AIRunner.modelNotTakenMessage(.agy),
+                       "Antigravity (Gemini) nimmt kein Modell als Startangabe an – sie läuft mit dem Modell, das dort eingestellt ist.")
+    }
+
+    /// Every AI × interactive with/without prompt and one-shot with/without command rights × with/without model.
+    func testArgumentsWithModelTable() throws {
+        let m = try XCTUnwrap(ModelName("claude-opus-5-5"))
+        typealias Row = (DriveKind, String?, Bool, Bool, [String], [String])  // drive, prompt, interactive, allow, without, with
+        let rows: [Row] = [
+            (.claude, "Baue", true, true, ["Baue"], ["--model", "claude-opus-5-5", "Baue"]),
+            (.claude, nil, true, true, [], ["--model", "claude-opus-5-5"]),
+            (.claude, "Prüfe", false, true, ["-p", "Prüfe", "--allowedTools", "Bash"],
+             ["--model", "claude-opus-5-5", "-p", "Prüfe", "--allowedTools", "Bash"]),
+            (.claude, "Prüfe", false, false, ["-p", "Prüfe"], ["--model", "claude-opus-5-5", "-p", "Prüfe"]),
+            (.codex, "Baue", true, true, ["Baue"], ["-m", "claude-opus-5-5", "Baue"]),
+            (.codex, nil, true, false, [], ["-m", "claude-opus-5-5"]),
+            (.codex, "Prüfe", false, true, ["exec", "Prüfe"], ["exec", "-m", "claude-opus-5-5", "Prüfe"]),
+            (.codex, "Prüfe", false, false, ["exec", "Prüfe"], ["exec", "-m", "claude-opus-5-5", "Prüfe"]),
+            (.agy, "Baue", true, true, ["-i", "Baue"], ["--model", "claude-opus-5-5", "-i", "Baue"]),
+            (.agy, nil, true, true, [], ["--model", "claude-opus-5-5"]),
+            (.agy, "Prüfe", false, true, ["--settings", AIRunner.agyAllCommands, "-p", "Prüfe"],
+             ["--model", "claude-opus-5-5", "--settings", AIRunner.agyAllCommands, "-p", "Prüfe"]),
+            (.agy, "Prüfe", false, false, ["--mode", "plan", "-p", "Prüfe"],
+             ["--model", "claude-opus-5-5", "--mode", "plan", "-p", "Prüfe"]),
+            (.copilot, "Baue", true, true, ["-i", "Baue"], ["--model", "claude-opus-5-5", "-i", "Baue"]),
+            (.copilot, nil, true, true, [], ["--model", "claude-opus-5-5"]),
+            (.copilot, "Prüfe", false, true, ["-p", "Prüfe"], ["--model", "claude-opus-5-5", "-p", "Prüfe"]),
+            (.copilot, "Prüfe", false, false, ["-p", "Prüfe"], ["--model", "claude-opus-5-5", "-p", "Prüfe"]),
+        ]
+        for (d, prompt, interactive, allow, without, with) in rows {
+            let label = "\(d) prompt=\(prompt ?? "nil") interactive=\(interactive) allow=\(allow)"
+            XCTAssertEqual(AIRunner.arguments(for: d, prompt: prompt, interactive: interactive, allowCommands: allow), without,
+                           label)
+            XCTAssertEqual(AIRunner.arguments(for: d, prompt: prompt, interactive: interactive, allowCommands: allow,
+                                              model: nil), without, label + " – nil model is the same as before")
+            let args = AIRunner.arguments(for: d, prompt: prompt, interactive: interactive, allowCommands: allow, model: m)
+            XCTAssertEqual(args, with, label)
+            // the model is exactly one element right after its option, and it comes before the prompt
+            let option = try XCTUnwrap(args.firstIndex { $0 == "--model" || $0 == "-m" }, label)
+            XCTAssertEqual(args[option + 1], "claude-opus-5-5", label)
+            XCTAssertEqual(args.filter { $0.contains("claude-opus-5-5") }.count, 1, label)
+            if let prompt, let p = args.firstIndex(of: prompt) { XCTAssertLessThan(option, p, label) }
+        }
+    }
+
+    func testAPromptThatLooksLikeTheModelOptionStaysAPrompt() throws {
+        let m = try XCTUnwrap(ModelName("opus"))
+        for d in DriveKind.allCases {
+            for interactive in [true, false] {
+                let args = AIRunner.arguments(for: d, prompt: "--model x", interactive: interactive, model: m)
+                XCTAssertTrue(args.contains(" --model x"), "\(d): \(args)")
+                XCTAssertEqual(args.filter { $0 == "--model" || $0 == "-m" }.count, 1, "\(d): \(args)")
+            }
+        }
+        // Claude Design: --model before "/design …"
+        let design = DesignDrive.claudeDesign
+        XCTAssertEqual(AIRunner.arguments(for: design.cli, prompt: design.firstPrompt(brief: "Startseite"), interactive: true, model: m),
+                       ["--model", "opus", "/design Startseite"])
+    }
+
+    #if !os(Windows)
+    /// With the stubs of scripts/pruef-attrappen/ki first in PATH, claude and codex see the model as separate elements.
+    /// Nothing starts unless `findBinary` finds the stub – never a real AI CLI.
+    func testStubsReceiveTheModelAsSeparateArguments() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let stubs = root.appendingPathComponent("scripts/pruef-attrappen/ki").path
+        let work = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-ki-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let log = work.appendingPathComponent("ki.log")
+        env.set("PATH", stubs)
+        env.set("KI_ATTRAPPE_LOG", log.path)
+        env.set("KI_ATTRAPPE_AUSGABE", nil)
+        env.set("KI_ATTRAPPE_EXIT", nil)
+        for d in [DriveKind.claude, .codex] {
+            guard AIRunner.findBinary(d.binaryName) == stubs + "/" + d.binaryName else {
+                return XCTFail("\(d.binaryName) is not the stub (\(AIRunner.findBinary(d.binaryName) ?? "nicht gefunden")) – nothing started")
+            }
+        }
+        let model = try XCTUnwrap(ModelName("opus"))
+        let claude = AIRunner.runPrompt(drive: .claude, cwd: work.path, prompt: "Prüfe V-1", allowCommands: false, model: model)
+        XCTAssertEqual(claude.exitCode, 0, claude.stderr)
+        let codexModel = try XCTUnwrap(ModelName("gpt-x.1"))
+        let codex = AIRunner.runPrompt(drive: .codex, cwd: work.path, prompt: "Prüfe V-1", model: codexModel)
+        XCTAssertEqual(codex.exitCode, 0, codex.stderr)
+
+        let calls = try String(contentsOf: log, encoding: .utf8).components(separatedBy: "--- ").filter { !$0.isEmpty }
+        func arguments(_ call: String) -> (String, [String]) {
+            let name = String(call.prefix { $0 != "\n" })
+            let rest = call.dropFirst(name.count + 1)
+            var args = rest.components(separatedBy: "\u{0}")
+            args.removeLast()  // the line break after the last NUL
+            return (name, args)
+        }
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(arguments(calls[0]).0, "claude")
+        XCTAssertEqual(arguments(calls[0]).1, ["--model", "opus", "-p", "Prüfe V-1"])
+        XCTAssertEqual(arguments(calls[1]).0, "codex")
+        XCTAssertEqual(arguments(calls[1]).1, ["exec", "-m", "gpt-x.1", "Prüfe V-1"])
+    }
+    #endif
 }

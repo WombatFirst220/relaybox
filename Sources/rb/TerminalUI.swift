@@ -3,24 +3,19 @@ import RelayboxCore
 #if canImport(AppKit)
 import AppKit
 #endif
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
 
 enum UI {
     /// Colour is decided per stream: text on stdout only when stdout is a terminal, error lines on stderr only when
     /// stderr is one – and neither with a non-empty `NO_COLOR` or `TERM=dumb` (`TerminalColor.allowed`).
     static let useColorOut: Bool = {
-        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && isatty(STDOUT_FILENO) != 0
+        TerminalColor.usable(environment: ProcessInfo.processInfo.environment, isTerminal: Console.isTerminal(.stdout))
     }()
     static let useColorErr: Bool = {
-        TerminalColor.allowed(environment: ProcessInfo.processInfo.environment) && isatty(STDERR_FILENO) != 0
+        TerminalColor.usable(environment: ProcessInfo.processInfo.environment, isTerminal: Console.isTerminal(.stderr))
     }()
 
     /// stdout is a terminal (git may ask for a login there).
-    static var isTerminal: Bool { isatty(STDOUT_FILENO) != 0 }
+    static var isTerminal: Bool { Console.isTerminal(.stdout) }
 
     /// Before a call that talks to the git server: names the project, so a question git asks in the terminal stands
     /// under it (only in a terminal).
@@ -51,6 +46,7 @@ enum UI {
         static func dim(_ s: String) -> String { ansi("2", s, enabled: useColorErr) }
         static func cyan(_ s: String) -> String { ansi("36", s, enabled: useColorErr) }
         static func red(_ s: String) -> String { ansi("31", s, enabled: useColorErr) }
+        static func yellow(_ s: String) -> String { ansi("33", s, enabled: useColorErr) }
     }
 
     /// Pads to a visible width in terminal columns (`TerminalText.width`). Colored strings (ANSI escapes) are never cut,
@@ -89,17 +85,27 @@ enum UI {
     }
 
     /// Section title with an optional count „(n)“ and an optional dimmed note after „ · “.
-    static func section(_ title: String, count: Int? = nil, note: String? = nil) {
+    /// `tag` stands in brackets right behind the title („wetterstation (gemeinsam) (3)“), `note` at the end.
+    static func section(_ title: String, tag: String? = nil, count: Int? = nil, note: String? = nil) {
         print()
+        let t = tag.map { dim(" (\($0))") } ?? ""
         let c = count.map { dim(" (\($0))") } ?? ""
         let n = note.map { dim(" · \($0)") } ?? ""
-        print("  \(bold(title))\(c)\(n)")
+        print("  \(bold(title))\(t)\(c)\(n)")
     }
 
     static func ok(_ msg: String) { print("  \(green("✓")) \(msg)") }
     static func info(_ msg: String) { print("  \(cyan("•")) \(msg)") }
     static func warn(_ msg: String) { print("  \(yellow("!")) \(msg)") }
     static func err(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.red("✗")) \(msg)\n") }
+    /// A block on stderr: the first line with `mark` (`!` yellow, `✗` red), every further line as a point (`•`).
+    static func errBlock(_ lines: [String], mark: String) {
+        guard let head = lines.first else { return }
+        Console.flush()
+        let marked = mark == "✗" ? ToErr.red(mark) : ToErr.yellow(mark)
+        Console.writeError("  \(marked) \(t(head))\n")
+        for line in lines.dropFirst() { Console.writeError("  \(ToErr.cyan("•")) \(t(line))\n") }
+    }
     /// A hint that belongs to an error (`err`): same look as `info`, but on stderr with it.
     static func errHint(_ msg: String) { Console.flush(); Console.writeError("  \(ToErr.cyan("•")) \(msg)\n") }
 
@@ -107,7 +113,7 @@ enum UI {
     /// that still downloads), then every ten seconds that it is still reading – only when stderr is a terminal.
     /// For reading only: nothing that starts git or an AI (they may ask something in the terminal).
     static func whilePoolLoads<T>(_ body: () -> T) -> T {
-        guard isatty(STDERR_FILENO) != 0 else { return body() }
+        guard Console.isTerminal(.stderr) else { return body() }
         Console.flush()  // what stdout already printed (a header) stands above the line
         let said = FirstTime()
         let notice = SlowNotice { seconds in
@@ -124,9 +130,20 @@ enum UI {
         let def = defaultValue.isEmpty ? "" : " \(dim("[\(defaultValue)]"))"
         print("  \(bold(prompt))\(def): ", terminator: "")
         Console.flush()
-        guard let raw = readLine() else { return eofValue ?? defaultValue }
+        guard let raw = Console.readLine() else { return eofValue ?? defaultValue }
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? defaultValue : line
+    }
+
+    /// Yes/no question that tells „no answer possible“ (end of input) apart: nil then.
+    static func confirmAnswer(_ prompt: String, defaultYes: Bool = false) -> Bool? {
+        let hint = defaultYes ? "J/n" : "j/N"
+        print("  \(bold("\(prompt) [\(hint)]")): ", terminator: "")
+        Console.flush()
+        guard let raw = Console.readLine() else { return nil }
+        let ans = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ans.isEmpty { return defaultYes }
+        return ans == "j" || ans == "ja" || ans == "y" || ans == "yes"
     }
 
     /// Yes/no question. An empty answer (Enter) gives `defaultYes`; end of input (no terminal, closed pipe)
@@ -135,7 +152,7 @@ enum UI {
         let hint = defaultYes ? "J/n" : "j/N"
         print("  \(bold("\(prompt) [\(hint)]")): ", terminator: "")
         Console.flush()
-        guard let raw = readLine() else { return onEOF ?? defaultYes }
+        guard let raw = Console.readLine() else { return onEOF ?? defaultYes }
         let ans = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ans.isEmpty { return defaultYes }
         return ans == "j" || ans == "ja" || ans == "y" || ans == "yes"
@@ -156,12 +173,15 @@ enum ClipboardAttachment {
         case noImage
         /// Linux: neither `wl-paste` nor `xclip` is installed – rb can't read the clipboard at all.
         case toolMissing
+        /// Windows: PowerShell is missing, blocked or failed.
+        case unreadable
         case saveFailed(String)
 
         var errorDescription: String? {
             switch self {
             case .noImage: "Kein Bild/Screenshot in der Zwischenablage gefunden."
             case .toolMissing: "Für Bilder aus der Zwischenablage fehlt wl-paste (wl-clipboard) oder xclip."
+            case .unreadable: WindowsClipboard.unreadableMessage
             case .saveFailed(let msg): "Screenshot konnte nicht gespeichert werden: \(msg)"
             }
         }
@@ -179,6 +199,12 @@ enum ClipboardAttachment {
             data = png
         } else {
             data = nil
+        }
+        #elseif os(Windows)
+        switch WindowsClipboard.readPNG() {
+        case .image(let png): data = png
+        case .noImage: data = nil
+        case .unreadable: return .failure(.unreadable)
         }
         #else
         switch readLinuxClipboardPNG() {
@@ -202,7 +228,7 @@ enum ClipboardAttachment {
         }
     }
 
-    #if !os(macOS)
+    #if !os(macOS) && !os(Windows)
     /// What reading the Linux clipboard gave: an image, none, or no tool to ask (so the message can say what's missing).
     private enum LinuxClipboard {
         case image(Data)

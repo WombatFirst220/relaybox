@@ -18,6 +18,14 @@ final class StatusRowTests: XCTestCase {
         XCTAssertEqual(r.branch, "main")
     }
 
+    func testItemsThatLieOnlyOnline() {
+        XCTAssertNil(row().notLocal)
+        let r = StatusRow(project: "wetterstation", existsLocally: true, branch: "main", dirtyCount: 0, aheadCount: 0,
+                          behindCount: 0, hasUpstream: true, openItems: 4, notLocalItems: 3)
+        XCTAssertEqual(r.notLocal, "3 nur online")
+        XCTAssertEqual(r.items, "4 offen")
+    }
+
     func testOneChangedFile() {
         let r = row(dirty: 1)
         XCTAssertEqual(r.files, "1 geändert")
@@ -73,5 +81,23 @@ final class StatusRowTests: XCTestCase {
         XCTAssertEqual(TerminalText.fit("abc", width: 3, fill: nil), "abc")
         XCTAssertEqual(TerminalText.fit("abcd", width: 3, fill: nil), "ab…")
         XCTAssertEqual(TerminalText.fit("abc", width: 0, fill: nil), "")
+    }
+
+    // MARK: - shared backlog (RF-23c)
+
+    private func shared(_ status: BacklogStatus) -> StatusRow {
+        StatusRow(project: "wetterstation", existsLocally: true, branch: "main", dirtyCount: 0, aheadCount: 0, behindCount: 0,
+                  hasUpstream: true, openItems: 4, backlog: status)
+    }
+
+    func testASharedBacklogIsSaidInTheItemsColumn() {
+        XCTAssertNil(row().shared, "private: nothing")
+        XCTAssertNil(shared(.private).shared)
+        XCTAssertEqual(shared(BacklogStatus(isShared: true)).shared, "gemeinsam")
+        XCTAssertEqual(shared(BacklogStatus(isShared: true, pending: 1)).shared, "gemeinsam, 1 wartet")
+        XCTAssertEqual(shared(BacklogStatus(isShared: true, pending: 2)).shared, "gemeinsam, 2 warten")
+        XCTAssertEqual(shared(BacklogStatus(isShared: true, issue: .notConnected)).shared, "gemeinsam, noch nicht geholt")
+        XCTAssertEqual(shared(BacklogStatus(isShared: true, issue: .foreignCopy)).shared, "gemeinsam, Kopie gehört zu einem anderen Repo")
+        XCTAssertEqual(shared(BacklogStatus(isShared: true, pending: 2)).items, "4 offen")
     }
 }

@@ -16,6 +16,8 @@ final class TerminalLaunchTests: XCTestCase {
         "'; rm -rf x; '",
     ]
 
+    // Windows: startet /bin/sh; TerminalLaunch gehört zur Mac-App – ausgenommen.
+    #if !os(Windows)
     func testShellQuoteKeepsEveryNameAsOneArgument() {
         for name in Self.names {
             let r = Shell.run(executable: "/bin/sh", arguments: ["-c", "printf '%s\\n' " + TerminalLaunch.shellQuote(name)])
@@ -23,7 +25,10 @@ final class TerminalLaunchTests: XCTestCase {
             XCTAssertEqual(r.stdout, name + "\n", name)
         }
     }
+    #endif
 
+    // Windows: startet /bin/sh; TerminalLaunch gehört zur Mac-App – ausgenommen.
+    #if !os(Windows)
     func testCommandLineQuotesEveryPart() {
         XCTAssertEqual(
             TerminalLaunch.commandLine(rbPath: "/Apps/Relay box/rb", folder: "/p/O'Brien", project: "O'Brien", args: ["start", "V-3"]),
@@ -37,6 +42,7 @@ final class TerminalLaunchTests: XCTestCase {
             XCTAssertEqual(r.stdout, "-p|\(name)|start|", name)
         }
     }
+    #endif
 
     func testAppleScriptAndCommandFileText() {
         let cmd = TerminalLaunch.commandLine(rbPath: "/x/rb", folder: "/p", project: "Mein \"Projekt\"", args: [])
@@ -50,6 +56,8 @@ final class TerminalLaunchTests: XCTestCase {
                        "#!/bin/sh\nrm -f \"$0\"\nexec \"${SHELL:-/bin/zsh}\" -l -c 'cd '\\''/p'\\'' && '\\''rb'\\'''\n")
     }
 
+    // Windows: startet /bin/sh; TerminalLaunch gehört zur Mac-App – ausgenommen.
+    #if !os(Windows)
     /// The `.command` file hands the line to a shell that again sees every name as one argument.
     func testCommandFileRunsTheLineUnchanged() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-\(UUID().uuidString)")
@@ -67,6 +75,7 @@ final class TerminalLaunchTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "the file deletes itself")
         }
     }
+    #endif
 
     /// Only programs that run `.command` files count as terminal programs – not every text editor that opens them.
     func testRunsCommandFilesOnlyForTerminalPrograms() {

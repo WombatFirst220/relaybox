@@ -1,57 +1,5 @@
 import Foundation
 import RelayboxCore
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
-
-/// Process-wide terminal state for signal handlers, which can't capture any context.
-private enum TerminalGuard {
-    nonisolated(unsafe) static var saved = termios()
-    nonisolated(unsafe) static var rawActive = false
-    nonisolated(unsafe) static var wakeReadFD: Int32 = -1
-    nonisolated(unsafe) static var wakeWriteFD: Int32 = -1
-    nonisolated(unsafe) static var installed = false
-    /// Ends bracketed paste, leaves the alternate screen, shows the cursor, resets colors (prepared up front: no
-    /// allocation in a handler).
-    nonisolated(unsafe) static var restoreBytes: [UInt8] = Array("\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m".utf8)
-
-    /// Puts the terminal back the way the user had it (raw mode off, normal screen).
-    static func restore() {
-        guard rawActive else { return }
-        rawActive = false
-        _ = restoreBytes.withUnsafeBufferPointer { write(STDOUT_FILENO, $0.baseAddress, $0.count) }
-        tcsetattr(STDIN_FILENO, TCSANOW, &saved)
-    }
-
-    /// TERM/HUP/INT/QUIT restore the terminal, then end the process as the signal would have;
-    /// WINCH (window resized) wakes the key loop through a pipe so the screen is redrawn at once.
-    static func install() {
-        guard !installed else { return }
-        installed = true
-        var fds: [Int32] = [-1, -1]
-        if pipe(&fds) == 0 {
-            for fd in fds { _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) }
-            wakeReadFD = fds[0]
-            wakeWriteFD = fds[1]
-        }
-        for sig in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] { signal(sig, tuiTerminateHandler) }
-        signal(SIGWINCH, tuiResizeHandler)
-        atexit { TerminalGuard.restore() }
-    }
-}
-
-private func tuiTerminateHandler(_ sig: Int32) {
-    TerminalGuard.restore()
-    signal(sig, SIG_DFL)
-    raise(sig)
-}
-
-private func tuiResizeHandler(_ sig: Int32) {
-    var b: UInt8 = 1
-    _ = write(TerminalGuard.wakeWriteFD, &b, 1)
-}
 
 /// Norton-Commander-style two-pane TUI for `rb` (macOS & Linux); 24-bit colour, 16 colours or none (`TerminalColorMode`).
 final class RelayboxTUI {
@@ -150,8 +98,17 @@ final class RelayboxTUI {
     private var aiPickerDrives: [DriveKind] = []
     private var aiPickerIdx = 0
     private var aiPickerForRelease = false
-    /// The build AI set when the picker opened (shown as „· Standard“, preselected).
+    /// The build AI of the selected project when the picker opened (shown as „Bau-KI“ or „nur <Projekt>“, preselected);
+    /// nil when the project enters one that can't be used.
     private var aiPickerDefault: DriveKind?
+    /// The AIs of the selected project (`TaskPool.drives(project:)`), read when the picker opens and after `f`.
+    private var aiPickerProjectDrives: EffectiveDrives?
+    /// The models per role and AI (`organize.json`), read with `aiPickerProjectDrives`.
+    private var aiPickerModels = ModelSettings()
+    /// `m` in the picker: the model for this one session is being typed (nil = no input open).
+    private var aiPickerModelInput: String?
+    /// Which suggestion (`ModelSuggestions`) `↑`/`↓` put into the model input last (nil = none yet).
+    private var aiPickerSuggestionIdx: Int?
 
     private var createKindIdx = 0
     private var formTitle = ""
@@ -169,6 +126,14 @@ final class RelayboxTUI {
     private var helpScroll = 0
     private var markedItemIDs: Set<String> = []
     private var pendingDelete: [WorkItem] = []
+    /// Enter on an item someone else last built on (shared backlog): the question stands in the bottom line, the next
+    /// key answers it – `j` opens the AI picker, any other key cancels.
+    private var pendingStartConfirm: WorkItem?
+    /// The item whose start was confirmed that way: `rb` doesn't ask a second time.
+    private var startConfirmedID: String?
+    /// `b` on an item of a project that allows several dienste: the bottom line asks „Für welchen Dienst? [1] …“, the
+    /// next key answers it – a digit releases for that dienst, any other key cancels.
+    private var pendingDienstChoice: (item: WorkItem, dienste: [String])?
     /// Changed files of the project `u` asks about (`.confirmPark`).
     private var parkDirtyCount = 0
 
@@ -184,7 +149,20 @@ final class RelayboxTUI {
     private var status: (kind: StatusKind, text: String)?
     /// The pool moved away (`UMGEZOGEN.json`): shown in the head bar instead of branch and machine.
     private var movedNotice: String?
-    private var origTermios = termios()
+    /// Files that lie only online (yellow) or a pool that doesn't answer (red): in the bottom line until the next full
+    /// reload (start, `r`, back from outside the cockpit) – whenever no message and no marking takes the line.
+    private var poolNotice: (kind: StatusKind, text: String)?
+    /// The long sentences for `poolNotice` with the service's instructions, at the top of the help (`?`).
+    private var poolHelp: [String] = []
+    /// The project list couldn't be read (the pool doesn't answer, `projects.conf` lies only online): an empty list
+    /// is then no empty pool – the empty state shows `poolHelp` instead of how to add the first project.
+    private var projectListUnreadable = false
+    /// The full read runs (`reloadAll`): an empty project list says nothing yet – no empty state until it is done.
+    private var loadingProjects = false
+    /// The first full read takes what `CLIContext.load` counted just before (no second walk through the pool).
+    private var countedAtLoad = true
+    /// The terminal: raw mode, size, input and output (`TerminalDriver`).
+    private let terminal: TerminalDriver
     private var inRawMode = false
     /// The window was resized: wipe the screen before the next frame.
     private var needsClear = false
@@ -198,10 +176,31 @@ final class RelayboxTUI {
     /// The project to start in (`rb <Projekt>`, the current folder's project).
     private let initialProject: String?
 
+    // Shared backlogs (RF-25)
+    /// Fetches and carries shared backlogs on its own thread.
+    private let carrier: BacklogCarrier
+    /// The projects whose backlog is shared (from the setting, read at every full reload).
+    private var sharedProjects: Set<String> = []
+    /// Where the backlog of the project shown on the right lies and what waits in it – nil for a private one.
+    private var backlogStatus: BacklogStatus?
+    /// The documentation settings of the project shown on the right (nil: `doku.json` can't be read – then no
+    /// documentation line) and its item documentation files (nil: the project folder isn't on this machine) – read with
+    /// its items (RF-95).
+    private var docSettings: DocSettings?
+    private var docIndex: DocIndex?
+    /// The end of `status.text` that stays whole when the line is too narrow (the keys of a question), see `say`.
+    private var statusTail: String?
+    /// The results shown in the bottom line after `status.text` (their short form); go with the message.
+    private var statusBacklog: [(project: String, result: BacklogSyncResult)] = []
+    /// The full sentences of the last results worth a line – in the help under „Letzte Meldung“.
+    private var lastBacklogMessages: [String] = []
+
     /// Reads nothing yet: the pool and git are read in `run()`, once the screen can say „Lade Projekte …“.
-    init(ctx: CLIContext, initialProject: ProjectEntry?) {
+    init(ctx: CLIContext, initialProject: ProjectEntry?, terminal: TerminalDriver = TerminalDrivers.standard()) {
         self.ctx = ctx
         self.initialProject = initialProject?.name
+        self.terminal = terminal
+        self.carrier = BacklogCarrier(pool: ctx.pool, projectsDir: ctx.config.projectsDir, wake: { terminal.wake() })
     }
 
     private func loadState(preferredProject: String?) {
@@ -234,40 +233,67 @@ final class RelayboxTUI {
     }
 
     func run() -> Int32 {
-        guard isatty(STDIN_FILENO) != 0, isatty(STDOUT_FILENO) != 0 else {
+        guard terminal.isInteractive else {
+            // Windows: a window that isn't a console (Git Bash without a pseudo console) – say where the cockpit runs
+            if let notice = ConsoleNotice.notATerminalHere { Console.writeError("\(notice)\n") }
+            if let code = ctx.checkPool() { return code }
             return WorkflowCommands.status(ctx: ctx)
         }
-        TerminalGuard.install()
+        terminal.installExitGuard()
         enterTUI()
         defer { leaveTUI(); saveState() }
         reloadAll {
             reloadProjects()  // categories first: the row of a project depends on them
             loadState(preferredProject: initialProject)
         }
+        fetchSharedBacklogs()
 
         while true {
+            absorbBacklogRuns()
             syncSelection()
             render()
             guard let key = readKey(pasteFallback: acceptsText) else { continue }
             if key == .eof { return 0 }  // terminal gone: quit instead of spinning on read()
             if key == .resize { needsClear = true; continue }
+            if key == .wake { continue }  // a shared backlog was fetched or carried: taken in at the top
             if tooSmall {
                 // nothing to see, so nothing to act on – except quitting
-                if key == .char("q") || key == .ctrlC { return 0 }
+                if key == .char("q") || key == .ctrlC { return quitAfterCarrying() }
                 continue
             }
             status = nil  // a message lasts until the next key press; the key is then handled as usual
+            statusBacklog = []
+            if let asked = pendingStartConfirm {
+                // „V-12 ist bei Anna in Arbeit (seit 15.12.). Trotzdem starten? [j/N]“
+                pendingStartConfirm = nil
+                if key == .char("j") || key == .char("J") {
+                    startConfirmedID = asked.id
+                    openAIPicker(forRelease: false)
+                } else {
+                    say(.hint, "Nicht gestartet – \(asked.tag) bleibt, wie es ist.")
+                }
+                continue
+            }
+            if let asked = pendingDienstChoice {
+                pendingDienstChoice = nil
+                if case .char(let c) = key, let n = Int(String(c)), n >= 1, n <= asked.dienste.count {
+                    applyDienst(.release(dienst: asked.dienste[n - 1]), to: asked.item)
+                } else {
+                    say(.hint, "Nicht freigegeben – \(asked.item.tag) bleibt, wie es ist.")
+                }
+                continue
+            }
             if overlay != .none { handleOverlay(key); continue }
             if inputMode != .normal {
                 handleInput(key)
-                if quitRequested { return 0 }
+                if quitRequested { return quitAfterCarrying() }
                 continue
             }
 
             switch key {
             case .paste: say(.hint, Self.pasteOutsideField)
             case .char("q"), .ctrlC:
-                return 0
+                return quitAfterCarrying()
             case .escape:
                 if !filterText.isEmpty { changeFilter { $0 = "" } }
                 else if !markedItemIDs.isEmpty { markedItemIDs.removeAll(); say(.hint, "Markierung aufgehoben.") }
@@ -314,6 +340,14 @@ final class RelayboxTUI {
                     saveState()
                 } else if activePane == .items, case .header(let k, _, _, _, _) = selectedItemRow {
                     if collapsedStages.contains(k) { collapsedStages.remove(k) } else { collapsedStages.insert(k) }
+                } else if let item = focusedItem, let question = DienstState.of(item).startAnywayQuestion(tag: item.tag) {
+                    // the Relaybox-Dienst builds it: asked in the bottom line first
+                    pendingStartConfirm = item
+                    say(.hint, "\(question) [j/N]", keepingEnd: Self.startAnywayTail(question))
+                } else if let item = focusedItem, let me = workingMe(item), let question = item.startAnywayQuestion(me: me) {
+                    // someone else builds on it: asked in the bottom line first
+                    pendingStartConfirm = item
+                    say(.hint, "\(question) [j/N]", keepingEnd: Self.startAnywayTail(question))
                 } else {
                     openAIPicker(forRelease: false)
                 }
@@ -340,11 +374,15 @@ final class RelayboxTUI {
                     let saved = poolWrite(targets) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
                     if !targets.isEmpty {
                         markedItemIDs.removeAll()
-                        ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                        changed(proj)
                         reloadItems()
                         if saved { say(.ok, "\(targets.count) Vorhaben als Fertig markiert.") }
                     }
                 }
+            case .char("t"), .char("T"):
+                if let item = focusedItem { openDoc(item) } else { sayChooseItemFirst() }
+            case .char("b"), .char("B"):
+                toggleRelease()
             case .char("/"): filterBeforeEdit = filterText; inputMode = .filter
             case .char(":"): inputMode = .command; commandBuffer = ""
             case .char("?"): helpScroll = 0; overlay = .help
@@ -378,7 +416,8 @@ final class RelayboxTUI {
                 guard requireProject() != nil else { break }
                 runExternal { proj in
                     guard let proj else { return }
-                    let mode = UI.ask("[1] UI-Entwurf (GPT/Gemini)  [2] Bild/Asset (GPT/Gemini)", defaultValue: "1")
+                    let design = ctx.pool.drives(project: proj.name).config.effectiveDesign
+                    let mode = UI.ask("[1] UI-Entwurf  [2] Bild/Asset  (mit \(design.label))", defaultValue: "1")
                     if mode == "2" {
                         let desc = UI.ask("Beschreibung")
                         if !desc.isEmpty { _ = WorkflowCommands.runAsset(ctx: ctx, project: proj, description: desc, driveOverride: nil) }
@@ -388,7 +427,10 @@ final class RelayboxTUI {
                     }
                 }
             case .char("r"):
-                reloadAll(); say(.ok, "Aktualisiert.")
+                PoolFile.resetStall()  // the pool may answer again (a time limit ran out earlier)
+                reloadAll()
+                if poolNotice == nil { say(.ok, "Aktualisiert.") }  // otherwise the pool's line shows at once
+                fetchSharedBacklogs()
             case .char("R"):
                 openAIPicker(forRelease: true)
             default: break
@@ -399,20 +441,84 @@ final class RelayboxTUI {
     // MARK: - Overlays
 
     private func openAIPicker(forRelease: Bool) {
-        guard requireProject() != nil else { return }
+        guard let proj = requireProject() else { return }
         aiPickerDrives = AIRunner.installedDrives()
         guard !aiPickerDrives.isEmpty else { say(.error, "Keine KI-CLI gefunden."); return }
-        let standard = ctx.pool.loadOrganization().cli.develop
-        aiPickerDefault = standard
-        aiPickerIdx = aiPickerDrives.firstIndex(of: standard) ?? 0
+        loadPickerSettings(project: proj.name)
+        // the project's build AI; with an entry that can't be used the first installed one (the choice then starts)
+        aiPickerIdx = aiPickerDefault.flatMap { aiPickerDrives.firstIndex(of: $0) } ?? 0
         aiPickerForRelease = forRelease
+        aiPickerModelInput = nil
         overlay = .aiPicker
+    }
+
+    /// Reads the AIs and models that apply in `project` for the picker.
+    private func loadPickerSettings(project: String) {
+        let drives = ctx.pool.drives(project: project)
+        aiPickerProjectDrives = drives
+        aiPickerModels = ctx.pool.loadOrganization().models
+        if case .invalid? = drives.sources[.bauen] { aiPickerDefault = nil } else { aiPickerDefault = drives.config.develop }
+    }
+
+    /// The model `drive` builds with in the selected project (no call value: project → all projects → the AI's default).
+    private func pickerModel(_ drive: DriveKind) -> (model: ModelName?, source: ModelSource) {
+        ModelChoice.resolve(role: .bauen, drive: drive.cliSlug, project: selectedProject?.name, explicit: nil,
+                            settings: aiPickerModels)
+    }
+
+    /// The suggestions for model names of `drive` (`ModelSuggestions`), leafed through with `↑`/`↓` in the model input.
+    private func pickerSuggestions(_ drive: DriveKind) -> [String] {
+        ModelSuggestions.list(for: drive.cliSlug, settings: aiPickerModels)
+    }
+
+    /// What the model field (`m`) starts with: the name that applies, a broken stored name as it is, else empty.
+    private func pickerModelPrefill(_ drive: DriveKind) -> String {
+        let resolved = pickerModel(drive)
+        if case .invalid(let stored) = resolved.source { return TerminalText.line(stored) }
+        return resolved.model?.value ?? ""
+    }
+
+    /// `f` in the picker: the marked AI becomes the project's build AI (`kiJeProjekt`), nothing starts. The build AI for
+    /// all projects removes the project's own entry instead.
+    private func rememberPickedDrive() {
+        guard let proj = selectedProject, aiPickerDrives.indices.contains(aiPickerIdx) else { return }
+        let kind = aiPickerDrives[aiPickerIdx]
+        let name = TerminalText.line(proj.name)
+        let global = ctx.pool.drives(project: nil).config.develop
+        let hasEntry = aiPickerProjectDrives?.entries[.bauen] != nil
+        do {
+            if kind == global {
+                if hasEntry {
+                    let hadReviewer = aiPickerProjectDrives?.entries[.pruefen] != nil
+                    try ctx.pool.setProjectDrive(nil, role: .bauen, project: proj.name, installed: aiPickerDrives)
+                    var text = "\(name) nutzt für Bauen wieder die KI aller Projekte."
+                    // a reviewer entry that changes nothing any more went along
+                    if hadReviewer, ctx.pool.drives(project: proj.name).entries[.pruefen] == nil {
+                        let reviewer = DriveName.of(.pruefen, in: ctx.pool.drives(project: nil).config)
+                        text += " " + DriveMessages.reviewerBackToGlobal(reviewer: reviewer)
+                    }
+                    say(.ok, text)
+                } else {
+                    say(.hint, "\(name) nutzt für Bauen schon die KI aller Projekte (\(kind.label)).")
+                }
+            } else {
+                let switched = try ctx.pool.setProjectDrive(kind.cliSlug, role: .bauen, project: proj.name,
+                                                            installed: aiPickerDrives)
+                var text = "Gemerkt: In \(name) läuft Bauen mit \(kind.label)."
+                if let switched { text += " Prüfen dort jetzt: \(switched.label)." }
+                say(.ok, text)
+            }
+        } catch {
+            say(.error, TerminalText.line(error.localizedDescription))
+        }
+        loadPickerSettings(project: proj.name)
     }
 
     /// Text input is active: a form, the criterion field, the filter or the command line.
     private var acceptsText: Bool {
         switch overlay {
         case .createForm, .editForm, .addCriterion: return true
+        case .aiPicker: return aiPickerModelInput != nil
         case .none: return inputMode != .normal
         default: return false
         }
@@ -423,7 +529,7 @@ final class RelayboxTUI {
     private func handleOverlay(_ key: Key) {
         // (in the delete and save dialogs a paste cancels like any other key)
         if case .paste = key, overlay != .createForm, overlay != .editForm, overlay != .addCriterion, overlay != .confirmDelete,
-           overlay != .confirmPark {
+           overlay != .confirmPark, !(overlay == .aiPicker && aiPickerModelInput != nil) {
             confirmRemoveCriterion = false  // a question is never answered by pasted text
             say(.hint, Self.pasteOutsideField)
             return
@@ -442,6 +548,40 @@ final class RelayboxTUI {
             default: break
             }
         case .aiPicker:
+            if let input = aiPickerModelInput {
+                // the model for this one session (`m`): nothing is saved
+                switch key {
+                case .escape: aiPickerModelInput = nil
+                case .backspace: if !input.isEmpty { aiPickerModelInput = String(input.dropLast()) }
+                case .clearLine: aiPickerModelInput = ""
+                case .paste(let text): aiPickerModelInput = input + TerminalKey.fieldText(text, multiline: false)
+                case .enter:
+                    let k = aiPickerDrives[aiPickerIdx]
+                    if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        aiPickerModelInput = nil; overlay = .none; launchPickedAI(k, driveDefault: true)
+                    } else if let model = ModelName(input) {
+                        aiPickerModelInput = nil; overlay = .none; launchPickedAI(k, model: model)
+                    } else {
+                        say(.error, ModelName.problem(input) ?? "")
+                    }
+                case .char(let c): aiPickerModelInput = input + String(c)
+                case .up, .down:
+                    // ↑/↓ leaf through the suggestions – a help: any other name can still be typed
+                    let list = pickerSuggestions(aiPickerDrives[aiPickerIdx])
+                    guard !list.isEmpty else { say(.hint, ModelSuggestions.hint(for: aiPickerDrives[aiPickerIdx].cliSlug) ?? ""); break }
+                    let next: Int
+                    // a name already in the field (prefilled or chosen) is where leafing starts
+                    if let idx = aiPickerSuggestionIdx ?? list.firstIndex(of: input.trimmingCharacters(in: .whitespaces)) {
+                        next = key == .up ? max(0, idx - 1) : min(list.count - 1, idx + 1)
+                    } else {
+                        next = key == .up ? list.count - 1 : 0
+                    }
+                    aiPickerSuggestionIdx = next
+                    aiPickerModelInput = list[next]
+                default: break
+                }
+                return
+            }
             switch key {
             case .escape, .char("q"): overlay = .none
             case .up, .char("k"): aiPickerIdx = max(0, aiPickerIdx - 1)
@@ -452,6 +592,10 @@ final class RelayboxTUI {
                 if let idx = Int(String(c)), idx >= 1, idx <= aiPickerDrives.count {
                     overlay = .none; launchPickedAI(aiPickerDrives[idx - 1])
                 }
+            case .char("m"), .char("M"):
+                aiPickerModelInput = pickerModelPrefill(aiPickerDrives[aiPickerIdx])
+                aiPickerSuggestionIdx = nil
+            case .char("f"), .char("F"): rememberPickedDrive()
             default: break
             }
         case .createType:
@@ -521,16 +665,20 @@ final class RelayboxTUI {
                 criterionInput = ""; overlay = .addCriterion
             case .char("g"), .char("G"):
                 switch ClipboardAttachment.saveScreenshot(to: item, pool: ctx.pool) {
-                case .success(let f): reloadItems(); say(.ok, "Screenshot angehängt: \(f)")
+                case .success(let f):
+                    if let p = selectedProject { changed(p) }
+                    reloadItems(); say(.ok, "Screenshot angehängt: \(f)")
                 case .failure(let e): say(.error, e.localizedDescription)
                 }
             case .char("f"), .char("F"):
                 let saved = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.stage = .done } }
-                if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                if let p = selectedProject { changed(p) }
                 reloadItems(); overlay = .none
                 if saved { say(.ok, "\(item.tag) als Fertig markiert.") }
             case .char("x"), .char("X"):
                 pendingDelete = [item]; overlay = .confirmDelete
+            case .char("t"), .char("T"):
+                openDoc(item)
             default: break
             }
         case .addCriterion:
@@ -543,7 +691,7 @@ final class RelayboxTUI {
                 let t = criterionInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !t.isEmpty, let item = selectedItem {
                     _ = poolWrite([item]) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.criteria.append(Criterion(text: t)) } }
-                    if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                    if let p = selectedProject { changed(p) }
                     reloadItems()
                 }
                 overlay = .itemDetail
@@ -556,7 +704,7 @@ final class RelayboxTUI {
             case .char("j"), .char("J"), .char("y"), .char("Y"):
                 let done = pendingDelete
                 let saved = poolWrite(done) { it in try ctx.pool.update(id: it.id, project: it.project) { $0.isDiscarded = true } }
-                if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+                if let p = selectedProject { changed(p) }
                 markedItemIDs.removeAll(); pendingDelete = []; overlay = .none
                 reloadItems()
                 if saved { say(.ok, done.count == 1 ? "\(done[0].tag) gelöscht." : "\(done.count) Vorhaben gelöscht.") }
@@ -579,6 +727,37 @@ final class RelayboxTUI {
         runExternal { proj in _ = WorkflowCommands.park(ctx: ctx, project: proj?.name) }
     }
 
+    // MARK: - Documentation (RF-95)
+
+    /// The state of `it`'s documentation in the project shown (nil: its settings can't be read).
+    private func docState(_ it: WorkItem) -> DocItemState? {
+        guard let settings = docSettings else { return nil }
+        return DocOverview.state(of: it, index: docIndex, settings: settings)
+    }
+
+    /// `t`: the documentation of `item` – shown like `rb doku zeigen` when it is here, else written like `rb doku <Nr>`
+    /// with its questions (outside the cockpit, back with Enter). Only on another machine so far: a hint, no AI.
+    private func openDoc(_ item: WorkItem) {
+        guard requireProject() != nil else { return }
+        guard let state = docState(item) else {
+            say(.error, "Die Doku-Einstellungen des Projekts lassen sich gerade nicht lesen.")
+            return
+        }
+        if case .notHere = state {
+            say(.hint, docIndex == nil ? "\(item.tag): Das Projekt liegt nicht auf diesem Rechner – hier keine Doku."
+                                       : "Die Doku zu \(item.tag) liegt bisher nur auf einem anderen Rechner – erst Stand holen ([s]).")
+            return
+        }
+        runExternal { proj in
+            guard let proj else { return }
+            if state.canShow {
+                _ = DocCommands.run(ctx: ctx, call: .show(ref: item.tag), project: proj)
+            } else {
+                _ = DocCommands.run(ctx: ctx, call: .write(ref: item.tag, drive: nil, model: nil, fresh: false), project: proj)
+            }
+        }
+    }
+
     private func saveForm(isEdit: Bool) {
         let t = formTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { say(.error, "Titel darf nicht leer sein."); return }
@@ -587,7 +766,7 @@ final class RelayboxTUI {
             // not saved: the form stays open with the text, the reason is in the status line
             guard poolWrite([item], { it in try ctx.pool.update(id: it.id, project: it.project) { $0.title = t; $0.details = details } })
             else { return }
-            if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+            if let p = selectedProject { changed(p) }
             reloadItems(); overlay = .itemDetail; say(.ok, "\(item.tag) gespeichert.")
             return
         }
@@ -598,7 +777,7 @@ final class RelayboxTUI {
                 _ = try ctx.pool.createFeature(project: proj.name, title: t, details: formDetails)
                 return try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: false)
             }) {
-                ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                changed(proj)
                 reloadItems(); overlay = .none
                 if formSplitFeature {
                     runExternal { _ in _ = WorkflowCommands.elaborateItem(ctx: ctx, project: proj, ref: created.tag) }
@@ -610,7 +789,7 @@ final class RelayboxTUI {
             if let created = poolCreate({
                 try ctx.pool.createItem(project: proj.name, title: t, details: formDetails, stage: .ideas, isBug: kind == .bug)
             }) {
-                ctx.pool.syncBacklogFile(project: proj, projectsDir: ctx.config.projectsDir)
+                changed(proj)
                 reloadItems(); overlay = .none
                 say(.ok, "\(created.tag) angelegt.")
             }
@@ -654,20 +833,133 @@ final class RelayboxTUI {
         say(.hint, ctx.projects.isEmpty ? Self.addProjectFirst : Self.chooseItemFirst)
     }
 
-    /// Shows `text` in the bottom line until the next key press.
-    private func say(_ kind: StatusKind, _ text: String) {
-        status = (kind, text)
+    /// The own name for „in Arbeit bei <Name>“ – asked (`TaskPool.author(of:)`, once per project) only for an item whose
+    /// newest build session names a person; nil otherwise.
+    private func workingMe(_ item: WorkItem) -> String? {
+        guard item.workingAuthor != nil, let project = item.project else { return nil }
+        return ctx.pool.author(of: project)
     }
 
-    private func launchPickedAI(_ kind: DriveKind) {
+    /// Shows `text` in the bottom line until the next key press.
+    /// Quitting while the carrier still carries a change (made just before `q`): waits for it – at most
+    /// `quitWaitSeconds`, `q` or Ctrl-C again quits at once – so the change doesn't stay waiting until the next run.
+    /// Nothing is lost either way: the copy keeps it. Fetching only (nothing waits) never holds up quitting.
+    private func quitAfterCarrying() -> Int32 {
+        guard carrier.isBusy, sharedProjects.contains(where: { project in
+            SharedBacklog.pendingCount(in: SharedBacklog.copyDir(project: project, stateDir: ctx.pool.stateDir)) > 0
+        }) else { return 0 }
+        say(.progress, "Übertrage Änderungen am gemeinsamen Backlog … [q] beendet sofort")
+        render()
+        let deadline = Date().addingTimeInterval(Self.quitWaitSeconds)
+        while carrier.isBusy, Date() < deadline {
+            if let byte = readByte(timeoutMs: 200), byte == UInt8(ascii: "q") || byte == 3 { break }
+        }
+        return 0
+    }
+
+    /// How long quitting waits for a carrying still under way (its own time limits end it earlier).
+    private static let quitWaitSeconds: TimeInterval = 30
+
+    private func say(_ kind: StatusKind, _ text: String, keepingEnd tail: String? = nil) {
+        status = (kind, text)
+        statusTail = tail
+        statusBacklog = []
+    }
+
+    /// The end of „V-12 ist bei Anna in Arbeit (seit 15.12.). Trotzdem starten? [j/N]“ that stays whole in a narrow
+    /// window (the name is cut instead): the question and its keys.
+    private static func startAnywayTail(_ question: String) -> String {
+        for ask in ["Trotzdem hier starten?", "Trotzdem starten?"] where question.hasSuffix(ask) { return " \(ask) [j/N]" }
+        return " [j/N]"
+    }
+
+    // MARK: - Relaybox-Dienst (`b`)
+
+    /// `b` on the chosen item: released → take the release back; otherwise release it for the dienst the project allows
+    /// (several: asked in the bottom line). Only the marker is written – the stage stays, nothing starts here.
+    private func toggleRelease() {
+        guard let item = focusedItem else { sayChooseItemFirst(); return }
+        guard let project = item.project else { return }
+        if case .freigegeben = DienstState.of(item).phase {
+            applyDienst(.withdraw, to: item)
+            return
+        }
+        let permission: DienstPermission
+        do {
+            permission = try ctx.pool.dienstPermission(project: project)
+        } catch {
+            say(.error, error.localizedDescription)
+            return
+        }
+        let allowed = permission.allowedServices
+        guard let first = allowed.first else {
+            say(.hint, DienstActions.noneAllowed(project: project))
+            return
+        }
+        if let problem = DienstActions.problem(.release(dienst: first), item: item) {
+            say(.hint, problem)
+            return
+        }
+        guard allowed.count > 1 else {
+            applyDienst(.release(dienst: first), to: item)
+            return
+        }
+        let choices = allowed.prefix(9).enumerated().map { "[\($0.offset + 1)] \($0.element)" }.joined(separator: " ")
+        pendingDienstChoice = (item, Array(allowed.prefix(9)))
+        say(.hint, "Für welchen Dienst? \(choices)", keepingEnd: " \(choices)")
+    }
+
+    /// Writes the marker of `action` at `item` (checked again on the item as it is read) and says what happened.
+    private func applyDienst(_ action: DienstItemAction, to item: WorkItem) {
+        guard let project = item.project else { return }
+        do {
+            guard let done = try ctx.pool.applyDienstAction(action, id: item.id, project: project,
+                                                             machine: ctx.config.machineName) else {
+                say(.error, "\(item.tag) gibt es nicht mehr.")
+                reloadItems()
+                return
+            }
+            if let entry = ctx.projects.first(where: { $0.name == project }) { changed(entry) }
+            reloadItems()
+            say(.ok, DienstActions.doneText(action, tag: done.item.tag, dienst: done.dienst))
+        } catch let problem as DienstSentence {
+            say(.hint, problem.sentence)
+        } catch {
+            say(.error, "\(item.tag): \(error.localizedDescription)")
+        }
+    }
+
+    /// Starts `kind` for the project (or the release). `model`/`driveDefault`: the model typed after `m` – for this one
+    /// session, like `--modell`; empty there = the AI's own model.
+    private func launchPickedAI(_ kind: DriveKind, model: ModelName? = nil, driveDefault: Bool = false) {
         guard let proj = selectedProject else { return }
         let isRel = aiPickerForRelease; aiPickerForRelease = false
         let ref = focusedItem?.tag
+        // asked in the bottom line already (`pendingStartConfirm`): not a second time in the terminal
+        let confirmed = startConfirmedID != nil && startConfirmedID == focusedItem?.id
+        startConfirmedID = nil
         leaveTUI()
-        if isRel { _ = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind) }
-        else { _ = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false) }
+        let code: Int32
+        if isRel {
+            code = WorkflowCommands.releaseWithAI(ctx: ctx, project: proj, explicitDrive: kind, model: model, driveDefault: driveDefault)
+        } else {
+            code = WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: kind, itemRef: ref, askForItem: false,
+                                             model: model, driveDefault: driveDefault, askIfOthersWork: !confirmed)
+        }
+        // nothing started, or the AI ended with an error: what rb or the AI said (e.g. an invalid or rejected model)
+        // must stay readable – wait for Enter like `runExternal`
+        if code != 0 {
+            print()
+            print("  \(UI.dim("Enter drücken, um zu Relaybox zurückzukehren …"))", terminator: "")
+            Console.flush()
+            _ = Console.readLine()
+        }
         enterTUI(); reloadAll()
-        say(.ok, isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label).")
+        if code != 0 {
+            say(.error, isRel ? "Die Release-Sitzung endete mit einem Fehler." : "\(kind.label) endete mit einem Fehler oder startete nicht.")
+        } else {
+            say(.ok, isRel ? "Release-Sitzung beendet." : "Zurück aus \(kind.label).")
+        }
     }
 
     private func handleInput(_ key: Key) {
@@ -721,9 +1013,92 @@ final class RelayboxTUI {
         print()
         print("  \(UI.dim("Enter drücken, um zu Relaybox zurückzukehren …"))", terminator: "")
         Console.flush()
-        _ = readLine()
+        _ = Console.readLine()
         enterTUI()
         reloadAll()
+    }
+
+    // MARK: - Shared backlogs (RF-25)
+
+    /// Something was written into `project`: the mirror follows, and a shared backlog carries it in the background.
+    private func changed(_ project: ProjectEntry) {
+        ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
+        if sharedProjects.contains(project.name) { carrier.run([project], afterChange: true) }
+    }
+
+    /// At the start and on `r`: fetches every shared backlog in the background (the keys stay usable).
+    private func fetchSharedBacklogs() {
+        let shared = ctx.projects.filter { sharedProjects.contains($0.name) }
+        if !shared.isEmpty { carrier.run(shared, afterChange: false) }
+    }
+
+    /// Where the backlog of `project` lies and what waits in it (local git only) – nil for a private one.
+    private func sharedStatus(_ project: String) -> BacklogStatus? {
+        sharedProjects.contains(project) ? SharedBacklog.status(project: project, pool: ctx.pool) : nil
+    }
+
+    /// Takes in what the background fetched or carried: counters and the items on the right follow, results worth a
+    /// line go into the bottom line (after a message already there, which stays) and their full sentences into the help.
+    private func absorbBacklogRuns() {
+        let runs = carrier.take()
+        guard !runs.isEmpty else { return }
+        var touched = Set<String>()
+        var said = statusBacklog
+        for run in runs {
+            for entry in run.results {
+                touched.insert(entry.project)
+                guard BacklogCockpitLine.worthSaying(entry.result) else { continue }
+                // a later result of the same project replaces the earlier one
+                said.removeAll { $0.project == entry.project }
+                said.append(entry)
+            }
+        }
+        for name in touched where name != itemsProject {
+            itemCounts[name] = ctx.pool.loadItems(project: name).filter { !$0.isDiscarded && $0.stage != .done }.count
+        }
+        if let shown = itemsProject, touched.contains(shown) { refreshShownItems() }
+        guard !said.isEmpty, said.map(\.project) != statusBacklog.map(\.project)
+                || zip(said, statusBacklog).contains(where: { $0.result.message != $1.result.message }) else { return }
+        lastBacklogMessages = said.flatMap { [$0.result.message] + ($0.result.techHint.map { [$0] } ?? []) }
+        let failing = said.contains { !$0.result.ok }
+        let kind: StatusKind = failing ? .hint : .ok
+        if let current = status, current.kind != .progress, !current.text.isEmpty {
+            // the message of the action stays in front; the worse of both colours
+            status = (current.kind == .error || (current.kind == .hint && kind == .ok) ? current.kind : kind, current.text)
+        } else {
+            status = (kind, "")
+        }
+        statusBacklog = said
+    }
+
+    /// The items on the right read anew without losing the place: the same item stays selected, marks stay (for the
+    /// items still there) – for what came in from the shared backlog while one looks at it.
+    private func refreshShownItems() {
+        guard let proj = selectedProject, proj.name == itemsProject else { return }
+        let keep = selectedItem?.id
+        items = ctx.pool.loadItems(project: proj.name).filter { !$0.isDiscarded }
+        itemCounts[proj.name] = items.filter { $0.stage != .done }.count
+        markedItemIDs.formIntersection(Set(items.map(\.id)))
+        backlogStatus = sharedStatus(proj.name)
+        let rows = itemRows()
+        if let keep, let idx = rows.firstIndex(where: { if case .item(let it) = $0 { return it.id == keep } else { return false } }) {
+            selectedItemRowIdx = idx
+        }
+        selectedItemRowIdx = min(selectedItemRowIdx, max(0, rows.count - 1))
+    }
+
+    /// The bottom line with the results of shared backlogs in `width` columns: `lead` (the action's message) in front
+    /// when everything fits, „[?] Hilfe“ behind when there is room; the short forms themselves are cut last (the number
+    /// of waiting changes stays).
+    private func backlogStatusText(lead: String, width: Int) -> String {
+        let full = BacklogCockpitLine.text(statusBacklog, width: .max)
+        let help = " · [?] Hilfe"
+        let front = lead.isEmpty ? "" : TerminalText.line(lead) + " · "
+        for candidate in [front + full + help, front + full, full + help, full]
+        where TerminalText.width(candidate) <= width {
+            return candidate
+        }
+        return BacklogCockpitLine.text(statusBacklog, width: width)
     }
 
     // MARK: - Data
@@ -733,9 +1108,12 @@ final class RelayboxTUI {
     /// reading (default: `reloadProjects`); the items of the selected project follow.
     private func reloadAll(_ load: () -> Void) {
         say(.progress, "Lade Projekte …")
+        loadingProjects = true
         render()
         status = nil
+        statusBacklog = []
         load()
+        loadingProjects = false
         reloadItems()
     }
 
@@ -744,20 +1122,65 @@ final class RelayboxTUI {
     /// The full read: project list, categories, open items of every project, branch and changed files (git).
     /// Small changes to items only recount the selected project (`reloadItems`).
     private func reloadProjects() {
+        // the backlog settings and copies may have changed elsewhere (another terminal, the app, another machine):
+        // read them anew – the carrier shares this instance
+        ctx.pool.forgetBacklogPlaces()
         movedNotice = PoolMigration.movedMarker(in: ctx.config.poolPath)?.terminalNotice
         // the pool first (slow while a sync folder still downloads – the bottom line then says so), git after it
+        let root = ctx.pool.rootURL
+        var stalledFile = countedAtLoad ? ctx.stalledFile : nil
+        var availability = ctx.availability
+        var keptLocal = ctx.keptLocal
+        var listNotLocal = countedAtLoad ? ctx.listNotLocal : nil
         whilePoolLoads {
+            do {
+                try PoolFile.probe(root)  // knock first (see `CLIContext.load`)
+            } catch TaskPool.PoolError.timedOut(let file) {
+                if stalledFile == nil { stalledFile = file }
+            } catch {}
             ctx.projects = ctx.pool.loadProjects()
             categories = ctx.pool.loadOrganization().categories
             itemCounts = [:]
             for p in ctx.projects {
                 itemCounts[p.name] = ctx.pool.loadItems(project: p.name).filter { !$0.isDiscarded && $0.stage != .done }.count
             }
+            guard !countedAtLoad, !PoolFile.stalled else { return }
+            // what lies only online – counted without opening anything (the same count as in `rb`)
+            for file in ["projects.conf", "organize.json"] where listNotLocal == nil {
+                do {
+                    _ = try PoolFile.exists(root.appendingPathComponent(file), root: root)
+                } catch TaskPool.PoolError.notLocal(_, let service) {
+                    listNotLocal = (file, service)
+                } catch {}
+            }
+            availability = ctx.pool.availability()
+            keptLocal = availability.notLocalCount > 0 && !PoolFile.stalled ? PoolFile.keptLocal(folder: root) : nil
+        }
+        countedAtLoad = false
+        projectListUnreadable = ctx.projects.isEmpty && (PoolFile.stalled || stalledFile != nil || listNotLocal?.file == "projects.conf")
+        if PoolFile.stalled || stalledFile != nil {
+            poolNotice = (.error, PoolPresenceNotice.cockpitNotAnswering)
+            let location = PoolFile.location(of: root, availability: availability)
+            poolHelp = PoolPresenceNotice.stalled(file: stalledFile ?? root.lastPathComponent, location: location)
+                + ["[r] versucht es noch einmal."]
+        } else if let list = listNotLocal {
+            poolNotice = (.hint, PoolPresenceNotice.cockpitListLine(file: list.file, service: list.service))
+            var lines = PoolPresenceNotice.listNotLocal(file: list.file, service: list.service)
+            lines[lines.count - 1] += " Danach [r] drücken."
+            poolHelp = lines
+        } else if let line = PoolPresenceNotice.cockpitLine(availability, keptLocal: keptLocal) {
+            poolNotice = (.hint, line)
+            poolHelp = PoolPresenceNotice.cockpitHelp(availability: availability, poolPath: ctx.config.poolPath, keptLocal: keptLocal)
+        } else {
+            poolNotice = nil
+            poolHelp = []
         }
         localProjects = []
+        sharedProjects = Set(ctx.projects.map(\.name).filter { SharedBacklog.isShared(project: $0, pool: ctx.pool) })
         for p in ctx.projects {
             let path = p.localPath(projectsDir: ctx.config.projectsDir)
-            if FileManager.default.fileExists(atPath: path) { localProjects.insert(p.name) }
+            // a folder of another system's machine (`isForeignPath`) doesn't lie here
+            if !p.isForeignPath, FileManager.default.fileExists(atPath: path) { localProjects.insert(p.name) }
             branchCache[p.name] = GitSync.gitBranch(in: path)
             dirtyCache[p.name] = GitSync.gitDirtyCount(in: path)
         }
@@ -769,12 +1192,11 @@ final class RelayboxTUI {
         guard inRawMode, !tooSmall else { return body() }
         let (cols, rows) = termSize()
         // the bottom line is the last row (see `render`); only strings go to the background queue
-        let style = "\(pal.barBG)\(pal.muted)", reset = pal.reset
+        let style = "\(pal.barBG)\(pal.muted)", reset = pal.reset, terminal = terminal
         let notice = SlowNotice { seconds in
             let line = TerminalText.fit(TerminalText.line(PoolLoadNotice.statusLine(seconds: seconds)), width: cols - 1)
             let frame = "\u{1B}[?2026h\u{1B}[\(rows);1H\(style) \(line)\(reset)\u{1B}[?2026l"
-            let data = Data(frame.utf8)
-            _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+            terminal.write(Array(frame.utf8))
         }
         defer { notice.stop() }
         return body()
@@ -823,8 +1245,13 @@ final class RelayboxTUI {
             say(.hint, "Markierung aufgehoben (Projekt gewechselt).")
         }
         itemsProject = selectedProject?.name
-        guard let proj = selectedProject else { items = []; return }
+        guard let proj = selectedProject else { items = []; backlogStatus = nil; docSettings = nil; docIndex = nil; return }
         items = whilePoolLoads { ctx.pool.loadItems(project: proj.name) }.filter { !$0.isDiscarded }
+        backlogStatus = sharedStatus(proj.name)
+        docSettings = whilePoolLoads { try? ctx.pool.loadDocSettings(project: proj.name) }
+        docIndex = docSettings.flatMap { settings in
+            DocCommands.folderHere(ctx, proj).map { DocIndex.read(kind: .vorhaben, projectDir: $0, settings: settings) }
+        }
         // the counter behind the project name follows at once (no reading of the other projects, no git)
         itemCounts[proj.name] = items.filter { $0.stage != .done }.count
         markedItemIDs.removeAll()
@@ -915,7 +1342,7 @@ final class RelayboxTUI {
     /// Key bar of the item pane, most important first.
     private static let itemKeys = [
         "[↑↓] Wählen", "[Tab] Projekte", "[o] Details", "[n] Neu", "[f] Fertig", "[Enter] KI starten",
-        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design"
+        "[Leer] Markieren", "[p] Prüfen", "[x] Löschen", "[/] Filter", "[a] Ausarbeiten", "[d] Design", "[t] Doku"
     ]
     /// Always at the right end of the key bar, whatever the width.
     private static let alwaysKeys = ["[?] Hilfe", "[q] Ende"]
@@ -1041,7 +1468,9 @@ final class RelayboxTUI {
                     return r - 1 < lines.count ? lines[r - 1] : String(repeating: " ", count: leftW)
                 }
                 if ctx.projects.isEmpty {
-                    return r == 1 ? "\(pal.bg)\(pal.muted)\(padPlain("  Noch kein Projekt.", leftW))\(pal.reset)" : String(repeating: " ", count: leftW)
+                    let none = loadingProjects ? "  Lade Projekte …"
+                        : projectListUnreadable ? "  Projektliste fehlt." : "  Noch kein Projekt."
+                    return r == 1 ? "\(pal.bg)\(pal.muted)\(padPlain(none, leftW))\(pal.reset)" : String(repeating: " ", count: leftW)
                 }
                 let idx = projectScroll + r - 1
                 guard idx < pRows.count else { return String(repeating: " ", count: leftW) }
@@ -1066,7 +1495,15 @@ final class RelayboxTUI {
             let rightStr: String = {
                 if r == 0 {
                     let active = activePane == .items
-                    var title = (active ? "› " : "  ") + (proj.map { "BACKLOG · \(TerminalText.line($0.name))" } ?? "BACKLOG")
+                    let lead = active ? "› " : "  "
+                    var title = lead + (proj.map { "BACKLOG · \(TerminalText.line($0.name))" } ?? "BACKLOG")
+                    // a shared backlog says so – shorter where the window is narrow
+                    if let proj, backlogStatus?.isShared == true {
+                        let name = TerminalText.line(proj.name)
+                        let forms = ["\(title) · gemeinsames Backlog", "\(lead)\(name) · gemeinsames Backlog",
+                                     "\(title) · gemeinsam", "\(lead)\(name) · gemeinsam"]
+                        title = forms.first { TerminalText.width($0 + iMarks) <= rightW } ?? forms[3]
+                    }
                     if active, !filterText.isEmpty {
                         let hits = iRows.reduce(0) { if case .item = $1 { return $0 + 1 } else { return $0 } }
                         let room = rightW - iMarks.count
@@ -1095,7 +1532,8 @@ final class RelayboxTUI {
                     return r - 1 < lines.count ? lines[r - 1] : "\(pal.bg)" + String(repeating: " ", count: rightW)
                 }
                 // empty states say what comes next (an empty pool has no preview: its lines may use the whole pane)
-                let empty = emptyLines(ctx.projects.isEmpty ? Self.noProjectLines
+                let empty = emptyLines(ctx.projects.isEmpty
+                    ? (loadingProjects ? [] : projectListUnreadable ? poolHelp.map { "  " + TerminalText.line($0) } : Self.noProjectLines)
                     : (proj != nil && items.isEmpty ? ["  Noch keine Vorhaben. [n] legt das erste an."] : []), width: rightW)
                 if !empty.isEmpty {
                     return r - 1 < empty.count ? "\(pal.bg)\(pal.muted)\(padPlain(empty[r - 1], rightW))\(pal.reset)" : "\(pal.bg)" + String(repeating: " ", count: rightW)
@@ -1111,16 +1549,33 @@ final class RelayboxTUI {
                     let marked = markedItemIDs.contains(it.id)
                     let badge: String = {
                         switch it.reviewBadge {
-                        case .passed(let rev, _): " [✓ \(rev)]"
-                        case .rejected(let rev, _): " [✗ \(rev)]"
+                        case .passed(let rev, _, _): " [✓ \(rev)]"
+                        case .rejected(let rev, _, _): " [✗ \(rev)]"
                         case .unreviewed: " [? ungeprüft]"
                         case .none: ""
                         }
                     }()
                     let prefix = marked ? " * " : "   "
-                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(badge)", sel)
+                    // not carried into the shared backlog yet (its number may still change)
+                    let waits = backlogStatus?.pendingItemIDs.contains(it.id) == true ? " [wartet]" : ""
+                    // someone else builds on it (shared backlog)
+                    let working = workingMe(it).flatMap { it.workingBadge(me: $0) }.map { " [\($0)]" } ?? ""
+                    // the Relaybox-Dienst: released, building, failed
+                    let dienst = DienstState.of(it).badge.map { " [\($0.text)]" } ?? ""
+                    let txt = selectionMark("\(prefix)\(it.tag) \(it.title)\(working)\(dienst)\(badge)\(waits)", sel)
                     let fg = it.isBug ? pal.err : (it.stage == .build ? pal.warn : (it.stage == .done ? pal.ok : pal.text))
-                    return "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")\(padPlain(txt, rightW))\(pal.reset)"
+                    let lead = "\(sel ? pal.selBG : pal.bg)\(fg)\(sel ? pal.bold : "")"
+                    // „Fertig“ with an outdated documentation: a dimmed „Doku alt“ behind it (RF-95)
+                    if it.stage == .done, case .outdated? = docState(it) {
+                        let mark = " Doku alt"
+                        let room = rightW - TerminalText.width(mark)
+                        if room >= 8 {
+                            let shown = TerminalText.width(TerminalText.line(txt)) <= room ? TerminalText.line(txt) : padPlain(txt, room)
+                            let rest = max(0, room - TerminalText.width(shown))
+                            return "\(lead)\(shown)\(pal.muted)\(mark)\(String(repeating: " ", count: rest))\(pal.reset)"
+                        }
+                    }
+                    return "\(lead)\(padPlain(txt, rightW))\(pal.reset)"
                 }
             }()
 
@@ -1160,12 +1615,22 @@ final class RelayboxTUI {
             case .error: (pal.err, "✗")
             case .progress: (pal.muted, "")
             }
-            let line = mark.isEmpty ? status.text : "\(mark) \(status.text)"
+            let room = cols - 1 - (mark.isEmpty ? 0 : 2)
+            var text = statusBacklog.isEmpty ? status.text : backlogStatusText(lead: status.text, width: room)
+            if statusBacklog.isEmpty, let tail = statusTail, text.hasSuffix(tail) {
+                // a question: its keys stay visible, the sentence before them is cut
+                text = TerminalText.fit(String(text.dropLast(tail.count)), keeping: tail, width: room)
+            }
+            let line = mark.isEmpty ? text : "\(mark) \(text)"
             out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain(line, cols - 1))\(pal.reset)"
         } else if !markedItemIDs.isEmpty {
             // as long as items are marked, the line says so (from the state, so it is never out of date)
             let line = "\(markedItemIDs.count) markiert · [x] Löschen · [f] Fertig · [Esc] Aufheben"
             out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.acc) \(padPlain(line, cols - 1))\(pal.reset)"
+        } else if let poolNotice {
+            let color = poolNotice.kind == .error ? pal.err : pal.warn
+            let line = "\(poolNotice.kind == .error ? "✗" : "!") \(poolNotice.text) · [?] Hilfe"
+            out += "\u{1B}[\(barRow);1H\(pal.barBG)\(color) \(padPlain(line, cols - 1))\(pal.reset)"
         } else {
             let keys = KeyBar.fit(left: activePane == .projects ? Self.projectKeys : Self.itemKeys, right: Self.alwaysKeys, width: cols)
             out += "\u{1B}[\(barRow);1H\(pal.barBG)\(pal.text)\(padPlain(keys, cols))\(pal.reset)"
@@ -1173,8 +1638,7 @@ final class RelayboxTUI {
 
         if overlay != .none { out += renderOverlay(cols: cols, rows: rows) }
         out += "\u{1B}[?2026l"
-        let data = Data(out.utf8)
-        _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+        terminal.write(Array(out.utf8))
     }
 
     /// Instead of a broken frame: „Fenster zu klein für Relaybox.“ and the size needed, centred (wrapped if even
@@ -1203,17 +1667,34 @@ final class RelayboxTUI {
         }
         out += "\u{1B}[?2026l"
         needsClear = true
-        let data = Data(out.utf8)
-        _ = data.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, data.count) }
+        terminal.write(Array(out.utf8))
+    }
+
+    /// The colour of the dienst's line: red for a failure, yellow while released or building, otherwise dimmed.
+    private func dienstColor(_ state: DienstState) -> String {
+        switch state.phase {
+        case .fehler: pal.err
+        case .freigegeben, .baut: pal.warn
+        default: pal.muted
+        }
     }
 
     private func previewLines(_ it: WorkItem, width: Int) -> [String] {
         var out: [String] = ["\(pal.bg)\(pal.text)\(pal.bold)\(padPlain(" \(it.title)", width))\(pal.reset)"]
         switch it.reviewBadge {
-        case .passed(let r, let s): out.append("\(pal.bg)\(pal.ok)\(padPlain(" ✓ Geprüft (\(r)): \(s)", width))\(pal.reset)")
-        case .rejected(let r, let s): out.append("\(pal.bg)\(pal.err)\(padPlain(" ✗ Zurückgegeben (\(r)): \(s)", width))\(pal.reset)")
+        case .passed(let r, let s, let m):
+            out.append("\(pal.bg)\(pal.ok)\(padPlain(" ✓ Geprüft (\(ItemNote.withModel(r, m))): \(s)", width))\(pal.reset)")
+        case .rejected(let r, let s, let m):
+            out.append("\(pal.bg)\(pal.err)\(padPlain(" ✗ Zurückgegeben (\(ItemNote.withModel(r, m))): \(s)", width))\(pal.reset)")
         case .unreviewed: out.append("\(pal.bg)\(pal.warn)\(padPlain(" ? Fertig gebaut – wartet auf Zweit-KI-Prüfung ([p])", width))\(pal.reset)")
         case .none: break
+        }
+        if let me = workingMe(it), let line = it.workingLine(me: me) {
+            out.append("\(pal.bg)\(pal.warn)\(padPlain(" " + line, width))\(pal.reset)")
+        }
+        let dienst = DienstState.of(it)
+        if let summary = dienst.summary {
+            out.append("\(pal.bg)\(dienstColor(dienst))\(padPlain(" " + summary, width))\(pal.reset)")
         }
         if !it.details.isEmpty {
             out.append("\(pal.bg)\(pal.muted)\(padPlain(" " + it.details.replacingOccurrences(of: "\n", with: " "), width))\(pal.reset)")
@@ -1244,15 +1725,19 @@ final class RelayboxTUI {
         "  n              Neu: Idee, Bug oder Feature",
         "  o  (i)         Details ansehen",
         "                 dort: e Bearbeiten · c Kriterium · g Bild anhängen",
-        "                 Leer Abhaken · - Kriterium entfernen",
+        "                 Leer Abhaken · - Kriterium entfernen · t Doku",
         "  f              Als Fertig markieren",
         "  x              Löschen (mit Rückfrage)",
+        "  b              Zum Bauen freigeben / zurücknehmen (Relaybox-Dienst)",
         "KI-Sitzungen (starten nur auf Tastendruck)",
         "  Enter          KI für Projekt oder gewähltes Vorhaben starten",
+        "  Enter, dann m  Modell nur für diese Sitzung wählen (↑/↓: Vorschläge)",
+        "  Enter, dann f  Markierte KI als Bau-KI für dieses Projekt merken",
         "  v              Ideen vorschlagen lassen",
         "  a              Vorhaben ausarbeiten lassen",
         "  p              Von einer zweiten KI prüfen lassen",
-        "  d              Design oder Bild (nur GPT/Gemini)",
+        "  d              Design oder Bild (GPT, Gemini oder Claude Design)",
+        "  t              Doku ansehen oder schreiben lassen",
         "  R              Neue Fassung veröffentlichen",
         "Stand",
         "  s              Stand holen (rb sync)",
@@ -1261,6 +1746,8 @@ final class RelayboxTUI {
         "Sonstiges",
         "  :              rb-Befehl für das gewählte Projekt",
         "                 z. B. :archivieren, :archiv, :antriebe",
+        "                 :antriebe modell bauen opus",
+        "                 :antriebe setzen pruefen claude -p <Projekt>",
         "  Strg-U         Eingabefeld leeren",
         "  ?              Diese Hilfe",
         "  q              Beenden",
@@ -1270,8 +1757,19 @@ final class RelayboxTUI {
         "  *              markiert",
         "  [✓ KI]         geprüft",
         "  [✗ KI]         zurückgegeben",
-        "  [? ungeprüft]  wartet auf Prüfung"
+        "  [? ungeprüft]  wartet auf Prüfung",
+        "  Doku alt       seit der Doku wurde weitergebaut (t)",
+        "  [wartet]       noch nicht ins gemeinsame Backlog übertragen",
+        "  [bei Name]     jemand anderes baut gerade daran",
+        "  [freigegeben]  für den Relaybox-Dienst zum Bauen freigegeben",
+        "  [Dienst baut]  der Relaybox-Dienst baut gerade daran",
+        "  [Dienst: Fehler]",
+        "                 Bauen beim Relaybox-Dienst fehlgeschlagen"
     ]
+
+    /// The help's sentence about shared backlogs (shown when a project has one).
+    private static let sharedBacklogHelp = "Änderungen werden nach jeder Aktion übertragen; „wartet“ = noch nicht "
+        + "übertragen (Nummer kann sich ändern)."
 
     /// Column where the meaning of a key starts in `helpLines`.
     private static let helpTextColumn = 17
@@ -1280,6 +1778,20 @@ final class RelayboxTUI {
     private func helpView(cols: Int) -> [(heading: Bool, text: String)] {
         let room = Self.wideOverlayWidth(cols: cols) - 4  // frame and one space on each side
         var out: [(heading: Bool, text: String)] = []
+        func section(_ heading: String, _ texts: [String]) {
+            guard !texts.isEmpty else { return }
+            out.append((true, heading))
+            for text in texts {
+                for (i, part) in TerminalText.wrap(TerminalText.line(text), width: max(10, room - 4)).enumerated() {
+                    out.append((false, (i == 0 ? "  • " : "    ") + part))
+                }
+            }
+        }
+        // the full sentences of the last message about shared backlogs (the bottom line has only their short form)
+        section("Letzte Meldung", lastBacklogMessages)
+        if !sharedProjects.isEmpty { section("Gemeinsames Backlog", [Self.sharedBacklogHelp]) }
+        // files that lie only online / a pool that doesn't answer: what it means and what helps, first
+        section("Pool", poolHelp)
         for line in Self.helpLines {
             let heading = !line.hasPrefix(" ")
             guard !heading, TerminalText.width(line) > room, line.count > Self.helpTextColumn else {
@@ -1312,7 +1824,7 @@ final class RelayboxTUI {
 
     /// The fixed key lines under the scrollable part of the detail view.
     private static let detailKeys = [
-        "e Bearbeiten · g Bild anhängen · f Fertig · x Löschen",
+        "e Bearbeiten · g Bild anhängen · t Doku · f Fertig · x Löschen",
         "c Kriterium · Leer Abhaken · - Kriterium entfernen"
     ]
 
@@ -1377,7 +1889,7 @@ final class RelayboxTUI {
                 now = w.criteria[i].checked
             }
         }) else { return }
-        if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+        if let p = selectedProject { changed(p) }
         reloadItems()
         if let now { say(.ok, "Kriterium \(detailCriterionIdx + 1): \(now ? "erfüllt" : "offen").") }
         else { say(.error, "Dieses Kriterium gibt es nicht mehr.") }
@@ -1395,7 +1907,7 @@ final class RelayboxTUI {
                 removed = w.criteria.count < before
             }
         }) else { return }
-        if let p = selectedProject { ctx.pool.syncBacklogFile(project: p, projectsDir: ctx.config.projectsDir) }
+        if let p = selectedProject { changed(p) }
         reloadItems()
         if removed { say(.ok, "Kriterium \(detailCriterionIdx + 1) entfernt.") }
         else { say(.error, "Dieses Kriterium gibt es nicht mehr.") }
@@ -1429,11 +1941,19 @@ final class RelayboxTUI {
 
         add(it.title, "\(pal.text)\(pal.bold)")
         switch it.reviewBadge {
-        case .passed(let r, let s): add("Geprüft (\(r)): \(s)", pal.ok, lead: "✓ ")
-        case .rejected(let r, let s): add("Zurückgegeben (\(r)): \(s)", pal.err, lead: "✗ ")
+        case .passed(let r, let s, let m): add("Geprüft (\(ItemNote.withModel(r, m))): \(s)", pal.ok, lead: "✓ ")
+        case .rejected(let r, let s, let m): add("Zurückgegeben (\(ItemNote.withModel(r, m))): \(s)", pal.err, lead: "✗ ")
         case .unreviewed: add("Fertig gebaut – wartet auf Zweit-KI-Prüfung", pal.warn, lead: "? ")
         case .none: break
         }
+        // the documentation in the project, as in `rb show` (RF-95)
+        if let state = docState(it),
+           let line = state.line(tag: it.tag, documentable: DocOverview.isDocumentable(it), projectHere: docIndex != nil) {
+            if case .written = state { add(line, pal.muted) } else { add(line, pal.warn) }
+        }
+        if let me = workingMe(it), let line = it.workingLine(me: me) { add(line, pal.warn) }
+        let dienst = DienstState.of(it)
+        if let summary = dienst.summary { add(summary, dienstColor(dienst)) }
         blank()
         let details = it.details.trimmingCharacters(in: .whitespacesAndNewlines)
         if details.isEmpty { add("Keine Beschreibung.", pal.muted) } else { add(details, pal.text) }
@@ -1463,8 +1983,8 @@ final class RelayboxTUI {
             for n in notes {
                 let day = Calendar.current.dateComponents([.day, .month], from: n.date)
                 let date = String(format: "%02d.%02d.", day.day ?? 0, day.month ?? 0)
-                let who = n.machine.isEmpty ? date : "\(date) \(n.machine)"
-                // the first line carries date and machine, the rest is indented
+                let who = n.byline.isEmpty ? date : "\(date) \(n.byline)"
+                // the first line carries date and who (author and machine), the rest is indented
                 let wrapped = TerminalText.wrap(TerminalText.block("\(who): \(n.displayText)"), width: width - 2)
                 for (i, line) in wrapped.enumerated() {
                     out.append(DetailLine(style: i == 0 ? pal.muted : pal.text, text: (i == 0 ? "" : "  ") + line))
@@ -1487,20 +2007,90 @@ final class RelayboxTUI {
         return head + (room > 1 ? TerminalText.prefix(title, width: room - 1) + "…" : "") + " "
     }
 
+    /// One row of the AI picker in exactly `width` columns: number, AI, program, its model for building in the selected
+    /// project (dimmed „Standard der KI“, red „Modell ungültig“) and, behind the project's build AI, dimmed „Bau-KI“ –
+    /// or „nur <Projekt>“ when the project enters its own. A long model name (and if need be the mark) is cut with „…“.
+    private func aiPickerRow(_ d: DriveKind, index: Int, width: Int) -> String {
+        let lead = " \(index == aiPickerIdx ? "❯" : " ") [\(index + 1)] "
+        let labelW = aiPickerDrives.map { TerminalText.width($0.label) }.max() ?? 0
+        let slugW = aiPickerDrives.map { TerminalText.width($0.cliSlug) }.max() ?? 0
+        let fixed = TerminalText.width(lead) + labelW + 2 + slugW + 2
+        let model = pickerModelText(d)
+        // the marks line up behind the widest model name (when there is room for it)
+        let modelColW = aiPickerDrives.map { TerminalText.width(pickerModelText($0).text) }.max() ?? 0
+        var mark = ""
+        if d == aiPickerDefault {
+            if case .project? = aiPickerProjectDrives?.sources[.bauen], let name = selectedProject?.name {
+                mark = "nur \(TerminalText.line(name))"
+            } else {
+                mark = "Bau-KI"
+            }
+        }
+        let rest = max(0, width - fixed)
+        var markW = TerminalText.width(mark)
+        let gap = mark.isEmpty ? 0 : 2
+        var modelW = modelColW + gap + markW <= rest ? modelColW : TerminalText.width(model.text)
+        if modelW + gap + markW > rest {
+            // the mark keeps at most half the room, the model takes what is left
+            markW = min(markW, max(0, rest / 2 - gap))
+            modelW = max(0, rest - gap - markW)
+        }
+        var line = "\(pal.text)" + padPlain(lead, TerminalText.width(lead)) + padPlain(d.label, labelW) + "  "
+            + "\(pal.muted)" + padPlain(d.cliSlug, slugW) + "  "
+            + model.color + padPlain(model.text, modelW)
+        if !mark.isEmpty, markW > 0 { line += "\(pal.muted)" + String(repeating: " ", count: gap) + padPlain(mark, markW) }
+        let used = fixed + modelW + (mark.isEmpty || markW == 0 ? 0 : gap + markW)
+        return line + String(repeating: " ", count: max(0, width - used))
+    }
+
+    /// The model column of the AI picker for `d`: the name, dimmed „Standard der KI“ or red „Modell ungültig“.
+    private func pickerModelText(_ d: DriveKind) -> (text: String, color: String) {
+        let resolved = pickerModel(d)
+        if case .invalid = resolved.source { return ("Modell ungültig", pal.err) }
+        return resolved.model.map { ($0.value, pal.text) } ?? (DriveOverview.standardModel, pal.muted)
+    }
+
     private func renderOverlay(cols: Int, rows: Int) -> String {
         var boxLines: [String] = []
         var w = min(cols - 4, 62)
         let iw = w - 2
         switch overlay {
         case .aiPicker:
+            w = Self.wideOverlayWidth(cols: cols)
+            let iw = w - 2
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(aiPickerTitle(width: iw), iw, fill: "─"))╮\(pal.reset)")
+            let project = TerminalText.line(selectedProject?.name ?? "")
+            if aiPickerDefault == nil {
+                let text = "Für Bauen ist in \(project) eine KI eingetragen, die hier nicht geht – bitte eine wählen."
+                for line in TerminalText.wrap(text, width: iw - 2) {
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.err) \(padPlain(line, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                }
+            }
             for (i, d) in aiPickerDrives.enumerated() {
                 let sel = i == aiPickerIdx
-                let line = " \(sel ? "❯" : " ") [\(i + 1)] \(d.label) · \(d.cliSlug)\(d == aiPickerDefault ? " · Standard" : "")"
-                boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(pal.text)\(padPlain(line, iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                boxLines.append("\(pal.acc)│\(sel ? pal.selBG : pal.barBG)\(aiPickerRow(d, index: i, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
             }
-            let keys = aiPickerDrives.count == 1 ? "[Enter]" : "[1-\(aiPickerDrives.count)/Enter]"
-            boxLines.append("\(pal.acc)╰\(padPlain("─ \(keys) Start · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
+            if let input = aiPickerModelInput, aiPickerDrives.indices.contains(aiPickerIdx) {
+                let label = "Modell für \(aiPickerDrives[aiPickerIdx].label) in \(project) (leer = Standard der KI):"
+                for line in TerminalText.wrap(label, width: iw - 2) {
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.cyan) \(padPlain(line, iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                }
+                boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.text)\(fieldView(" › ", input, active: true, width: iw))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                // the suggestions (a help, never the only choice) and where the AI shows its names
+                let drive = aiPickerDrives[aiPickerIdx]
+                let suggestions = pickerSuggestions(drive)
+                var notes: [String] = []
+                if !suggestions.isEmpty { notes.append("Vorschläge (↑/↓): " + suggestions.joined(separator: " · ")) }
+                if let hint = ModelSuggestions.hint(for: drive.cliSlug) { notes.append(hint) }
+                for note in notes {
+                    boxLines.append("\(pal.acc)│\(pal.barBG)\(pal.muted) \(padPlain(TerminalText.fit(TerminalText.line(note), width: iw - 2), iw - 1))\(pal.reset)\(pal.acc)│\(pal.reset)")
+                }
+                let footer = suggestions.isEmpty ? "─ [Enter] Starten · [Esc] Zurück " : "─ [Enter] Starten · [↑/↓] Vorschläge · [Esc] Zurück "
+                boxLines.append("\(pal.acc)╰\(padPlain(footer, iw, fill: "─"))╯\(pal.reset)")
+            } else {
+                let keys = aiPickerDrives.count == 1 ? "[Enter]" : "[1-\(aiPickerDrives.count)/Enter]"
+                boxLines.append("\(pal.acc)╰\(padPlain("─ \(keys) Start · [m] Modell · [f] Merken · [Esc] Abbruch ", iw, fill: "─"))╯\(pal.reset)")
+            }
         case .createType:
             boxLines.append("\(pal.acc)\(pal.bold)╭\(padPlain(" Neu anlegen ", iw, fill: "─"))╮\(pal.reset)")
             for (i, k) in CreateKind.allCases.enumerated() {
@@ -1594,8 +2184,8 @@ final class RelayboxTUI {
         case pageUp, pageDown, home, end
         /// Pasted text (see `TerminalKey.paste`).
         case paste(String)
-        /// Not keys: the window was resized / stdin is closed.
-        case resize, eof
+        /// Not keys: the window was resized / stdin is closed / something finished in the background.
+        case resize, eof, wake
 
         init(_ k: TerminalKey) {
             switch k {
@@ -1621,31 +2211,14 @@ final class RelayboxTUI {
 
     private func enterTUI() {
         guard !inRawMode else { return }
-        tcgetattr(STDIN_FILENO, &origTermios)
-        var raw = origTermios
-        raw.c_lflag &= ~tcflag_t(ECHO | ICANON | ISIG)
-        raw.c_iflag &= ~tcflag_t(IXON | ICRNL)
-        withUnsafeMutablePointer(to: &raw.c_cc) { ptr in
-            ptr.withMemoryRebound(to: cc_t.self, capacity: Int(NCCS)) { cc in
-                cc[Int(VMIN)] = 1; cc[Int(VTIME)] = 0
-            }
-        }
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw)
+        terminal.enterRaw()
         inRawMode = true
-        TerminalGuard.saved = origTermios
-        TerminalGuard.rawActive = true
-        // bracketed paste: the terminal marks pasted text, so it can't run as key commands
-        let s = "\u{1B}[?1049h\u{1B}[?25l\u{1B}[?2004h"
-        _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
     }
 
     private func leaveTUI() {
         guard inRawMode else { return }
-        let s = "\u{1B}[?2004l\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l\u{1B}[0m"
-        _ = s.withCString { write(STDOUT_FILENO, $0, strlen($0)) }
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &origTermios)
+        terminal.leaveRaw()
         inRawMode = false
-        TerminalGuard.rawActive = false
     }
 
     /// Waits for a key or a resize. nil: nothing usable (ignored sequence, interrupted wait).
@@ -1653,26 +2226,17 @@ final class RelayboxTUI {
     /// followed by more waiting bytes is the line break of a paste – it and everything waiting become one `.paste`,
     /// so a pasted line break can't save the form and send the rest through the key commands.
     private func readKey(pasteFallback: Bool) -> Key? {
-        var fds = [
-            pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
-            pollfd(fd: TerminalGuard.wakeReadFD, events: Int16(POLLIN), revents: 0)
-        ]
-        if poll(&fds, nfds_t(fds.count), -1) < 0 {
-            return errno == EINTR ? nil : .eof
+        guard let input = terminal.read(timeoutMs: nil) else { return nil }
+        let b: UInt8
+        switch input {
+        case .eof: return .eof
+        case .resize: return .resize
+        case .wake: return .wake
+        case .byte(let byte): b = byte
         }
-        if fds[1].revents & Int16(POLLIN) != 0 {
-            var drain = [UInt8](repeating: 0, count: 64)
-            while read(TerminalGuard.wakeReadFD, &drain, drain.count) > 0 {}
-            return .resize
-        }
-        guard fds[0].revents != 0 else { return nil }
-        var b: UInt8 = 0
-        let n = read(STDIN_FILENO, &b, 1)
-        if n == 0 { return .eof }
-        if n < 0 { return errno == EINTR || errno == EAGAIN ? nil : .eof }
-        let key = TerminalKey.decode(first: b, next: { Self.readByte(timeoutMs: Self.sequenceWaitMs) },
-                                     nextBlocking: { Self.readByte(timeoutMs: 1000) })
-        if pasteFallback, key == .enter, let rest = Self.readPending(), !rest.isEmpty {
+        let key = TerminalKey.decode(first: b, next: { self.readByte(timeoutMs: Self.sequenceWaitMs) },
+                                     nextBlocking: { self.readByte(timeoutMs: 1000) })
+        if pasteFallback, key == .enter, let rest = readPending(), !rest.isEmpty {
             return .paste(TerminalKey.pasteText([b] + rest))
         }
         return key.map(Key.init)
@@ -1683,27 +2247,22 @@ final class RelayboxTUI {
     private static let sequenceWaitMs: Int32 = 100
 
     /// The bytes already waiting on stdin (without waiting for more), at most `TerminalKey.maxPasteBytes`.
-    private static func readPending() -> [UInt8]? {
+    private func readPending() -> [UInt8]? {
         var bytes: [UInt8] = []
         while bytes.count < TerminalKey.maxPasteBytes, let b = readByte(timeoutMs: 0) { bytes.append(b) }
         return bytes
     }
 
     /// The next byte of stdin if it arrives within `timeoutMs` (the rest of an escape sequence or UTF-8 character).
-    private static func readByte(timeoutMs: Int32) -> UInt8? {
-        var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-        guard poll(&fds, 1, timeoutMs) > 0 else { return nil }
-        var b: UInt8 = 0
-        return read(STDIN_FILENO, &b, 1) == 1 ? b : nil
+    private func readByte(timeoutMs: Int32) -> UInt8? {
+        if case .byte(let b)? = terminal.read(timeoutMs: timeoutMs) { return b }
+        return nil
     }
 
     /// The window size; 80 × 24 only when the terminal doesn't tell (a small window stays small: see `tooSmall`).
     private func termSize() -> (Int, Int) {
-        var ws = winsize()
-        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0, ws.ws_col > 0, ws.ws_row > 0 {
-            return (Int(ws.ws_col), Int(ws.ws_row))
-        }
-        return (80, 24)
+        let size = terminal.size()
+        return (size.cols, size.rows)
     }
 
     /// Plain text in exactly `width` columns (`TerminalText.fit`): control characters become spaces
@@ -1753,5 +2312,105 @@ final class RelayboxTUI {
         }
         if !line.isEmpty { lines.append(line) }
         return lines.map { "\(pal.bg)\(pal.muted)\(padPlain("  \($0)", width))\(pal.reset)" }
+    }
+}
+
+/// Fetches and carries shared backlogs on its own thread (RF-25), so the cockpit's keys stay usable meanwhile – one
+/// run after the other, in the order asked. A finished run waits in `finished` until the key loop takes it (`take`);
+/// the cockpit's wake pipe tells the loop to look. Never prints anything.
+private final class BacklogCarrier: @unchecked Sendable {
+    struct Run: Sendable {
+        var results: [(project: String, result: BacklogSyncResult)]
+    }
+
+    private let pool: TaskPool
+    private let projectsDir: String
+    private let queue = DispatchQueue(label: "relaybox.cockpit.backlog")
+    private let lock = NSLock()
+    private var finished: [Run] = []
+    /// Projects with a run asked for that hasn't begun yet, and whether it is to fetch (true) or only to carry what
+    /// waits (false). Asking again adds no run – that run carries all that waits by then, so many changes without
+    /// network don't pile up runs of 20 seconds each; asking to fetch makes it fetch.
+    private var waiting: [String: Bool] = [:]
+    /// Runs asked for that haven't ended yet.
+    private var unfinished = 0
+
+    /// A run is waiting or under way.
+    var isBusy: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return unfinished > 0
+    }
+
+    /// Wakes the cockpit's key loop once a run finished (`TerminalDriver.wake`).
+    private let wake: @Sendable () -> Void
+
+    init(pool: TaskPool, projectsDir: String, wake: @escaping @Sendable () -> Void) {
+        self.pool = pool
+        self.projectsDir = projectsDir
+        self.wake = wake
+    }
+
+    /// Fetches (`afterChange` false: start, `r`) or carries what waits (`afterChange` true: after writing) the shared
+    /// backlogs of `projects` in the background. What keeps one from being fetched here (not fetched yet, a copy of
+    /// another repository …) is said without asking the server.
+    func run(_ projects: [ProjectEntry], afterChange: Bool) {
+        lock.lock()
+        var fresh: [ProjectEntry] = []
+        for project in projects {
+            if let fetches = waiting[project.name] {
+                waiting[project.name] = fetches || !afterChange
+            } else {
+                waiting[project.name] = !afterChange
+                fresh.append(project)
+            }
+        }
+        if !fresh.isEmpty { unfinished += 1 }
+        lock.unlock()
+        guard !fresh.isEmpty else { return }
+        queue.async { [self, fresh] in
+            defer {
+                lock.lock()
+                unfinished -= 1
+                lock.unlock()
+            }
+            lock.lock()
+            var fetches: [String: Bool] = [:]
+            for project in fresh { fetches[project.name] = waiting.removeValue(forKey: project.name) ?? !afterChange }
+            lock.unlock()
+            var results: [(project: String, result: BacklogSyncResult)] = []
+            for project in fresh {
+                let status = SharedBacklog.status(project: project.name, pool: pool)
+                guard status.isShared else { continue }
+                if fetches[project.name] != true, status.issue != nil || status.pending == 0 { continue }
+                let result: BacklogSyncResult
+                if status.issue != nil, status.issue != .newerFormat, let said = SharedBacklog.issueResult(status, project: project.name) {
+                    result = said
+                } else {
+                    let folder = project.localPath(projectsDir: projectsDir)
+                    result = SharedBacklog.sync(project: project.name,
+                                                in: SharedBacklog.copyDir(project: project.name, stateDir: pool.stateDir),
+                                                branch: status.branch, pool: pool,
+                                                projectFolder: !project.hasUnsafePath && GitSync.isGitProject(at: folder)
+                                                    ? URL(fileURLWithPath: folder) : nil)
+                    pool.syncBacklogFile(project: project, projectsDir: projectsDir)
+                }
+                results.append((project.name, result))
+            }
+            guard !results.isEmpty else { return }
+            lock.lock()
+            finished.append(Run(results: results))
+            lock.unlock()
+            wake()
+        }
+    }
+
+    /// The runs finished since the last call (oldest first).
+    func take() -> [Run] {
+        lock.lock()
+        defer { lock.unlock() }
+        let runs = finished
+        finished = []
+        return runs
     }
 }

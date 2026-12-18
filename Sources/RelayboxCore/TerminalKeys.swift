@@ -1,5 +1,15 @@
 import Foundation
 
+/// What a terminal driver of the cockpit delivers (`TerminalDriver.read` in `rb`): one byte of input, the window was
+/// resized, something finished in the background and the screen is to be drawn anew (`wake`), or the input ended.
+/// Here in the core, so platform-neutral input translation (e.g. of Windows console events) can be tested everywhere.
+public enum TerminalInput: Equatable, Sendable {
+    case byte(UInt8)
+    case resize
+    case wake
+    case eof
+}
+
 /// A key press decoded from the raw bytes of a terminal in raw mode.
 public enum TerminalKey: Equatable, Sendable {
     case up, down, left, right, enter, tab, escape, backspace, ctrlC
@@ -244,6 +254,17 @@ extension TerminalText {
         return filled(body, used: self.width(body))
     }
 
+    /// `s` and then `tail` in at most `width` columns: when both don't fit, `s` is cut (ending with „…“) and `tail`
+    /// stays whole – for a question whose keys must stay visible („… Trotzdem starten? [j/N]“). Only when `tail` alone
+    /// is too wide is it cut itself.
+    public static func fit(_ s: String, keeping tail: String, width: Int) -> String {
+        guard width > 0 else { return "" }
+        let tailWidth = self.width(tail)
+        if self.width(s) + tailWidth <= width { return s + tail }
+        guard tailWidth < width else { return fit(tail, width: width, fill: nil) }
+        return fit(s, width: width - tailWidth, fill: nil) + tail
+    }
+
     /// `s` broken into lines of at most `width` columns: at spaces (runs of spaces and tabs count as one), a word
     /// longer than a line is cut hard (a wide character is never halved), every `\n` starts a new line (an empty line
     /// stays empty). Empty input gives no lines.
@@ -347,6 +368,15 @@ public enum TerminalColor {
         if environment["TERM"] == "dumb" { return false }
         return true
     }
+
+    /// Whether `rb` colours a stream: colour is `allowed`, the stream is a terminal, and the console understands escape
+    /// sequences – POSIX always; Windows only when `Console.prepare` could turn them on (`vtEnabled`), otherwise the
+    /// sequences would stand as text in an old console window.
+    public static func usable(environment: [String: String], isTerminal: Bool, platform: PathStyle = .current,
+                              vtEnabled: Bool = Console.virtualTerminalEnabled) -> Bool {
+        guard allowed(environment: environment), isTerminal else { return false }
+        return platform == .posix || vtEnabled
+    }
 }
 
 /// How many colours the cockpit uses, decided once at start.
@@ -354,11 +384,16 @@ public enum TerminalColor {
 /// - `basic`: the 16 ANSI colours without own backgrounds (selection and bars in inverse video) – every other terminal,
 ///   also over SSH, where `COLORTERM` is often not passed on.
 /// - `none`: only bold and inverse – when colour is not allowed (`TerminalColor.allowed`: `NO_COLOR`, `TERM=dumb`).
+/// Windows (`platform: .windows`): `full` when `Console.prepare` could turn on escape sequences (`vtEnabled` – Windows
+/// Terminal and the console host of Windows 10/11 show 24-bit colour; `COLORTERM` is rarely set there), otherwise `none`
+/// (the sequences would stand as text). `NO_COLOR` and `TERM=dumb` count there as well.
 public enum TerminalColorMode: Equatable, Sendable {
     case full, basic, none
 
-    public static func detect(environment: [String: String]) -> TerminalColorMode {
+    public static func detect(environment: [String: String], platform: PathStyle = .current,
+                              vtEnabled: Bool = Console.virtualTerminalEnabled) -> TerminalColorMode {
         guard TerminalColor.allowed(environment: environment) else { return .none }
+        if platform == .windows { return vtEnabled ? .full : .none }
         let colorTerm = (environment["COLORTERM"] ?? "").lowercased()
         if colorTerm.contains("truecolor") || colorTerm.contains("24bit") { return .full }
         return .basic

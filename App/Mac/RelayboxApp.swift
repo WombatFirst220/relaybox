@@ -28,7 +28,7 @@ struct RelayboxApp: App {
                 Button("Stand sichern") { Task { await store.parkProjects() } }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(!store.canSync)
-                Button("Neu einlesen") { store.reload() }
+                Button("Neu einlesen") { store.reloadAndFetch() }
                     .keyboardShortcut("r", modifiers: [.command, .option])
                     .disabled(store.config == nil)
             }

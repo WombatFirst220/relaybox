@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # umsetzung/…, technik/…: the work branches of the feature plan – so the Windows job runs before anything reaches main
+    branches: [main, "umsetzung/**", "technik/**"]
+    # a release tag: its run of test-windows packs the rb-windows-x64.zip that goes onto the release (docs/release.md)
+    tags: ["v*"]
   pull_request:
 
 # The workflow runs code from pull requests: its token may only read.
@@ -30,21 +33,56 @@ jobs:
         run: swift test
       # Builds rb exactly as scripts/install-linux.sh ships it (static Swift runtime) and starts it.
       # HOME stays as the container sets it; the script copies to $HOME/.local/bin.
-      - name: Install script builds a standalone rb
+      # --dienst: also the Relaybox-Dienst (rb-dienst), built the same way (docs/dienst.md)
+      - name: Install script builds a standalone rb and rb-dienst
         run: |
-          ./scripts/install-linux.sh
+          ./scripts/install-linux.sh --dienst
           "$HOME/.local/bin/rb" --version
           "$HOME/.local/bin/rb" hilfe
+          "$HOME/.local/bin/rb-dienst" --version
       - name: No unexpected shared libraries
         run: |
-          ldd "$HOME/.local/bin/rb"
-          unexpected="$(ldd "$HOME/.local/bin/rb" | awk '{print $1}' | xargs -n1 basename \
-            | grep -Ev '^(linux-vdso|libc\.|libm\.|libstdc\+\+|libgcc_s|ld-linux)' || true)"
-          if [ -n "$unexpected" ]; then
-            echo "rb needs shared libraries a plain Linux system may not have:"
-            echo "$unexpected"
-            exit 1
-          fi
+          for program in rb rb-dienst; do
+            ldd "$HOME/.local/bin/$program"
+            unexpected="$(ldd "$HOME/.local/bin/$program" | awk '{print $1}' | xargs -n1 basename \
+              | grep -Ev '^(linux-vdso|libc\.|libm\.|libstdc\+\+|libgcc_s|ld-linux)' || true)"
+            if [ -n "$unexpected" ]; then
+              echo "$program needs shared libraries a plain Linux system may not have:"
+              echo "$unexpected"
+              exit 1
+            fi
+          done
+
+  dienst-image:
+    # The container image of the Relaybox-Dienst (packaging/dienst, docs/dienst.md): builds without any AI CLI, runs as
+    # its own user, and rb-dienst checks itself inside – no AI, no sign-in, nothing leaves the runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the image (without AI CLIs)
+        run: docker build -f packaging/dienst/Dockerfile -t relaybox-dienst:ci .
+      - name: rb-dienst checks itself in the container
+        run: |
+          docker run --rm relaybox-dienst:ci --version
+          test "$(docker run --rm --entrypoint id relaybox-dienst:ci -un)" = relaybox
+          set +e
+          out="$(docker run --rm --entrypoint sh relaybox-dienst:ci -c '
+            printf "NAME=\"bauserver\"\nPOOL=\"/pool\"\nDATEN=\"/daten\"\nGIT_NAME=\"Relaybox-Dienst bauserver\"\nGIT_EMAIL=\"bauserver@users.noreply.example\"\n" \
+              > "$HOME/.config/relaybox/dienst.conf"
+            chmod 600 "$HOME/.config/relaybox/dienst.conf"
+            rb-dienst zugangscode neu > /dev/null && rb-dienst pruefen' 2>&1)"
+          code=$?
+          set -e
+          echo "$out"
+          # exit 1 is expected: no AI CLI and gh not signed in – everything about the image itself must be fine
+          [ "$code" -le 1 ] || exit 1
+          for line in "dienst.conf ist nur für den Dienst lesbar" "Daten-Ordner ist beschreibbar (/daten)" \
+                      "Pool-Ordner ist lesbar und beschreibbar (/pool)" "ist installiert."; do
+            echo "$out" | grep -qF "$line" || { echo "missing: $line"; exit 1; }
+          done
 
   test-macos:
     # macos-latest: a fixed older image (macos-15) got no runner any more; the app still targets the minimum
@@ -57,8 +95,14 @@ jobs:
           persist-credentials: false
       - name: Run Swift tests
         run: swift test
+      # rb at its real start points with the AI stubs (never a real AI CLI): AI and model per role and project
+      - name: AI and model per project with the AI stubs
+        run: ./scripts/pruefe-modelle.sh
+      # rb doku with the AI stubs: overview, writing, the questions, an AI that changes files
+      - name: Documentation with the AI stubs
+        run: ./scripts/pruefe-doku.sh
       - name: Build rb release binary
-        run: swift build -c release
+        run: swift build -c release --product rb
       - name: Build Mac app
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
@@ -75,3 +119,84 @@ jobs:
           xcodebuild -project Relaybox.xcodeproj -scheme Relaybox -configuration Release \
             -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
           test -x "$RUNNER_TEMP/dd/Build/Products/Release/Relaybox.app/Contents/MacOS/rb"
+
+  test-windows:
+    # rb and the tests on Windows (docs/featureplan.md › RF-36d). Required since RF-46: a red Windows run fails the
+    # workflow like any other job (making it a required check of the repository is a setting on GitHub, docs/release.md).
+    runs-on: windows-latest
+    # tests, the debug build and the release build of the package (RF-44)
+    timeout-minutes: 60
+    steps:
+      # Windows runners check out with core.autocrlf=true: the files stay as they are in the repository
+      - name: Keep line ends
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # Swift fixed at 6.2 (the same as swift:6.2-noble in the Linux matrix), never „the newest“ – inputs as in the
+      # Windows spike (compnerd/gha-setup-swift v0.5.1)
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.2-release
+          swift-build: 6.2-RELEASE
+      - name: Build
+        run: swift build
+      - name: Run Swift tests
+        run: swift test
+      # rb without the cockpit (RF-37): output byte for byte as UTF-8, no escape sequences into a pipe, NO_COLOR, help
+      # without Unix paths – pool, projects, configuration and state in a temp folder
+      - name: rb smoke test (console, umlauts)
+        # also when single tests failed (the job is red anyway): rb itself was built, the smoke test still tells more
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/rauchtest-windows.ps1 -Rb .build/debug/rb.exe
+      # The package (RF-44): rb.exe with the DLLs of the Swift runtime, LICENSE and HINWEISE-Swift-Laufzeit.txt in a
+      # folder Relaybox\, packed as rb-windows-x64.zip. Packed also after red tests (to look at), uploaded as artifact
+      # only after a fully green job (last step).
+      - name: Build rb (release)
+        if: ${{ !cancelled() }}
+        run: swift build -c release --product rb
+      - name: Pack rb-windows-x64.zip
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/paket-windows.ps1 -Rb .build/release/rb.exe -Ziel "$env:RUNNER_TEMP/paket/rb-windows-x64.zip" -Streng
+      # unpacked into an empty folder, with nothing but System32 in PATH: rb.exe starts from its own folder alone
+      - name: Package smoke test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'paket-rauchtest'
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/paket/rb-windows-x64.zip" -DestinationPath $dir
+          Get-ChildItem -LiteralPath (Join-Path $dir 'Relaybox') | Format-Table Name, Length
+          $env:Path = Join-Path $env:SystemRoot 'System32'
+          $out = (& (Join-Path $dir 'Relaybox\rb.exe') --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch '^relaybox \d+\.\d+\.\d+$') {
+            Write-Host "rb.exe --version: Exit $LASTEXITCODE, Ausgabe: $out"
+            exit 1
+          }
+          Write-Host "ok: $out"
+      # The install script against this package, in Windows PowerShell 5.1 (what `irm … | iex` mostly meets): unpacks
+      # to %LOCALAPPDATA%\Programs\Relaybox and lets `rb install` write the user's PATH (only on this throwaway runner)
+      - name: Install script with the package
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: ./scripts/install-windows.ps1 -Quelle "$env:RUNNER_TEMP/paket/rb-windows-x64.zip"
+      # „a new shell“: the search path as a newly opened terminal gets it – System32 plus the user's PATH from the
+      # registry (a step of the runner would still have the old one)
+      - name: rb from the user's PATH in a new shell
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $env:Path = (Join-Path $env:SystemRoot 'System32') + ';' + (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0') + ';' + $user
+          $expected = Join-Path $env:LOCALAPPDATA 'Programs\Relaybox\rb.exe'
+          powershell.exe -NoProfile -Command "`$c = Get-Command rb -ErrorAction Stop; if (`$c.Source -ne '$expected') { Write-Host ('rb kommt von ' + `$c.Source); exit 1 }; rb --version; exit `$LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      # Uploaded only when every step before was green (tests, smoke tests, install script): a package from a run with
+      # red Windows tests must never reach a release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ success() }}
+        with:
+          name: rb-windows-x64
+          path: ${{ runner.temp }}/paket/rb-windows-x64.zip
+          if-no-files-found: error

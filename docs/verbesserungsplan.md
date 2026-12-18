@@ -37,7 +37,7 @@ Die wichtigsten Ergebnisse:
 4. **Bau-KI ändern:** Ein dadurch unzulässiger Prüfer wird im selben Schritt umgestellt, gespeichert und mit einer `!`-Zeile gemeldet (statt nur beim Anzeigen still ersetzt).
 5. **`rb install` unter Linux** wird tauglich gemacht (Kopie) und bleibt in README/Hilfe; die Gegenempfehlung „nicht bewerben“ entfällt.
 6. **Altformat-Pool:** Die App übernimmt selbst (Knopf „In neuen Pool übernehmen …“); die Karte, die nur das Quoting des kopierten Terminal-Befehls reparierte, entfällt.
-7. **iCloud-Platzhalter `.name.icloud`** werden nicht eigens erkannt: Mindestsystem ist macOS 15, dort liegen nicht geladene Dateien unter ihrem echten Namen und fallen in den Zweig „vorhanden, aber nicht lesbar“.
+7. **iCloud-Platzhalter `.name.icloud`** werden nicht eigens erkannt: Mindestsystem ist macOS 15, dort liegen nicht geladene Dateien unter ihrem echten Namen und fallen in den Zweig „vorhanden, aber nicht lesbar“. **Abgelöst durch `docs/featureplan.md`, RF-1** (Platzhalter werden für jeden Dienst erkannt, bevor eine Datei geöffnet wird).
 8. **Nummernvergabe** wirft nie wegen unlesbarer Dateien (sonst blockiert eine dauerhaft kaputte Datei das Projekt); doppelte Nummern heilt `renumberDuplicates`.
 9. **Rechnername:** Der Punkt bleibt in `MACHINE=` erlaubt (bestehende gültige Namen behalten ihren Ref).
 10. **`rb pruefen` ohne Antwortmöglichkeit:** Nur Dateiende (EOF) zählt als „keine Antwort“; `echo j | rb pruefen …` funktioniert weiter.

@@ -12,7 +12,12 @@ final class PoolAndSyncTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        PoolFile.presenceOverride = nil
+        PoolFile.lstatOverride = nil
+        PoolFile.ubiquitousOverride = nil
+        PoolFile.limitOverride = nil
         env.restore()
+        PoolFile.resetReaderForTests()
         try? FileManager.default.removeItem(at: tmp)
     }
 
@@ -21,28 +26,28 @@ final class PoolAndSyncTests: XCTestCase {
     func testExamplePoolPathUsesTheFirstDetectedSyncFolder() throws {
         let home = tmp.appendingPathComponent("home").path
         try FileManager.default.createDirectory(atPath: home + "/Nextcloud", withIntermediateDirectories: true)
-        let detected = PoolMigration.detectSyncFolders(home: home)
-        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "~/Nextcloud/Relaybox-Pool")
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home, style: .posix), "~/Nextcloud/Relaybox-Pool")
     }
 
     func testExamplePoolPathWithASpaceIsQuoted() throws {
         let home = tmp.appendingPathComponent("home").path
         try FileManager.default.createDirectory(atPath: home + "/Library/Mobile Documents/com~apple~CloudDocs",
                                                 withIntermediateDirectories: true)
-        let detected = PoolMigration.detectSyncFolders(home: home)
-        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home),
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home, style: .posix),
                        "\"~/Library/Mobile Documents/com~apple~CloudDocs/Relaybox-Pool\"")
         // a folder outside home keeps its full path
         let outside = PoolMigration.DetectedFolder(service: "Syncthing", path: "/mnt/sync")
-        XCTAssertEqual(PoolMigration.examplePoolPath(detected: [outside], home: home), "/mnt/sync/Relaybox-Pool")
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: [outside], home: home, style: .posix), "/mnt/sync/Relaybox-Pool")
     }
 
     func testExamplePoolPathWithoutSyncFolderIsAPlaceholder() throws {
         let home = tmp.appendingPathComponent("home").path
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
-        let detected = PoolMigration.detectSyncFolders(home: home)
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertTrue(detected.isEmpty)
-        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home), "<dein Sync-Ordner>/Relaybox-Pool")
+        XCTAssertEqual(PoolMigration.examplePoolPath(detected: detected, home: home, style: .posix), "<dein Sync-Ordner>/Relaybox-Pool")
     }
 
     func testDetectSyncFoldersKeepsTwoFoldersOfOneServiceApart() throws {
@@ -50,7 +55,7 @@ final class PoolAndSyncTests: XCTestCase {
         for dir in ["kDrive", "OneDrive", "Library/CloudStorage/OneDrive-Firma"] {
             try FileManager.default.createDirectory(atPath: home + "/" + dir, withIntermediateDirectories: true)
         }
-        let detected = PoolMigration.detectSyncFolders(home: home)
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertEqual(detected.count, 3)
         let oneDrive = detected.filter { $0.service == "OneDrive" }
         XCTAssertEqual(oneDrive.count, 2)
@@ -59,15 +64,18 @@ final class PoolAndSyncTests: XCTestCase {
                        ["OneDrive (OneDrive)", "kDrive", "OneDrive (OneDrive-Firma)"])
     }
 
+    // Windows: symbolische Links brauchen dort Sonderrechte – ausgenommen.
+    #if !os(Windows)
     func testDetectSyncFoldersListsALinkedFolderOnce() throws {
         let home = tmp.appendingPathComponent("home").path
         let target = home + "/Library/CloudStorage/OneDrive-Privat"
         try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: home + "/OneDrive", withDestinationPath: target)
-        let detected = PoolMigration.detectSyncFolders(home: home)
+        let detected = PoolMigration.detectSyncFolders(home: home, environment: [:])
         XCTAssertEqual(detected.map(\.service), ["OneDrive"])
         XCTAssertEqual(PoolMigration.displayName(of: detected[0], among: detected), "OneDrive")
     }
+    #endif
 
     // MARK: projects.conf
 
@@ -97,6 +105,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(pool.loadProjects(), entries)
     }
 
+    // Windows: Dateirechte (posixPermissions 0) sperren dort nichts – ausgenommen.
+    #if !os(Windows)
     func testUnreadableProjectsConfIsNeverOverwritten() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         try pool.saveProjects([ProjectEntry(name: "A"), ProjectEntry(name: "B")])
@@ -115,6 +125,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: conf), before)
         XCTAssertNil(pool.projectsProblem())
     }
+    #endif
 
     func testRemovingUnknownProjectWritesNothing() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
@@ -218,7 +229,7 @@ final class PoolAndSyncTests: XCTestCase {
     func testAddingAProjectWithAnInvalidNameThrowsAndWritesNothing() throws {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "../raus"))) { error in
-            XCTAssertEqual(error.localizedDescription, "„../raus“ ist kein gültiger Name (keine Schrägstriche, kein „..“).")
+            XCTAssertEqual(error.localizedDescription, "„../raus“ ist kein gültiger Name (keine Schrägstriche, kein „..“, keines der Zeichen < > : \" | ? *, kein Punkt oder Leerzeichen am Ende).")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects.conf").path))
     }
@@ -282,7 +293,7 @@ final class PoolAndSyncTests: XCTestCase {
         let pool = TaskPool(poolPath: tmp.path, machineName: "m")
         let item = try pool.createItem(project: "demo", title: "Bild")
         XCTAssertThrowsError(try pool.saveAttachment(data: Data([1]), filename: "../a.png", to: item)) { error in
-            XCTAssertEqual(error.localizedDescription, "„../a.png“ ist kein gültiger Name (keine Schrägstriche, kein „..“).")
+            XCTAssertEqual(error.localizedDescription, "„../a.png“ ist kein gültiger Name (keine Schrägstriche, kein „..“, keines der Zeichen < > : \" | ? *, kein Punkt oder Leerzeichen am Ende).")
         }
         XCTAssertNil(pool.attachmentURL(filename: "../a.png", of: item))
         XCTAssertNil(pool.attachmentURL(filename: "..", of: item))
@@ -310,7 +321,13 @@ final class PoolAndSyncTests: XCTestCase {
 
     func testLegacyImportSkipsNamesThatLeaveThePool() throws {
         let old = tmp.appendingPathComponent("old")
-        for path in ["projects/Demo/tasks/t1", "projects/a\\b/tasks/t2", "projects/Demo/tasks/t\\3"] {
+        // names with `\` come from a POSIX pool; under Windows `\` separates folders, so no such name can exist there
+        #if os(Windows)
+        let backslashNames: [String] = []
+        #else
+        let backslashNames = ["projects/a\\b/tasks/t2", "projects/Demo/tasks/t\\3"]
+        #endif
+        for path in ["projects/Demo/tasks/t1"] + backslashNames {
             let dir = old.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try "---\ntitle: T\n---\n".write(to: dir.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
@@ -320,7 +337,7 @@ final class PoolAndSyncTests: XCTestCase {
         let rep = try LegacyPoolImport.run(from: old.path, into: newPool)
         XCTAssertEqual(rep.projects, 1)
         XCTAssertEqual(rep.items, 1)
-        XCTAssertEqual(Set(rep.skipped), ["../raus", "a\\b", "Demo/t\\3"])
+        XCTAssertEqual(Set(rep.skipped), Set(["../raus"] + (backslashNames.isEmpty ? [] : ["a\\b", "Demo/t\\3"])))
         XCTAssertEqual(newPool.loadProjects().map(\.name), ["Demo"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("raus").path))
     }
@@ -377,6 +394,14 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(scan.unreadable.sorted(), ["kaputt.json", "leer.json"])
         XCTAssertEqual(scan.looseNumbers, [7])
 
+        // an unreadable file without a number that can be made out (here: empty, as a placeholder read past its sync
+        // service looks) blocks new numbers until it is readable or gone – its number is unknown
+        XCTAssertThrowsError(try pool.createItem(project: "demo", title: "Neu")) { error in
+            guard case TaskPool.PoolError.unreadable("leer.json", _) = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(pool.loadItems(project: "demo").count, 1)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("leer.json"))
+
         let next = try pool.createItem(project: "demo", title: "Neu")
         XCTAssertEqual(next.tag, "V-8", "the number of an unreadable item isn't given away again")
         XCTAssertEqual(pool.loadItems(project: "demo").count, 2)
@@ -388,6 +413,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertNil(TaskPool.looseNumber(in: Data("kein json".utf8)))
     }
 
+    // Windows: POSIX-Pfade im Stil des eigenen Systems – ausgenommen; den Windows-Stil prüfen PathRulesTests.
+    #if !os(Windows)
     func testPortablePathIsRelativeToProjectsFolderOrHome() {
         let home = RelayboxPaths.home
         let dev = home + "/Developer"
@@ -397,6 +424,36 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(ProjectEntry.portablePath(for: "/opt/src/App", name: "App", projectsDir: dev), "/opt/src/App")
         XCTAssertEqual(ProjectEntry(name: "App", relativePath: "Kunde/App").localPath(projectsDir: dev), dev + "/Kunde/App")
     }
+
+    /// An existing projects or home folder and a project folder that doesn't exist yet match also when one is written
+    /// through a link: Foundation's `standardizedFileURL` dropped `/private` (macOS) only for the existing one.
+    func testPortablePathMatchesThroughLinksAndPrivate() throws {
+        let real = tmp.appendingPathComponent("echt")
+        let link = tmp.appendingPathComponent("verweis")
+        try FileManager.default.createDirectory(at: real.appendingPathComponent("Developer"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let dev = real.path + "/Developer"
+        // the project folder written through the link, the projects folder as it really is – and the other way round
+        XCTAssertNil(ProjectEntry.portablePath(for: link.path + "/Developer/App", name: "App", projectsDir: dev))
+        XCTAssertEqual(ProjectEntry.portablePath(for: dev + "/Kunde/App", name: "App", projectsDir: link.path + "/Developer"),
+                       "Kunde/App")
+        XCTAssertEqual(ProjectEntry.portablePath(for: link.path + "/Code/App", name: "App", projectsDir: "/nirgends",
+                                                 home: real.path), "~/Code/App")
+        // as written: `.`, `..` and double separators go, a path outside stays absolute
+        XCTAssertEqual(ProjectEntry.portablePath(for: dev + "/./x/../Kunde//App/", name: "App", projectsDir: dev), "Kunde/App")
+        XCTAssertEqual(ProjectEntry.portablePath(for: "/opt//src/./App/", name: "App", projectsDir: dev), "/opt/src/App")
+        #if os(macOS)
+        // `/tmp` and `/var` are links into `/private`: the existing folder with, the new one without – and the other way
+        let base = real.resolvingSymlinksInPath().path
+        guard base.hasPrefix("/private/") else { return }
+        let short = String(base.dropFirst("/private".count))
+        XCTAssertNil(ProjectEntry.portablePath(for: short + "/Developer/App", name: "App", projectsDir: base + "/Developer"))
+        XCTAssertNil(ProjectEntry.portablePath(for: base + "/Developer/App", name: "App", projectsDir: short + "/Developer"))
+        XCTAssertEqual(ProjectEntry.portablePath(for: base + "/Code/App", name: "App", projectsDir: "/nirgends", home: short),
+                       "~/Code/App")
+        #endif
+    }
+    #endif
 
     // MARK: organize.json
 
@@ -443,6 +500,33 @@ final class PoolAndSyncTests: XCTestCase {
         // setting exactly that role replaces the unknown value
         try pool.updateOrganization { $0.cli.review = .agy }
         XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["review"] as? String, "agy")
+    }
+
+    /// `"design": "claude-design"` is read; plain „claude“ is no design AI and reads as Codex – and stays in the file
+    /// until the design role itself is set anew.
+    func testDesignDriveInOrganizeJSON() throws {
+        let url = tmp.appendingPathComponent("organize.json")
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try #"{"cli":{"develop":"claude","review":"codex","design":"claude-design"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(pool.loadOrganization().cli.design, .claudeDesign)
+
+        try #"{"cli":{"develop":"claude","review":"codex","design":"claude"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(pool.loadOrganization().cli.design, .codex)
+        try pool.updateOrganization { $0.cli.plan = .agy }
+        var raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["design"] as? String, "claude", "a value of another role stays as it was")
+        XCTAssertEqual(raw["plan"] as? String, "agy")
+
+        try #"{"cli":{"develop":"claude","review":"codex","design":"figma-ki"}}"#.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(pool.loadOrganization().cli.design, .codex)
+        try pool.updateOrganization { $0.cli.review = .agy }
+        raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["design"] as? String, "figma-ki", "an unknown design AI stays while another role is written")
+
+        try pool.updateOrganization { $0.cli.design = .claudeDesign }
+        raw = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(raw["design"] as? String, "claude-design")
+        XCTAssertEqual(pool.loadOrganization().cli.design, .claudeDesign)
     }
 
     /// An organize.json from before the setting existed: the reviewer may run commands, the other values stay; the
@@ -513,6 +597,427 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(org.categories.map(\.name), ["A-Kat", "B-Kat"], "the category B added after A loaded is still there")
         XCTAssertEqual(org.cli.plan, .codex)
         XCTAssertEqual(loadedByA.categories.map(\.name), ["A-Kat"])
+    }
+
+    // MARK: models and AIs per role and project (organize.json › modelle, modelleJeProjekt, kiJeProjekt)
+
+    private func organizeBytes() throws -> Data { try Data(contentsOf: tmp.appendingPathComponent("organize.json")) }
+
+    /// One key of organize.json as canonical bytes (sorted keys), to compare it before and after a change.
+    private func canonical(_ value: Any?) throws -> Data {
+        guard let value else { return Data("null".utf8) }
+        return try JSONSerialization.data(withJSONObject: ["v": value], options: [.sortedKeys])
+    }
+
+    private func writeOrganize(_ json: String) throws -> TaskPool {
+        try json.write(to: tmp.appendingPathComponent("organize.json"), atomically: true, encoding: .utf8)
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.updateOrganization { $0.categories.append(ProjectCategory(name: "K")) }  // the file as Relaybox writes it
+        return pool
+    }
+
+    func testSetModelWritesOnlyItsEntryAndKeepsUnknownKeys() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"modelle":{"bauen":{"neue-ki":"x"},"zaubern":{"claude":"y"}},"fremd":1}"#)
+        let before = try organizeJSON()
+        try pool.setModel("opus", role: .bauen, drive: "claude", project: nil)
+        var after = try organizeJSON()
+        let models = try XCTUnwrap(after["modelle"] as? [String: Any])
+        XCTAssertEqual((models["bauen"] as? [String: Any])?["claude"] as? String, "opus")
+        XCTAssertEqual((models["bauen"] as? [String: Any])?["neue-ki"] as? String, "x", "an unknown AI stays")
+        XCTAssertEqual((models["zaubern"] as? [String: Any])?["claude"] as? String, "y", "an unknown role stays")
+        after["modelle"] = nil
+        var rest = before
+        rest["modelle"] = nil
+        XCTAssertEqual(try canonical(after), try canonical(rest), "everything but this key stays as it was")
+        XCTAssertEqual(pool.loadOrganization().models.global[.bauen]?["claude"], "opus")
+
+        try pool.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
+        try pool.setModel("", role: .planen, drive: "claude", project: "wetterstation")
+        let org = pool.loadOrganization()
+        XCTAssertEqual(org.models.perProject["wetterstation"]?[.bauen]?["claude"], "sonnet")
+        XCTAssertEqual(org.models.perProject["wetterstation"]?[.planen]?["claude"], "")
+        XCTAssertEqual(ModelChoice.resolve(role: .planen, drive: "claude", project: "wetterstation", explicit: nil,
+                                           settings: org.models).source, .project)
+
+        // nil removes the entry and the levels that become empty
+        try pool.setModel(nil, role: .bauen, drive: "claude", project: "wetterstation")
+        try pool.setModel(nil, role: .planen, drive: "claude", project: "wetterstation")
+        XCTAssertNil(try organizeJSON()["modelleJeProjekt"])
+        try pool.setModel(nil, role: .bauen, drive: "claude", project: nil)
+        XCTAssertEqual(try canonical(try organizeJSON()["modelle"]), try canonical(before["modelle"]))
+    }
+
+    func testSetModelRefusesWrongNamesAndWritesNothing() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude"}}"#)
+        let bytes = try organizeBytes()
+        func assertInvalidModel(_ block: () throws -> Void, line: UInt = #line) {
+            XCTAssertThrowsError(try block(), line: line) { error in
+                guard case TaskPool.PoolError.invalidModel = error else { return XCTFail("\(error)", line: line) }
+            }
+        }
+        assertInvalidModel { try pool.setModel("", role: .bauen, drive: "claude", project: nil) }
+        assertInvalidModel { try pool.setModel("--dangerously-skip-permissions", role: .bauen, drive: "claude", project: nil) }
+        assertInvalidModel { try pool.setModel("a b", role: .bauen, drive: "claude", project: "wetterstation") }
+        XCTAssertThrowsError(try pool.setModel("opus", role: .bauen, drive: "claude", project: "../x"))
+        XCTAssertThrowsError(try pool.setModel("opus", role: .bauen, drive: "gemini3", project: nil))
+        XCTAssertEqual(try organizeBytes(), bytes)
+        XCTAssertEqual(
+            (TaskPool.PoolError.invalidModel(ModelName.problem("a b") ?? "")).localizedDescription, ModelName.problem("a b"))
+    }
+
+    func testSetProjectDriveWritesOnlyItsEntry() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","plan":"claude","review":"agy","design":"codex"},"kiJeProjekt":{"wetterstation":{"zaubern":"x","planen":7},"andere":{"bauen":"neue-ki"}}}"#)
+        let cliBefore = try canonical(try organizeJSON()["cli"])
+        XCTAssertNil(try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: DriveKind.allCases),
+                     "agy may review codex's work: the reviewer stays")
+        let json = try organizeJSON()
+        XCTAssertEqual(try canonical(json["cli"]), cliBefore, "cli stays byte for byte")
+        let entries = try XCTUnwrap((json["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entries["bauen"] as? String, "codex")
+        XCTAssertEqual(entries["zaubern"] as? String, "x", "an unknown role word stays")
+        XCTAssertEqual(entries["planen"] as? Int, 7, "a foreign value stays")
+        XCTAssertNil(entries["pruefen"])
+        XCTAssertEqual(((json["kiJeProjekt"] as? [String: Any])?["andere"] as? [String: Any])?["bauen"] as? String, "neue-ki")
+
+        let drives = pool.drives(project: "wetterstation")
+        XCTAssertEqual(drives.config.develop, .codex)
+        XCTAssertEqual(drives.sources[.bauen], .project)
+        XCTAssertEqual(pool.drives(project: "rezeptbuch").config.develop, .claude)
+        XCTAssertEqual(pool.drives(project: nil).config, pool.loadOrganization().cli)
+        XCTAssertNotNil(pool.drives(project: "andere").problem(.bauen))
+
+        // an alias is stored as the short name; design takes claude-design
+        _ = try pool.setProjectDrive("gemini", role: .planen, project: "wetterstation", installed: [])
+        _ = try pool.setProjectDrive("claude-design", role: .design, project: "wetterstation", installed: [])
+        let after = try XCTUnwrap((try organizeJSON()["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(after["planen"] as? String, "agy")
+        XCTAssertEqual(after["design"] as? String, "claude-design")
+        XCTAssertEqual(try canonical(try organizeJSON()["cli"]), cliBefore)
+    }
+
+    func testSettingTheProjectBuilderSwitchesTheProjectReviewerToo() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"}}"#)
+        let cliBefore = try canonical(try organizeJSON()["cli"])
+        let reviewer = try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: [.claude, .codex])
+        XCTAssertEqual(reviewer, .claude, "the first allowed reviewer that is installed")
+        let entries = try XCTUnwrap((try organizeJSON()["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entries["bauen"] as? String, "codex")
+        XCTAssertEqual(entries["pruefen"] as? String, "claude")
+        XCTAssertEqual(try canonical(try organizeJSON()["cli"]), cliBefore, "all projects keep their AIs")
+        let drives = pool.drives(project: "wetterstation")
+        XCTAssertEqual(drives.config.review, .claude)
+        XCTAssertEqual(drives.sources[.pruefen], .project)
+        XCTAssertEqual(pool.drives(project: "andere").config.review, .codex)
+    }
+
+    func testUndoingTheProjectBuilderTakesTheSpareReviewerAlong() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"}}"#)
+        XCTAssertEqual(try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: [.claude, .codex]), .claude)
+        // back to the builder for all projects: the reviewer Relaybox entered would now be switched anyway
+        XCTAssertNil(try pool.setProjectDrive(nil, role: .bauen, project: "wetterstation", installed: [.claude, .codex]))
+        XCTAssertNil(try organizeJSON()["kiJeProjekt"], "nothing of the project is left")
+        XCTAssertFalse(pool.loadOrganization().hasOwnDrivesOrModels("wetterstation"))
+        XCTAssertEqual(pool.drives(project: "wetterstation").sources[.pruefen], .global)
+
+        // a reviewer equal to the one for all projects goes too; another planned role stays
+        _ = try pool.setProjectDrive("agy", role: .bauen, project: "wetterstation", installed: [])
+        _ = try pool.setProjectDrive("codex", role: .pruefen, project: "wetterstation", installed: [])
+        _ = try pool.setProjectDrive("agy", role: .planen, project: "wetterstation", installed: [])
+        _ = try pool.setProjectDrive(nil, role: .bauen, project: "wetterstation", installed: [])
+        XCTAssertEqual(pool.loadOrganization().drives.perProject["wetterstation"], [.planen: "agy"])
+
+        // a reviewer of its own that still deviates stays
+        let pool2 = try writeOrganize(#"{"cli":{"develop":"codex","review":"agy"},"kiJeProjekt":{"wetterstation":{"bauen":"agy","pruefen":"claude"}}}"#)
+        _ = try pool2.setProjectDrive(nil, role: .bauen, project: "wetterstation", installed: [])
+        XCTAssertEqual(pool2.loadOrganization().drives.perProject["wetterstation"], [.pruefen: "claude"])
+    }
+
+    func testAReviewerOfTheProjectBuildersVendorIsRefused() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"kiJeProjekt":{"wetterstation":{"bauen":"codex","pruefen":"claude"}}}"#)
+        let bytes = try organizeBytes()
+        XCTAssertThrowsError(try pool.setProjectDrive("codex", role: .pruefen, project: "wetterstation", installed: [])) { error in
+            guard case TaskPool.PoolError.invalidDrive(let sentence) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(sentence, "Prüfen muss in wetterstation eine KI eines anderen Herstellers sein als Bauen (dort: ChatGPT (Codex)).")
+        }
+        XCTAssertThrowsError(try pool.setProjectDrive("copilot", role: .pruefen, project: "wetterstation", installed: []))
+        XCTAssertThrowsError(try pool.setProjectDrive("claude", role: .design, project: "wetterstation", installed: []))
+        XCTAssertThrowsError(try pool.setProjectDrive("neue-ki", role: .bauen, project: "wetterstation", installed: []))
+        XCTAssertThrowsError(try pool.setProjectDrive("codex", role: .bauen, project: "a/b", installed: []))
+        XCTAssertEqual(try organizeBytes(), bytes, "nothing was written")
+    }
+
+    func testSettingTheDocumentRoleWritesOnlyDocument() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex","zukunft":"x"}}"#)
+        try pool.updateOrganization { $0.cli.document = .agy }
+        var cli = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertEqual(cli["document"] as? String, "agy")
+        XCTAssertEqual(cli["zukunft"] as? String, "x", "an unknown key stays")
+        XCTAssertEqual(pool.loadOrganization().cli.effectiveDocument, .agy)
+        // a change of another role doesn't touch document; nil removes the key (the builder documents)
+        try pool.updateOrganization { $0.cli.plan = .codex }
+        XCTAssertEqual((try organizeJSON()["cli"] as? [String: Any])?["document"] as? String, "agy")
+        try pool.updateOrganization { $0.cli.document = nil }
+        cli = try XCTUnwrap(try organizeJSON()["cli"] as? [String: Any])
+        XCTAssertNil(cli["document"])
+        XCTAssertEqual(pool.loadOrganization().cli.effectiveDocument, .claude)
+    }
+
+    func testDocumentRoleInAProjectIsSetAndChecked() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex","document":"claude"},"kiJeProjekt":{"wetterstation":{"bauen":"codex"}}}"#)
+        let bytes = try organizeBytes()
+        XCTAssertThrowsError(try pool.setProjectDrive("copilot", role: .doku, project: "wetterstation", installed: [])) { error in
+            guard case TaskPool.PoolError.invalidDrive(let sentence) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(sentence, DriveRules.documentProblem(.copilot))
+        }
+        XCTAssertEqual(try organizeBytes(), bytes, "nothing was written")
+        _ = try pool.setProjectDrive("BAU-KI", role: .doku, project: "wetterstation", installed: [])
+        var entries = try XCTUnwrap((try organizeJSON()["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entries["doku"] as? String, "bau-ki")
+        XCTAssertEqual(pool.drives(project: "wetterstation").config.effectiveDocument, .codex)
+        XCTAssertEqual(pool.drives(project: "wetterstation").sources[.doku], .buildDrive)
+        _ = try pool.setProjectDrive("gemini", role: .doku, project: "wetterstation", installed: [])
+        entries = try XCTUnwrap((try organizeJSON()["kiJeProjekt"] as? [String: Any])?["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entries["doku"] as? String, "agy")
+        XCTAssertEqual(pool.drives(project: "wetterstation").config.effectiveDocument, .agy)
+        XCTAssertEqual(pool.drives(project: "andere").config.effectiveDocument, .claude)
+        // bau-ki is a word of the documenting role only
+        XCTAssertThrowsError(try pool.setProjectDrive("bau-ki", role: .pruefen, project: "wetterstation", installed: []))
+    }
+
+    func testRemovingAProjectDriveDropsTheEmptyLevel() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"kiJeProjekt":{"wetterstation":{"planen":"agy"}}}"#)
+        XCTAssertNil(try pool.setProjectDrive(nil, role: .planen, project: "wetterstation", installed: []))
+        XCTAssertNil(try organizeJSON()["kiJeProjekt"])
+        XCTAssertEqual(pool.drives(project: "wetterstation").config, pool.loadOrganization().cli)
+        // removing what isn't there writes nothing
+        let bytes = try organizeBytes()
+        _ = try pool.setProjectDrive(nil, role: .bauen, project: "wetterstation", installed: [])
+        XCTAssertEqual(try organizeBytes(), bytes)
+    }
+
+    /// `saveOrganization` and `updateOrganization` – of this version and of 1.0.1, which only knew `categories` and
+    /// `cli` – keep the three keys exactly as they are.
+    func testSavingTheOrganizationKeepsModelsAndProjectDrives() throws {
+        let three = #"{"modelle":{"bauen":{"claude":"opus"},"neu":{"x":"y"}},"modelleJeProjekt":{"w":{"planen":{"claude":""}}},"kiJeProjekt":{"w":{"bauen":"codex","doku":"bau-ki"}}}"#
+        let pool = try writeOrganize(three)
+        let keys = ["modelle", "modelleJeProjekt", "kiJeProjekt"]
+        let before = try keys.map { try canonical(try organizeJSON()[$0]) }
+        func assertKept(_ step: String) throws {
+            XCTAssertEqual(try keys.map { try canonical(try organizeJSON()[$0]) }, before, step)
+        }
+        var org = pool.loadOrganization()
+        XCTAssertEqual(org.drives.perProject["w"]?[.bauen], "codex")
+        org.cli.plan = .agy
+        org.models = ModelSettings()
+        org.drives = DriveSettings()
+        try pool.saveOrganization(org)
+        try assertKept("saveOrganization")
+        try pool.updateOrganization { $0.cli.review = .agy; $0.models = ModelSettings(); $0.drives = DriveSettings() }
+        try assertKept("updateOrganization")
+
+        // what 1.0.1 does: encode its own two keys and lay them over the raw file
+        struct OldOrganization: Encodable { var categories: [ProjectCategory]; var cli: CLIDriveConfig }
+        var raw = try organizeJSON()
+        let old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(OldOrganization(categories: [], cli: CLIDriveConfig())))
+        for (k, v) in (old as? [String: Any]) ?? [:] { raw[k] = v }
+        try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+            .write(to: tmp.appendingPathComponent("organize.json"))
+        try assertKept("a 1.0.1 writing categories and cli")
+    }
+
+    func testRemovingAProjectRemovesItsModelsAndDrives() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation"), ProjectEntry(name: "andere")])
+        try pool.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
+        try pool.setModel("opus", role: .bauen, drive: "claude", project: "andere")
+        _ = try pool.setProjectDrive("agy", role: .planen, project: "wetterstation", installed: [])
+        XCTAssertTrue(try pool.removeProject(named: "wetterstation"))
+        let json = try organizeJSON()
+        XCTAssertNil((json["modelleJeProjekt"] as? [String: Any])?["wetterstation"])
+        XCTAssertNotNil((json["modelleJeProjekt"] as? [String: Any])?["andere"])
+        XCTAssertNil(json["kiJeProjekt"])
+    }
+
+    func testRemovingAProjectKeepingItsSettingsLeavesThemAndTheListEntryGoes() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation")])
+        try pool.setModel("sonnet", role: .bauen, drive: "claude", project: "wetterstation")
+        _ = try pool.setProjectDrive("agy", role: .planen, project: "wetterstation", installed: [])
+        XCTAssertTrue(try pool.removeProject(named: "wetterstation", keepSettings: true))
+        XCTAssertTrue(pool.loadProjects().isEmpty)
+        XCTAssertTrue(pool.loadOrganization().hasOwnDrivesOrModels("wetterstation"))
+    }
+
+    func testResettingAProjectRemovesOnlyItsEntries() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"modelle":{"bauen":{"claude":"opus"}},"modelleJeProjekt":{"wetterstation":{"bauen":{"codex":"x"},"zaubern":{"a":"b"}},"andere":{"planen":{"claude":""}}},"kiJeProjekt":{"wetterstation":{"bauen":"codex","neu":"y"}}}"#)
+        let before = try organizeJSON()
+        XCTAssertTrue(pool.loadOrganization().hasOwnDrivesOrModels("wetterstation"))
+        XCTAssertTrue(pool.loadOrganization().hasOwnDrivesOrModels("andere"))
+        XCTAssertFalse(pool.loadOrganization().hasOwnDrivesOrModels("rezeptbuch"))
+        try pool.resetProjectSettings(project: "wetterstation")
+        let json = try organizeJSON()
+        XCTAssertNil((json["modelleJeProjekt"] as? [String: Any])?["wetterstation"], "also entries this version doesn't know")
+        XCTAssertNotNil((json["modelleJeProjekt"] as? [String: Any])?["andere"])
+        XCTAssertNil(json["kiJeProjekt"], "the empty level goes")
+        XCTAssertEqual(try canonical(json["cli"]), try canonical(before["cli"]))
+        XCTAssertEqual(try canonical(json["modelle"]), try canonical(before["modelle"]))
+        XCTAssertFalse(pool.loadOrganization().hasOwnDrivesOrModels("wetterstation"))
+        // nothing entered: nothing is written
+        let bytes = try organizeBytes()
+        try pool.resetProjectSettings(project: "rezeptbuch")
+        XCTAssertEqual(try organizeBytes(), bytes)
+    }
+
+    func testOnlineOnlyOrganizeJSONIsNeverWrittenForModelsOrDrives() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"}}"#)
+        let bytes = try organizeBytes()
+        PoolFile.presenceOverride = { $0.lastPathComponent == "organize.json" ? .onlineOnly(.oneDrive) : nil }
+        XCTAssertThrowsError(try pool.setModel("opus", role: .bauen, drive: "claude", project: nil))
+        XCTAssertThrowsError(try pool.setProjectDrive("codex", role: .bauen, project: "wetterstation", installed: []))
+        XCTAssertThrowsError(try pool.resetProjectSettings(project: "wetterstation"))
+        PoolFile.presenceOverride = nil
+        XCTAssertEqual(try organizeBytes(), bytes)
+    }
+
+    // MARK: backlog per project (organize.json › backlogs, RF-16)
+
+    func testBacklogSettingRoundTripWritesOnlyItsEntry() throws {
+        let pool = try writeOrganize(#"{"cli":{"develop":"claude","review":"codex"},"kiJeProjekt":{"w":{"bauen":"codex"}},"fremd":{"a":1}}"#)
+        let before = try organizeJSON()
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private, "no entry: private")
+        try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+        try pool.setBacklogSetting(BacklogSetting(isShared: true, branch: "team/backlog"), for: "rezeptbuch")
+        var json = try organizeJSON()
+        let backlogs = try XCTUnwrap(json["backlogs"] as? [String: Any])
+        XCTAssertEqual(backlogs["wetterstation"] as? [String: String], ["art": "gemeinsam", "zweig": "relaybox/backlog"])
+        XCTAssertEqual(backlogs["rezeptbuch"] as? [String: String], ["art": "gemeinsam", "zweig": "team/backlog"])
+        for key in ["cli", "kiJeProjekt", "fremd", "categories"] {
+            XCTAssertEqual(try canonical(json[key]), try canonical(before[key]), key)
+        }
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), BacklogSetting(isShared: true, branch: "relaybox/backlog"))
+        XCTAssertEqual(pool.loadOrganization().backlogSetting(of: "rezeptbuch").branch, "team/backlog")
+        XCTAssertEqual(pool.loadOrganization().backlogs.count, 2)
+        // the same again writes nothing
+        let bytes = try organizeBytes()
+        try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+        XCTAssertEqual(try organizeBytes(), bytes)
+        // private removes the entry, the empty level goes
+        try pool.setBacklogSetting(.private, for: "wetterstation")
+        try pool.setBacklogSetting(.private, for: "rezeptbuch")
+        json = try organizeJSON()
+        XCTAssertNil(json["backlogs"])
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private)
+        // a name that can't be a branch or a project: nothing written
+        XCTAssertThrowsError(try pool.setBacklogSetting(BacklogSetting(isShared: true, branch: "--upload-pack=x"), for: "wetterstation")) {
+            XCTAssertTrue($0.localizedDescription.contains("Zweig"), $0.localizedDescription)
+        }
+        XCTAssertThrowsError(try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "../x"))
+        XCTAssertEqual(try canonical(try organizeJSON()), try canonical(json))
+    }
+
+    func testBacklogSettingKeepsUnknownKeysOfItsEntry() throws {
+        let pool = try writeOrganize(#"{"backlogs":{"wetterstation":{"art":"privat","server":"tfs","zweig":"alt"},"andere":{"art":"gemeinsam","neu":[1]}}}"#)
+        XCTAssertEqual(try pool.backlogSetting(of: "andere"), BacklogSetting(isShared: true), "no zweig: the default branch")
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private)
+        try pool.setBacklogSetting(BacklogSetting(isShared: true, branch: "neu/zweig"), for: "wetterstation")
+        let backlogs = try XCTUnwrap(try organizeJSON()["backlogs"] as? [String: Any])
+        let entry = try XCTUnwrap(backlogs["wetterstation"] as? [String: Any])
+        XCTAssertEqual(entry["server"] as? String, "tfs", "a key this version doesn't know stays")
+        XCTAssertEqual(entry["art"] as? String, "gemeinsam")
+        XCTAssertEqual(entry["zweig"] as? String, "neu/zweig")
+        XCTAssertEqual((backlogs["andere"] as? [String: Any])?["neu"] as? [Int], [1], "another project's entry stays as it is")
+    }
+
+    /// `saveOrganization`/`updateOrganization` of this version and what 1.0.1 does (only `categories` and `cli`) keep
+    /// the entries.
+    func testSavingTheOrganizationKeepsTheBacklogSettings() throws {
+        let pool = try writeOrganize(#"{"backlogs":{"wetterstation":{"art":"gemeinsam","zweig":"relaybox/backlog","x":1}}}"#)
+        let before = try canonical(try organizeJSON()["backlogs"])
+        var org = pool.loadOrganization()
+        org.backlogs = [:]
+        org.cli.plan = .agy
+        try pool.saveOrganization(org)
+        XCTAssertEqual(try canonical(try organizeJSON()["backlogs"]), before, "saveOrganization")
+        try pool.updateOrganization { $0.cli.review = .agy; $0.backlogs = [:] }
+        XCTAssertEqual(try canonical(try organizeJSON()["backlogs"]), before, "updateOrganization")
+
+        struct OldOrganization: Encodable { var categories: [ProjectCategory]; var cli: CLIDriveConfig }
+        var raw = try organizeJSON()
+        let old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(OldOrganization(categories: [], cli: CLIDriveConfig())))
+        for (k, v) in (old as? [String: Any]) ?? [:] { raw[k] = v }
+        try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+            .write(to: tmp.appendingPathComponent("organize.json"))
+        XCTAssertEqual(try canonical(try organizeJSON()["backlogs"]), before, "a 1.0.1 writing categories and cli")
+        XCTAssertTrue(try pool.backlogSetting(of: "wetterstation").isShared)
+    }
+
+    func testBrokenBacklogEntriesArePrivateWithoutAnError() throws {
+        let broken = [
+            #""gemeinsam""#, #"{"art":"irgendwas"}"#, #"{"zweig":"relaybox/backlog"}"#, #"{"art":1}"#,
+            #"{"art":"gemeinsam","zweig":3}"#, #"{"art":"gemeinsam","zweig":"-x"}"#, #"{"art":"gemeinsam","zweig":""}"#,
+            #"{"art":"gemeinsam","zweig":"a..b"}"#, #"[1]"#, "null",
+        ]
+        for entry in broken {
+            let pool = try writeOrganize(#"{"backlogs":{"wetterstation":"# + entry + #","andere":{"art":"gemeinsam"}}}"#)
+            XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private, entry)
+            XCTAssertEqual(pool.loadOrganization().backlogSetting(of: "wetterstation"), .private, entry)
+            XCTAssertTrue(try pool.backlogSetting(of: "andere").isShared, "the other entry still counts (\(entry))")
+        }
+        for whole in [#""x""#, "[]", "3"] {
+            let pool = try writeOrganize(#"{"backlogs":"# + whole + "}")
+            XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private, whole)
+            XCTAssertTrue(pool.loadOrganization().backlogs.isEmpty, whole)
+            try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "wetterstation")
+            XCTAssertTrue(try pool.backlogSetting(of: "wetterstation").isShared, "a broken level is replaced when set (\(whole))")
+        }
+    }
+
+    func testUnreadableOrOnlineOnlyOrganizeJSONIsNeverWrittenForTheBacklog() throws {
+        let pool = try writeOrganize(#"{"backlogs":{"wetterstation":{"art":"gemeinsam"}}}"#)
+        let bytes = try organizeBytes()
+        PoolFile.presenceOverride = { $0.lastPathComponent == "organize.json" ? .onlineOnly(.oneDrive) : nil }
+        XCTAssertThrowsError(try pool.backlogSetting(of: "wetterstation"), "unknown is never private")
+        XCTAssertThrowsError(try pool.setBacklogSetting(.private, for: "wetterstation"))
+        XCTAssertThrowsError(try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "andere"))
+        PoolFile.presenceOverride = nil
+        XCTAssertEqual(try organizeBytes(), bytes)
+
+        let cut = Data(#"{"backlogs":{"wetterstation":{"art":"#.utf8)
+        try cut.write(to: tmp.appendingPathComponent("organize.json"))
+        XCTAssertThrowsError(try pool.backlogSetting(of: "wetterstation"))
+        XCTAssertThrowsError(try pool.setBacklogSetting(BacklogSetting(isShared: true), for: "andere"))
+        XCTAssertEqual(try organizeBytes(), cut)
+
+        try FileManager.default.removeItem(at: tmp.appendingPathComponent("organize.json"))
+        XCTAssertEqual(try pool.backlogSetting(of: "wetterstation"), .private, "no organize.json at all (new pool): private")
+    }
+
+    func testRemovingAProjectRemovesItsBacklogSettingUnlessKept() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "wetterstation"), ProjectEntry(name: "andere"), ProjectEntry(name: "archiv")])
+        for name in ["wetterstation", "andere", "archiv"] { try pool.setBacklogSetting(BacklogSetting(isShared: true), for: name) }
+        XCTAssertTrue(try pool.removeProject(named: "wetterstation"))
+        XCTAssertFalse(try pool.backlogSetting(of: "wetterstation").isShared)
+        XCTAssertTrue(try pool.backlogSetting(of: "andere").isShared)
+        XCTAssertTrue(try pool.removeProject(named: "archiv", keepSettings: true))
+        XCTAssertTrue(try pool.backlogSetting(of: "archiv").isShared, "archiving: a reactivated project is shared again")
+    }
+
+    func testBacklogSettingCodableAndBranchNames() throws {
+        let shared = BacklogSetting(isShared: true, branch: "team/backlog")
+        let data = try JSONEncoder().encode(shared)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: data) as? [String: String], ["art": "gemeinsam", "zweig": "team/backlog"])
+        XCTAssertEqual(try JSONDecoder().decode(BacklogSetting.self, from: data), shared)
+        XCTAssertEqual(try JSONDecoder().decode(BacklogSetting.self, from: Data(#"{"art":"gemeinsam"}"#.utf8)).branch, "relaybox/backlog")
+        XCTAssertThrowsError(try JSONDecoder().decode(BacklogSetting.self, from: Data(#"{"art":"geteilt"}"#.utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(BacklogSetting.self, from: Data(#"{"art":"gemeinsam","zweig":"a b"}"#.utf8)))
+        for good in ["relaybox/backlog", "backlog", "team-1/back_log.v2", "Ä/ü"] {
+            XCTAssertTrue(BacklogSetting.isValidBranch(good), good)
+        }
+        for bad in ["", "-x", "/a", "a/", "a//b", "a..b", "a.", "@", "a@{1}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[b",
+                    "a\\b", ".a", "a/.b", "a.lock", "a/b.lock/c", "a\u{7}b", "a\tb", String(repeating: "x", count: 201)] {
+            XCTAssertFalse(BacklogSetting.isValidBranch(bad), bad)
+        }
     }
 
     // MARK: conflict copies of projects.conf
@@ -628,6 +1133,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(ReviewVerdict.parse("ORDNER: /erst\nText\nORDNER: /dann\nERGEBNIS: OK").workFolder, "/dann")
     }
 
+    // Windows: symbolische Links und POSIX-Pfade (/tmp, /private/tmp) – ausgenommen; sameFolder im Windows-Stil prüft PathRulesTests.
+    #if !os(Windows)
     func testSameFolderComparesResolvedPaths() throws {
         XCTAssertTrue(ReviewVerdict.sameFolder("/a/B", "/a/b"))
         XCTAssertTrue(ReviewVerdict.sameFolder("/a/b/", "/a/b"))
@@ -651,6 +1158,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(ReviewVerdict.sameFolder("/tmp/x/", "/private/tmp/x"), "also when the folder doesn't exist")
         #endif
     }
+    #endif
 
     // MARK: local configuration (`RELAYBOX_CONFIG`)
 
@@ -669,7 +1177,7 @@ final class PoolAndSyncTests: XCTestCase {
         let realBefore = realConfigModificationDate()
         let file = tmp.appendingPathComponent("config")
         env.isolateConfig(at: file)
-        XCTAssertEqual(RelayboxConfig.configURL.path, file.path)
+        XCTAssertEqual(RelayboxConfig.configURL?.path, file.path)
         try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save()
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         XCTAssertEqual(RelayboxConfig.load()?.projectsDir, "/p/projekte")
@@ -679,19 +1187,31 @@ final class PoolAndSyncTests: XCTestCase {
 
         // set but empty or relative (a typo in a script): never the real file – nothing can be read or written
         let usual = RelayboxPaths.configDir.appendingPathComponent("config").path
-        for value in ["", "  ", "relativ/config", "config"] {
+        // Windows: a variable can't be set to "" there – setting it so removes it (`_putenv_s`), the usual file would
+        // count and the test would write into the machine's real configuration
+        #if os(Windows)
+        let unusable = ["  ", "relativ/config", "config"]
+        #else
+        let unusable = ["", "  ", "relativ/config", "config"]
+        #endif
+        for value in unusable {
             env.set("RELAYBOX_CONFIG", value)
-            XCTAssertNotEqual(RelayboxConfig.configURL.path, usual, "„\(value)“")
+            XCTAssertNil(RelayboxConfig.configURL, "„\(value)“")
             XCTAssertNotNil(RelayboxConfig.configVariableProblem, "„\(value)“")
             XCTAssertNil(RelayboxConfig.load())
-            XCTAssertThrowsError(try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save())
+            XCTAssertThrowsError(try RelayboxConfig(poolPath: "/p/pool", projectsDir: "/p/projekte", machineName: "m").save()) {
+                XCTAssertEqual($0 as? RelayboxConfig.ConfigError, .unusableLocation)
+                XCTAssertEqual($0.localizedDescription, RelayboxConfig.configVariableProblem)
+            }
         }
         XCTAssertEqual(realConfigModificationDate(), realBefore)
         env.set("RELAYBOX_CONFIG", nil)
-        XCTAssertEqual(RelayboxConfig.configURL.path, usual)
+        XCTAssertEqual(RelayboxConfig.configURL?.path, usual)
         XCTAssertNil(RelayboxConfig.configVariableProblem)
     }
 
+    // Windows: POSIX-Pfade im Stil des eigenen Systems – ausgenommen; den Windows-Stil prüfen PathRulesTests/PlatformFilesTests.
+    #if !os(Windows)
     func testTildePathShortensOnlyTheHomeFolder() {
         XCTAssertEqual(RelayboxPaths.tildePath("/tmp/h/Developer", home: "/tmp/h"), "~/Developer")
         XCTAssertEqual(RelayboxPaths.tildePath("/tmp/h", home: "/tmp/h"), "~")
@@ -700,7 +1220,10 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(RelayboxPaths.tildePath("/srv/projekte", home: "/tmp/h"), "/srv/projekte")
         XCTAssertEqual(RelayboxPaths.tildePath("/srv/projekte", home: "/"), "/srv/projekte")
     }
+    #endif
 
+    // Windows: POSIX-Ordnerwahl – ausgenommen; die Windows-Wahl prüft PlatformFilesTests.
+    #if !os(Windows)
     func testHomeAndConfigFolderFollowTheEnvironment() {
         XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h"]), "/tmp/h")
         XCTAssertEqual(RelayboxPaths.home(environment: ["HOME": "/tmp/h/"]), "/tmp/h")
@@ -719,7 +1242,56 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(xdg, "/tmp/h/.config/relaybox", "macOS keeps ~/.config/relaybox")
         #endif
     }
+    #endif
 
+    // Windows: POSIX-Ordnerwahl – ausgenommen; die Windows-Wahl prüft PlatformFilesTests.
+    #if !os(Windows)
+    func testStateFolderFollowsTheEnvironment() {
+        // RELAYBOX_STATE: an absolute path wins over everything (trailing `/` dropped, `~` expanded)
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": "/tmp/zustand"]).path,
+                       "/tmp/zustand")
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": "/tmp/zustand/",
+                                                            "XDG_STATE_HOME": "/tmp/xdg"]).path, "/tmp/zustand")
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": "~/zustand"]).path,
+                       "/tmp/h/zustand")
+        XCTAssertNil(RelayboxPaths.stateVariableProblem(environment: ["RELAYBOX_STATE": "/tmp/zustand"]))
+        XCTAssertNil(RelayboxPaths.stateVariableProblem(environment: [:]))
+
+        // set, but no absolute path (empty, blank, relative): never the real folder – one nothing can be created in
+        for raw in ["", "  ", "relativ/zustand", "zustand"] {
+            let dir = RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "RELAYBOX_STATE": raw])
+            XCTAssertEqual(dir.path, "/dev/null/relaybox-state", "RELAYBOX_STATE=„\(raw)“")
+            XCTAssertThrowsError(try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true))
+            XCTAssertEqual(RelayboxPaths.stateVariableProblem(environment: ["RELAYBOX_STATE": raw]),
+                           "RELAYBOX_STATE muss ein absoluter Pfad sein (gesetzt: „\(raw)“) – sonst ohne die Variable starten.")
+        }
+
+        // standard: ~/.local/state/relaybox – XDG_STATE_HOME only under Linux and only when absolute
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h"]).path, "/tmp/h/.local/state/relaybox")
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "XDG_STATE_HOME": "relativ"]).path,
+                       "/tmp/h/.local/state/relaybox")
+        XCTAssertEqual(RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "XDG_STATE_HOME": ""]).path,
+                       "/tmp/h/.local/state/relaybox")
+        let xdg = RelayboxPaths.stateDir(environment: ["HOME": "/tmp/h", "XDG_STATE_HOME": "/tmp/xdg"]).path
+        #if os(Linux)
+        XCTAssertEqual(xdg, "/tmp/xdg/relaybox")
+        #else
+        XCTAssertEqual(xdg, "/tmp/h/.local/state/relaybox", "macOS keeps ~/.local/state/relaybox")
+        #endif
+    }
+    #endif
+
+    func testIsolateStatePointsTheProcessAtTheTestFolder() {
+        let folder = tmp.appendingPathComponent("zustand")
+        env.isolateState(at: folder)
+        XCTAssertEqual(RelayboxPaths.stateDir.path, folder.path)
+        XCTAssertNil(RelayboxPaths.stateVariableProblem)
+        env.restore()
+    }
+
+    // Windows: die Konfiguration liegt dort unter %LOCALAPPDATA%, nicht unter HOME (die Wahl prüft PlatformFilesTests);
+    // nur mit HOME schriebe der Test in die echte Konfiguration des Rechners – ausgenommen.
+    #if !os(Windows)
     func testConfigFollowsHomeVariable() throws {
         let realBefore = realConfigModificationDate()
         let home = tmp.appendingPathComponent("home")
@@ -729,16 +1301,17 @@ final class PoolAndSyncTests: XCTestCase {
         env.set("XDG_CONFIG_HOME", nil)
         env.set("HOME", home.path)
         XCTAssertEqual(RelayboxPaths.home, home.path)
-        XCTAssertEqual(RelayboxConfig.configURL.path, home.path + "/.config/relaybox/config")
+        XCTAssertEqual(RelayboxConfig.configURL?.path, home.path + "/.config/relaybox/config")
         XCTAssertEqual(RelayboxConfig.expandTilde("~/pool"), home.path + "/pool")
 
         try PoolMigration.setPool(path: tmp.appendingPathComponent("pool").path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: home.path + "/.config/relaybox/config"))
         XCTAssertEqual(RelayboxConfig.loadFile()["PROJECTS"], home.path + "/Developer")
-        XCTAssertEqual(ProjectArchive.displayPath(RelayboxConfig.configURL.path), "~/.config/relaybox/config")
+        XCTAssertEqual(RelayboxConfig.configURL.map { ProjectArchive.displayPath($0.path) }, "~/.config/relaybox/config")
         env.restore()
         XCTAssertEqual(realConfigModificationDate(), realBefore)
     }
+    #endif
 
     func testSetPoolChangesOnlyPoolInTheFileAndNoEnvironmentValues() throws {
         let realBefore = realConfigModificationDate()
@@ -1078,7 +1651,7 @@ final class PoolAndSyncTests: XCTestCase {
         let res = GitSync.sync(project: project, projectsDir: devB.path, machine: "B")
         XCTAssertFalse(res.ok)
         XCTAssertEqual(res.issue, .diverged)
-        XCTAssertEqual(res.message, "Demo: main und GitHub sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
+        XCTAssertEqual(res.message, "Demo: main und der Server sind auseinandergelaufen – bitte zusammenführen (nicht vorspulbar).")
     }
 
     func testSyncNamesParkedWorkThatDiffers() throws {
@@ -1190,17 +1763,10 @@ final class PoolAndSyncTests: XCTestCase {
 
     /// git with extra environment values (e.g. a commit date in the past).
     private func gitWithEnvironment(_ extra: [String: String], _ args: [String], in dir: URL) throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["git"] + args
-        p.currentDirectoryURL = dir
-        var env = ProcessInfo.processInfo.environment
-        for (k, v) in extra { env[k] = v }
-        p.environment = env
-        try p.run()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
-            throw NSError(domain: "git", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "git \(args)"])
+        let git = try XCTUnwrap(AIRunner.findExecutable("git"), "git fehlt auf diesem Rechner")
+        let r = Shell.run(executable: git, arguments: args, cwd: dir.path, environment: extra)
+        guard r.exitCode == 0 else {
+            throw NSError(domain: "git", code: Int(r.exitCode), userInfo: [NSLocalizedDescriptionKey: "git \(args): \(r.stderr)"])
         }
     }
 
@@ -1363,6 +1929,81 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(try GitSync.moveParkedRefs(from: "gleich", to: "b", in: b.path).get(), GitSync.ParkMove(moved: 0, notOurs: 1))
         XCTAssertEqual(try git(["rev-parse", "refs/relaybox/gleich/main"], in: remote), parkedByA)
         XCTAssertEqual(try serverRefs(remote), ["refs/relaybox/gleich/main"])
+    }
+
+    /// Azure DevOps / TFS can't do `git push --atomic`: the states move in two steps (new ref, then old one deleted).
+    func testParkedStatesMoveWithoutAtomicPush() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try git(["config", "receive.advertiseAtomic", "false"], in: remote)
+        try git(["checkout", "-q", "-b", "feature/x"], in: a)
+        try "auf x".write(to: a.appendingPathComponent("x.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        try git(["checkout", "-q", "main"], in: a)
+        try "auf main".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        let mainID = try git(["rev-parse", "refs/relaybox/alt/main"], in: remote)
+
+        // the server really refuses --atomic
+        let atomic = GitSync.runGit(["push", "--atomic", "--dry-run", "origin", "\(mainID):refs/relaybox/probe/main"], cwd: a.path)
+        XCTAssertFalse(atomic.ok)
+        XCTAssertTrue(GitSync.atomicUnsupported(atomic.stderr), atomic.stderr)
+
+        XCTAssertEqual(try GitSync.moveParkedRefs(from: "alt", to: "neu", in: a.path).get(), GitSync.ParkMove(moved: 2, notOurs: 0))
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/neu/feature%2Fx", "refs/relaybox/neu/main"])
+        XCTAssertEqual(try git(["rev-parse", "refs/relaybox/neu/main"], in: remote), mainID)
+        XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/alt/main"], cwd: a.path).ok, "old local ref gone")
+        XCTAssertTrue(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/neu/main"], cwd: a.path).ok)
+    }
+
+    /// Without `--atomic` and with a server that refuses deleting refs: both stay, and the result says so.
+    /// A server like Azure DevOps without the permission to delete refs: no `--atomic`, deleting a ref is refused.
+    private func refuseAtomicAndDeleting(_ remote: URL) throws {
+        try git(["config", "receive.advertiseAtomic", "false"], in: remote)
+        let hook = remote.appendingPathComponent("hooks/pre-receive")
+        try """
+            #!/bin/sh
+            while read old new ref; do
+              case "$new" in *[!0]*) ;; *) echo "TF401027: You need the Git 'ForcePush' permission to delete refs." >&2; exit 1 ;; esac
+            done
+            exit 0
+
+            """.write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+    }
+
+    func testParkedStatesStayUnderBothNamesWhenTheServerKeepsTheOldOnes() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try refuseAtomicAndDeleting(remote)
+        try "auf main".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+
+        let move = try GitSync.moveParkedRefs(from: "alt", to: "neu", in: a.path).get()
+        XCTAssertEqual(move.moved, 1)
+        XCTAssertEqual(move.oldKept, 1)
+        XCTAssertEqual(move.oldKeptReason, "TF401027: You need the Git 'ForcePush' permission to delete refs.")
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/alt/main", "refs/relaybox/neu/main"])
+        XCTAssertEqual(GitSync.oldParkedRefsKeptMessage(new: "neu", old: "alt", reason: move.oldKeptReason),
+                       "Die gesicherten Stände liegen jetzt unter „neu“; die alten unter „alt“ ließen sich nicht entfernen "
+                        + "(TF401027: You need the Git 'ForcePush' permission to delete refs.).")
+        XCTAssertEqual(GitSync.oldParkedRefsKeptMessage(new: "neu", old: "alt", reason: nil),
+                       "Die gesicherten Stände liegen jetzt unter „neu“; die alten unter „alt“ ließen sich nicht entfernen.")
+        XCTAssertTrue(GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/relaybox/neu/main"], cwd: a.path).ok)
+    }
+
+    func testMachineRenameSaysWhenTheOldStatesCouldNotBeRemoved() throws {
+        let (project, devA, a, _, _, remote) = try twoClones()
+        try refuseAtomicAndDeleting(remote)
+        try "auf main".write(to: a.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitSync.park(project: project, projectsDir: devA.path, machine: "alt").ok)
+        env.isolateConfig(at: tmp.appendingPathComponent("config"))
+        let report = MachineRename.run(config: RelayboxConfig(poolPath: "/p", projectsDir: devA.path, machineName: "alt"),
+                                       projects: [project], newName: "neu")
+        XCTAssertNil(report.problem)
+        XCTAssertFalse(report.hasFailures, "the states are under the new name – the old copies are no failure")
+        XCTAssertEqual(report.projects.first?.outcome, .moved(1))
+        XCTAssertEqual(report.projects.first?.oldKept, 1)
+        XCTAssertEqual(report.projects.first?.oldKeptReason, "TF401027: You need the Git 'ForcePush' permission to delete refs.")
+        XCTAssertEqual(try serverRefs(remote).sorted(), ["refs/relaybox/alt/main", "refs/relaybox/neu/main"])
     }
 
     func testProjectWithoutOriginHasNothingParked() throws {
@@ -1540,8 +2181,10 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(synced.message.hasSuffix("– nichts geholt."), synced.message)
     }
 
+    // Windows: Dateirechte (posixPermissions 0) sperren dort nichts – ausgenommen.
+    #if !os(Windows)
     func testUnreadableNewFileStopsParkWithGitsReason() throws {
-        try XCTSkipIf(getuid() == 0, "root reads every file")
+        try XCTSkipIf(TestEnvironment.runsAsRoot, "root reads every file")
         let (project, devA, a, _, _, remote) = try twoClones()
         let head = try git(["rev-parse", "HEAD"], in: a)
         let secret = a.appendingPathComponent("geheim.txt")
@@ -1559,6 +2202,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(GitSync.runGit(["rev-parse", "--verify", "--quiet", GitSync.parkRef(machine: "A", branch: "main")],
                                       cwd: remote.path).ok, "nothing pushed")
     }
+    #endif
 
     // MARK: Backlog mirror (`.relaybox/backlog.md`)
 
@@ -1572,7 +2216,7 @@ final class PoolAndSyncTests: XCTestCase {
 
     private func excludeFile(of dir: URL) throws -> String {
         let path = try git(["rev-parse", "--git-path", "info/exclude"], in: dir)
-        let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : dir.appendingPathComponent(path)
+        let url = PathRules.isAbsolute(path) ? URL(fileURLWithPath: path) : dir.appendingPathComponent(path)
         return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
     }
 
@@ -1617,6 +2261,39 @@ final class PoolAndSyncTests: XCTestCase {
         pool.syncBacklogFile(project: ProjectEntry(name: "Ohne"), projectsDir: dev.path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".relaybox").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".git").path))
+    }
+
+    /// RF-95: under „Features“ the mirror names each feature's documentation in the project – so AI sessions find
+    /// what is built already; a feature without one stays as before.
+    func testBacklogMirrorNamesTheFeatureDocumentation() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        let pool = TaskPool(poolPath: tmp.appendingPathComponent("pool").path, machineName: "m")
+        let documented = try pool.createFeature(project: "Demo", title: "Auswertung")
+        let plain = try pool.createFeature(project: "Demo", title: "Anzeige")
+        var item = try pool.createItem(project: "Demo", title: "Diagramm")
+        item.featureID = documented.id
+        try pool.saveItem(item)
+        let mirror = repo.appendingPathComponent(".relaybox/backlog.md")
+        func features() throws -> String {
+            let text = try String(contentsOf: mirror, encoding: .utf8)
+            let part = try XCTUnwrap(text.components(separatedBy: "## Features\n\n").last)
+            // features made in the same second come in the order of their IDs: sorted by line
+            return (part.components(separatedBy: "\n\n").first ?? "").components(separatedBy: "\n").sorted().joined(separator: "\n")
+        }
+
+        pool.syncBacklogFile(project: ProjectEntry(name: "Demo"), projectsDir: dev.path)
+        XCTAssertEqual(try features(), "- **F-1 · Auswertung** (1 offen: V-1)\n- **F-2 · Anzeige** (0 offen)")
+
+        let docDir = repo.appendingPathComponent("docs/features")
+        try FileManager.default.createDirectory(at: docDir, withIntermediateDirectories: true)
+        try Data(DocPaths.compose(kind: .feature, id: documented.id, stand: Date(), body: "# F-1 · Auswertung\n").utf8)
+            .write(to: docDir.appendingPathComponent("F-1-auswertung.md"))
+        pool.syncBacklogFile(project: ProjectEntry(name: "Demo"), projectsDir: dev.path)
+        XCTAssertEqual(try features(), "- **F-1 · Auswertung** (1 offen: V-1) · Doku: docs/features/F-1-auswertung.md\n"
+                       + "- **F-2 · Anzeige** (0 offen)")
+        XCTAssertEqual(plain.tag, "F-2")
     }
 
     func testCommittedBacklogMirrorNeverCountsAsChange() throws {
@@ -1746,6 +2423,117 @@ final class PoolAndSyncTests: XCTestCase {
                        "Anmeldung beim Git-Server nötig")
         XCTAssertEqual(GitSync.errorReason("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."),
                        "Anmeldung beim Git-Server nötig")
+    }
+
+    /// Error texts of git, GitHub and Azure DevOps / TFS, word for word: the reason, a missing login, a server that
+    /// can't be reached.
+    func testErrorTextsOfForeignGitServers() {
+        struct Case { let stderr: String; let reason: String; let login: Bool; let unreachable: Bool }
+        let cases: [Case] = [
+            // Azure DevOps: branch policy – the server's reason, not git's „failed to push some refs“
+            Case(stderr: """
+                To https://dev.azure.com/firma/wetterstation/_git/wetterstation
+                 ! [remote rejected] main -> main (TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.)
+                error: failed to push some refs to 'https://dev.azure.com/firma/wetterstation/_git/wetterstation'
+                """,
+                 reason: "TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.",
+                 login: false, unreachable: false),
+            // a TF line of the server wins over the rest
+            Case(stderr: """
+                remote: TF401027: You need the Git 'GenericContribute' permission to perform this action.
+                fatal: unable to access 'https://tfs.example.ts.net/tfs/Sammlung/_git/wetterstation/': The requested URL returned error: 500
+                """,
+                 reason: "TF401027: You need the Git 'GenericContribute' permission to perform this action.", login: false, unreachable: false),
+            Case(stderr: "remote: error: TF402455: Pushes to this branch are not permitted.\nerror: failed to push some refs to 'x'",
+                 reason: "TF402455: Pushes to this branch are not permitted.", login: false, unreachable: false),
+            // a plain git hook
+            Case(stderr: " ! [remote rejected] relaybox/backlog -> relaybox/backlog (pre-receive hook declined)\nerror: failed to push some refs to '/srv/x.git'",
+                 reason: "pre-receive hook declined", login: false, unreachable: false),
+            // GitHub: protected branch
+            Case(stderr: """
+                remote: error: GH006: Protected branch update failed for refs/heads/main.
+                To https://github.com/anna/wetterstation.git
+                 ! [remote rejected] main -> main (protected branch hook declined)
+                error: failed to push some refs to 'https://github.com/anna/wetterstation.git'
+                """,
+                 reason: "protected branch hook declined", login: false, unreachable: false),
+            // missing login: HTTP 401/403 and the Azure DevOps codes
+            Case(stderr: "fatal: unable to access 'https://dev.azure.com/firma/x/_git/x/': The requested URL returned error: 401",
+                 reason: GitSync.loginReason, login: true, unreachable: false),
+            Case(stderr: "remote: Permission to anna/wetterstation.git denied to ben.\nfatal: unable to access 'https://github.com/anna/wetterstation.git/': The requested URL returned error: 403",
+                 reason: GitSync.loginReason, login: true, unreachable: false),
+            Case(stderr: "remote: TF400813: The user 'Anna' is not authorized to access this resource.\nfatal: Authentication failed for 'https://tfs.example.ts.net/'",
+                 reason: GitSync.loginReason, login: true, unreachable: false),
+            Case(stderr: "remote: TF401019: The Git repository with name or identifier wetterstation does not exist or you do not have permissions for the operation you are attempting.\nfatal: repository 'https://dev.azure.com/firma/x/_git/wetterstation/' not found",
+                 reason: GitSync.loginReason, login: true, unreachable: false),
+            // not reachable (VPN off, no network)
+            Case(stderr: "fatal: unable to access 'https://tfs.example.ts.net/tfs/Sammlung/_git/wetterstation/': Could not resolve host: tfs.example.ts.net",
+                 reason: "unable to access 'https://tfs.example.ts.net/tfs/Sammlung/_git/wetterstation/': Could not resolve host: tfs.example.ts.net",
+                 login: false, unreachable: true),
+            Case(stderr: "fatal: unable to access 'https://10.0.0.5/x.git/': Failed to connect to 10.0.0.5 port 443 after 75003 ms: Couldn't connect to server",
+                 reason: "unable to access 'https://10.0.0.5/x.git/': Failed to connect to 10.0.0.5 port 443 after 75003 ms: Couldn't connect to server",
+                 login: false, unreachable: true),
+            Case(stderr: "ssh: connect to host bauserver port 22: Operation timed out\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+                 reason: "Could not read from remote repository.", login: false, unreachable: true),
+            Case(stderr: "ssh: connect to host bauserver port 22: Connection timed out\nfatal: Could not read from remote repository.",
+                 reason: "Could not read from remote repository.", login: false, unreachable: true),
+            Case(stderr: "ssh: connect to host bauserver port 22: Network is unreachable\nfatal: Could not read from remote repository.",
+                 reason: "Could not read from remote repository.", login: false, unreachable: true),
+            Case(stderr: "fatal: unable to access 'https://tfs.example.ts.net/x/': Recv failure: Connection reset by peer",
+                 reason: "unable to access 'https://tfs.example.ts.net/x/': Recv failure: Connection reset by peer", login: false, unreachable: true),
+            // the server answered: an HTTP status or a certificate problem is no „not reachable“
+            Case(stderr: "fatal: unable to access 'https://tfs.example.ts.net/x/': The requested URL returned error: 503",
+                 reason: "unable to access 'https://tfs.example.ts.net/x/': The requested URL returned error: 503", login: false, unreachable: false),
+            Case(stderr: "fatal: unable to access 'https://tfs.example.ts.net/x/': SSL certificate problem: unable to get local issuer certificate",
+                 reason: "unable to access 'https://tfs.example.ts.net/x/': SSL certificate problem: unable to get local issuer certificate",
+                 login: false, unreachable: false),
+            // a refused ssh connection: the server is there – and a rejected push that isn't the server's
+            Case(stderr: "ssh: connect to host bauserver port 22: Connection refused\nfatal: Could not read from remote repository.",
+                 reason: "Could not read from remote repository.", login: false, unreachable: false),
+            Case(stderr: " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'x'",
+                 reason: "failed to push some refs to 'x'", login: false, unreachable: false),
+        ]
+        for c in cases {
+            XCTAssertEqual(GitSync.errorReason(c.stderr), c.reason, c.stderr)
+            XCTAssertEqual(GitSync.isLoginProblem(c.stderr), c.login, c.stderr)
+            XCTAssertEqual(GitSync.isUnreachable(c.stderr), c.unreachable, c.stderr)
+        }
+        XCTAssertTrue(GitSync.atomicUnsupported("fatal: the receiving end does not support --atomic push"))
+        XCTAssertTrue(GitSync.atomicUnsupported("fatal: die Gegenseite unterstützt keinen --atomic Push"))
+        XCTAssertFalse(GitSync.atomicUnsupported(" ! [rejected] x -> y (atomic push failed)"))
+    }
+
+    /// A server that can't be reached (the „server“ is a stand-in for ssh that fails like a missing VPN – no network):
+    /// `sync` and `park` say so in one sentence, git's words go to the terminal line only.
+    func testUnreachableServerIsReportedInPlainWords() throws {
+        let dev = tmp.appendingPathComponent("dev")
+        let repo = dev.appendingPathComponent("Demo")
+        try makeRepo(repo)
+        try git(["remote", "add", "origin", "ssh://git@bauserver.invalid/demo.git"], in: repo)
+        try git(["config", "core.sshCommand",
+                 "sh -c 'echo \"ssh: connect to host bauserver.invalid port 22: Operation timed out\" >&2; exit 255'"], in: repo)
+        let project = ProjectEntry(name: "Demo", remote: "ssh://git@bauserver.invalid/demo.git")
+
+        let sync = GitSync.sync(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertFalse(sync.ok)
+        XCTAssertEqual(sync.message, "Demo: Der Git-Server ist nicht erreichbar (VPN an?).")
+        XCTAssertEqual(sync.issue, .unreachable)
+        XCTAssertEqual(sync.techHint, "Meldung von git: Could not read from remote repository.")
+
+        let park = GitSync.park(project: project, projectsDir: dev.path, machine: "A")
+        XCTAssertFalse(park.ok)
+        XCTAssertEqual(park.message, "Demo: Der Git-Server ist nicht erreichbar (VPN an?).")
+        XCTAssertEqual(park.issue, .unreachable)
+    }
+
+    func testRunGitTakesAnOwnTimeLimit() throws {
+        let start = Date()
+        let r = GitSync.runGit(["-c", "alias.warte=!sleep 30", "warte"], cwd: tmp.path, timeout: 1)
+        XCTAssertTrue(r.timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 15)
+        // without one, a local call has no limit
+        XCTAssertNil(GitSync.networkTimeout(for: ["status"]))
+        XCTAssertTrue(GitSync.runGit(["--version"], cwd: tmp.path).ok)
     }
 
     /// A project whose server wants a login: `sync` and `park` say so in plain words, give the terminal line and
@@ -1893,6 +2681,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertFalse(GitSync.status(of: project, projectsDir: dev.path).existsLocally)
     }
 
+    // Windows: symbolische Links brauchen dort Sonderrechte – ausgenommen.
+    #if !os(Windows)
     func testCloneOnlyInsideTheProjectsFolder() throws {
         let remote = try bareRemote()
         let dev = tmp.appendingPathComponent("dev")
@@ -1924,6 +2714,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertTrue(ProjectEntry(name: "X", relativePath: link.path + "/./Neu/X").isInsideProjectsDir(dev.path))
         XCTAssertFalse(ProjectEntry(name: "X", relativePath: dev.path).isInsideProjectsDir(dev.path), "the projects folder itself isn't inside")
     }
+    #endif
 
     func testGitAddressStartingWithDashIsRefusedBeforeCloning() throws {
         let dev = tmp.appendingPathComponent("dev")
@@ -1959,6 +2750,272 @@ final class PoolAndSyncTests: XCTestCase {
         pool.syncBacklogFile(project: ProjectEntry(name: "Repo2", relativePath: "../dev/Repo2"), projectsDir: tmp.appendingPathComponent("dev").path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("dev/Repo2/.relaybox").path))
     }
+
+    // MARK: files the sync service keeps only online (RF-2)
+
+    /// Makes every pool path whose last part is in `names` lie only online at `service`.
+    private func onlineOnly(_ names: Set<String>, _ service: OnDemandService = .kDrive) {
+        PoolFile.presenceOverride = { names.contains($0.lastPathComponent) ? .onlineOnly(service) : nil }
+    }
+
+    private func assertNotLocal(_ file: String, _ body: () throws -> Void, line: UInt = #line) {
+        XCTAssertThrowsError(try body(), line: line) { error in
+            guard case TaskPool.PoolError.notLocal(file, _) = error else { return XCTFail("\(error)", line: line) }
+        }
+    }
+
+    func testOnlineOnlyItemIsCountedNotShownAndNotWritten() throws {
+        for service in [OnDemandService.kDrive, .other(name: nil)] {
+            let pool = TaskPool(poolPath: tmp.appendingPathComponent(UUID().uuidString).path, machineName: "m")
+            let items = try (1...3).map { try pool.createItem(project: "demo", title: "V\($0)") }
+            let away = items[1]
+            let file = pool.rootURL.appendingPathComponent("projects/demo/tasks/\(away.id).json")
+            let before = try Data(contentsOf: file)
+            onlineOnly(["\(away.id).json"], service)
+
+            let scan = pool.scanItems(project: "demo")
+            XCTAssertEqual(scan.items.count, 2)
+            XCTAssertEqual(scan.notLocal, ["\(away.id).json"])
+            XCTAssertEqual(scan.service, service)
+            XCTAssertTrue(scan.unreadable.isEmpty)
+            assertNotLocal("\(away.id).json") { _ = try pool.update(id: away.id, project: "demo") { $0.title = "geändert" } }
+            XCTAssertEqual(try Data(contentsOf: file), before)
+            // its number is unknown: no new number, no renumbering, no moving in
+            assertNotLocal("\(away.id).json") { _ = try pool.createItem(project: "demo", title: "Neu") }
+            assertNotLocal("\(away.id).json") { _ = try pool.renumberDuplicates(project: "demo") }
+            let idea = try pool.createItem(project: nil, title: "Idee")
+            assertNotLocal("\(away.id).json") { _ = try pool.moveItem(id: idea.id, from: nil, to: "demo") }
+            XCTAssertEqual(pool.loadItems(project: nil).map(\.id), [idea.id], "the idea stays in the inbox")
+            PoolFile.presenceOverride = nil
+            XCTAssertEqual(pool.loadItems(project: "demo").count, 3)
+        }
+    }
+
+    func testOnlineOnlyProjectListIsNeverNoProjects() throws {
+        for service in [OnDemandService.iCloud, .other(name: nil)] {
+            PoolFile.presenceOverride = nil
+            let pool = TaskPool(poolPath: tmp.appendingPathComponent(UUID().uuidString).path, machineName: "m")
+            try pool.addProject(ProjectEntry(name: "A"))
+            let conf = pool.rootURL.appendingPathComponent("projects.conf")
+            let before = try Data(contentsOf: conf)
+            onlineOnly(["projects.conf"], service)
+            assertNotLocal("projects.conf") { _ = try pool.readProjects() }
+            assertNotLocal("projects.conf") { try pool.addProject(ProjectEntry(name: "B")) }
+            XCTAssertEqual(pool.projectsProblem(), PoolPresenceNotice.projectListNotLocal(service: service))
+            XCTAssertEqual(try Data(contentsOf: conf), before)
+        }
+    }
+
+    func testProjectListThatDoesntAnswerIsNeverNoProjects() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.addProject(ProjectEntry(name: "A"))
+        let conf = tmp.appendingPathComponent("projects.conf")
+        let before = try Data(contentsOf: conf)
+        PoolFile.limitOverride = 0.2
+        env.set(PoolFile.readPauseVariable, "1")
+        PoolFile.resetReaderForTests()
+        XCTAssertThrowsError(try pool.readProjects()) { error in
+            guard case TaskPool.PoolError.timedOut = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertTrue(PoolFile.stalled)
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "B")))
+        XCTAssertEqual(pool.projectsProblem(), "Der Pool antwortet nicht: „projects.conf“ ließ sich in 5 Sekunden nicht lesen.")
+        XCTAssertEqual(try Data(contentsOf: conf), before)
+        // items that can't be looked at in time give no number either
+        XCTAssertThrowsError(try pool.createItem(project: "A", title: "Neu"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects/A/tasks").path))
+    }
+
+    func testOnlyANextcloudPlaceholderOfTheProjectList() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try Data().write(to: tmp.appendingPathComponent("projects.conf.nextcloud"))
+        XCTAssertThrowsError(try pool.readProjects()) { error in
+            guard case TaskPool.PoolError.notLocal("projects.conf", .nextcloud) = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "A")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("projects.conf").path))
+    }
+
+    func testProjectListOfZeroBytesOrNothingIsNotLoadedYet() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let conf = tmp.appendingPathComponent("projects.conf")
+        for content in [Data(repeating: 0, count: 64), Data()] {
+            try content.write(to: conf)
+            XCTAssertThrowsError(try pool.readProjects()) { error in
+                guard case TaskPool.PoolError.unreadable("projects.conf", PoolFile.notFullyLoadedReason) = error else {
+                    return XCTFail("\(error)")
+                }
+            }
+            XCTAssertThrowsError(try pool.addProject(ProjectEntry(name: "A")))
+            XCTAssertEqual(try Data(contentsOf: conf), content)
+        }
+    }
+
+    func testOnlineOnlySettingsAreNotWritten() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.updateOrganization { $0.categories = [ProjectCategory(name: "K", projects: [])] }
+        let file = tmp.appendingPathComponent("organize.json")
+        let before = try Data(contentsOf: file)
+        onlineOnly(["organize.json"])
+        assertNotLocal("organize.json") { try pool.updateOrganization { $0.categories = [] } }
+        XCTAssertEqual(pool.loadOrganization().categories, [], "shown with the defaults")
+        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
+
+    func testOnlineOnlyTasksFolderIsNotListedAndGetsNoNumberOne() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        _ = try pool.createItem(project: "demo", title: "Eins")
+        onlineOnly(["tasks"], .dropbox)
+        let scan = pool.scanItems(project: "demo")
+        XCTAssertTrue(scan.items.isEmpty)
+        XCTAssertEqual(scan.notLocal, ["tasks"])
+        XCTAssertEqual(scan.service, .dropbox)
+        assertNotLocal("tasks") { _ = try pool.createItem(project: "demo", title: "Zwei") }
+        PoolFile.presenceOverride = nil
+        XCTAssertEqual(pool.loadItems(project: "demo").map(\.tag), ["V-1"])
+    }
+
+    func testItemOfZeroBytesBlocksNumbersWhileItIsThere() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let a = try pool.createItem(project: "demo", title: "A")
+        var b = try pool.createItem(project: "demo", title: "B")
+        b.number = a.number  // a double number that would be renumbered
+        try pool.saveItem(b)
+        let dir = try tasksDir("demo")
+        let zeros = dir.appendingPathComponent("platzhalter.json")
+        try Data(repeating: 0, count: 300).write(to: zeros)
+
+        let scan = pool.scanItems(project: "demo")
+        XCTAssertEqual(scan.unreadable, ["platzhalter.json"])
+        XCTAssertTrue(scan.notLocal.isEmpty)
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+        XCTAssertThrowsError(try pool.createItem(project: "demo", title: "Neu"))
+        XCTAssertThrowsError(try pool.renumberDuplicates(project: "demo"))
+        let idea = try pool.createItem(project: nil, title: "Idee")
+        XCTAssertThrowsError(try pool.moveItem(id: idea.id, from: nil, to: "demo"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(), files, "no file came or went")
+        XCTAssertEqual(pool.loadItems(project: "demo").compactMap(\.number), [1, 1], "no number changed")
+
+        try FileManager.default.removeItem(at: zeros)
+        XCTAssertEqual(try pool.renumberDuplicates(project: "demo").count, 1)
+    }
+
+    func testOnlyANextcloudPlaceholderOfTheMoveMarkerRefusesWriting() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try Data().write(to: tmp.appendingPathComponent("UMGEZOGEN.json.nextcloud"))
+        assertNotLocal("UMGEZOGEN.json") { try pool.addProject(ProjectEntry(name: "A")) }
+        assertNotLocal("UMGEZOGEN.json") { _ = try pool.createItem(project: nil, title: "Idee") }
+        XCTAssertNotNil(pool.writeProblem())
+        XCTAssertNil(PoolMigration.movedMarker(in: tmp.path), "for showing: no marker that could be read")
+    }
+
+    func testOnlyANextcloudPlaceholderOfAFeatureIsReported() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let feature = try pool.createFeature(project: "demo", title: "Groß")
+        let dir = tmp.appendingPathComponent("projects/demo/features")
+        try FileManager.default.moveItem(at: dir.appendingPathComponent("\(feature.id).json"),
+                                         to: dir.appendingPathComponent("\(feature.id).json.nextcloud"))
+        let scan = pool.scanFeatures(project: "demo")
+        XCTAssertTrue(scan.features.isEmpty)
+        XCTAssertEqual(scan.notLocal, ["\(feature.id).json"])
+        XCTAssertEqual(scan.service, .nextcloud)
+        assertNotLocal("\(feature.id).json") { _ = try pool.createFeature(project: "demo", title: "Noch eins") }
+    }
+
+    func testAvailabilityCountsWithoutOpening() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        try pool.addProject(ProjectEntry(name: "demo"))
+        let a = try pool.createItem(project: "demo", title: "A")
+        _ = try pool.createItem(project: nil, title: "Idee")
+        XCTAssertTrue(pool.availability().isComplete)
+
+        onlineOnly(["\(a.id).json", "features"], .oneDrive)
+        try Data().write(to: tmp.appendingPathComponent("archive.json.nextcloud"))
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("projects/demo/features"), withIntermediateDirectories: true)
+        let seen = pool.availability()
+        XCTAssertEqual(seen.notLocalCount, 3)
+        XCTAssertEqual(seen.loadingCount, 0)
+        XCTAssertFalse(seen.poolNotLocal)
+        XCTAssertEqual(Set(seen.examples), ["archive.json", "projects/demo/tasks/\(a.id).json", "Ordner projects/demo/features"])
+        XCTAssertEqual(seen.notLocalFolders, ["projects/demo/features"])
+        XCTAssertEqual(seen.service, .oneDrive, "the most frequent service, not the first one seen (Nextcloud)")
+        let lines = PoolPresenceNotice.warning(availability: seen, poolPath: tmp.path, system: .macOS)
+        XCTAssertEqual(lines.first, "2 Dateien im Pool liegen nur online (OneDrive) und sind auf diesem Rechner noch nicht geladen.")
+        XCTAssertTrue(lines.contains("Der Ordner „features“ von demo liegt nur online (OneDrive)."))
+        // the same looks, each entry for `rb pool laden`
+        let found = pool.notLocalEntries()
+        XCTAssertEqual(found.availability, seen)
+        let byLabel = Dictionary(uniqueKeysWithValues: found.entries.map { ($0.label, $0) })
+        XCTAssertEqual(Set(byLabel.keys), ["archive.json", "projects/demo/tasks/\(a.id).json", "Ordner projects/demo/features"])
+        XCTAssertEqual(byLabel["archive.json"]?.isPlaceholderFile, true)
+        XCTAssertEqual(byLabel["archive.json"]?.url.lastPathComponent, "archive.json.nextcloud", "the placeholder as it lies")
+        XCTAssertEqual(byLabel["archive.json"]?.service, .nextcloud)
+        XCTAssertEqual(byLabel["Ordner projects/demo/features"]?.isFolder, true)
+        XCTAssertEqual(byLabel["projects/demo/tasks/\(a.id).json"]?.isFolder, false)
+        XCTAssertEqual(byLabel["projects/demo/tasks/\(a.id).json"]?.isPlaceholderFile, false)
+
+        let rootPath = tmp.standardizedFileURL.path
+        PoolFile.presenceOverride = { url in url.standardizedFileURL.path == rootPath ? .onlineOnly(.iCloud) : nil }
+        let whole = pool.availability()
+        XCTAssertTrue(whole.poolNotLocal)
+        XCTAssertEqual(whole.service, .iCloud)
+        let wholeEntries = pool.notLocalEntries().entries
+        XCTAssertEqual(wholeEntries.map(\.label), ["Pool-Ordner"])
+        XCTAssertEqual(wholeEntries.first?.isFolder, true)
+    }
+
+    func testMovingAPoolWithAnOnlineOnlyFileIsRefusedAndTheTargetStaysEmpty() throws {
+        let realBefore = realConfigModificationDate()
+        env.isolateConfig(at: tmp.appendingPathComponent("config"))
+        let src = tmp.appendingPathComponent("alt"), dst = tmp.appendingPathComponent("neu")
+        let old = TaskPool(poolPath: src.path, machineName: "A")
+        try old.addProject(ProjectEntry(name: "Demo"))
+        let item = try old.createItem(project: "Demo", title: "Eins")
+        try RelayboxConfig(poolPath: src.path, projectsDir: "/p", machineName: "A").save()
+        for service in [OnDemandService.kDrive, .other(name: nil)] {
+            onlineOnly(["\(item.id).json"], service)
+            XCTAssertThrowsError(try PoolMigration.movePool(from: src.path, to: dst.path)) { error in
+                guard case PoolMigration.MigrationError.notAllLocal(1, service) = error else { return XCTFail("\(error)") }
+                XCTAssertEqual(error.localizedDescription, PoolPresenceNotice.moveRefused(count: 1, service: service))
+                XCTAssertTrue(error.localizedDescription.hasPrefix("Umziehen geht erst, wenn der ganze Pool auf diesem Rechner liegt – 1 Datei ist nur online"))
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path))
+            XCTAssertNil(PoolMigration.movedMarker(in: src.path))
+            XCTAssertEqual(RelayboxConfig.load()?.poolPath, src.path)
+        }
+        XCTAssertEqual(realConfigModificationDate(), realBefore)
+    }
+
+    func testLegacyImportWithAnOnlineOnlyFileIsRefusedAndTheNewPoolStaysEmpty() throws {
+        let old = tmp.appendingPathComponent("old")
+        let task = old.appendingPathComponent("projects/Demo/tasks/20261111-1200-a")
+        try FileManager.default.createDirectory(at: task, withIntermediateDirectories: true)
+        try "---\ntitle: A\nnr: 1\n---\n".write(to: task.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
+        try "Demo Demo git@github.com:example/demo.git\n".write(to: old.appendingPathComponent("projects.conf"), atomically: true, encoding: .utf8)
+        onlineOnly(["projects.conf"])
+        let newPool = TaskPool(poolPath: tmp.appendingPathComponent("new").path, machineName: "m")
+        XCTAssertThrowsError(try LegacyPoolImport.run(from: old.path, into: newPool)) { error in
+            guard case LegacyPoolImport.ImportError.notAllLocal(1, .kDrive) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(error.localizedDescription,
+                           "Übernehmen geht erst, wenn der ganze alte Pool auf diesem Rechner liegt – 1 Datei ist nur online (\(PoolPresenceNotice.serviceName(.kDrive))).")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newPool.rootURL.path))
+    }
+
+    func testArchiveRecordThatLiesOnlyOnlineIsNotRemovedBlindly() throws {
+        let pool = TaskPool(poolPath: tmp.path, machineName: "m")
+        let record = ArchiveRecord(name: "Demo", remote: "", slug: "example/demo", previousVisibility: "PRIVATE", machine: "m")
+        try pool.saveArchiveRecord(record)
+        XCTAssertEqual(pool.loadArchiveRecords().map(\.name), ["Demo"])
+        onlineOnly(["Demo.json"])
+        XCTAssertTrue(pool.loadArchiveRecords().isEmpty, "not opened")
+        assertNotLocal("Demo.json") { try pool.removeArchiveRecord(named: "Demo") }
+        PoolFile.presenceOverride = nil
+        XCTAssertEqual(pool.loadArchiveRecords().map(\.name), ["Demo"])
+        onlineOnly(["archive"])
+        assertNotLocal("archive") { try pool.removeArchiveRecord(named: "Demo") }
+    }
+
 }
 
 final class PoolUpdateTests: XCTestCase {
@@ -2224,14 +3281,14 @@ final class NumberCollisionTests: XCTestCase {
         let c = WorkItem(id: "c", number: 3, project: "Demo", title: "Drei", created: t0.addingTimeInterval(-5))
         for it in [a, b, c] { try pool.saveItem(it) }
 
-        let changes = pool.renumberDuplicates(project: "Demo")
+        let changes = try pool.renumberDuplicates(project: "Demo")
         XCTAssertEqual(changes.map(\.from), ["V-7"])
         XCTAssertEqual(changes.map(\.to), ["V-8"])
         XCTAssertEqual(pool.loadItem(id: "a-older", project: "Demo")?.tag, "V-7", "the older item keeps its number")
         let renamed = try XCTUnwrap(pool.loadItem(id: "b-younger", project: "Demo"))
         XCTAssertEqual(renamed.tag, "V-8")
         XCTAssertTrue(renamed.notes.last?.text.contains("V-7") ?? false)
-        XCTAssertTrue(pool.renumberDuplicates(project: "Demo").isEmpty, "nothing left to do")
+        XCTAssertTrue(try pool.renumberDuplicates(project: "Demo").isEmpty, "nothing left to do")
         XCTAssertEqual(try pool.createItem(project: "Demo", title: "Neu").tag, "V-9")
     }
 

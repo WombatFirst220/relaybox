@@ -16,6 +16,20 @@ final class FakeGitHub: @unchecked Sendable {
     var orgListWorks = true
     /// `gh repo list` fails as without a network.
     var listFails = false
+    /// Open pull requests by `<owner/repo>:<head>` → address (`gh pr create`/`gh pr view`).
+    private var pulls: [String: String] = [:]
+    /// What `gh pr create` got on its standard input, one entry per call.
+    private var _inputs: [String] = []
+    /// `gh pr create` for an existing pull request says so without its address (older `gh`).
+    var existingWithoutURL = false
+    /// `gh pr create` fails with this text (exit 1).
+    var createFails: String?
+
+    var inputs: [String] { locked { _inputs } }
+
+    func addPull(_ slug: String, head: String, url: String) {
+        locked { pulls["\(slug.lowercased()):\(head)"] = url }
+    }
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -39,19 +53,47 @@ final class FakeGitHub: @unchecked Sendable {
     }
 
     var cli: GitHubCLI {
-        GitHubCLI(isInstalled: installed) { [self] args in handle(args) }
+        GitHubCLI(isInstalled: installed, inputRunner: { [self] args, input in handle(args, input: input) })
     }
 
     private func ok(_ out: String = "") -> GitSync.ShellResult { GitSync.ShellResult(exitCode: 0, stdout: out, stderr: "") }
     private func fail(_ err: String) -> GitSync.ShellResult { GitSync.ShellResult(exitCode: 1, stdout: "", stderr: err) }
 
-    private func handle(_ args: [String]) -> GitSync.ShellResult {
+    /// The value of `--name=value` (or `--name value`) in `args`.
+    private func value(_ name: String, in args: [String]) -> String? {
+        if let joined = args.first(where: { $0.hasPrefix(name + "=") }) { return String(joined.dropFirst(name.count + 1)) }
+        if let i = args.firstIndex(of: name), i + 1 < args.count { return args[i + 1] }
+        return nil
+    }
+
+    private func handle(_ args: [String], input: Data? = nil) -> GitSync.ShellResult {
         locked {
             _calls.append(args)
             guard args.count >= 2 else { return fail("usage") }
             switch (args[0], args[1]) {
             case ("auth", "status"):
                 return loggedIn ? ok() : fail("You are not logged into any GitHub hosts.")
+            case ("pr", "create"):
+                guard loggedIn else {
+                    return GitSync.ShellResult(exitCode: 4, stdout: "",
+                                               stderr: "To get started with GitHub CLI, please run:  gh auth login")
+                }
+                guard value("--body-file", in: args) == "-", let input else { return fail("body expected on stdin") }
+                _inputs.append(String(decoding: input, as: UTF8.self))
+                if let createFails { return fail(createFails) }
+                guard let repo = value("--repo", in: args)?.lowercased(), let head = value("--head", in: args),
+                      let base = value("--base", in: args), value("--title", in: args) != nil else { return fail("usage") }
+                if let existing = pulls["\(repo):\(head)"] {
+                    let said = "a pull request for branch \"\(head)\" into branch \"\(base)\" already exists"
+                    return fail(existingWithoutURL ? said : said + ":\n" + existing)
+                }
+                let url = "https://github.com/\(repo)/pull/\(pulls.count + 1)"
+                pulls["\(repo):\(head)"] = url
+                return ok("\nCreating pull request for \(head) into \(base) in \(repo)\n\n" + url + "\n")
+            case ("pr", "view"):
+                guard args.count > 2, let repo = value("--repo", in: args)?.lowercased(),
+                      let url = pulls["\(repo):\(args[2])"] else { return fail("no pull requests found for branch") }
+                return ok(#"{"url":"\#(url)"}"#)
             case ("repo", "view"):
                 guard let r = repos[args[2].lowercased()] else { return fail("GraphQL: Could not resolve to a Repository") }
                 return ok(#"{"isArchived":\#(r.state.isArchived),"visibility":"\#(r.state.visibility)"}"#)
@@ -99,7 +141,10 @@ final class ProjectArchiveTests: XCTestCase {
     /// `<githubRoot>/<o>/<r>.git` (insteadOf via GIT_CONFIG_* in the environment), so folders carry real GitHub
     /// addresses and nothing goes over the network.
     private var githubRoot: URL!
+    /// This machine's state folder (copies of shared backlogs) – never the real one.
+    private var stateDir: URL!
     private var gh: FakeGitHub!
+    private let env = TestEnvironment()
 
     override func setUpWithError() throws {
         tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("relaybox-archive-\(UUID().uuidString)")
@@ -107,19 +152,26 @@ final class ProjectArchiveTests: XCTestCase {
         devDir = tmp.appendingPathComponent("Developer")
         trashDir = tmp.appendingPathComponent("Trash")
         githubRoot = tmp.appendingPathComponent("github")
+        stateDir = tmp.appendingPathComponent("state")
         for d in [poolDir!, devDir!, trashDir!, githubRoot!] {
             try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         }
-        setenv("GIT_CONFIG_COUNT", "1", 1)
-        setenv("GIT_CONFIG_KEY_0", "url.\(githubRoot.path)/.insteadOf", 1)
-        setenv("GIT_CONFIG_VALUE_0", "https://github.com/", 1)
+        env.set("GIT_CONFIG_COUNT", "1")
+        env.set("GIT_CONFIG_KEY_0", "url.\(TestEnvironment.insteadOfAddress(githubRoot)).insteadOf")
+        env.set("GIT_CONFIG_VALUE_0", "https://github.com/")
+        // git sees only a test configuration: no settings, helpers or signing of the machine running the tests
+        let gitConfig = tmp.appendingPathComponent("gitconfig")
+        try "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n"
+            .write(to: gitConfig, atomically: true, encoding: .utf8)
+        env.set("GIT_CONFIG_GLOBAL", gitConfig.path)
+        env.set("GIT_CONFIG_NOSYSTEM", "1")
+        env.set("GIT_TERMINAL_PROMPT", "0")
+        env.isolateState(at: tmp.appendingPathComponent("state-from-env"))
         gh = FakeGitHub()
     }
 
     override func tearDownWithError() throws {
-        unsetenv("GIT_CONFIG_COUNT")
-        unsetenv("GIT_CONFIG_KEY_0")
-        unsetenv("GIT_CONFIG_VALUE_0")
+        env.restore()
         try? FileManager.default.removeItem(at: tmp)
     }
 
@@ -156,7 +208,7 @@ final class ProjectArchiveTests: XCTestCase {
         return dir
     }
 
-    private var pool: TaskPool { TaskPool(poolPath: poolDir.path, machineName: "testrechner") }
+    private var pool: TaskPool { TaskPool(poolPath: poolDir.path, machineName: "testrechner", stateDir: stateDir) }
 
     private func archiver(trash: ProjectArchive.Trasher? = nil) -> ProjectArchive {
         let trashDir = self.trashDir!
@@ -332,6 +384,21 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(report.lines.joined().contains("kein Ordner"))
     }
 
+    func testArchiveKeepsTheProjectsOwnAIsAndModels() throws {
+        try setUpDemoProject(visibility: "PRIVATE")
+        try pool.setModel("sonnet", role: .bauen, drive: "codex", project: "Demo")
+        _ = try pool.setProjectDrive("codex", role: .bauen, project: "Demo", installed: [])
+        let arch = archiver()
+        let report = try arch.archive(try arch.prepareArchive("Demo"))
+        XCTAssertTrue(report.complete, report.problems.joined(separator: "\n"))
+        XCTAssertFalse(pool.loadProjects().contains { $0.name == "Demo" })
+        // a reactivated project has its AIs and models again
+        let org = pool.loadOrganization()
+        XCTAssertEqual(org.drives.perProject["Demo"]?[.bauen], "codex")
+        XCTAssertEqual(org.models.perProject["Demo"]?[.bauen]?["codex"], "sonnet")
+        XCTAssertEqual(pool.drives(project: "Demo").config.develop, .codex)
+    }
+
     func testArchiveRefusesAndChangesNothing() throws {
         try setUpDemoProject()
         try pool.addProject(ProjectEntry(name: "Lokal", remote: "/srv/git/lokal.git"))
@@ -470,6 +537,66 @@ final class ProjectArchiveTests: XCTestCase {
         try pool.addProject(ProjectEntry(name: "Demo", remote: "https://github.com/acme/demo.git"))
         XCTAssertTrue(archiver().leftoverFolders().isEmpty)
         XCTAssertTrue(gh.calls.isEmpty)
+    }
+
+    func testSyncTrashesTheSavedFolderOfAProjectArchivedElsewhere() throws {
+        let dir = try makeClone()
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo.git", slug: "acme/demo",
+                                                 previousVisibility: "PRIVATE", machine: "anderer"))
+        let done = archiver().cleanUpLeftoverFolders()
+        XCTAssertEqual(done.map(\.name), ["Demo"])
+        XCTAssertTrue(try XCTUnwrap(done.first).wasTrashed)
+        XCTAssertNil(done.first?.hint)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path), "the folder left this machine")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trashDir.appendingPathComponent("Demo").path), "only to the trash")
+        let line = try XCTUnwrap(done.first?.line)
+        XCTAssertTrue(line.hasPrefix("„Demo“ ist archiviert (auf anderer) – der Ordner "), line)
+        XCTAssertTrue(line.hasSuffix(" liegt jetzt im Papierkorb."), line)
+        XCTAssertTrue(gh.calls.isEmpty, "tidying up asks GitHub's CLI nothing")
+        // nothing left: the next sync has nothing to do
+        XCTAssertTrue(archiver().cleanUpLeftoverFolders().isEmpty)
+    }
+
+    func testSyncLeavesAFolderWithUnsavedWorkOfAProjectArchivedElsewhere() throws {
+        let dir = try makeClone()
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo.git", slug: "acme/demo",
+                                                 previousVisibility: "PRIVATE", machine: "anderer"))
+        // a changed file
+        try "neu".write(to: dir.appendingPathComponent("neu.txt"), atomically: true, encoding: .utf8)
+        var done = archiver().cleanUpLeftoverFolders()
+        XCTAssertFalse(try XCTUnwrap(done.first).wasTrashed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+        let line = try XCTUnwrap(done.first?.line)
+        XCTAssertTrue(line.hasPrefix("„Demo“ ist archiviert, der Ordner "), line)
+        XCTAssertTrue(line.contains(" bleibt liegen: "), line)
+        XCTAssertEqual(done.first?.hint, "Aufräumen: rb archivieren Demo  ·  Weiterarbeiten: rb reaktivieren Demo")
+
+        // a commit that GitHub doesn't have
+        try git(["add", "-A"], in: dir)
+        try git(["commit", "-qm", "nur hier"], in: dir)
+        done = archiver().cleanUpLeftoverFolders()
+        XCTAssertFalse(try XCTUnwrap(done.first).wasTrashed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+
+        // the trash refuses: stays, with the reason
+        try git(["push", "-q", "origin", "main"], in: dir)
+        done = archiver(trash: { _ in .left("kein Papierkorb") }).cleanUpLeftoverFolders()
+        XCTAssertEqual(done.first?.outcome, .kept("kein Papierkorb"))
+        XCTAssertTrue(try XCTUnwrap(done.first?.line).hasSuffix(" bleibt liegen: kein Papierkorb."))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+
+        // Windows deleted it for good (too large, its question answered with „Ja“): never reported as in the trash
+        done = archiver(trash: { _ in .deletedForGood(Trash.deletedForGoodByWindows) }).cleanUpLeftoverFolders()
+        XCTAssertEqual(done.first?.outcome, .deletedForGood(Trash.deletedForGoodByWindows))
+        XCTAssertFalse(try XCTUnwrap(done.first).wasTrashed)
+        let gone = try XCTUnwrap(done.first?.line)
+        XCTAssertTrue(gone.contains(" ist weg, aber nicht im Papierkorb: Windows hat den Ordner endgültig gelöscht"), gone)
+        XCTAssertFalse(gone.contains("liegt jetzt im Papierkorb"), gone)
+        XCTAssertNil(done.first?.hint, "nothing left to do")
+
+        // once everything is on GitHub it goes
+        XCTAssertTrue(try XCTUnwrap(archiver().cleanUpLeftoverFolders().first).wasTrashed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
     }
 
     func testLeftoverFoldersNeedAnExistingGitFolder() throws {
@@ -898,6 +1025,8 @@ final class ProjectArchiveTests: XCTestCase {
 
     // MARK: freedesktop trash (Linux; testable everywhere)
 
+    // Windows: der freedesktop.org-Papierkorb ist der von Linux; unter Windows legt Relaybox (noch) nichts in den Papierkorb – ausgenommen.
+    #if !os(Windows)
     func testFreedesktopTrashMovesAndRemembersOrigin() throws {
         let home = tmp.appendingPathComponent("share/Trash")
         let folder = tmp.appendingPathComponent("Mein Projekt")
@@ -922,6 +1051,7 @@ final class ProjectArchiveTests: XCTestCase {
 
         guard case .left = Trash.moveToFreedesktopTrash(folder, trashHome: home) else { return XCTFail("missing folder can't be trashed") }
     }
+    #endif
 
     /// Simulated drives: everything under `drive` is device 2, the rest device 1.
     private func otherDrive(_ drive: URL, mountedFolder: URL? = nil) -> Trash.DeviceLookup {
@@ -933,6 +1063,8 @@ final class ProjectArchiveTests: XCTestCase {
         }
     }
 
+    // Windows: freedesktop.org-Papierkorb (Linux), Rechte 0700 – ausgenommen.
+    #if !os(Windows)
     func testFreedesktopTrashOnOtherDriveUsesTrashOfThatDrive() throws {
         let fm = FileManager.default
         let home = tmp.appendingPathComponent("share/Trash")
@@ -954,7 +1086,10 @@ final class ProjectArchiveTests: XCTestCase {
         let mode = try XCTUnwrap(fm.attributesOfItem(atPath: topdir.path)[.posixPermissions] as? NSNumber)
         XCTAssertEqual(mode.intValue & 0o777, 0o700)
     }
+    #endif
 
+    // Windows: freedesktop.org-Papierkorb (Linux), symbolischer Link – ausgenommen.
+    #if !os(Windows)
     func testFreedesktopTrashOnOtherDriveWithoutTrashLeavesFolderForGood() throws {
         let fm = FileManager.default
         let home = tmp.appendingPathComponent("share/Trash")
@@ -976,7 +1111,10 @@ final class ProjectArchiveTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: folder.path))
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: elsewhere.path), [])
     }
+    #endif
 
+    // Windows: freedesktop.org-Papierkorb (Linux) – ausgenommen.
+    #if !os(Windows)
     func testFreedesktopTrashLeavesMountedFolderForGood() throws {
         let fm = FileManager.default
         let home = tmp.appendingPathComponent("share/Trash")
@@ -990,5 +1128,250 @@ final class ProjectArchiveTests: XCTestCase {
                        .leftForGood("auf dem Laufwerk \(folder.standardizedFileURL.path) lässt sich kein Papierkorb anlegen"))
         XCTAssertTrue(fm.fileExists(atPath: folder.path))
         XCTAssertFalse(fm.fileExists(atPath: folder.appendingPathComponent(".Trash-1234").path))
+    }
+    #endif
+
+    // MARK: shared backlog (RF-27)
+
+    /// A trash that never clashes: every folder gets a place of its own (the project folder and the copy of its
+    /// backlog are both called `Demo`).
+    private func uniqueTrash() -> ProjectArchive.Trasher {
+        let trashDir = self.trashDir!
+        return { url in
+            let dest = trashDir.appendingPathComponent(UUID().uuidString).appendingPathComponent(url.lastPathComponent)
+            do {
+                try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: url, to: dest)
+                return .trashed(dest.path)
+            } catch {
+                return .left(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Everything that landed in the trash, as `<name>/<file>` below the unique folders.
+    private func trashed(_ name: String) -> [URL] {
+        let fm = FileManager.default
+        return ((try? fm.contentsOfDirectory(at: trashDir, includingPropertiesForKeys: nil)) ?? [])
+            .map { $0.appendingPathComponent(name) }.filter { fm.fileExists(atPath: $0.path) }
+    }
+
+    /// Demo (see `setUpDemoProject`) cloned here and its backlog moved into the repository (`relaybox/backlog` in the
+    /// same bare repository standing in for github.com).
+    @discardableResult
+    private func setUpSharedDemoProject(visibility: String = "PRIVATE") throws -> URL {
+        try setUpDemoProject(visibility: visibility)
+        let dir = try makeClone()
+        let p = pool
+        let plan = try SharedBacklog.adoptPlan(project: "Demo", pool: p, projectFolder: dir).get()
+        let done = SharedBacklog.adopt(plan: plan, pool: p, projectFolder: dir)
+        XCTAssertTrue(done.ok, done.message)
+        noteGitHubOrigin()
+        XCTAssertEqual(try pool.backlogSetting(of: "Demo").isShared, true)
+        XCTAssertEqual(pool.loadItems(project: "Demo").count, 3, "read from the copy now")
+        return dir
+    }
+
+    private var copyDir: URL { SharedBacklog.copyDir(project: "Demo", stateDir: stateDir) }
+
+    /// The copy notes the address git gives for the project folder's `origin` – in these tests the bare repository the
+    /// `insteadOf` in the environment leads to, while the pool says `https://github.com/acme/demo.git`. On a real
+    /// machine both come from the same `git remote get-url`; here the note is set to the pool's address by hand.
+    private func noteGitHubOrigin(stateDir: URL? = nil) {
+        try? (SharedBacklog.normalizedRemote("https://github.com/acme/demo.git") + "\n")
+            .write(to: SharedBacklog.originFile(project: "Demo", stateDir: stateDir ?? self.stateDir), atomically: true, encoding: .utf8)
+    }
+
+    func testWaitingChangesOfASharedBacklogBlockArchiving() throws {
+        try setUpSharedDemoProject()
+        try pool.createItem(project: "Demo", title: "Neu, noch nicht übertragen")
+        let arch = archiver(trash: uniqueTrash())
+        XCTAssertThrowsError(try arch.prepareArchive("Demo")) { error in
+            let e = error as? ArchiveError
+            XCTAssertEqual(e?.message, "Am gemeinsamen Backlog von „Demo“ wartet noch 1 Änderung auf die Übertragung – erst „Stand holen“, dann nochmal.")
+            XCTAssertEqual(e?.hint, "Stand holen: rb sync Demo")
+            XCTAssertEqual(e?.appHint, "", "no terminal commands in the app")
+        }
+        XCTAssertTrue(gh.changes.isEmpty)
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["Demo", "Anderes"], "nothing changed")
+        XCTAssertNil(pool.loadArchiveRecord(named: "Demo"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copyDir.path))
+
+        // a plan made before the change: archiving itself checks again
+        XCTAssertTrue(SharedBacklog.sync(project: "Demo", in: copyDir, pool: pool).ok)
+        let plan = try arch.prepareArchive("Demo")
+        try pool.createItem(project: "Demo", title: "Noch eins")
+        try pool.createItem(project: "Demo", title: "Und noch eins")
+        XCTAssertThrowsError(try arch.archive(plan)) { error in
+            XCTAssertTrue((error as? ArchiveError)?.message.contains("warten noch 2 Änderungen auf die Übertragung") == true, "\(error)")
+        }
+        XCTAssertTrue(gh.changes.isEmpty)
+        XCTAssertNil(pool.loadArchiveRecord(named: "Demo"))
+    }
+
+    func testArchivingASharedBacklogKeepsItInTheRepositoryAndTrashesTheCopy() throws {
+        let dir = try setUpSharedDemoProject()
+        let arch = archiver(trash: uniqueTrash())
+        let plan = try arch.prepareArchive("Demo")
+        XCTAssertTrue(plan.isSharedBacklog)
+        XCTAssertEqual(plan.backlog?.branch, BacklogSetting.defaultBranch)
+        XCTAssertEqual(plan.backlogCopy, copyDir.path)
+        XCTAssertEqual(plan.openItems, 2, "counted in the copy")
+        XCTAssertTrue(plan.summary.contains("Relaybox: „Demo“ verschwindet aus der Projektliste (Kategorie Arbeit) – seine 2 offenen Vorhaben bleiben im Repo (nur noch lesbar)."),
+                      plan.summary.joined(separator: "\n"))
+        XCTAssertFalse(plan.summary.joined().contains("im Pool"), plan.summary.joined(separator: "\n"))
+        XCTAssertTrue(plan.summary.contains { $0.hasPrefix("Backlog: Die Kopie des gemeinsamen Backlogs kommt auf diesem Rechner in den Papierkorb") })
+
+        let report = try arch.archive(plan)
+        XCTAssertTrue(report.complete, report.problems.joined(separator: "\n"))
+        XCTAssertTrue(report.lines.contains("„Demo“ ist aus Relaybox genommen – 2 offene Vorhaben bleiben im Repo (nur noch lesbar)."),
+                      report.lines.joined(separator: "\n"))
+        XCTAssertTrue(report.lines.contains("Die Kopie des gemeinsamen Backlogs liegt im Papierkorb."), report.lines.joined(separator: "\n"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyDir.path), "the copy left this machine")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.originFile(project: "Demo", stateDir: stateDir).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.lockFile(project: "Demo", stateDir: stateDir).path))
+        XCTAssertEqual(trashed("Demo").count, 2, "folder and copy – both only in the trash")
+        XCTAssertTrue(trashed("Demo").contains { FileManager.default.fileExists(atPath: $0.appendingPathComponent(SharedBacklog.markerFileName).path) })
+
+        // the record knows it was shared, in the pool's own words
+        let rec = try XCTUnwrap(pool.loadArchiveRecord(named: "Demo"))
+        XCTAssertEqual(rec.backlog, BacklogSetting(isShared: true))
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: poolDir.appendingPathComponent("archive/Demo.json"))) as? [String: Any])
+        XCTAssertEqual(raw["backlog"] as? [String: String], ["art": "gemeinsam", "zweig": "relaybox/backlog"])
+        // the branch is still on the server
+        XCTAssertFalse(try git(["ls-tree", "-r", "--name-only", BacklogSetting.defaultBranch],
+                               in: githubRoot.appendingPathComponent("acme/demo.git")).isEmpty)
+
+        // in the list: no count of items in the pool
+        let entry = try XCTUnwrap(arch.listArchived().entries.first { $0.name == "Demo" })
+        XCTAssertTrue(entry.isSharedBacklog)
+    }
+
+    func testReactivatingASharedBacklogSetsItAgainAndFetchesTheCopy() throws {
+        try setUpSharedDemoProject()
+        let arch = archiver(trash: uniqueTrash())
+        _ = try arch.archive(try arch.prepareArchive("Demo"))
+        // the setting may have gone meanwhile (an older version, a hand edit): the record brings it back
+        try pool.setBacklogSetting(.private, for: "Demo")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyDir.path))
+
+        let report = try archiver(trash: uniqueTrash()).reactivate("Demo")
+        XCTAssertTrue(report.complete, report.problems.joined(separator: "\n"))
+        XCTAssertEqual(try pool.backlogSetting(of: "Demo"), BacklogSetting(isShared: true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copyDir.appendingPathComponent(".git").path), "fetched again")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: copyDir.appendingPathComponent("tasks").path).count, 3)
+        XCTAssertTrue(report.lines.contains { $0.hasPrefix("Das gemeinsame Backlog ist wieder verbunden") }, report.lines.joined(separator: "\n"))
+        noteGitHubOrigin()
+        XCTAssertEqual(pool.loadItems(project: "Demo").count, 3)
+        XCTAssertNil(pool.loadArchiveRecord(named: "Demo"))
+    }
+
+    func testReactivatingASharedBacklogWithoutTheServerKeepsTheSettingAndSaysSo() throws {
+        try setUpSharedDemoProject()
+        let arch = archiver(trash: uniqueTrash())
+        _ = try arch.archive(try arch.prepareArchive("Demo"))
+        // GitHub (the CLI) answers, git doesn't reach the repository
+        try FileManager.default.moveItem(at: githubRoot.appendingPathComponent("acme/demo.git"),
+                                         to: githubRoot.appendingPathComponent("acme/weg.git"))
+        let report = try archiver(trash: uniqueTrash()).reactivate("Demo")
+        XCTAssertFalse(report.complete)
+        XCTAssertEqual(try pool.backlogSetting(of: "Demo"), BacklogSetting(isShared: true), "the setting stays")
+        XCTAssertTrue(report.problems.contains("Das gemeinsame Backlog von „Demo“ ist auf diesem Rechner noch nicht geholt – erst „Stand holen“ (rb sync Demo)."),
+                      report.problems.joined(separator: "\n"))
+        XCTAssertTrue(report.appProblems.contains("Das gemeinsame Backlog von „Demo“ ist auf diesem Mac noch nicht geholt – erst „Stand holen“."),
+                      report.appProblems.joined(separator: "\n"))
+        XCTAssertEqual(pool.loadProjects().map(\.name), ["Anderes", "Demo"], "the project itself is back")
+    }
+
+    func testAnOldRecordWithoutBacklogReactivatesPrivatelyAsBefore() throws {
+        try makeClone()
+        gh.add("acme/demo", visibility: "PRIVATE", archived: true)
+        let json = """
+        {"archivedAt": "2026-03-04T12:00:00Z", "machine": "anderer", "name": "Demo", "previousVisibility": "PRIVATE",
+         "remote": "https://github.com/acme/demo.git", "slug": "acme/demo"}
+        """
+        try FileManager.default.createDirectory(at: poolDir.appendingPathComponent("archive"), withIntermediateDirectories: true)
+        try json.write(to: poolDir.appendingPathComponent("archive/Demo.json"), atomically: true, encoding: .utf8)
+        XCTAssertNil(try XCTUnwrap(pool.loadArchiveRecord(named: "Demo")).backlog)
+        let report = try archiver().reactivate("Demo")
+        XCTAssertTrue(report.complete, report.problems.joined(separator: "\n"))
+        XCTAssertEqual(try pool.backlogSetting(of: "Demo"), .private)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.backlogsDir(stateDir: stateDir).path), "nothing fetched")
+        XCTAssertFalse(report.lines.joined().contains("gemeinsame"))
+    }
+
+    func testABrokenBacklogEntryInARecordDoesNotLoseTheRecord() throws {
+        let json = """
+        {"archivedAt": "2026-03-04T12:00:00Z", "machine": "anderer", "name": "Demo", "previousVisibility": "PRIVATE",
+         "remote": "https://github.com/acme/demo.git", "slug": "acme/demo", "backlog": {"art": "irgendwie", "zweig": 3}}
+        """
+        try FileManager.default.createDirectory(at: poolDir.appendingPathComponent("archive"), withIntermediateDirectories: true)
+        try json.write(to: poolDir.appendingPathComponent("archive/Demo.json"), atomically: true, encoding: .utf8)
+        let rec = try XCTUnwrap(pool.loadArchiveRecord(named: "Demo"))
+        XCTAssertNil(rec.backlog)
+        // a private project's record carries no backlog key at all
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Privat", remote: "-", slug: "acme/privat", previousVisibility: "PRIVATE", machine: "m"))
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: poolDir.appendingPathComponent("archive/Privat.json"))) as? [String: Any])
+        XCTAssertNil(raw["backlog"])
+    }
+
+    func testStandHolenOnASecondMachineTrashesItsCopyUnlessSomethingWaits() throws {
+        try setUpSharedDemoProject()
+        // the second machine: the same pool, a state folder and a projects folder of its own (no clone of Demo there)
+        let benState = tmp.appendingPathComponent("state-ben")
+        let benDev = tmp.appendingPathComponent("Developer-ben")
+        try FileManager.default.createDirectory(at: benDev, withIntermediateDirectories: true)
+        let benCopy = SharedBacklog.copyDir(project: "Demo", stateDir: benState)
+        XCTAssertTrue(SharedBacklog.connect(remote: "https://github.com/acme/demo.git", into: benCopy, project: "Demo").ok)
+        let benPool = { TaskPool(poolPath: self.poolDir.path, machineName: "ben-rechner", stateDir: benState) }
+        func ben() -> ProjectArchive {
+            ProjectArchive(pool: benPool(), projectsDir: benDev.path, machine: "ben-rechner", gh: gh.cli, trash: uniqueTrash())
+        }
+        XCTAssertEqual(benPool().loadItems(project: "Demo").count, 3)
+        XCTAssertTrue(ben().cleanUpLeftoverFolders().isEmpty, "still in the list: nothing to tidy")
+        // something written there and not carried yet
+        try benPool().createItem(project: "Demo", title: "Nur bei Ben")
+
+        let arch = archiver(trash: uniqueTrash())
+        XCTAssertTrue(try arch.archive(try arch.prepareArchive("Demo")).complete)
+
+        let callsBefore = gh.calls.count
+        var done = ben().cleanUpLeftoverFolders()
+        XCTAssertEqual(gh.calls.count, callsBefore, "tidying up asks GitHub's CLI nothing")
+        XCTAssertEqual(done.count, 1)
+        let kept = try XCTUnwrap(done.first)
+        XCTAssertEqual(kept.outcome, .waiting(1))
+        XCTAssertEqual(kept.backlogCopy, benCopy.path)
+        XCTAssertNil(kept.leftover)
+        XCTAssertEqual(kept.line, "Am gemeinsamen Backlog von „Demo“ wartet auf diesem Rechner noch 1 Änderung – die Kopie bleibt liegen.")
+        XCTAssertEqual(kept.hint, "Übertragen geht erst wieder, wenn das Projekt aktiv ist: rb reaktivieren Demo")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: benCopy.path), "nothing is lost")
+
+        // carried away (here: thrown away by hand) – the next „Stand holen“ takes it to the trash with its files
+        _ = SharedBacklog.git(["reset", "--quiet", "--hard", "origin/\(BacklogSetting.defaultBranch)"], in: benCopy)
+        _ = SharedBacklog.git(["clean", "-fdq"], in: benCopy)
+        done = ben().cleanUpLeftoverFolders()
+        XCTAssertEqual(done.map(\.outcome).count, 1)
+        XCTAssertTrue(try XCTUnwrap(done.first).wasTrashed)
+        XCTAssertEqual(done.first?.line, "„Demo“ ist archiviert (auf testrechner) – die Kopie seines gemeinsamen Backlogs liegt jetzt im Papierkorb.")
+        XCTAssertNil(done.first?.hint)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: benCopy.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.originFile(project: "Demo", stateDir: benState).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SharedBacklog.lockFile(project: "Demo", stateDir: benState).path))
+        XCTAssertTrue(ben().cleanUpLeftoverFolders().isEmpty, "nothing left to do")
+    }
+
+    func testACopyOfAnotherRepositoryWithTheSameNameIsLeftAlone() throws {
+        let other = githubRoot.appendingPathComponent("acme/fremd.git")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try git(["init", "-q", "--bare", "-b", "main"], in: other)
+        let otherCopy = SharedBacklog.copyDir(project: "Demo", stateDir: stateDir)
+        XCTAssertTrue(SharedBacklog.create(remote: "https://github.com/acme/fremd.git", into: otherCopy, items: [], features: [],
+                                           attachments: [], project: "Demo").ok)
+        try pool.saveArchiveRecord(ArchiveRecord(name: "Demo", remote: "https://github.com/acme/demo.git", slug: "acme/demo",
+                                                 previousVisibility: "PRIVATE", machine: "anderer", backlog: BacklogSetting(isShared: true)))
+        XCTAssertTrue(archiver(trash: uniqueTrash()).cleanUpLeftoverFolders().isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherCopy.path))
     }
 }

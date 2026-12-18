@@ -19,7 +19,25 @@ import RelayboxCore
 ///   `entfernen:<Projekt>` | `neue-idee` (in the „Eingang“) |
 ///   `neues-feature:<Projekt>` | `bild:<Projekt>` („Bild erzeugen“) | `neue-kategorie` |
 ///   `einstellungen-ki` | `einstellungen-pool` | `stand-holen`
-///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice)
+///   (`stand-holen`: „Stand holen“ for all projects, as if clicked – shows its toast or notice) |
+///   `backlog-gemeinsam:<Projekt>` („Backlog gemeinsam führen?“, no branch on the server) |
+///   `backlog-dazulegen:<Projekt>` („… hat schon ein gemeinsames Backlog“ with 37 items on the server) |
+///   `backlog-privat:<Projekt>` („wieder privat führen?“; greyed out with `RELAYBOX_DEBUG_BACKLOG=wartet:<n>`) |
+///   `backlog-neu-verbinden:<Projekt>` – the sheets of the shared backlog without asking a server (the numbers of
+///   the server are made up; clicking in them acts on the test pool for real) |
+///   `doku:<Projekt>` – the sheet „Doku …“ of the project (a change in it acts on the test pool for real)
+/// - `RELAYBOX_DEBUG_BACKLOG` = `gemeinsam` | `wartet:<n>` | `offline` | `angeboten`, optionally `…@<Projekt>` – the
+///   selected project (else the first) shows as a shared backlog, with its first n items waiting (`wartet`), as a
+///   server that didn't answer (`offline`: one item waits and the toast says so), or as a private project whose
+///   repository offers a shared backlog (`angeboten`: the hint above the board). Only the marks: nothing is written
+/// - `RELAYBOX_DEBUG_DIENST` = `bereit` | `baut` | `fehler` | `still`, optionally `…@<Projekt>` – a made-up Relaybox-Dienst
+///   „bauserver“ in the pool, allowed in the selected project (else the first; unless its `dienst.json` says something
+///   about „bauserver“): `bereit` – alive, the first open item released; `baut` – it builds the first item in „Bauen“
+///   (else the first open one); `fehler` – the first open item failed; `still` – its last sign of life is two hours
+///   old (the hint at the project). Only the marks: nothing is written; clicking acts on the test pool for real
+/// - `RELAYBOX_DEBUG_DOKU` = `geschrieben` | `veraltet` | `fehlt` – the line „Doku“ in the inspector shows every item's
+///   documentation in this state (written two days ago, outdated, missing), whatever lies in the project folder. Only
+///   what is shown: nothing is written; „Öffnen“ then finds no file
 /// - `RELAYBOX_DEBUG_KLICK` = comma list of clicks:
 ///   - `rb-installieren` – opens the settings (tab „ki“) and clicks „rb … installieren“ there
 ///     (writes `$HOME/.local/bin/rb`: only with a scratch `HOME` – with the account's real home nothing is clicked)
@@ -41,12 +59,16 @@ import RelayboxCore
 ///   `cmd-`/`shift-`/`opt-`/`ctrl-` in front, e.g. `return`, `esc`, `tab`, `space`, `hoch`/`runter`/`links`/`rechts`
 ///   (arrow keys), `cmd-return`, `cmd-n`, `shift-cmd-n`,
 ///   `opt-cmd-r`, `cmd-1`; `pause` waits one more second; `klick:<x>x<y>` clicks into the main window at that point
-///   (points from its top left, as in its window picture); `menue:<Titel>` chooses that menu item as if clicked
+///   (points from its top left, as in its window picture); `rechtsklick:<x>x<y>` right-clicks there (opens a context
+///   menu, which then takes `runter`/`rechts`/`return`; the window picture shows it);
+///   `menue:<Titel>` chooses that menu item as if clicked
 ///   (greyed out: nothing happens); `leiste:<Titel>` chooses that item in the menu of the app's menu bar icon;
 ///   `nach-hinten` puts the main window behind the windows of other apps (the app is no longer in front);
 ///   `fenster` writes which main windows are on screen and whether the app is in front. Each step is logged on
 ///   stderr. Shortcuts with Shift don't arrive as made here (the menu matches against the real Shift key) – use
 ///   `menue:` for them.
+/// - `RELAYBOX_DEBUG_MODELLE` = `1` | `projekt` – the settings on the tab „KI & Terminal“ (AIs and models per role),
+///   or with `projekt` the sheet „KI und Modelle für dieses Projekt …“ of the first project
 /// - `RELAYBOX_DEBUG_ERSCHEINUNG` = `hell` | `dunkel` – the app in light or dark mode, whatever the system uses (for
 ///   window pictures in both modes without switching the Mac)
 /// - `RELAYBOX_DEBUG_MELDUNG` = text – shown as a toast 1.5 s after the start (as any message of the app would be:
@@ -65,7 +87,16 @@ import RelayboxCore
 ///   „GitHub war nicht erreichbar“. Without it a search in the Debug build asks GitHub; at the start it never asks.
 /// - `RELAYBOX_DEBUG_LESEPAUSE` = seconds – every read of the whole pool waits that long first (as a sync folder
 ///   that downloads files on demand would): shows „Lade Pool …“ at the start and „Lese Pool …“ in the toolbar
-///   when reading again
+///   when reading again. It works in `PoolFile` too (the first job of every reader thread waits): from 5 seconds on
+///   the read runs into the time limit – the notice „Der Pool antwortet nicht“ at the top
+/// - `RELAYBOX_DEBUG_NUR_ONLINE` = `<Teil des Namens>[:<dienst>]` – every pool file and folder whose name contains the
+///   part counts as kept only online by the sync service (`kdrive`, `icloud`, `onedrive`, `dropbox`, `googledrive`,
+///   `box`, `nextcloud`, `owncloud`, `unbekannt`): the notice „… Dateien im Pool liegen nur online“ at the top, with
+///   „So geht’s“ for that service. Read by `PoolFile` itself – nothing here needs to pass it on
+/// - `RELAYBOX_DEBUG_SELBSTBILD` = `<bild.png>` – the app draws its main window into this file itself (an open sheet
+///   as `<bild>-blatt.png` next to it), `RELAYBOX_DEBUG_SELBSTBILD_NACH` seconds after the start (default 5): for
+///   window pictures where `screencapture` may not record. Only the app's own windows; menus and the sidebar's list
+///   aren't in it (drawn by the system behind the window), translucent backgrounds without what lies behind them
 /// A Release build knows none of this: the whole file is Debug only.
 @MainActor
 enum DebugStart {
@@ -112,6 +143,23 @@ enum DebugStart {
                         store.debugLayout = next
                     }
                 }
+            }
+        }
+
+        if let models = value("RELAYBOX_DEBUG_MODELLE") {
+            switch models.lowercased() {
+            case "1": store.debugSettingsTab = "ki"
+            case "projekt":
+                if let first = store.projects.first { store.debugProjectDrives = first.name }
+                else { report("RELAYBOX_DEBUG_MODELLE=projekt: kein Projekt im Pool") }
+            default: report("RELAYBOX_DEBUG_MODELLE: „\(models)“ – erwartet 1 oder projekt")
+            }
+        }
+
+        if let doc = value("RELAYBOX_DEBUG_DOKU") {
+            switch doc.lowercased() {
+            case "geschrieben", "veraltet", "fehlt": debugDoc = doc.lowercased()
+            default: report("RELAYBOX_DEBUG_DOKU: „\(doc)“ – erwartet geschrieben, veraltet oder fehlt")
             }
         }
 
@@ -193,7 +241,7 @@ enum DebugStart {
                 } else if lower.hasPrefix("idee-anlegen:") {
                     // what „Anlegen“ in „Neue Idee · Eingang“ does
                     let title = String(click.dropFirst("idee-anlegen:".count))
-                    steps.append { store.createItem(project: nil, title: title, details: "", isBug: false) }
+                    steps.append { Task { await store.createItem(project: nil, title: title, details: "", isBug: false) } }
                 } else if lower.hasPrefix("uebernehmen:") {
                     let folder = String(click.dropFirst("uebernehmen:".count))
                     guard env["RELAYBOX_CONFIG"] != nil, env["RELAYBOX_POOL"] == nil else {
@@ -250,6 +298,17 @@ enum DebugStart {
                         report("Fenster nach hinten, App nicht mehr vorn")
                         NSApp.windows.first { $0.identifier?.rawValue == "main" }?.orderBack(nil)
                         NSApp.deactivate()
+                    }
+                } else if token.lowercased().hasPrefix("rechtsklick:") {
+                    // a right click (opens the context menu there); the menu then takes the arrow keys and return
+                    let xy = token.dropFirst("rechtsklick:".count).lowercased().split(separator: "x").compactMap { Double($0) }
+                    guard xy.count == 2 else {
+                        report("RELAYBOX_DEBUG_TASTEN: „\(token)“ – erwartet rechtsklick:<x>x<y>, z. B. rechtsklick:90x120")
+                        continue
+                    }
+                    steps.append {
+                        report("Rechtsklick: \(Int(xy[0]))×\(Int(xy[1]))")
+                        click(atX: xy[0], y: xy[1], right: true)
                     }
                 } else if token.lowercased().hasPrefix("klick:") {
                     // a mouse click at x×y points from the top left of the main window (as in its window picture)
@@ -321,7 +380,76 @@ enum DebugStart {
             }
         }
 
-        if let sheet = value("RELAYBOX_DEBUG_BLATT") {
+        if let path = value("RELAYBOX_DEBUG_SELBSTBILD") {
+            let after = value("RELAYBOX_DEBUG_SELBSTBILD_NACH").flatMap(Double.init) ?? 5
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(after))
+                writeWindowPicture(to: path)
+            }
+        }
+
+        if let raw = value("RELAYBOX_DEBUG_BACKLOG") {
+            let parts = raw.split(separator: "@", maxSplits: 1).map(String.init)
+            let named = parts.count > 1 ? parts[1] : nil
+            let project = named.flatMap { n in store.projects.first { $0.name.lowercased() == n.lowercased() } }
+                ?? store.selectedProject ?? store.projects.first
+            if let project, named == nil || project.name.lowercased() == named?.lowercased() {
+                debugBacklog = (project.name, parts[0].lowercased())
+                store.refreshBacklogStatuses()
+                if debugBacklog?.mode == "offline" {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        let status = store.backlogStatuses[project.name] ?? BacklogStatus(isShared: true, pending: 1)
+                        if let offline = SharedBacklog.unreachableResult(project: project.name, status: status) {
+                            store.showBacklogToast([RelayboxStore.ProjectBacklogResult(project: project.name, result: offline)])
+                        }
+                    }
+                }
+            } else {
+                report("RELAYBOX_DEBUG_BACKLOG: kein Projekt „\(named ?? "")“")
+            }
+        }
+
+        if let raw = value("RELAYBOX_DEBUG_DIENST") {
+            let parts = raw.split(separator: "@", maxSplits: 1).map(String.init)
+            let named = parts.count > 1 ? parts[1] : nil
+            let mode = parts[0].lowercased()
+            let project = named.flatMap { n in store.projects.first { $0.name.lowercased() == n.lowercased() } }
+                ?? store.selectedProject ?? store.projects.first
+            if !["bereit", "baut", "fehler", "still"].contains(mode) {
+                report("RELAYBOX_DEBUG_DIENST: „\(mode)“ – erwartet bereit, baut, fehler oder still")
+            } else if let project, named == nil || project.name.lowercased() == named?.lowercased() {
+                debugDienst = (project.name, mode)
+            } else {
+                report("RELAYBOX_DEBUG_DIENST: kein Projekt „\(named ?? "")“")
+            }
+        }
+
+        if let sheet = value("RELAYBOX_DEBUG_BLATT"), sheet.lowercased().hasPrefix("backlog-") {
+            let colon = sheet.firstIndex(of: ":")
+            let kind = colon.map { String(sheet[..<$0]).lowercased() } ?? sheet.lowercased()
+            let name = colon.map { String(sheet[sheet.index(after: $0)...]) } ?? ""
+            guard let project = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }),
+                  let config = store.config else {
+                report("RELAYBOX_DEBUG_BLATT: kein Projekt „\(name)“")
+                return
+            }
+            store.selectedProjectName = project.name
+            let own = store.items(of: project.name).count
+            let plan = AdoptPlan(project: project.name, remote: project.remote, items: own, features: 0, attachments: 0,
+                                 branchExists: kind == "backlog-dazulegen", serverItems: kind == "backlog-dazulegen" ? 37 : 0,
+                                 copy: SharedBacklog.copyDir(project: project.name, stateDir: TaskPool(config: config).stateDir))
+            switch kind {
+            case "backlog-gemeinsam": store.backlogSheet = .adopt(plan)
+            case "backlog-dazulegen": store.backlogSheet = .addOwn(plan)
+            case "backlog-privat":
+                store.backlogSheet = .leave(project: project.name, items: own,
+                                            pending: debugBacklog?.mode.hasPrefix("wartet:") == true
+                                                ? Int(debugBacklog?.mode.dropFirst("wartet:".count) ?? "") ?? 0 : 0)
+            case "backlog-neu-verbinden": store.backlogSheet = .reconnect(project: project.name)
+            default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet backlog-gemeinsam, backlog-dazulegen, backlog-privat oder backlog-neu-verbinden mit :<Projekt>")
+            }
+        } else if let sheet = value("RELAYBOX_DEBUG_BLATT") {
             if sheet.lowercased().hasPrefix("bild:") {
                 let name = String(sheet.dropFirst("bild:".count))
                 if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -345,6 +473,14 @@ enum DebugStart {
                 // the question „… wieder aktivieren?“ of this archive entry (name or owner/repo), in the Archiv
                 store.selectedProjectName = RelayboxStore.archiveSelection
                 store.debugReactivate = String(sheet.dropFirst("reaktivieren:".count))
+            } else if sheet.lowercased().hasPrefix("doku:") {
+                let name = String(sheet.dropFirst("doku:".count))
+                if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
+                    store.selectedProjectName = hit.name
+                    store.debugDocSheet = hit.name
+                } else {
+                    report("RELAYBOX_DEBUG_BLATT: kein Projekt „\(name)“")
+                }
             } else if sheet.lowercased().hasPrefix("entfernen:") {
                 let name = String(sheet.dropFirst("entfernen:".count))
                 if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -361,13 +497,140 @@ enum DebugStart {
                 case "neue-kategorie": store.debugOpenNewCategory = true
                 case "einstellungen-pool": store.debugSettingsTab = "pool"
                 case "stand-holen": Task { await store.syncProjects() }
-                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, bild:<Projekt>, reaktivieren:<Name>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
+                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, bild:<Projekt>, reaktivieren:<Name>, entfernen:<Projekt>, doku:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
                 }
             }
         }
     }
 
     /// Presses for `RELAYBOX_DEBUG_TASTEN`: (characters, key code, modifiers) or nil for an unknown key name.
+    /// `RELAYBOX_DEBUG_SELBSTBILD`: the main window (and its sheet) drawn by the app itself into PNG files.
+    static func writeWindowPicture(to path: String) {
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" && $0.isVisible })
+            ?? NSApp.mainWindow else {
+            report("Selbstbild: kein Hauptfenster")
+            return
+        }
+        savePicture(of: window, to: path)
+        if let sheet = window.attachedSheet {
+            let url = URL(fileURLWithPath: path)
+            let name = url.deletingPathExtension().lastPathComponent + "-blatt.png"
+            savePicture(of: sheet, to: url.deletingLastPathComponent().appendingPathComponent(name).path)
+        }
+    }
+
+    private static func savePicture(of window: NSWindow, to path: String) {
+        // the frame view: the content with the title bar and the toolbar
+        guard let view = window.contentView?.superview ?? window.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            report("Selbstbild: Fenster ließ sich nicht zeichnen")
+            return
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        do {
+            try data.write(to: URL(fileURLWithPath: path))
+            report("Selbstbild: \(path)")
+        } catch {
+            report("Selbstbild: \(error.localizedDescription)")
+        }
+    }
+
+    /// `RELAYBOX_DEBUG_BACKLOG`: the project and how its backlog shows (nil: as it really is).
+    static var debugBacklog: (project: String, mode: String)?
+
+    /// Puts the marks of `RELAYBOX_DEBUG_BACKLOG` over what the store read (`refreshBacklogStatuses`).
+    static func overrideBacklog(_ statuses: inout [String: BacklogStatus], store: RelayboxStore) {
+        guard let (project, mode) = debugBacklog else { return }
+        let ids = store.items(of: project).map(\.id)
+        switch mode {
+        case "gemeinsam":
+            statuses[project] = BacklogStatus(isShared: true, lastSync: Date())
+        case "offline":
+            statuses[project] = BacklogStatus(isShared: true, lastSync: Date().addingTimeInterval(-600), pending: 1,
+                                              pendingItemIDs: Array(ids.prefix(1)))
+        case "angeboten":
+            statuses[project] = nil
+            store.offeredBacklogs.insert(project)
+        case let m where m.hasPrefix("wartet:"):
+            let n = max(0, Int(m.dropFirst("wartet:".count)) ?? 0)
+            statuses[project] = BacklogStatus(isShared: true, lastSync: Date(), pending: n, pendingItemIDs: Array(ids.prefix(n)))
+        default:
+            report("RELAYBOX_DEBUG_BACKLOG: „\(mode)“ – erwartet gemeinsam, wartet:<Anzahl>, offline oder angeboten")
+            debugBacklog = nil
+        }
+    }
+
+    /// `RELAYBOX_DEBUG_DOKU`: the state every item's documentation shows (nil: as it really is).
+    static var debugDoc: String?
+
+    /// Puts the state of `RELAYBOX_DEBUG_DOKU` over what the store read (`docLook`): written or outdated two days ago
+    /// under the path Relaybox would choose, or missing. Nothing is written.
+    static func overrideDoc(_ look: inout DocLook, item: WorkItem, projectDir: URL?) {
+        guard let mode = debugDoc else { return }
+        let path = DocPaths.itemDoc(item, settings: DocSettings(folder: look.folder))
+        let day = Date().addingTimeInterval(-2 * 86_400)
+        switch mode {
+        case "geschrieben": look.state = .written(path: path, date: day)
+        case "veraltet": look.state = .outdated(path: path, date: day)
+        default: look.state = .missing
+        }
+        look.file = look.state.canShow ? projectDir?.appendingPathComponent(path) : nil
+    }
+
+    /// `RELAYBOX_DEBUG_DIENST`: the project and the state of the made-up dienst „bauserver“ (nil: as it really is).
+    static var debugDienst: (project: String, mode: String)?
+    static let debugDienstName = "bauserver"
+
+    /// Puts the made-up dienst of `RELAYBOX_DEBUG_DIENST` over what the store read (`refreshDienst`): its sign of life
+    /// (`still`: two hours old) and – unless the project says something about it itself – its permission there.
+    static func overrideDienst(_ statuses: inout [DienstStatus], _ permissions: inout [String: DienstPermission],
+                               store: RelayboxStore) {
+        guard let (project, mode) = debugDienst else { return }
+        let name = debugDienstName
+        let now = Date()
+        if !statuses.contains(where: { $0.name == name }) {
+            let building = mode == "baut" ? debugDienstItem(project: project, mode: mode, store: store) : nil
+            statuses.append(DienstStatus(
+                name: name, version: RelayboxVersion.current,
+                heartbeat: mode == "still" ? now.addingTimeInterval(-2 * 3600) : now.addingTimeInterval(-20),
+                running: building.map { DienstStatus.Running(project: project, item: $0.id, phase: "bauen") },
+                runsToday: 3, runsPerDay: 10))
+        }
+        var permission = permissions[project] ?? DienstPermission()
+        if permission.services[name] == nil {
+            _ = permission.allow(name, by: "werkstatt-mac", at: now)
+            permissions[project] = permission
+        }
+    }
+
+    /// The item the made-up dienst works on: the first open one in „Bauen“ (`baut`), else the first open one.
+    private static func debugDienstItem(project: String, mode: String, store: RelayboxStore) -> WorkItem? {
+        let open = store.items(of: project).filter { $0.stage != .done }
+        if mode == "baut", let building = open.first(where: { $0.stage == .build }) { return building }
+        return open.first
+    }
+
+    /// The notes the made-up dienst adds to `item` (nil: none) – only while the item has no dienst note of its own.
+    static func dienstNotes(for item: WorkItem, store: RelayboxStore) -> [ItemNote]? {
+        guard let (project, mode) = debugDienst, item.project == project, mode != "still",
+              debugDienstItem(project: project, mode: mode, store: store)?.id == item.id,
+              !item.notes.contains(where: { if case .dienst = $0.kind { true } else { false } }) else { return nil }
+        let name = debugDienstName
+        let at = Date().addingTimeInterval(-12 * 60)
+        switch mode {
+        case "bereit":
+            return [ItemNote(date: at, machine: "werkstatt-mac", text: DienstMarker.release(dienst: name))]
+        case "baut":
+            return [ItemNote(date: at, machine: "werkstatt-mac", text: DienstMarker.release(dienst: name)),
+                    ItemNote(date: at.addingTimeInterval(30), machine: name, text: DienstMarker.start(dienst: name, drive: .claude))]
+        default:
+            return [ItemNote(date: at, machine: "werkstatt-mac", text: DienstMarker.release(dienst: name)),
+                    ItemNote(date: at.addingTimeInterval(60), machine: name,
+                             text: DienstMarker.failed(dienst: name, sentence: "Claude Code ist auf „\(name)“ nicht mehr angemeldet."))]
+        }
+    }
+
     static func keyPress(_ token: String) -> (String, UInt16, NSEvent.ModifierFlags)? {
         var rest = token.lowercased()
         var mods: NSEvent.ModifierFlags = []
@@ -420,17 +683,19 @@ enum DebugStart {
     }
 
     /// Sends one left click to the main window through the app's event queue; `x`/`y` in points from its top left.
-    static func click(atX x: Double, y: Double) {
+    static func click(atX x: Double, y: Double, right: Bool = false) {
         NSApp.activate()
         guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" }) else {
             report("RELAYBOX_DEBUG_TASTEN: kein Hauptfenster für den Klick")
             return
         }
         let point = NSPoint(x: x, y: window.frame.height - y)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let types: [NSEvent.EventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+        for type in types {
             guard let event = NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: type == .leftMouseDown || type == .rightMouseDown ? 1 : 0
             ) else { continue }
             NSApp.postEvent(event, atStart: false)
         }

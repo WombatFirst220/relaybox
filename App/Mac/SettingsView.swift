@@ -45,13 +45,15 @@ struct SettingsView: View {
                     )) {
                         ForEach(DriveKind.allCases) { Text($0.label).tag($0) }
                     }
+                    modelField(.bauen)
 
-                    Picker("Planen & Aufteilen", selection: Binding(
+                    Picker(DriveRole.planen.label, selection: Binding(
                         get: { store.organization.cli.plan },
                         set: { store.setDrive(\.plan, $0) }
                     )) {
                         ForEach(DriveKind.allCases) { Text($0.label).tag($0) }
                     }
+                    modelField(.planen)
 
                     let allowedReviewers = DriveRules.allowedReviewDrives(developedWith: store.organization.cli.develop)
                     Picker("Prüfen (Zweit-KI, immer anderer Hersteller)", selection: Binding(
@@ -60,22 +62,48 @@ struct SettingsView: View {
                     )) {
                         ForEach(allowedReviewers) { Text($0.label).tag($0) }
                     }
+                    modelField(.pruefen)
                     Toggle("Prüf-KI darf Befehle ausführen (für Tests)", isOn: Binding(
                         get: { store.organization.cli.reviewMayRunCommands },
                         set: { store.setReviewMayRunCommands($0) }
                     ))
                     if store.organization.cli.develop == .copilot {
-                        Text("Copilot kann mit Modellen mehrerer Hersteller laufen – beim Prüfen fragt Relaybox nach dem Hersteller.")
+                        Text("Copilot kann mit Modellen mehrerer Hersteller laufen. Ist für Copilot ein Modell eingestellt, schlägt Relaybox dessen Hersteller vor – sonst fragt es beim Prüfen danach.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
 
-                    Picker("Design & Bilder (nur GPT oder Gemini)", selection: Binding(
+                    Picker("Design & Bilder", selection: Binding(
                         get: { store.organization.cli.effectiveDesign },
-                        set: { store.setDrive(\.design, $0) }
+                        set: { store.setDesignDrive($0) }
                     )) {
-                        ForEach(DriveRules.allowedDesignDrives) { Text($0.label).tag($0) }
+                        ForEach(DesignDrive.allCases) { Text($0.label).tag($0) }
                     }
+                    modelField(.design)
+                    Text("Erlaubt sind GPT, Gemini oder Claude Design – nicht Claude Code selbst.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if store.organization.cli.effectiveDesign == .claudeDesign {
+                        Text(ClaudeDesignCheck.settingsNote)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Picker(DriveRole.doku.label, selection: Binding(
+                        get: { store.organization.cli.document },
+                        set: { store.setDocumentDrive($0) }
+                    )) {
+                        Text("Wie Bauen (\(store.globalDrives.config.develop.label))").tag(DriveKind?.none)
+                        ForEach(documentDrives) { Text($0.label).tag(DriveKind?.some($0)) }
+                    }
+                    if store.globalDrives.config.document == nil, let problem = store.globalDrives.documentProblem {
+                        Text(problem)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    modelField(.doku)
 
                     Toggle("Nach bestandener Prüfung automatisch als Fertig markieren", isOn: Binding(
                         get: { store.organization.cli.autoMergeAfterGreenReview },
@@ -87,10 +115,18 @@ struct SettingsView: View {
                 } header: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Welche KI macht was?")
-                        Text("Im Terminal stellt `rb antriebe` dasselbe ein (bauen, planen, pruefen, design).")
+                        Text("Im Terminal stellt `rb antriebe` dasselbe ein (bauen, planen, pruefen, design, doku).")
                             .font(.caption).foregroundStyle(.secondary)
                             .fontWeight(.regular)
                     }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Relaybox prüft nicht, ob es ein Modell gibt – das sagt die KI beim Start. Im Terminal: rb antriebe modell <Rolle> <Modell>.")
+                        Text("Das gilt für alle Projekte. Für ein einzelnes Projekt: Rechtsklick auf das Projekt › „KI und Modelle für dieses Projekt …“."
+                             + (DriveMessages.projectsDeviatingNote(store.projectsWithOwnDrives).map { " " + $0 } ?? ""))
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .formStyle(.grouped)
@@ -105,13 +141,22 @@ struct SettingsView: View {
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
                     }
+                    // where the pool lies (sync service, network or cloud drive) – nothing for an ordinary local folder
+                    if store.config != nil, let line = PoolPresenceNotice.settingsLine(store.poolLocation) {
+                        Text(line)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(store.poolLocation.mount.map { "Dateisystem \($0)" } ?? "")
+                    }
                     HStack(spacing: 10) {
                         Button("Pool umziehen …") {
                             pickFolder(title: "Neuen Pool-Ordner wählen") { movePool(to: $0) }
                         }
                         .disabled(store.config == nil || store.busyMessage != nil)
                         Button("Bestehenden Pool wählen …") {
-                            pickFolder(title: "Pool-Ordner wählen") { if let r = store.setPool(path: $0) { poolResult = r } }
+                            pickFolder(title: "Pool-Ordner wählen") { path in
+                                Task { if let r = await store.setPool(path: path) { poolResult = r } }
+                            }
                         }
                     }
                     if let moving = store.busyMessage, moving == RelayboxStore.movingPoolMessage {
@@ -308,6 +353,26 @@ struct SettingsView: View {
         Task {
             if let r = await store.movePool(to: target) { poolResult = r }
         }
+    }
+
+    /// The AIs „Dokumentieren“ offers: never Copilot – unless it is stored already (by hand or another version), so the
+    /// selection shows what is there.
+    private var documentDrives: [DriveKind] {
+        let allowed = DriveKind.allCases.filter(DriveRules.canDocument)
+        if let stored = store.organization.cli.document, !allowed.contains(stored) { return allowed + [stored] }
+        return allowed
+    }
+
+    /// „Modell“ under the AI of `role` (for all projects): the model entered for the AI the role has now.
+    private func modelField(_ role: DriveRole) -> some View {
+        let drive = DriveName.of(role, in: store.globalDrives.config)
+        return ModelField(title: "Modell", accessibilityName: "Modell für \(role.label)", driveLabel: drive.label,
+                          stored: store.organization.models.global[role]?[drive.slug] ?? "",
+                          suggestions: ModelSuggestions.list(for: drive.slug, settings: store.organization.models),
+                          hint: ModelSuggestions.hint(for: drive.slug)) { text in
+            await store.setModel(role: role, drive: drive.slug, model: text.isEmpty ? nil : text)
+        }
+        .id("\(role.rawValue)/\(drive.slug)")
     }
 
     private func pickFolder(title: String, startingAt start: String? = nil, completion: (String) -> Void) {

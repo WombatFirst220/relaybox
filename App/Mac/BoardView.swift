@@ -58,6 +58,9 @@ struct BoardView: View {
                 header(compact: false, nameIdealCap: nil)
                 header(compact: false, nameIdealCap: 140)
                 header(compact: true, nameIdealCap: nil)
+                // the last step (inspector open, shared backlog): the name may get shorter still and the chip shows
+                // only the state, not the branch – before, the header ran past both edges (seen in the window)
+                header(compact: true, nameIdealCap: nil, tight: true)
             }
             .padding(.horizontal, 18).padding(.vertical, 10)
             .background(.bar)
@@ -65,6 +68,17 @@ struct BoardView: View {
 
             if !store.isLocal(project) {
                 notLocalBand
+                Divider()
+            }
+
+            if store.offeredBacklogs.contains(project.name) {
+                offeredBand
+                Divider()
+            }
+
+            let silentDienste = store.silentDienstNotices(in: project.name)
+            if !silentDienste.isEmpty {
+                silentDienstBand(silentDienste)
                 Divider()
             }
 
@@ -148,15 +162,16 @@ struct BoardView: View {
         .onAppear { applyDebugStart() }
         #endif
         // one argument: `runRB` quotes each by itself; `--` in front, so a text like „-Logo in Blau“ or „--help“ is
-        // never read as an option of `rb bild`; the AI is the core's design AI (never Claude)
+        // never read as an option of `rb bild`; the AI is the core's design AI (GPT, Gemini or Claude Design – never
+        // plain Claude Code)
         .sheet(isPresented: $showAssetSheet) {
-            AssetSheet(projectName: project.name, designDrive: store.organization.cli.effectiveDesign.label) { text in
+            AssetSheet(projectName: project.name, designDrive: store.drives(for: project.name).config.effectiveDesign) { text in
                 store.runRB(project: project, args: ["bild", CLIArguments.endOfOptions, text])
             }
         }
         .sheet(item: $creatingKind) { kind in
             NewItemSheet(kindTitle: kind.title, projectName: project.name, allowsFeature: kind == .feature) { title, details, split in
-                let created = store.createItem(
+                let created = await store.createItem(
                     project: project.name,
                     title: title,
                     details: details,
@@ -174,8 +189,9 @@ struct BoardView: View {
     }
 
     /// The project header. `nameIdealCap`: the name counts with at most this width when `ViewThatFits` measures
-    /// (so a long name doesn't force symbol buttons), `compact`: the three menus show only their symbols.
-    private func header(compact: Bool, nameIdealCap: CGFloat?) -> some View {
+    /// (so a long name doesn't force symbol buttons), `compact`: the three menus show only their symbols, `tight`: the
+    /// name may shrink to 40 pt and the chip leaves out the branch (its tooltip and VoiceOver still say the state).
+    private func header(compact: Bool, nameIdealCap: CGFloat?, tight: Bool = false) -> some View {
         let git = store.gitStatuses[project.name]
         let state = projectState(git)
         return HStack(spacing: 12) {
@@ -187,9 +203,15 @@ struct BoardView: View {
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor))
                 Text(project.name).font(.title3.weight(.bold)).lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(minWidth: 70, idealWidth: nameIdealCap, alignment: .leading)
+                    .frame(minWidth: tight ? 40 : 70, idealWidth: nameIdealCap, alignment: .leading)
                     .layoutPriority(1)
                     .help(project.name)
+                if store.isSharedBacklog(project.name) {
+                    Image(systemName: "person.2")
+                        .foregroundStyle(.secondary)
+                        .help(SharedBacklog.sharedSymbolHelp)
+                        .accessibilityLabel(SharedBacklog.sharedSymbolHelp)
+                }
 
                 if !store.isLocal(project) {
                     // nothing to fetch into or save from here yet: no chip, no popover – the band below offers „Jetzt holen“
@@ -204,10 +226,12 @@ struct BoardView: View {
                             Image(systemName: state.symbol)
                                 .font(.caption)
                                 .foregroundStyle(state.color)
-                            Text(git?.branch ?? "-")
-                                .font(.caption.monospaced())
+                            if !tight {
+                                Text(git?.branch ?? "-")
+                                    .font(.caption.monospaced())
+                            }
                             if let d = git?.dirtyCount, d > 0 {
-                                Text("· \(d) geändert").font(.caption).foregroundStyle(.primary)
+                                Text(tight ? "\(d) geändert" : "· \(d) geändert").font(.caption).foregroundStyle(.primary)
                             }
                             Image(systemName: "chevron.down").font(.system(size: 8))
                         }
@@ -251,16 +275,20 @@ struct BoardView: View {
     /// „KI starten“, „Aktionen“, „Neu“ and the „…“ menu. Compact: symbols only, the text as tooltip and for VoiceOver.
     private func actionButtons(compact: Bool) -> some View {
         let local = store.isLocal(project)
+        let drive = store.preferredDrive(for: project.name)
+        let builder = store.drives(for: project.name)
         return HStack(spacing: 8) {
             SplitMenuButton(menuName: "Andere KI wählen", prominent: true) {
-                store.runRB(project: project, args: [store.preferredDrive.cliSlug])
+                store.runRB(project: project, args: store.startArgs(for: project.name))
             } label: {
                 headerLabel("KI starten", systemImage: "terminal", compact: compact)
-                    .help(local ? "\(store.preferredDrive.label) starten" : RelayboxStore.notLocalHelp)
+                    .help(local ? (builder.problem(.bauen) ?? "\(drive.label) starten") : RelayboxStore.notLocalHelp)
                     .accessibilityLabel("KI starten")
             } menu: {
                 ForEach(store.offeredDrives) { kind in
-                    Button(kind.label) { store.runRB(project: project, args: [kind.cliSlug]) }
+                    Button(RelayboxStore.driveMenuTitle(kind, builder: builder)) {
+                        store.runRB(project: project, args: [kind.cliSlug])
+                    }
                 }
                 noDriveFoundNote
             }
@@ -337,6 +365,7 @@ struct BoardView: View {
                   : "„\(project.name)“ liegt auf diesem Mac nicht vor und hat keine Git-Adresse.",
                   systemImage: "arrow.down.circle")
                 .font(.callout)
+                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if hasRemote {
@@ -351,8 +380,44 @@ struct BoardView: View {
         .background(Color.secondary.opacity(0.10))
     }
 
+    /// Under the header while the project's backlog is private but its repository has a shared one (RF-24/RF-26).
+    private var offeredBand: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Label("„\(project.name)“ hat ein gemeinsames Backlog im Projekt-Repo.", systemImage: "person.2")
+                .font(.callout)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Gemeinsames Backlog verwenden …") { Task { await store.askSharedBacklog(project) } }
+                .controlSize(.small)
+                .disabled(store.busyMessage != nil)
+                .help("Statt deines privaten Backlogs das gemeinsame aus dem Projekt-Repo verwenden – vorher fragt Relaybox nach")
+        }
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.10))
+    }
+
+    /// Under the header while a Relaybox-Dienst allowed here stopped reporting („„bauserver“ meldet sich nicht mehr
+    /// (zuletzt 20:15).“) – what is released waits until it runs again.
+    private func silentDienstBand(_ notices: [String]) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(notices, id: \.self) { Text($0).lineLimit(2) }
+            }
+        } icon: {
+            Image(systemName: "server.rack").foregroundStyle(.orange).accessibilityHidden(true)
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12))
+        .help("Freigegebene Vorhaben warten, bis der Relaybox-Dienst wieder läuft.")
+    }
+
     /// Under the AI list of „KI starten“ when the app found none of them (the buttons stay usable: see
-    /// `RelayboxStore.preferredDrive`).
+    /// `RelayboxStore.preferredDrive(for:)`).
     @ViewBuilder private var noDriveFoundNote: some View {
         if store.drivesChecked && store.installedDrives.isEmpty {
             Divider()
@@ -401,7 +466,8 @@ struct BoardView: View {
             .font(.caption).foregroundStyle(.secondary)
             .fixedSize()
         Button("Fertig") {
-            store.mutateItems(markedItems) { $0.stage = .done }
+            let targets = markedItems
+            Task { await store.mutateItems(targets) { $0.stage = .done } }
             selectedIDs.removeAll()
         }.controlSize(.small)
         Button("Löschen", role: .destructive) {
@@ -557,6 +623,12 @@ struct BoardView: View {
 
             reviewBadgePill(item.reviewBadge)
                 .cardText()
+            dienstPill(item)
+                .cardText()
+            workingPill(item)
+                .cardText()
+            waitingPill(item)
+                .cardText()
 
             HStack(spacing: 8) {
                 Group {
@@ -611,9 +683,12 @@ struct BoardView: View {
     /// Kriterien erfüllt“.
     private func cardLabel(_ item: WorkItem) -> String {
         var parts = [item.tag, item.title, item.stage.label]
+        if let working = store.workingAccessibilityLabel(item) { parts.append(working) }
+        if store.isWaiting(item) { parts.append("wartet – \(SharedBacklog.waitingCardHelp)") }
+        if let badge = store.dienstState(item).badge { parts.append(badge.accessibilityLabel) }
         switch item.reviewBadge {
-        case .passed(let reviewer, _): parts.append("Geprüft von \(DriveKind.displayName(reviewer))")
-        case .rejected(let reviewer, _): parts.append("Zurückgegeben von \(DriveKind.displayName(reviewer))")
+        case .passed(let reviewer, _, _): parts.append("Geprüft von \(DriveKind.displayName(reviewer))")
+        case .rejected(let reviewer, _, _): parts.append("Zurückgegeben von \(DriveKind.displayName(reviewer))")
         case .unreviewed: parts.append("Ungeprüft")
         case .none: break
         }
@@ -634,9 +709,9 @@ struct BoardView: View {
     @ViewBuilder private func itemActions(_ item: WorkItem) -> some View {
         if item.stage != .done {
             let local = store.isLocal(project)
-            let drive = store.preferredDrive
+            let drive = store.preferredDrive(for: project.name)
             Button {
-                store.runRB(project: project, args: [drive.cliSlug, item.tag])
+                store.startAI(project: project, args: store.startArgs(for: project.name, item: item.tag), item: item)
             } label: { RowSymbol(systemName: "terminal", color: .secondary) }
                 .buttonStyle(.borderless).font(.callout)
                 .disabled(!local)
@@ -659,6 +734,9 @@ struct BoardView: View {
                 .frame(width: 48, alignment: .leading)
             Text(item.title).fontWeight(.medium)
             Spacer()
+            waitingPill(item)
+            workingPill(item)
+            dienstPill(item)
             reviewBadgePill(item.reviewBadge)
             itemActions(item)
         }
@@ -695,12 +773,48 @@ struct BoardView: View {
         .accessibilityValue(collapsed ? "eingeklappt" : "aufgeklappt")
     }
 
+    /// „wartet“: the item lies in a shared backlog and isn't carried yet (its number may still change).
+    @ViewBuilder private func waitingPill(_ item: WorkItem) -> some View {
+        if store.isWaiting(item) {
+            TintedPill(text: "wartet", color: .orange, systemImage: "clock")
+                .help(SharedBacklog.waitingCardHelp)
+        }
+    }
+
+    /// „bei Anna“: someone else last started building on the item (shared backlog).
+    @ViewBuilder private func workingPill(_ item: WorkItem) -> some View {
+        if let badge = store.workingBadge(item) {
+            TintedPill(text: badge, color: .purple, systemImage: "person.fill")
+                .help(store.workingHelp(item) ?? "")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(store.workingAccessibilityLabel(item) ?? badge)
+        }
+    }
+
+    /// „Zum Bauen freigegeben“, „Wird von „bauserver“ gebaut“, „Fehler beim Bauen“: what the Relaybox-Dienst does with
+    /// the item (nothing without a dienst note).
+    @ViewBuilder private func dienstPill(_ item: WorkItem) -> some View {
+        let state = store.dienstState(item)
+        if let badge = state.badge {
+            let look: (color: Color, symbol: String) = switch badge {
+            case .released: (.teal, "paperplane")
+            case .building: (.yellow, "hammer.fill")
+            case .failed: (.red, "exclamationmark.triangle.fill")
+            }
+            TintedPill(text: badge.label, color: look.color, systemImage: look.symbol)
+                .fixedSize()
+                .help(state.summary ?? badge.label)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(badge.accessibilityLabel)
+        }
+    }
+
     @ViewBuilder private func reviewBadgePill(_ badge: ReviewBadge) -> some View {
         switch badge {
-        case .passed(let rev, _):
+        case .passed(let rev, _, _):
             TintedPill(text: "Geprüft", color: .green, systemImage: "checkmark.seal.fill")
                 .help("Geprüft von \(DriveKind.displayName(rev))")
-        case .rejected(let rev, _):
+        case .rejected(let rev, _, _):
             TintedPill(text: "Zurückgegeben", color: .red, systemImage: "xmark.octagon.fill")
                 .help("Zurückgegeben von \(DriveKind.displayName(rev))")
         case .unreviewed:

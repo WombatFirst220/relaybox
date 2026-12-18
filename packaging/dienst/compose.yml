@@ -1,0 +1,48 @@
+# Relaybox-Dienst mit Docker Compose – docs/dienst.md › „Einrichten mit Docker“.
+#
+# Vorher in einer Datei .env neben dieser Datei (oder in der Umgebung) setzen:
+#   VPN_ADRESSE=<VPN-Adresse dieses Servers>   z. B. seine Tailscale-Adresse – nur dort ist die Web-Seite erreichbar
+#   POOL_ORDNER=/pfad/zum/pool                 der Pool-Ordner, den ein Sync-Programm auf diesem Server abgleicht
+#                                              (Betrieb ohne Pool: die Zeile unter volumes weglassen, docs/dienst.md)
+# Einrichten (fragt auch nach der Adresse der Web-Seite), anmelden, prüfen, starten:
+#   docker compose run --rm dienst einrichten
+#   docker compose run --rm dienst anmelden claude
+#   docker compose run --rm dienst pruefen
+#   docker compose up -d
+services:
+  dienst:
+    build:
+      context: ../..
+      dockerfile: packaging/dienst/Dockerfile
+      args:
+        MIT_CLAUDE: "0"
+        MIT_CODEX: "0"
+        MIT_AGY: "0"
+    image: relaybox-dienst
+    restart: unless-stopped
+    # ein kleiner Init-Prozess räumt beendete Kindprozesse der KI ab; der Dienst selbst beendet sich auf SIGTERM sauber
+    init: true
+    stop_grace_period: 30s
+    # API-Schlüssel (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, GH_TOKEN …) und die Zugänge fürs Ausliefern –
+    # nur hier, nie im Pool oder Repo. Datei anlegen mit Rechten 600; sie darf leer sein.
+    env_file:
+      - path: dienst.env
+        required: false
+    volumes:
+      - ${POOL_ORDNER:?Bitte POOL_ORDNER setzen – den Pool-Ordner auf diesem Server}:/pool
+      - daten:/daten
+      - zuhause:/home/relaybox
+    # „rb-dienst einrichten“ schlägt damit die Adresse der Web-Seite vor (http://<VPN-Adresse>:8787) und trägt in
+    # dienst.conf ein: LAUSCHT="0.0.0.0:8787", LAUSCHT_UEBERALL="ja", ADRESSE="http://<VPN-Adresse>:8787"
+    environment:
+      RELAYBOX_DIENST_VPN_ADRESSE: "${VPN_ADRESSE:?Bitte VPN_ADRESSE setzen – die VPN-Adresse dieses Servers}"
+    # Nur auf der VPN-Adresse, nie auf allen Adressen des Servers
+    ports:
+      - "${VPN_ADRESSE:?Bitte VPN_ADRESSE setzen – die VPN-Adresse dieses Servers}:8787:8787"
+    # Kein Docker-Socket, keine zusätzlichen Rechte
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  daten:
+  zuhause:

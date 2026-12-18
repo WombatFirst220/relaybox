@@ -21,7 +21,7 @@
 #
 # Sicher: Nichts startet im Terminal (RELAYBOX_DEBUG_TERMINAL=protokoll: die App meldet den Befehl nur). Die echte
 # Konfiguration (~/.config/relaybox), der echte Pool und die Einstellungen einer installierten Relaybox bleiben
-# unberührt (RELAYBOX_CONFIG/RELAYBOX_POOL/RELAYBOX_PROJECTS zeigen auf den Test-Pool, der
+# unberührt (RELAYBOX_CONFIG/RELAYBOX_STATE/RELAYBOX_POOL/RELAYBOX_PROJECTS zeigen auf den Test-Pool, der
 # Debug-Build hat eine eigene Bundle-ID). GitHub wird nie gefragt: „https://github.com/…“ führt per git-insteadOf auf
 # lokale Bare-Repos, statt gh antwortet immer die Attrappe aus scripts/pruef-attrappen/ (Standard-Modus ok), und die
 # Update-Suche beantwortet RELAYBOX_DEBUG_UPDATE (Standard aktuell).
@@ -93,7 +93,7 @@ if [ ! -x "$FID" ] || [ "$ROOT/scripts/fenster-id.swift" -nt "$FID" ]; then
 fi
 
 # 2. Umgebung: nur Test-Pool, eigene git-Konfiguration, GitHub auf lokale Bare-Repos, gh-Attrappe vorn im PATH
-export RELAYBOX_POOL="$POOL" RELAYBOX_PROJECTS="$PROJ" RELAYBOX_CONFIG="$CONFIG" NO_COLOR=1
+export RELAYBOX_POOL="$POOL" RELAYBOX_PROJECTS="$PROJ" RELAYBOX_CONFIG="$CONFIG" RELAYBOX_STATE="$WORK/zustand" NO_COLOR=1
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$WORK/gitconfig"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$REMOTES/.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/"
 export PATH="$ROOT/scripts/pruef-attrappen:$PATH" GH_ATTRAPPE="${GHMODE:-ok}" GH_ATTRAPPE_LOG="$WORK/gh-attrappe.log"
