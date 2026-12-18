@@ -359,6 +359,7 @@ struct BoardView: View {
                   : "„\(project.name)“ liegt auf diesem Mac nicht vor und hat keine Git-Adresse.",
                   systemImage: "arrow.down.circle")
                 .font(.callout)
+                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if hasRemote {
@@ -378,6 +379,7 @@ struct BoardView: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Label("„\(project.name)“ hat ein gemeinsames Backlog im Projekt-Repo.", systemImage: "person.2")
                 .font(.callout)
+                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button("Gemeinsames Backlog verwenden …") { Task { await store.askSharedBacklog(project) } }
@@ -395,7 +397,7 @@ struct BoardView: View {
     private func silentDienstBand(_ notices: [String]) -> some View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
-                ForEach(notices, id: \.self) { Text($0) }
+                ForEach(notices, id: \.self) { Text($0).lineLimit(2) }
             }
         } icon: {
             Image(systemName: "server.rack").foregroundStyle(.orange).accessibilityHidden(true)

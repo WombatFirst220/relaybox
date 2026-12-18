@@ -72,6 +72,7 @@ struct ContentView: View {
                     HStack(alignment: .firstTextBaseline) {
                         Label(moved.appNotice, systemImage: "exclamationmark.triangle.fill")
                             .font(.callout)
+                            .lineLimit(3)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button("Neuen Pool-Ordner wählen …") { pickPoolFolder() }
@@ -88,58 +89,63 @@ struct ContentView: View {
                     Divider()
                 }
 
-                if store.config == nil {
-                    setupView
-                } else if !store.poolLoadedOnce {
-                    PoolLoadingView()
-                } else if store.isArchiveSelected {
-                    ArchiveView()
-                } else if store.isInboxSelected {
-                    HStack(spacing: 0) {
-                        InboxView()
-                            .frame(minWidth: Self.boardMinWidth)
-                        if let item = store.inspectedItem {
-                            Divider()
-                            ItemInspectorView(item: item) { store.inspectedItemID = nil }
-                                .id(item.id)
-                                .frame(width: 340)
+                // the rest of the window, whatever is in it: a notice above stays at the top (a short empty state
+                // was centred together with the notice, which then hung in the middle of the window)
+                Group {
+                    if store.config == nil {
+                        setupView
+                    } else if !store.poolLoadedOnce {
+                        PoolLoadingView()
+                    } else if store.isArchiveSelected {
+                        ArchiveView()
+                    } else if store.isInboxSelected {
+                        HStack(spacing: 0) {
+                            InboxView()
+                                .frame(minWidth: Self.boardMinWidth)
+                            if let item = store.inspectedItem {
+                                Divider()
+                                ItemInspectorView(item: item) { store.inspectedItemID = nil }
+                                    .id(item.id)
+                                    .frame(width: 340)
+                            }
                         }
-                    }
-                } else if let project = store.selectedProject {
-                    HStack(spacing: 0) {
-                        // one board per project: filter, „Nur Bugs“ and marks don't carry over to another project
-                        BoardView(project: project)
-                            .id(project.name)
-                            .frame(minWidth: Self.boardMinWidth)
-                        if let item = store.inspectedItem {
-                            Divider()
-                            // one inspector per item: switching items ends the old one (and saves its edits)
-                            // instead of loading the next item over unsaved text
-                            ItemInspectorView(item: item) { store.inspectedItemID = nil }
-                                .id(item.id)
-                                .frame(width: 340)
+                    } else if let project = store.selectedProject {
+                        HStack(spacing: 0) {
+                            // one board per project: filter, „Nur Bugs“ and marks don't carry over to another project
+                            BoardView(project: project)
+                                .id(project.name)
+                                .frame(minWidth: Self.boardMinWidth)
+                            if let item = store.inspectedItem {
+                                Divider()
+                                // one inspector per item: switching items ends the old one (and saves its edits)
+                                // instead of loading the next item over unsaved text
+                                ItemInspectorView(item: item) { store.inspectedItemID = nil }
+                                    .id(item.id)
+                                    .frame(width: 340)
+                            }
                         }
-                    }
-                } else if let problem = store.projectsProblem {
-                    // the project list can't be read (only online, no answer …): no „add a project“ – that's not it
-                    ContentUnavailableView {
-                        Label("Projektliste nicht lesbar", systemImage: "exclamationmark.icloud")
-                    } description: {
-                        Text(problem)
-                    } actions: {
-                        // „So geht’s“ only when files lie only online (not for a list that is broken otherwise)
-                        PoolNoticeButtons(howTo: store.poolNotice != nil && !store.poolNotAnswering ? store.poolHowTo : nil)
-                    }
-                } else {
-                    ContentUnavailableView {
-                        Label("Noch kein Projekt", systemImage: "folder.badge.plus")
-                    } description: {
-                        Text("Füge links ein Projekt hinzu oder ziehe einen Git-Ordner in die Seitenleiste.")
-                    } actions: {
-                        Button("Projektordner wählen …") { pickProjectFolder() }
-                            .buttonStyle(.borderedProminent)
+                    } else if let problem = store.projectsProblem {
+                        // the project list can't be read (only online, no answer …): no „add a project“ – that's not it
+                        ContentUnavailableView {
+                            Label("Projektliste nicht lesbar", systemImage: "exclamationmark.icloud")
+                        } description: {
+                            Text(problem)
+                        } actions: {
+                            // „So geht’s“ only when files lie only online (not for a list that is broken otherwise)
+                            PoolNoticeButtons(howTo: store.poolNotice != nil && !store.poolNotAnswering ? store.poolHowTo : nil)
+                        }
+                    } else {
+                        ContentUnavailableView {
+                            Label("Noch kein Projekt", systemImage: "folder.badge.plus")
+                        } description: {
+                            Text("Füge links ein Projekt hinzu oder ziehe einen Git-Ordner in die Seitenleiste.")
+                        } actions: {
+                            Button("Projektordner wählen …") { pickProjectFolder() }
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .overlay(alignment: .bottom) {
                 if let toast = store.toastMessage {
@@ -828,9 +834,14 @@ private struct PoolNoticeBar: View {
             VStack(alignment: .leading, spacing: 2) {
                 Label(title, systemImage: notAnswering ? "exclamationmark.triangle.fill" : "icloud.and.arrow.down")
                     .font(.callout.weight(.semibold))
+                // wraps, but never without a line limit: asked for its smallest size, the window proposes no width –
+                // a text sized freely in height then counts one letter per line, thousands of points high, and the
+                // whole window (sidebar included) was pushed off screen: empty (RF-5, seen in the window). The same
+                // holds for every band above the board (`BoardView`).
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
@@ -869,6 +880,8 @@ private struct PoolNoticeButtons: View {
                 .help("Liest den Pool noch einmal")
         }
         .controlSize(.small)
+        // the buttons keep their words: in the empty state „Projektliste nicht lesbar“ they were cut („Im Finder zei…“)
+        .fixedSize()
     }
 }
 

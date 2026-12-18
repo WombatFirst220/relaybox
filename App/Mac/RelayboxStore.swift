@@ -752,10 +752,11 @@ final class RelayboxStore {
         }
     }
 
-    /// Sums `unreadableCounts`; a new, non-zero total is told once.
+    /// Sums `unreadableCounts`; a new, non-zero total is told once – not while the pool doesn't answer: then the files
+    /// ran into the time limit, and the notice at the top says so already (a toast „nicht lesbar“ would blame the files).
     private func updateUnreadableCount() {
         let unreadable = unreadableCounts.values.reduce(0, +)
-        if unreadable > 0, unreadable != unreadableItemCount {
+        if unreadable > 0, unreadable != unreadableItemCount, !poolNotAnswering {
             showToast(unreadable == 1
                 ? "1 Vorhaben im Pool ist gerade nicht lesbar (noch nicht fertig synchronisiert?)."
                 : "\(unreadable) Vorhaben im Pool sind gerade nicht lesbar (noch nicht fertig synchronisiert?).")
