@@ -282,6 +282,9 @@ Befehl `/design` in Claude Code) – nie über eine gewöhnliche Claude-Code-Sit
 - **Daten:** Projektinhalte gehen wie in jeder Claude-Sitzung an Anthropic.
 - **Nur in deiner eigenen Sitzung:** `/design` braucht eine Sitzung, die du im Terminal führst – im Relaybox-Dienst
   (`rb-dienst`) ist Claude Design nicht verfügbar.
+- **Belegt mit Claude Code 2.1.352** (claude.ai-Anmeldung): `claude "/design …"` nimmt den Befehl als Erstauftrag an,
+  legt die Design-Seite an und fragt zuerst nach dem Design-System. Nicht belegt: was Claude Code ohne
+  claude.ai-Anmeldung sagt und was geschieht, wenn die Vorlage „Claude Design“ in der Organisation abgeschaltet ist.
 
 Rechner mit Relaybox 1.0.1 kennen Claude Design nicht und nehmen für Design dort Codex, bis sie aktualisiert sind. Die
 Einstellung im Pool bleibt dabei erhalten.
