@@ -1188,23 +1188,18 @@ extension PoolFile {
     }
 
     /// One try. POSIX: Foundation's atomic write (a temporary file next to it, then renamed – as always). Windows: a
-    /// temporary file next to it, then `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`, so the
-    /// system's error code is known; the temporary file is removed when that fails. Not `Data.write(options: .atomic)`:
-    /// Spike RF-35 (c) – over a file another process holds open, even one that shares deleting, it fails with
-    /// NSCocoaErrorDomain 513 („keine Berechtigung“) and no system code, so the in-use case could not be told apart.
-    /// Tested in the CI under Windows with a holder that shares only reading and one that also shares deleting.
+    /// temporary file next to it, then put in place by `windowsReplace`, so the system's error code is known; the
+    /// temporary file is removed when that fails. Not `Data.write(options: .atomic)`: Spike RF-35 (c) – over a file
+    /// another process holds open, even one that shares deleting, it fails with NSCocoaErrorDomain 513 („keine
+    /// Berechtigung“) and no system code, so the in-use case could not be told apart. Tested in the CI under Windows
+    /// with a holder that shares only reading and one that also shares deleting.
     private static func atomicAttempt(_ data: Data, _ url: URL) throws {
         #if os(Windows)
         let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         try data.write(to: temp)
         let source = PathRules.windowsNativePath(temp.path)
         let target = PathRules.windowsNativePath(url.path)
-        let flags = DWORD(truncatingIfNeeded: MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-        let moved = source.withCString(encodedAs: UTF16.self) { from in
-            target.withCString(encodedAs: UTF16.self) { to in MoveFileExW(from, to, flags) }
-        }
-        guard moved else {
-            let code = UInt32(GetLastError())
+        if let code = windowsReplace(source, over: target) {
             try? FileManager.default.removeItem(at: temp)
             throw WindowsFileError(code: code)
         }
@@ -1212,6 +1207,65 @@ extension PoolFile {
         try data.write(to: url, options: .atomic)
         #endif
     }
+
+    #if os(Windows)
+    /// How the last `windowsReplace` put the file in place – for the log of the Windows tests.
+    nonisolated(unsafe) static var lastWindowsReplace: String?
+
+    /// Puts `source` in place of `target` (both Windows paths); nil when it worked, else the system's error code.
+    /// First renamed with POSIX semantics (`SetFileInformationByHandle` with `FileRenameInfoEx`,
+    /// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`; NTFS from Windows 10 1607 on): that
+    /// also replaces a file another program holds open while it shares deleting – a sync program, a virus scanner.
+    /// `MoveFileExW` doesn't (CI run 50239795075: „in use“ even then). When the rename fails – an older system, FAT, a
+    /// network drive, or a holder that doesn't share deleting – `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING |
+    /// MOVEFILE_WRITE_THROUGH`, as before; its code is the answer.
+    static func windowsReplace(_ source: String, over target: String) -> UInt32? {
+        if posixRename(source, over: target) {
+            lastWindowsReplace = "FileRenameInfoEx"
+            return nil
+        }
+        let flags = DWORD(truncatingIfNeeded: MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        let moved = source.withCString(encodedAs: UTF16.self) { from in
+            target.withCString(encodedAs: UTF16.self) { to in MoveFileExW(from, to, flags) }
+        }
+        guard moved else { return UInt32(GetLastError()) }
+        lastWindowsReplace = "MoveFileExW"
+        return nil
+    }
+
+    /// `FileRenameInfoEx` (22 in `FILE_INFO_BY_HANDLE_CLASS`) – written out: the WinSDK module may not carry the value.
+    private static let fileRenameInfoEx = FILE_INFO_BY_HANDLE_CLASS(rawValue: 22)
+    /// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`
+    private static let posixReplaceFlags: DWORD = 0x1 | 0x2
+
+    /// The rename with POSIX semantics; true when it worked.
+    private static func posixRename(_ source: String, over target: String) -> Bool {
+        // DELETE (0x00010000): the right a rename needs
+        let opened = source.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, DWORD(0x0001_0000), DWORD(truncatingIfNeeded: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                        nil, DWORD(truncatingIfNeeded: OPEN_EXISTING), DWORD(truncatingIfNeeded: FILE_ATTRIBUTE_NORMAL), nil)
+        }
+        guard let handle = opened, handle != INVALID_HANDLE_VALUE else { return false }
+        defer { CloseHandle(handle) }
+        // FILE_RENAME_INFO: the flags (a union with ReplaceIfExists), RootDirectory, FileNameLength (bytes, without the
+        // closing 0) and the name (here the full path) right behind – laid out by hand, the struct ends with `FileName[1]`
+        let name = Array(target.utf16)
+        let nameOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \FILE_RENAME_INFO.FileName)!
+        let rootOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \FILE_RENAME_INFO.RootDirectory)!
+        let lengthOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \FILE_RENAME_INFO.FileNameLength)!
+        let size = max(MemoryLayout<FILE_RENAME_INFO>.size, nameOffset + (name.count + 1) * 2)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<FILE_RENAME_INFO>.alignment)
+        defer { buffer.deallocate() }
+        buffer.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+        buffer.storeBytes(of: posixReplaceFlags, as: DWORD.self)
+        buffer.storeBytes(of: nil, toByteOffset: rootOffset, as: HANDLE?.self)
+        buffer.storeBytes(of: DWORD(name.count * 2), toByteOffset: lengthOffset, as: DWORD.self)
+        for (i, unit) in name.enumerated() {
+            buffer.storeBytes(of: unit, toByteOffset: nameOffset + i * 2, as: UInt16.self)
+        }
+        return SetFileInformationByHandle(handle, fileRenameInfoEx, buffer, DWORD(size))
+    }
+    #endif
 }
 
 // MARK: - Windows: placeholders of the system's cloud files (RF-41)

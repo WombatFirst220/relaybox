@@ -165,24 +165,35 @@ final class AtomicWriteTests: XCTestCase {
     }
 
     /// Windows, Spike RF-35 (c): Foundation's atomic write failed with „keine Berechtigung“ (513) even over a file whose
-    /// holder shares deleting. Our own replace (`MoveFileExW`) either replaces it or – after the tries – says the file
-    /// is in use; never another error, never a half-written file, no temporary file left. Which of the two the system
-    /// does is written to the log (for docs/featureplan.md).
+    /// holder shares deleting, and `MoveFileExW` said „in use“ (CI run 50239795075). The rename with POSIX semantics
+    /// (`FileRenameInfoEx`) replaces it at once – the holder keeps reading the old content; no temporary file left.
     func testFileHeldOpenWithSharedDeleteUnderWindows() throws {
         let url = tmp.appendingPathComponent("V-2.json")
         try Data("alt".utf8).write(to: url)
         let holder = try holdOpen(url, seconds: 3, sharing: true)
         defer { holder.waitUntilExit() }
-        do {
-            try PoolFile.writeAtomically(Data("neu".utf8), to: url)
-            print("RF-35 (c) mit Löschfreigabe: ersetzt")
-            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "neu")
-        } catch TaskPool.PoolError.fileInUse("V-2.json") {
-            print("RF-35 (c) mit Löschfreigabe: „wird verwendet“ nach den Wiederholungen")
-            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "alt")
-        }
+        PoolFile.lastWindowsReplace = nil
+        let start = Date()
+        try PoolFile.writeAtomically(Data("neu".utf8), to: url)
+        print("RF-35 (c) mit Löschfreigabe: ersetzt über \(PoolFile.lastWindowsReplace ?? "?") nach \(Date().timeIntervalSince(start)) s")
+        XCTAssertEqual(PoolFile.lastWindowsReplace, "FileRenameInfoEx")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "at the first try")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "neu")
         let left = try FileManager.default.contentsOfDirectory(atPath: tmp.path).filter { $0.hasSuffix(".tmp") }
         XCTAssertEqual(left, [], "no temporary file left behind")
+    }
+
+    /// Windows: when neither the rename nor `MoveFileExW` works, the code of `MoveFileExW` comes back; a free file is replaced.
+    func testReplaceGivesTheSystemCodeWhenNothingWorksUnderWindows() throws {
+        let target = tmp.appendingPathComponent("V-3.json")
+        try Data("alt".utf8).write(to: target)
+        let source = tmp.appendingPathComponent("neu.tmp")
+        try Data("neu".utf8).write(to: source)
+        // a target in a folder that doesn't exist: both fail – the code of MoveFileExW (3, path not found) comes back
+        XCTAssertEqual(PoolFile.windowsReplace(PathRules.windowsNativePath(source.path),
+                                               over: PathRules.windowsNativePath(tmp.path + "/fehlt/V-3.json")), 3)
+        XCTAssertNil(PoolFile.windowsReplace(PathRules.windowsNativePath(source.path), over: PathRules.windowsNativePath(target.path)))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "neu")
     }
     #else
     /// macOS and Linux: a file another process holds open is replaced at once (the rename doesn't care) – one try.
