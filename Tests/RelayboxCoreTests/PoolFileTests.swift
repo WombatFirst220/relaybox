@@ -567,9 +567,12 @@ final class PoolFileTests: XCTestCase {
         }
         XCTAssertEqual(onReader, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
         XCTAssertEqual(here, IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT)
+        XCTAssertEqual(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD),
+                       IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT, "the calling thread keeps its own")
+        // What the whole process had before is not ours to say: the policy is inherited from the parent, and a CI
+        // runner may start the tests with it already off. Guaranteed is only that the reader never changes it.
         XCTAssertEqual(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS), process,
                        "never for the whole process")
-        XCTAssertNotEqual(process, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
         // a new reader (after a limit ran out) sets it again
         PoolFile.resetReaderForTests()
         XCTAssertEqual(try PoolFile.onReader("x", limit: 5) {
