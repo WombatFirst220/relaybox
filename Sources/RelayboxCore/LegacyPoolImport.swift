@@ -82,8 +82,8 @@ public enum LegacyPoolImport {
     }
 
     public static func run(from sourcePath: String, into pool: TaskPool) throws -> Report {
-        let src = URL(fileURLWithPath: RelayboxConfig.expandTilde(sourcePath)).standardizedFileURL
-        guard src.path != pool.rootURL.standardizedFileURL.path else { throw ImportError.sameLocation }
+        let src = PathRules.standardizedFileURL(URL(fileURLWithPath: RelayboxConfig.expandTilde(sourcePath)))
+        guard src.path != PathRules.standardizedPath(pool.rootURL) else { throw ImportError.sameLocation }
         guard isLegacyPool(src.path) else { throw ImportError.notALegacyPool(src.path) }
         // a file the sync service keeps only online would be missing from the import (or block it): refuse before
         // anything is written into the new pool

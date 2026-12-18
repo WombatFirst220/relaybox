@@ -90,10 +90,10 @@ struct CLIContext {
 
     /// The project whose folder contains the current directory, if any.
     func projectOfCurrentFolder() -> ProjectEntry? {
-        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
+        let cwd = PathRules.standardizedPath(URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
         // a folder of another system's machine (`isForeignPath`) doesn't lie here
         for p in projects where !p.isForeignPath {
-            let pPath = URL(fileURLWithPath: p.localPath(projectsDir: config.projectsDir)).standardizedFileURL.path
+            let pPath = PathRules.standardizedPath(URL(fileURLWithPath: p.localPath(projectsDir: config.projectsDir)))
             if cwd == pPath || cwd.hasPrefix(pPath + "/") {
                 return p
             }
@@ -1098,11 +1098,24 @@ enum WorkflowCommands {
         let tools = AIRunner.foundTools()
         // without a named reviewer the project's entry must be usable before one is chosen
         if reviewerOverride == nil, !projectDriveUsable(drives, role: .pruefen) { return 1 }
+        // the model each AI would review with: Antigravity with a Claude model doesn't review Claude's work
+        let storedModels = ctx.pool.loadOrganization().models
+        let reviewerModels: (DriveKind) -> String? = { kind in
+            ModelChoice.resolve(role: .pruefen, drive: DriveName(kind).slug, project: project.name, explicit: explicitModel,
+                                settings: storedModels).model?.value
+        }
         let reviewer: DriveKind
         switch ReviewRun.chooseReviewer(developerSessions: sessions, configured: drives.config.review, installed: tools,
-                                        explicit: reviewerOverride, confirmedCopilotFamily: confirmedCopilotFamily) {
+                                        explicit: reviewerOverride, confirmedCopilotFamily: confirmedCopilotFamily,
+                                        reviewerModels: reviewerModels) {
         case .success(let chosen):
             reviewer = chosen
+            // the project's reviewer gave way only because of its model: say why another one checks
+            if reviewerOverride == nil, chosen != drives.config.review,
+               let why = DriveRules.reviewerModelProblem(reviewer: drives.config.review, model: reviewerModels(drives.config.review),
+                                                        sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) {
+                print("  \(UI.dim(why + " Es prüft \(chosen.label)."))")
+            }
         case .failure(let problem):
             switch problem {
             case .copilotCannotReview:
@@ -1117,6 +1130,9 @@ enum WorkflowCommands {
                 } else {
                     UI.err("Kreuz-Prüfung verletzt: \(explicit.label) gehört zum selben Hersteller wie \(names). Erlaubt: \(allowedText)")
                 }
+            case .modelOfBuilderVendor(_, let message):
+                UI.err(message)
+                UI.errHint("Für Antigravity ein Gemini-Modell eintragen (rb antriebe modelle) oder eine andere Prüf-KI wählen (--mit).")
             case .scriptOnly(_, let message):
                 // a reviewer found here only as a script link (Windows .cmd/.bat) can't take the prompt
                 UI.err(UI.t(message))
@@ -1146,6 +1162,11 @@ enum WorkflowCommands {
         let reviewerName = DriveName(reviewer)
         guard let model = startModel(ctx: ctx, role: .pruefen, drive: reviewerName, project: project.name, explicit: explicitModel)
         else { return 1 }
+        if let problem = DriveRules.reviewerModelProblem(reviewer: reviewer, model: model.model?.value, sessions: sessions,
+                                                         confirmedCopilotFamily: confirmedCopilotFamily) {
+            UI.err(problem)
+            return 2
+        }
         let reviewerSource = reviewerOverride == nil && reviewer == drives.config.review ? drives.sources[.pruefen] : nil
         // the two switches are the same for all projects
         let autoMerge = autoMergeFlag || drives.config.autoMergeAfterGreenReview

@@ -436,7 +436,12 @@ public enum PoolFile {
             return try windowsList(dir, queries: windows, memo: memo)
         }
         do {
-            return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            // by path, not `contentsOfDirectory(at:)`: that one doesn't follow a link at `dir` itself on macOS („Not a
+            // directory“) – a pool folder reached through a link (into a sync folder) would lose its own files, and
+            // `rb` and the app would count differently when one names the pool by the link and the other doesn't
+            return try FileManager.default.contentsOfDirectory(atPath: dir.path).map {
+                dir.appendingPathComponent($0, isDirectory: false)
+            }
         } catch CocoaError.fileReadNoSuchFile {
             return []
         } catch {
@@ -480,10 +485,10 @@ public enum PoolFile {
 
     private static func notLocal(below root: URL, all: Bool) throws -> [(path: String, service: OnDemandService)] {
         let memo = FolderMemo()
-        let rootPath = root.standardizedFileURL.path
+        let rootPath = PathRules.standardizedPath(root)
         var found: [(path: String, service: OnDemandService)] = []
         func relative(_ url: URL) -> String {
-            let path = url.standardizedFileURL.path
+            let path = PathRules.standardizedPath(url)
             return path.hasPrefix(rootPath + "/") ? String(path.dropFirst(rootPath.count + 1)) : url.lastPathComponent
         }
         /// false: stop (the first one is enough)
@@ -671,7 +676,7 @@ public enum PoolFile {
         if let answer = presenceOverride?(url) { return answer }
         let name = url.lastPathComponent
         if let service = debugOnlineOnly(name: name) { return .onlineOnly(service) }
-        let path = url.standardizedFileURL.path
+        let path = PathRules.standardizedPath(url)
 
         if let root, let fromFolder = try foldersPresence(above: path, root: root, memo: memo) {
             return fromFolder
@@ -680,7 +685,10 @@ public enum PoolFile {
             return .onlineOnly(datalessService(url, root: root, memo: memo))
         }
         if let kDrive = kDrivePresence(status: attribute(kDriveStatusAttribute, at: path, followLinks: false)) {
-            return kDrive
+            // kDrive marks a folder „nur online“ (`O`) as well – but lists it at once, without loading anything; only
+            // opening one of its files stops the process (probe RF-74). So a folder is looked into, its files decide
+            // one by one (each carries the status itself). A File Provider folder (dataless, below) stays as it is.
+            if case .found(_, directory: true) = lstatOutcome(path) {} else { return kDrive }
         }
         switch lstatOutcome(path) {
         case .failed(let code) where isDatalessError(code):
@@ -705,14 +713,15 @@ public enum PoolFile {
     /// The presence the folders from `root` down to the parent of `path` impose: `.onlineOnly` when one of them lies
     /// only online, `.missing` when one doesn't exist, nil when all are local folders (or `path` isn't below `root`).
     private static func foldersPresence(above path: String, root: URL, memo: FolderMemo?) throws -> FilePresence? {
-        let rootPath = root.standardizedFileURL.path
+        let rootPath = PathRules.standardizedPath(root)
         guard path.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/") else { return nil }
         let relative = path.dropFirst(rootPath.count).split(separator: "/").map(String.init)
         var folder = rootPath
         // the pool folder itself, then every folder below it down to the parent of `path`
         var folders = [folder]
         for part in relative.dropLast() {
-            folder = (folder as NSString).appendingPathComponent(part)
+            // not NSString's `appendingPathComponent`: it may fold the `//` of a Windows network path
+            folder += folder.hasSuffix("/") ? part : "/" + part
             folders.append(folder)
         }
         for dir in folders {
@@ -750,16 +759,16 @@ public enum PoolFile {
     /// folder's links resolved once), else iCloud when the system says the entry belongs to it (iCloud „Schreibtisch &
     /// Dokumente“ keeps the pool under `~/Documents` or `~/Desktop`), else unknown.
     static func datalessService(_ url: URL, root: URL?, memo: FolderMemo?) -> OnDemandService {
-        let path = url.standardizedFileURL.path
+        let path = PathRules.standardizedPath(url)
         if let service = fileProviderService(path: path) { return service }
         let resolvedPath: String
         if let root {
-            let rootPath = root.standardizedFileURL.path
-            let resolve = { root.resolvingSymlinksInPath().path }
+            let rootPath = PathRules.standardizedPath(root)
+            let resolve = { PathRules.resolvingSymlinks(root).path }
             let resolvedRoot = memo?.resolvedRoot(rootPath, resolve) ?? resolve()
             resolvedPath = path.hasPrefix(rootPath) ? resolvedRoot + path.dropFirst(rootPath.count) : path
         } else {
-            resolvedPath = url.deletingLastPathComponent().resolvingSymlinksInPath()
+            resolvedPath = PathRules.resolvingSymlinks(url.deletingLastPathComponent())
                 .appendingPathComponent(url.lastPathComponent).path
         }
         if resolvedPath != path, let service = fileProviderService(path: resolvedPath) { return service }
@@ -920,12 +929,12 @@ extension PoolFile {
 
     /// What `lstat` says about a pool path, asked on the reader thread (`PoolError.timedOut` after `limit`).
     static func statOutcome(_ url: URL, limit: TimeInterval = PoolFile.limit) throws -> StatOutcome {
-        try onReader(url.lastPathComponent, limit: limit) { lstatOutcome(url.standardizedFileURL.path) }
+        try onReader(url.lastPathComponent, limit: limit) { lstatOutcome(PathRules.standardizedPath(url)) }
     }
 
     /// The path with every link resolved, asked on the reader thread.
     static func resolvingLinks(_ url: URL, limit: TimeInterval = PoolFile.limit) throws -> URL {
-        try onReader(url.lastPathComponent, limit: limit) { url.resolvingSymlinksInPath() }
+        try onReader(url.lastPathComponent, limit: limit) { PathRules.resolvingSymlinks(url) }
     }
 
     /// When a pool file was last changed – nil when that can't be found out (also: no answer in time). Never opens it.
@@ -951,7 +960,7 @@ extension PoolFile {
             case .onlineOnly(let service), .loading(let service):
                 throw TaskPool.PoolError.notLocal(url.lastPathComponent, service)
             case .local:
-                if case .found(_, directory: true) = lstatOutcome(url.standardizedFileURL.path) { return }
+                if case .found(_, directory: true) = lstatOutcome(PathRules.standardizedPath(url)) { return }
             case .missing:
                 break
             }
@@ -1007,14 +1016,14 @@ extension PoolFile {
             case .local:
                 break
             }
-            if case .found(_, directory: true) = lstatOutcome(url.standardizedFileURL.path),
+            if case .found(_, directory: true) = lstatOutcome(PathRules.standardizedPath(url)),
                let inside = try firstNotLocal(below: url) {
                 throw TaskPool.PoolError.notLocal(name + "/" + inside.path, inside.service)
             }
             do {
                 try FileManager.default.removeItem(at: url)
             } catch {
-                if case .missing = lstatOutcome(url.standardizedFileURL.path) { return false }
+                if case .missing = lstatOutcome(PathRules.standardizedPath(url)) { return false }
                 throw changeError(error, url, root: root)
             }
             return true
@@ -1050,7 +1059,7 @@ extension PoolFile {
         let name = from.lastPathComponent
         try onReader(name, limit: limit, overrun: .writeUnclear(to.lastPathComponent)) {
             try requireLocal(from, root: root)
-            if case .found(_, directory: true) = lstatOutcome(from.standardizedFileURL.path),
+            if case .found(_, directory: true) = lstatOutcome(PathRules.standardizedPath(from)),
                let inside = try firstNotLocal(below: from) {
                 throw TaskPool.PoolError.notLocal(name + "/" + inside.path, inside.service)
             }
@@ -1067,7 +1076,7 @@ extension PoolFile {
     /// `list`, each entry looked at on the reader thread. A folder that lies only online or can't be listed is left
     /// out (callers check `notLocalSummary` first); a time limit throws.
     static func regularFiles(below root: URL) throws -> [String] {
-        let rootPath = root.standardizedFileURL.path
+        let rootPath = PathRules.standardizedPath(root)
         var out: [String] = []
         func walk(_ dir: URL) throws {
             let entries: [URL]
@@ -1082,7 +1091,7 @@ extension PoolFile {
                 case .found(_, directory: true):
                     try walk(entry)
                 case .found(_, directory: false):
-                    let path = entry.standardizedFileURL.path
+                    let path = PathRules.standardizedPath(entry)
                     if path.hasPrefix(rootPath + "/") { out.append(String(path.dropFirst(rootPath.count + 1))) }
                 case .missing, .failed:
                     continue
@@ -1110,7 +1119,7 @@ extension PoolFile {
     /// Throws `notLocal` when the folder `url` goes into lies only online (a missing one is fine – see `makeFolder`).
     private static func refuseIfParentNotLocal(of url: URL, root: URL?) throws {
         let parent = url.deletingLastPathComponent()
-        guard parent.standardizedFileURL.path != url.standardizedFileURL.path else { return }
+        guard PathRules.standardizedPath(parent) != PathRules.standardizedPath(url) else { return }
         switch try presenceNow(of: parent, root: root, memo: nil) {
         case .onlineOnly(let service), .loading(let service):
             throw TaskPool.PoolError.notLocal(parent.lastPathComponent, service)
@@ -1196,23 +1205,18 @@ extension PoolFile {
     }
 
     /// One try. POSIX: Foundation's atomic write (a temporary file next to it, then renamed – as always). Windows: a
-    /// temporary file next to it, then `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`, so the
-    /// system's error code is known; the temporary file is removed when that fails. Not `Data.write(options: .atomic)`:
-    /// Spike RF-35 (c) – over a file another process holds open, even one that shares deleting, it fails with
-    /// NSCocoaErrorDomain 513 („keine Berechtigung“) and no system code, so the in-use case could not be told apart.
-    /// Tested in the CI under Windows with a holder that shares only reading and one that also shares deleting.
+    /// temporary file next to it, then put in place by `windowsReplace`, so the system's error code is known; the
+    /// temporary file is removed when that fails. Not `Data.write(options: .atomic)`: Spike RF-35 (c) – over a file
+    /// another process holds open, even one that shares deleting, it fails with NSCocoaErrorDomain 513 („keine
+    /// Berechtigung“) and no system code, so the in-use case could not be told apart. Tested in the CI under Windows
+    /// with a holder that shares only reading and one that also shares deleting.
     private static func atomicAttempt(_ data: Data, _ url: URL) throws {
         #if os(Windows)
         let temp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         try data.write(to: temp)
         let source = PathRules.windowsNativePath(temp.path)
         let target = PathRules.windowsNativePath(url.path)
-        let flags = DWORD(truncatingIfNeeded: MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-        let moved = source.withCString(encodedAs: UTF16.self) { from in
-            target.withCString(encodedAs: UTF16.self) { to in MoveFileExW(from, to, flags) }
-        }
-        guard moved else {
-            let code = UInt32(GetLastError())
+        if let code = windowsReplace(source, over: target) {
             try? FileManager.default.removeItem(at: temp)
             throw WindowsFileError(code: code)
         }
@@ -1220,6 +1224,65 @@ extension PoolFile {
         try data.write(to: url, options: .atomic)
         #endif
     }
+
+    #if os(Windows)
+    /// How the last `windowsReplace` put the file in place – for the log of the Windows tests.
+    nonisolated(unsafe) static var lastWindowsReplace: String?
+
+    /// Puts `source` in place of `target` (both Windows paths); nil when it worked, else the system's error code.
+    /// First renamed with POSIX semantics (`SetFileInformationByHandle` with `FileRenameInfoEx`,
+    /// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`; NTFS from Windows 10 1607 on): that
+    /// also replaces a file another program holds open while it shares deleting – a sync program, a virus scanner.
+    /// `MoveFileExW` doesn't (CI run 50239795075: „in use“ even then). When the rename fails – an older system, FAT, a
+    /// network drive, or a holder that doesn't share deleting – `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING |
+    /// MOVEFILE_WRITE_THROUGH`, as before; its code is the answer.
+    static func windowsReplace(_ source: String, over target: String) -> UInt32? {
+        if posixRename(source, over: target) {
+            lastWindowsReplace = "FileRenameInfoEx"
+            return nil
+        }
+        let flags = DWORD(truncatingIfNeeded: MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        let moved = source.withCString(encodedAs: UTF16.self) { from in
+            target.withCString(encodedAs: UTF16.self) { to in MoveFileExW(from, to, flags) }
+        }
+        guard moved else { return UInt32(GetLastError()) }
+        lastWindowsReplace = "MoveFileExW"
+        return nil
+    }
+
+    /// `FileRenameInfoEx` (22 in `FILE_INFO_BY_HANDLE_CLASS`) – written out: the WinSDK module may not carry the value.
+    private static let fileRenameInfoEx = FILE_INFO_BY_HANDLE_CLASS(rawValue: 22)
+    /// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`
+    private static let posixReplaceFlags: DWORD = 0x1 | 0x2
+
+    /// The rename with POSIX semantics; true when it worked.
+    private static func posixRename(_ source: String, over target: String) -> Bool {
+        // DELETE (0x00010000): the right a rename needs
+        let opened = source.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, DWORD(0x0001_0000), DWORD(truncatingIfNeeded: FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                        nil, DWORD(truncatingIfNeeded: OPEN_EXISTING), DWORD(truncatingIfNeeded: FILE_ATTRIBUTE_NORMAL), nil)
+        }
+        guard let handle = opened, handle != INVALID_HANDLE_VALUE else { return false }
+        defer { CloseHandle(handle) }
+        // FILE_RENAME_INFO: the flags (a union with ReplaceIfExists), RootDirectory, FileNameLength (bytes, without the
+        // closing 0) and the name (here the full path) right behind – laid out by hand, the struct ends with `FileName[1]`
+        let name = Array(target.utf16)
+        let nameOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \FILE_RENAME_INFO.FileName)!
+        let rootOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \FILE_RENAME_INFO.RootDirectory)!
+        let lengthOffset = MemoryLayout<FILE_RENAME_INFO>.offset(of: \FILE_RENAME_INFO.FileNameLength)!
+        let size = max(MemoryLayout<FILE_RENAME_INFO>.size, nameOffset + (name.count + 1) * 2)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<FILE_RENAME_INFO>.alignment)
+        defer { buffer.deallocate() }
+        buffer.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+        buffer.storeBytes(of: posixReplaceFlags, as: DWORD.self)
+        buffer.storeBytes(of: nil, toByteOffset: rootOffset, as: HANDLE?.self)
+        buffer.storeBytes(of: DWORD(name.count * 2), toByteOffset: lengthOffset, as: DWORD.self)
+        for (i, unit) in name.enumerated() {
+            buffer.storeBytes(of: unit, toByteOffset: nameOffset + i * 2, as: UInt16.self)
+        }
+        return SetFileInformationByHandle(handle, fileRenameInfoEx, buffer, DWORD(size))
+    }
+    #endif
 }
 
 // MARK: - Windows: placeholders of the system's cloud files (RF-41)
@@ -1364,7 +1427,7 @@ extension PoolFile {
                 (url: dir.appendingPathComponent(entry.name, isDirectory: entry.attributes & WindowsAttribute.directory != 0),
                  attributes: entry.attributes)
             }
-            memo?.noteListed(urls.map { ($0.url.standardizedFileURL.path, $0.attributes) })
+            memo?.noteListed(urls.map { (PathRules.standardizedPath($0.url), $0.attributes) })
             return urls.map(\.url)
         case .error(let code):
             // ERROR_FILE_NOT_FOUND (an empty drive root), ERROR_PATH_NOT_FOUND: nothing in there
@@ -1377,7 +1440,7 @@ extension PoolFile {
     /// provider name the system reports. No name (no sync folder, the question failed, `cldapi.dll` missing): the
     /// service isn't known – the message then says „der Sync-Dienst“ and „Immer auf diesem Gerät behalten“.
     static func windowsSyncService(for folder: URL, queries: WindowsFileQueries) -> OnDemandService {
-        let key = folder.standardizedFileURL.path
+        let key = PathRules.standardizedPath(folder)
         let name = providerNames.value(key) { queries.syncProviderName(key) }
         guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return .other(name: nil) }
         return service(fromProviderName: name)
@@ -1486,7 +1549,7 @@ extension PoolFile {
 
         /// The real questions on the running system.
         public static let system = LocationQueries(
-            resolve: { $0.resolvingSymlinksInPath() },
+            resolve: { PathRules.resolvingSymlinks($0) },
             attribute: { name, path in PoolFile.attribute(name, at: path, followLinks: true) },
             fileSystemType: { PoolFile.fileSystemTypeName($0) },
             mountInfo: {
@@ -1524,10 +1587,10 @@ extension PoolFile {
     /// The evaluation itself (see `location`).
     static func evaluateLocation(of poolRoot: URL, availability: TaskPool.PoolAvailability?, system: HostSystem,
                                  queries: LocationQueries) -> PoolLocation {
-        let resolved = queries.resolve(poolRoot).standardizedFileURL.path
+        let resolved = PathRules.standardizedPath(queries.resolve(poolRoot))
         var location = PoolLocation()
         // 1. the service
-        if let service = fileProviderService(path: resolved) ?? fileProviderService(path: poolRoot.standardizedFileURL.path) {
+        if let service = fileProviderService(path: resolved) ?? fileProviderService(path: PathRules.standardizedPath(poolRoot)) {
             location.service = service
         } else if system == .macOS,
                   queries.attribute(kDrivePinAttribute, resolved) != nil || queries.attribute(kDriveStatusAttribute, resolved) != nil {
@@ -2136,7 +2199,9 @@ final class PoolReader: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: pause)
                 pause = 0
             }
-            job.work()
+            // macOS: what Foundation hands to the autorelease pool (listings, file handles) goes after each job – this
+            // thread lives as long as the program and never drains one by itself
+            Shell.drainingAutoreleased { job.work() }
             job.finish()
         }
     }

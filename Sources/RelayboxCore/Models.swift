@@ -1021,17 +1021,33 @@ public struct ProjectEntry: Codable, Equatable, Identifiable, Sendable {
                                     home: String = RelayboxPaths.home, style: PathStyle = .current) -> String? {
         switch style {
         case .posix:
-            let abs = URL(fileURLWithPath: absolutePath).standardizedFileURL.path
-            let base = URL(fileURLWithPath: projectsDir).standardizedFileURL.path
-            if abs.hasPrefix(base + "/") {
-                let rel = String(abs.dropFirst(base.count + 1))
+            // Not `standardizedFileURL`: it drops `/private` (macOS: `/tmp`, `/var` are links into `/private`) only for
+            // paths that exist – an existing projects or home folder and a project folder still to be created would
+            // never match. Compared as written first, then with the existing part of each path resolved
+            // (`physicalComponents`, only for this system's style), so `/tmp/x` and `/private/tmp/x` are the same.
+            // Relative paths are taken from the current folder, as before.
+            let full = { (p: String) in URL(fileURLWithPath: p).path }
+            let abs = Self.lexicalComponents(full(absolutePath), style: .posix)
+            let base = Self.lexicalComponents(full(projectsDir), style: .posix)
+            let homeParts = Self.lexicalComponents(full(home), style: .posix)
+            let resolve = style == .current
+            let physical: (String) -> [String] = { Self.physicalComponents(full($0)) }
+            let absResolved = resolve ? physical(absolutePath) : abs
+            func below(_ folder: [String], _ folderResolved: [String]) -> [String]? {
+                if PathRules.isInside(abs, folder: folder, style: .posix) { return Array(abs.dropFirst(folder.count)) }
+                if resolve, PathRules.isInside(absResolved, folder: folderResolved, style: .posix) {
+                    return Array(absResolved.dropFirst(folderResolved.count))
+                }
+                return nil
+            }
+            if let parts = below(base, resolve ? physical(projectsDir) : base) {
+                let rel = PathRules.poolForm(parts)
                 return rel == name ? nil : rel
             }
-            let homePath = URL(fileURLWithPath: home).standardizedFileURL.path
-            if abs.hasPrefix(homePath + "/") {
-                return "~/" + String(abs.dropFirst(homePath.count + 1))
+            if !homeParts.isEmpty, let parts = below(homeParts, resolve ? physical(home) : homeParts) {
+                return "~/" + PathRules.poolForm(parts)
             }
-            return abs
+            return "/" + abs.joined(separator: "/")
         case .windows:
             let abs = PathRules.components(absolutePath, style: style)
             let base = PathRules.components(projectsDir, style: style)

@@ -393,8 +393,11 @@ public enum PoolPresenceNotice {
         guard count > 0 || availability.poolNotLocal else { return nil }
         let service = availability.service
         let place = system == .macOS ? "diesem Mac" : "diesem Rechner"
+        // counted as `rb` counts (`availabilityWords`): folders apart from files – „2 Ordner“, never „2 Dateien“
+        let folders = min(availability.notLocalFolders.count, count)
+        let entries = entriesPhrase(files: count - folders, folders: folders)
         let title = availability.poolNotLocal ? "Der Pool-Ordner liegt nur online"
-            : (count == 1 ? "1 Datei im Pool liegt nur online" : "\(count) Dateien im Pool liegen nur online")
+            : entries + " im Pool " + (count == 1 ? "liegt" : "liegen") + " nur online"
         if keptLocal == true {
             return (title, "Der Pool-Ordner ist schon so eingestellt, dass er auf \(place) bleibt – "
                 + "\(serviceName(service, system: system)) lädt noch.")

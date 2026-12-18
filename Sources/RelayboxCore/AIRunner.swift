@@ -351,14 +351,18 @@ public enum AIRunner {
     /// as a script link (`canTakePrompt` false, Windows) counts as not usable: then only allowed AIs installed as real
     /// programs are chosen from (the configured one first). On macOS and Linux there are no script links – the choice
     /// is exactly as before (also when the chosen AI isn't installed: that has its own sentence).
+    /// `reviewerModels`: the model each AI would review with – Antigravity with a Claude model is no reviewer of Claude's
+    /// work (`DriveRules.canReview(…reviewerModel:)`).
     public static func reviewerPick(sessions: [DeveloperSession], configured: DriveKind?,
                                     confirmedCopilotFamily: DriveRules.ProviderFamily? = nil,
+                                    reviewerModels: (DriveKind) -> String? = { _ in nil },
                                     tools: [DriveKind: FoundTool], style: PathStyle = .current) -> ReviewerPick {
-        let allowed = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
+        let allowed = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily,
+                                                     reviewerModels: reviewerModels)
         let scriptOnly = allowed.filter { tools[$0].map { !canTakePrompt($0, style: style) } ?? false }
         guard !scriptOnly.isEmpty else {
-            return DriveRules.defaultReviewer(forSessions: sessions, configured: configured,
-                                              confirmedCopilotFamily: confirmedCopilotFamily).map(ReviewerPick.chosen) ?? .noneAllowed
+            return DriveRules.defaultReviewer(forSessions: sessions, configured: configured, confirmedCopilotFamily: confirmedCopilotFamily,
+                                              reviewerModels: reviewerModels).map(ReviewerPick.chosen) ?? .noneAllowed
         }
         let usable = allowed.filter { tools[$0] != nil && !scriptOnly.contains($0) }
         if let configured, usable.contains(configured) { return .chosen(configured) }

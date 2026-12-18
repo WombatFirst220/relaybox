@@ -2,8 +2,8 @@ name: CI
 
 on:
   push:
-    # umsetzung/…: the work branches of the feature plan – so the Windows job runs before anything reaches main
-    branches: [main, "umsetzung/**"]
+    # umsetzung/…, technik/…: the work branches of the feature plan – so the Windows job runs before anything reaches main
+    branches: [main, "umsetzung/**", "technik/**"]
     # a release tag: its run of test-windows packs the rb-windows-x64.zip that goes onto the release (docs/release.md)
     tags: ["v*"]
   pull_request:

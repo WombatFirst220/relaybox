@@ -19,6 +19,54 @@ final class PathRulesTests: XCTestCase {
 
     // MARK: absolute, foreign, parts
 
+    // MARK: network paths (Windows) – Spike RF-35 (a)
+
+    func testNetworkPathKeepsItsHeadWhenStandardized() {
+        XCTAssertEqual(PathRules.standardizedNetworkPath(#"\\srv\frei\p"#), "//srv/frei/p")
+        XCTAssertEqual(PathRules.standardizedNetworkPath("//srv/frei/a/../b/./c//d/"), "//srv/frei/b/c/d")
+        // `..` never climbs above the share
+        XCTAssertEqual(PathRules.standardizedNetworkPath(#"\\srv\frei\..\..\x"#), "//srv/frei/x")
+        XCTAssertEqual(PathRules.standardizedNetworkPath(#"\\?\UNC\srv\frei\a\..\p"#), "//?/UNC/srv/frei/p")
+        XCTAssertEqual(PathRules.standardizedNetworkPath(#"\\?\UNC\srv\frei\..\..\p"#), "//?/UNC/srv/frei/p")
+        XCTAssertEqual(PathRules.standardizedNetworkPath(#"\\?\C:\a\..\..\b"#), "//?/C:/b")
+        XCTAssertEqual(PathRules.standardizedNetworkPath(#"\\srv"#), "//srv")
+        XCTAssertNil(PathRules.standardizedNetworkPath(#"C:\x"#))
+        XCTAssertNil(PathRules.standardizedNetworkPath("/srv/frei/p"))
+        XCTAssertNil(PathRules.standardizedNetworkPath("relativ/p"))
+    }
+
+    func testStandardizedPathOnlyDiffersForNetworkPathsUnderWindows() {
+        let share = URL(fileURLWithPath: "//srv/frei/p/../q")
+        XCTAssertEqual(PathRules.standardizedPath(share, style: .windows), "//srv/frei/q")
+        XCTAssertEqual(PathRules.standardizedFileURL(share, style: .windows).path, "//srv/frei/q")
+        // every other path – and POSIX always – exactly as Foundation
+        let plain = tmp.appendingPathComponent("a/../b")
+        XCTAssertEqual(PathRules.standardizedPath(plain, style: .windows), plain.standardizedFileURL.path)
+        XCTAssertEqual(PathRules.standardizedPath(share, style: .posix), share.standardizedFileURL.path)
+        XCTAssertEqual(PathRules.standardizedFileURL(plain, style: .posix), plain.standardizedFileURL)
+    }
+
+    func testWindowsFinalPathBecomesAUsablePath() {
+        XCTAssertEqual(PathRules.pathFromWindowsFinalPath(#"\\?\UNC\srv\frei\p"#), "//srv/frei/p")
+        XCTAssertEqual(PathRules.pathFromWindowsFinalPath(#"\\?\C:\Users\a"#), "C:/Users/a")
+        XCTAssertEqual(PathRules.pathFromWindowsFinalPath(#"C:\Users\a"#), "C:/Users/a")
+        XCTAssertEqual(PathRules.pathFromWindowsFinalPath(#"\\srv\frei"#), "//srv/frei")
+    }
+
+    func testLongFormsAreTheSamePlaceAsTheShortOnes() {
+        XCTAssertTrue(PathRules.equal(#"\\?\UNC\srv\frei\p"#, #"\\srv\frei\P"#, style: .windows))
+        XCTAssertTrue(PathRules.equal("//?/UNC/srv/frei/p", #"\\srv\frei\p"#, style: .windows))
+        XCTAssertTrue(PathRules.equal(#"\\?\C:\x"#, #"C:\X"#, style: .windows))
+        XCTAssertTrue(PathRules.isInside(#"\\?\UNC\srv\frei\pool\a"#, folder: #"\\srv\frei\pool"#, style: .windows))
+        XCTAssertFalse(PathRules.equal(#"\\srv\frei\p"#, #"\\srv\andere\p"#, style: .windows))
+        XCTAssertTrue(PathRules.isAbsolute(#"\\?\UNC\srv\frei"#, style: .windows))
+        XCTAssertEqual(PathRules.windowsVolumeRoot(#"\\?\UNC\srv\frei\x"#), #"\\srv\frei\"#)
+        XCTAssertEqual(PathRules.windowsVolumeRoot(#"\\?\C:\x"#), #"C:\"#)
+        XCTAssertEqual(PathRules.windowsVolumeRoot("//?/C:/x"), #"C:\"#)
+        XCTAssertEqual(PathRules.windowsVolumeRoot("//srv/frei/x"), #"\\srv\frei\"#)
+    }
+
+
     func testAbsoluteInBothStyles() {
         XCTAssertTrue(PathRules.isAbsolute("/x", style: .posix))
         XCTAssertTrue(PathRules.isAbsolute("//srv/x", style: .posix))

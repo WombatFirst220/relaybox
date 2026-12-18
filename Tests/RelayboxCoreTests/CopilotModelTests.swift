@@ -19,7 +19,7 @@ final class CopilotModelTests: XCTestCase {
     }
 
     func testFamiliesOfSession() {
-        // the vendor of Claude Code, Codex and Antigravity doesn't depend on the model
+        // the vendor of Claude Code and Codex doesn't depend on the model (Antigravity: AgyModelTests)
         XCTAssertEqual(DriveRules.families(ofSession: DeveloperSession(drive: .claude, model: "gpt-x")), [.anthropic])
         XCTAssertEqual(DriveRules.families(ofSession: DeveloperSession(drive: .codex, model: "claude-x")), [.openai])
         XCTAssertEqual(DriveRules.families(ofSession: DeveloperSession(drive: .agy)), [.google])

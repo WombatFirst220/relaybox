@@ -362,7 +362,8 @@ final class ModelChoiceTests: XCTestCase {
         XCTAssertEqual(ModelSuggestions.hint(for: "claude"), "Auch volle Modellnamen gehen.")
         XCTAssertEqual(ModelSuggestions.hint(for: "claude-design"), "Auch volle Modellnamen gehen.")
         XCTAssertEqual(ModelSuggestions.hint(for: "codex"), "Modellnamen stehen in der Hilfe von Codex.")
-        XCTAssertEqual(ModelSuggestions.hint(for: "agy"), "Alle Modelle zeigt: agy models")
+        XCTAssertEqual(ModelSuggestions.hint(for: "agy"),
+                       "Alle Modelle zeigt: agy models – mit einem Claude- oder GPT-Modell zählt agy bei der Kreuz-Prüfung auch als dieser Hersteller.")
         XCTAssertEqual(ModelSuggestions.hint(for: "copilot"), "Modellnamen zeigt: copilot help")
         XCTAssertNil(ModelSuggestions.hint(for: "unbekannt"))
     }

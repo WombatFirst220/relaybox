@@ -217,6 +217,52 @@ final class PoolFileTests: XCTestCase {
         XCTAssertEqual(try PoolFile.presence(of: url), .local)
     }
 
+    /// kDrive „nur online“ on a folder (probe RF-74): the folder and every file in it get status `O`, but the folder
+    /// lists at once – only opening a file would stop the process. So the folder is looked into and each file counts
+    /// (`rb pool laden` then loads the files, not „1 Ordner“ that never changes).
+    func testKDriveFolderOnlineOnlyIsLookedIntoFileByFile() throws {
+        let root = tmp.appendingPathComponent("Pool")
+        let pool = TaskPool(poolPath: root.path, machineName: "m")
+        try pool.saveProjects([ProjectEntry(name: "demo")])
+        let first = try pool.createItem(project: "demo", title: "Eins")
+        _ = try pool.createItem(project: "demo", title: "Zwei")
+        let tasks = root.appendingPathComponent("projects/demo/tasks")
+        let files = try FileManager.default.contentsOfDirectory(atPath: tasks.path).filter { $0.hasSuffix(".json") }.sorted()
+        XCTAssertEqual(files.count, 2)
+        // the whole pool set to „nur online“: every folder and every file `O` – one task file loaded again (`F`)
+        for folder in [root, root.appendingPathComponent("projects"), root.appendingPathComponent("projects/demo"), tasks] {
+            setAttribute(PoolFile.kDriveStatusAttribute, "O", at: folder)
+        }
+        setAttribute(PoolFile.kDriveStatusAttribute, "O", at: root.appendingPathComponent("projects.conf"))
+        setAttribute(PoolFile.kDriveStatusAttribute, "O", at: tasks.appendingPathComponent("\(first.id).json"))
+        let loaded = files.first { $0 != "\(first.id).json" }!
+        setAttribute(PoolFile.kDriveStatusAttribute, "F", at: tasks.appendingPathComponent(loaded))
+
+        XCTAssertEqual(try PoolFile.presence(of: root), .local, "a kDrive folder is never „only online“ itself")
+        XCTAssertEqual(try PoolFile.presence(of: tasks, root: root), .local)
+        XCTAssertEqual(try PoolFile.list(tasks, root: root).map(\.lastPathComponent).sorted(), files)
+        XCTAssertEqual(try PoolFile.presence(of: tasks.appendingPathComponent("\(first.id).json"), root: root), .onlineOnly(.kDrive))
+        XCTAssertEqual(try PoolFile.presence(of: tasks.appendingPathComponent(loaded), root: root), .local)
+
+        let scan = pool.notLocalEntries()
+        XCTAssertFalse(scan.availability.poolNotLocal)
+        XCTAssertEqual(scan.availability.notLocalCount, 2, "projects.conf and one task file")
+        XCTAssertEqual(scan.availability.notLocalFolders, [])
+        XCTAssertEqual(scan.availability.service, .kDrive)
+        XCTAssertEqual(scan.entries.map(\.label), ["projects.conf", "projects/demo/tasks/\(first.id).json"])
+        XCTAssertTrue(scan.entries.allSatisfy { !$0.isFolder })
+        // the same through a link to the pool folder (the app and rb may name the pool by different paths)
+        let link = tmp.appendingPathComponent("Pool-Link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+        let viaLink = TaskPool(poolPath: link.path, machineName: "m").notLocalEntries()
+        XCTAssertEqual(viaLink.availability, scan.availability)
+        XCTAssertEqual(viaLink.entries.map(\.label), scan.entries.map(\.label))
+        // the loaded item is read, the other one isn't opened
+        let items = pool.scanItems(project: "demo")
+        XCTAssertEqual(items.items.map(\.title), ["Zwei"])
+        XCTAssertEqual(items.notLocal, ["\(first.id).json"])
+    }
+
     func testKeptLocalFromKDrivePinState() throws {
         let folder = tmp.appendingPathComponent("Pool")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

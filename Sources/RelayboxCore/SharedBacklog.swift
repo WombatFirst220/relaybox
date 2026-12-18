@@ -1183,7 +1183,7 @@ extension SharedBacklog {
     public static func sync(project: String, in copy: URL, branch: String = BacklogSetting.defaultBranch,
                             pool: TaskPool, projectFolder: URL? = nil) -> BacklogSyncResult {
         let place = pool.place(project)
-        if place.root.standardizedFileURL.path == copy.standardizedFileURL.path || !place.isShared {
+        if PathRules.standardizedPath(place.root) == PathRules.standardizedPath(copy) || !place.isShared {
             switch place.readProblem {
             case .backlogSettingUnreadable?: return result(.settingUnreadable, project: project, branch: branch)
             case .sharedBacklogForeign(_, let address)?:

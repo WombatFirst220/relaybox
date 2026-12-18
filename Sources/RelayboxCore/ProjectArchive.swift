@@ -1277,7 +1277,7 @@ public struct ProjectArchive: Sendable {
         }
 
         private static func canonical(_ path: String) -> String {
-            URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+            PathRules.standardizedPath(PathRules.resolvingSymlinks(URL(fileURLWithPath: path)))
         }
     }
     #endif

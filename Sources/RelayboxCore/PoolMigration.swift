@@ -157,7 +157,7 @@ public enum PoolMigration {
         // Windows also when only upper and lower case or `\`/`/` differ – `%OneDrive%` is usually `~\OneDrive`)
         func add(_ service: String, _ path: String) {
             var isDir: ObjCBool = false
-            let key = folderKey(URL(fileURLWithPath: path).resolvingSymlinksInPath().path, style: style)
+            let key = folderKey(PathRules.resolvingSymlinks(URL(fileURLWithPath: path)).path, style: style)
             if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue, seen.insert(key).inserted {
                 found.append(DetectedFolder(service: service, path: path))
             }
@@ -301,8 +301,8 @@ public enum PoolMigration {
     static let stagingPrefix = ".relaybox-umzug-"
 
     public static func movePool(from sourcePath: String, to targetPath: String) throws -> MoveReport {
-        let srcURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(sourcePath)).standardizedFileURL
-        let dstURL = URL(fileURLWithPath: RelayboxConfig.expandTilde(targetPath)).standardizedFileURL
+        let srcURL = PathRules.standardizedFileURL(URL(fileURLWithPath: RelayboxConfig.expandTilde(sourcePath)))
+        let dstURL = PathRules.standardizedFileURL(URL(fileURLWithPath: RelayboxConfig.expandTilde(targetPath)))
         // `/tmp` and `/private/tmp` (or any linked folder) are the same place: compare where the paths really lead
         let srcReal = try resolvedPath(srcURL)
         let dstReal = try resolvedPath(dstURL)
@@ -411,7 +411,7 @@ public enum PoolMigration {
         }
         var resolved = try PoolFile.resolvingLinks(existing)
         for part in rest { resolved.appendPathComponent(part) }
-        return resolved.standardizedFileURL.path
+        return PathRules.standardizedPath(resolved)
     }
 
     /// Whether something is at `url` – one the sync service keeps only online is there.

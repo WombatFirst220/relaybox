@@ -333,14 +333,20 @@ public enum DriveRules {
         return nil
     }
 
-    /// The vendors one session (an AI, and the model Relaybox handed it) may have run on. Claude Code, Codex and
-    /// Antigravity: their vendor, whatever the model. Copilot: with a model of a clear vendor (`family(ofModel:)`) the
+    /// The vendors one session (an AI, and the model Relaybox handed it) may have run on. Claude Code and Codex: their
+    /// vendor, whatever the model. Antigravity: Google, and with a model of a clear vendor (`family(ofModel:)`) that
+    /// vendor too – `agy models` (1.5.32) also offers Claude models (`claude-opus-…`); without a model Google alone
+    /// (Relaybox can't see what is set in agy itself). Copilot: with a model of a clear vendor (`family(ofModel:)`) the
     /// cautious set (`families(of: .copilot)`) **plus** that vendor – so a Gemini model also keeps `agy` from
     /// reviewing; only when the user confirmed that the model wasn't switched in the session
     /// (`confirmedCopilotFamily` equal to the model's vendor) that vendor alone. Without a model, or with one of no
     /// clear vendor, the cautious set.
     public static func families(ofSession session: DeveloperSession,
                                 confirmedCopilotFamily: ProviderFamily? = nil) -> Set<ProviderFamily> {
+        if session.drive == .agy {
+            guard let model = session.model, let vendor = family(ofModel: model) else { return families(of: .agy) }
+            return families(of: .agy).union([vendor])
+        }
         guard session.drive == .copilot else { return families(of: session.drive) }
         guard let model = session.model, let vendor = family(ofModel: model) else { return families(of: .copilot) }
         if confirmedCopilotFamily == vendor { return [vendor] }
@@ -470,28 +476,56 @@ public enum DriveRules {
     // MARK: Sessions (AI and model)
 
     /// Work built in these sessions: the reviewer must share a vendor with none of them (`families(ofSession:)`).
-    /// Copilot never reviews. An empty list means „unknown“ – any reviewer but Copilot may check.
+    /// Copilot never reviews. An empty list means „unknown“ – any reviewer but Copilot may check. `reviewerModel`: the
+    /// model the reviewer would run with – its vendors count like a builder's (`families(ofSession:)`: Antigravity with
+    /// a Claude model is Google **and** Anthropic).
     public static func canReview(reviewer: DriveKind, sessions: [DeveloperSession],
-                                 confirmedCopilotFamily: ProviderFamily? = nil) -> Bool {
+                                 confirmedCopilotFamily: ProviderFamily? = nil, reviewerModel: String? = nil) -> Bool {
         guard reviewer != .copilot else { return false }
-        let mine = families(of: reviewer)
+        let mine = families(ofSession: DeveloperSession(drive: reviewer, model: reviewerModel))
         return sessions.allSatisfy {
             mine.isDisjoint(with: families(ofSession: $0, confirmedCopilotFamily: confirmedCopilotFamily))
         }
     }
 
-    public static func allowedReviewDrives(sessions: [DeveloperSession],
-                                           confirmedCopilotFamily: ProviderFamily? = nil) -> [DriveKind] {
-        DriveKind.allCases.filter { canReview(reviewer: $0, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) }
+    /// `reviewerModels`: the model each AI would review with (nil: none set).
+    public static func allowedReviewDrives(sessions: [DeveloperSession], confirmedCopilotFamily: ProviderFamily? = nil,
+                                           reviewerModels: (DriveKind) -> String? = { _ in nil }) -> [DriveKind] {
+        DriveKind.allCases.filter {
+            canReview(reviewer: $0, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily, reviewerModel: reviewerModels($0))
+        }
     }
 
     /// `configured` when it may review these sessions, else the first allowed in the usual order; nil when none may.
     public static func defaultReviewer(forSessions sessions: [DeveloperSession], configured: DriveKind?,
-                                       confirmedCopilotFamily: ProviderFamily? = nil) -> DriveKind? {
-        if let configured, canReview(reviewer: configured, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) {
-            return configured
+                                       confirmedCopilotFamily: ProviderFamily? = nil,
+                                       reviewerModels: (DriveKind) -> String? = { _ in nil }) -> DriveKind? {
+        func allowed(_ kind: DriveKind) -> Bool {
+            canReview(reviewer: kind, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily, reviewerModel: reviewerModels(kind))
         }
-        return reviewerPreference.first { canReview(reviewer: $0, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) }
+        if let configured, allowed(configured) { return configured }
+        return reviewerPreference.first { allowed($0) }
+    }
+
+    /// The sentence when the reviewer may not check this work only because of the model it would run with (Antigravity
+    /// with a Claude or OpenAI model over work of that vendor); nil otherwise – also when the AI itself is not allowed.
+    public static func reviewerModelProblem(reviewer: DriveKind, model: String?, sessions: [DeveloperSession],
+                                            confirmedCopilotFamily: ProviderFamily? = nil) -> String? {
+        guard reviewer == .agy, let model, let vendor = family(ofModel: model), vendor != .google,
+              canReview(reviewer: reviewer, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily),
+              !canReview(reviewer: reviewer, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily, reviewerModel: model)
+        else { return nil }
+        return agyModelCannotReview(vendor)
+    }
+
+    /// „Antigravity läuft hier mit einem Claude-Modell und darf deshalb keine Arbeit von Claude prüfen.“
+    public static func agyModelCannotReview(_ vendor: ProviderFamily) -> String {
+        let (model, work) = switch vendor {
+        case .anthropic: ("einem Claude-Modell", "Claude")
+        case .openai: ("einem OpenAI-Modell", "OpenAI")
+        case .google: ("einem Gemini-Modell", "Google")
+        }
+        return "Antigravity läuft hier mit \(model) und darf deshalb keine Arbeit von \(work) prüfen."
     }
 
     /// Whose work a review checks, with the models: like `reviewedBuilders`. `override` (`--entwickelt-mit`) replaces

@@ -410,7 +410,8 @@ public enum ModelSuggestions {
         switch program(drive) {
         case "claude": "Auch volle Modellnamen gehen."
         case "codex": "Modellnamen stehen in der Hilfe von Codex."
-        case "agy": "Alle Modelle zeigt: agy models"
+        // `agy models` also lists Claude models: with one agy counts as that vendor too (`DriveRules.families(ofSession:)`)
+        case "agy": "Alle Modelle zeigt: agy models – mit einem Claude- oder GPT-Modell zählt agy bei der Kreuz-Prüfung auch als dieser Hersteller."
         case "copilot": "Modellnamen zeigt: copilot help"
         default: nil
         }

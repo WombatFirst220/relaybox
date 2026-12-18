@@ -76,6 +76,44 @@ final class ShellTests: XCTestCase {
         XCTAssertLessThanOrEqual(after, before + 4, "60 children, \(after - before) descriptors more than before")
     }
 
+    /// The same from a thread that lives long and never drains an autorelease pool of its own – like the loop of
+    /// `rb-dienst` (main thread without run loop) or the pool's reader thread: on macOS Foundation hands pipes and
+    /// handles to the thread's autorelease pool, which only drains when the thread ends. Counted while it still runs.
+    func testChildrenFromALongLivedThreadLeaveNoDescriptorsOpen() throws {
+        let child = try TestEnvironment.testChildPath()
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-fd-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        @Sendable func openDescriptors() -> Int {
+            (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
+        }
+        let box = CountsBox()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            func round() {
+                _ = Shell.run(executable: child, arguments: ["echo", "da"], timeout: 10)
+                _ = Shell.run(executable: child, arguments: ["echo", "da"])
+                _ = Shell.run(executable: child, arguments: ["echo", "da"], stdin: .data(Data("x".utf8)))
+                _ = Shell.runLogged(executable: child, arguments: ["echo", "da"], cwd: nil, environment: [:],
+                                    logURL: log, timeout: 10)
+            }
+            round()
+            Thread.sleep(forTimeInterval: 0.3)
+            box.before = openDescriptors()
+            for _ in 0..<15 { round() }
+            var after = openDescriptors()
+            let until = Date().addingTimeInterval(5)
+            while after > box.before + 4, Date() < until {
+                Thread.sleep(forTimeInterval: 0.1)
+                after = openDescriptors()
+            }
+            box.after = after
+            done.signal()
+        }
+        thread.start()
+        XCTAssertEqual(done.wait(timeout: .now() + 120), .success)
+        XCTAssertLessThanOrEqual(box.after, box.before + 4, "60 children, \(box.after - box.before) descriptors more than before")
+    }
+
     /// Ctrl-C while a child runs with `forwardInterrupt` ends the child (not only the caller) and says so;
     /// afterwards the caller's own reaction to Ctrl-C is back.
     func testInterruptIsForwardedToChild() throws {
@@ -371,6 +409,11 @@ final class ShellTests: XCTestCase {
 
     private final class ResultBox: @unchecked Sendable {
         var result: GitSync.ShellResult?
+    }
+
+    private final class CountsBox: @unchecked Sendable {
+        var before = 0
+        var after = 0
     }
 }
 
