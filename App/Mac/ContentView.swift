@@ -16,6 +16,8 @@ struct ContentView: View {
     @State private var drivesSheetProject: String?
     /// The project whose sheet „Doku …“ is open.
     @State private var docsSheetProject: String?
+    /// The height of the window's content – tall sheets stay inside it (`ProjectDrivesSheet`).
+    @State private var windowHeight: CGFloat = 760
 
     private var collapsedSet: Set<String> {
         Set(collapsedRaw.split(separator: "\n").map(String.init))
@@ -258,6 +260,7 @@ struct ContentView: View {
 
     var body: some View {
         mainWindow
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
         .alert(store.syncReport?.title ?? "", isPresented: Binding(
             get: { store.syncReport != nil },
             set: { if !$0 { store.syncReport = nil } }
@@ -322,7 +325,7 @@ struct ContentView: View {
             NewCategorySheet(name: $newCategoryName, onCancel: { showNewCategory = false }, onCreate: createCategory)
         }
         .sheet(isPresented: Binding(get: { drivesSheetProject != nil }, set: { if !$0 { drivesSheetProject = nil } })) {
-            if let project = drivesSheetProject { ProjectDrivesSheet(project: project) }
+            if let project = drivesSheetProject { ProjectDrivesSheet(project: project, windowHeight: windowHeight) }
         }
         .sheet(isPresented: Binding(get: { docsSheetProject != nil }, set: { if !$0 { docsSheetProject = nil } })) {
             if let project = docsSheetProject { ProjectDocsSheet(project: project) }
@@ -504,31 +507,33 @@ struct ContentView: View {
         let waiting = store.pendingBacklogChanges(of: project.name)
         let waitingText = shared && waiting > 0 ? SharedBacklog.waitingWords(waiting) : nil
         let onGitHub = GitHubSlug.parse(remote: project.remote) != nil || store.gitHubProjects.contains(project.name)
-        return HStack(spacing: 8) {
+        // tight spacing: with „gemeinsam“, „2 warten“ and the count a name like „wetterstation“ was cut at the
+        // sidebar's usual width (seen in the window)
+        return HStack(spacing: 6) {
             Image(systemName: state.symbol)
                 .font(.caption)
                 .foregroundStyle(state.color)
                 .help(state.text)
-            Text(project.name).lineLimit(1)
-            if shared {
-                Image(systemName: "person.2")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .help(SharedBacklog.sharedSymbolHelp)
+            HStack(spacing: 4) {
+                Text(project.name).lineLimit(1)
+                if shared {
+                    Image(systemName: "person.2")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .help(SharedBacklog.sharedSymbolHelp)
+                }
             }
-            Spacer()
+            .layoutPriority(1)
+            Spacer(minLength: 2)
             if let waitingText {
-                Text(waitingText)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.orange.opacity(0.14)))
+                WaitingPill(text: waitingText)
                     .help(SharedBacklog.waitingCardHelp)
             }
             if let openText {
                 Text("\(open)")
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(Color.secondary.opacity(0.14)))
                     .help(openText)
@@ -761,6 +766,23 @@ private struct NewCategorySheet: View {
         .padding(20)
         .frame(width: 320)
         .onAppear { nameFocused = true }
+    }
+}
+
+/// „2 warten“ at a project in the sidebar: orange – on the selected row (blue) white, orange on blue was hardly readable
+/// in light mode (seen in the window).
+private struct WaitingPill: View {
+    let text: String
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        let selected = prominence == .increased
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(selected ? Color.white : Color.orange)
+            .fixedSize()
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Capsule().fill(selected ? Color.white.opacity(0.22) : Color.orange.opacity(0.14)))
     }
 }
 

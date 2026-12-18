@@ -94,6 +94,8 @@ struct ProjectDrivesSheet: View {
     @Environment(RelayboxStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let project: String
+    /// The height of the main window's content: the sheet stays inside the window (its list scrolls instead).
+    var windowHeight: CGFloat = 760
 
     /// Why the last change wasn't saved (red, above the buttons).
     @State private var error: String?
@@ -102,6 +104,11 @@ struct ProjectDrivesSheet: View {
     /// Roles where „Eigenes Modell:“ was chosen and no name is saved yet.
     @State private var customRoles: Set<DriveRole> = []
     @State private var confirmReset = false
+
+    /// 680 pt at most, else what the window leaves below its toolbar (72 pt), but at least 400 pt.
+    static func height(windowHeight: CGFloat) -> CGFloat {
+        min(680, max(400, windowHeight - 72))
+    }
 
     /// The selection „Bitte wählen“ of an entered AI that can't be used.
     private static let invalidTag = "\u{1}ungueltig"
@@ -134,7 +141,9 @@ struct ProjectDrivesSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 580, height: 680)
+        // as tall as the five roles need, but never taller than the window below its toolbar: at 680 pt it reached
+        // 32 pt past the bottom of a 1100 × 700 window (seen in the window)
+        .frame(width: 580, height: Self.height(windowHeight: windowHeight))
         .confirmationDialog("KI und Modelle von „\(project)“ wieder wie in allen Projekten?", isPresented: $confirmReset,
                             titleVisibility: .visible) {
             Button("Zurücksetzen", role: .destructive) {

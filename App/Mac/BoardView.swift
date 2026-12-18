@@ -58,6 +58,9 @@ struct BoardView: View {
                 header(compact: false, nameIdealCap: nil)
                 header(compact: false, nameIdealCap: 140)
                 header(compact: true, nameIdealCap: nil)
+                // the last step (inspector open, shared backlog): the name may get shorter still and the chip shows
+                // only the state, not the branch – before, the header ran past both edges (seen in the window)
+                header(compact: true, nameIdealCap: nil, tight: true)
             }
             .padding(.horizontal, 18).padding(.vertical, 10)
             .background(.bar)
@@ -186,8 +189,9 @@ struct BoardView: View {
     }
 
     /// The project header. `nameIdealCap`: the name counts with at most this width when `ViewThatFits` measures
-    /// (so a long name doesn't force symbol buttons), `compact`: the three menus show only their symbols.
-    private func header(compact: Bool, nameIdealCap: CGFloat?) -> some View {
+    /// (so a long name doesn't force symbol buttons), `compact`: the three menus show only their symbols, `tight`: the
+    /// name may shrink to 40 pt and the chip leaves out the branch (its tooltip and VoiceOver still say the state).
+    private func header(compact: Bool, nameIdealCap: CGFloat?, tight: Bool = false) -> some View {
         let git = store.gitStatuses[project.name]
         let state = projectState(git)
         return HStack(spacing: 12) {
@@ -199,7 +203,7 @@ struct BoardView: View {
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor))
                 Text(project.name).font(.title3.weight(.bold)).lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(minWidth: 70, idealWidth: nameIdealCap, alignment: .leading)
+                    .frame(minWidth: tight ? 40 : 70, idealWidth: nameIdealCap, alignment: .leading)
                     .layoutPriority(1)
                     .help(project.name)
                 if store.isSharedBacklog(project.name) {
@@ -222,10 +226,12 @@ struct BoardView: View {
                             Image(systemName: state.symbol)
                                 .font(.caption)
                                 .foregroundStyle(state.color)
-                            Text(git?.branch ?? "-")
-                                .font(.caption.monospaced())
+                            if !tight {
+                                Text(git?.branch ?? "-")
+                                    .font(.caption.monospaced())
+                            }
                             if let d = git?.dirtyCount, d > 0 {
-                                Text("· \(d) geändert").font(.caption).foregroundStyle(.primary)
+                                Text(tight ? "\(d) geändert" : "· \(d) geändert").font(.caption).foregroundStyle(.primary)
                             }
                             Image(systemName: "chevron.down").font(.system(size: 8))
                         }
