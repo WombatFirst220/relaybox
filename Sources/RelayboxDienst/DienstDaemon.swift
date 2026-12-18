@@ -275,16 +275,20 @@ public final class DienstDaemon: @unchecked Sendable {
         var last: Date?
         var polled: Date?
         while true {
-            let moment = now()
-            if last.map({ moment.timeIntervalSince($0) >= Self.heartbeatInterval }) ?? true {
-                refreshLogins(now: moment)
-                if let problem = heartbeat(now: moment) { log(problem) }
-                last = moment
-            }
-            if polled.map({ moment.timeIntervalSince($0) >= Self.pollInterval }) ?? true {
-                polled = moment
-                if work(queue: queue, runner: runner, now: now, log: log) {
-                    last = now()
+            // macOS: the loop runs for days on the main thread without run loop – what Foundation hands to the
+            // autorelease pool (pipes and handles of every git, gh and AI child) goes after each round
+            Shell.drainingAutoreleased {
+                let moment = now()
+                if last.map({ moment.timeIntervalSince($0) >= Self.heartbeatInterval }) ?? true {
+                    refreshLogins(now: moment)
+                    if let problem = heartbeat(now: moment) { log(problem) }
+                    last = moment
+                }
+                if polled.map({ moment.timeIntervalSince($0) >= Self.pollInterval }) ?? true {
+                    polled = moment
+                    if work(queue: queue, runner: runner, now: now, log: log) {
+                        last = now()
+                    }
                 }
             }
             if shouldStop() || isTerminating { break }

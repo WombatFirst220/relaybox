@@ -52,7 +52,8 @@ public final class DienstSite: @unchecked Sendable {
     /// The site of the running dienst: carrying a shared backlog happens one after the other on a queue of its own.
     public static func of(_ daemon: DienstDaemon) -> DienstSite {
         let pool = daemon.pool
-        let carrying = DispatchQueue(label: "rb-dienst.web.carry")
+        // `.workItem`: macOS drains what Foundation autoreleases after each carrying, not only when the thread goes idle
+        let carrying = DispatchQueue(label: "rb-dienst.web.carry", autoreleaseFrequency: .workItem)
         let secrets = LogRedaction.secretValues(environment: daemon.environment.merging(daemon.programs.environment) { _, new in new })
         return DienstSite(name: daemon.name, pool: pool, projects: daemon.config.projects, config: daemon.config,
                           configURL: daemon.configURL, data: daemon.data, limit: daemon.limit, journal: daemon.journal,

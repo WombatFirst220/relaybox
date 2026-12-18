@@ -6,6 +6,18 @@ import Foundation
 /// pipe to its end before touching the other deadlocks as soon as the child writes more than the pipe buffer
 /// (about 64 KB) to the other one – e.g. `codex exec` (progress on stderr) or a first `git fetch` of many refs.
 public enum Shell {
+    /// macOS: runs `work` in an autorelease pool of its own. Foundation hands the `Process`, its pipes and their file
+    /// handles to the calling thread's autorelease pool; a thread that lives long and never drains one (the loop of
+    /// `rb-dienst` on the main thread without run loop, the pool's reader thread) would keep two descriptors per child
+    /// open until it ends. Elsewhere just `work`.
+    public static func drainingAutoreleased<T>(_ work: () throws -> T) rethrows -> T {
+        #if canImport(Darwin)
+        return try autoreleasepool { try work() }
+        #else
+        return try work()
+        #endif
+    }
+
     #if !os(iOS)
     /// With `timeout` (seconds) the child is ended once it runs longer: first politely (SIGTERM), 3 s later for good
     /// (SIGKILL); the result then says `timedOut`. Only the started process is ended – meant for git, whose helpers
@@ -54,6 +66,15 @@ public enum Shell {
                            timeout: TimeInterval? = nil, forwardInterrupt: Bool = false,
                            cancelGroup: String? = nil, environment: [String: String] = [:],
                            stdin: Input = .inherit) -> GitSync.ShellResult {
+        drainingAutoreleased {
+            runChild(executable: executable, arguments: arguments, cwd: cwd, timeout: timeout,
+                     forwardInterrupt: forwardInterrupt, cancelGroup: cancelGroup, environment: environment, stdin: stdin)
+        }
+    }
+
+    private static func runChild(executable: String, arguments: [String], cwd: String?, timeout: TimeInterval?,
+                                 forwardInterrupt: Bool, cancelGroup: String?, environment: [String: String],
+                                 stdin: Input) -> GitSync.ShellResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = arguments

@@ -47,6 +47,16 @@ extension Shell {
     static func runLogged(executable: String, arguments: [String], cwd: String?, environment: [String: String],
                           replaceEnvironment: Bool, logURL: URL, timeout: TimeInterval?, cancelGroup: String?,
                           escalation: GroupEscalation) -> GitSync.ShellResult {
+        drainingAutoreleased {
+            runLoggedChild(executable: executable, arguments: arguments, cwd: cwd, environment: environment,
+                           replaceEnvironment: replaceEnvironment, logURL: logURL, timeout: timeout,
+                           cancelGroup: cancelGroup, escalation: escalation)
+        }
+    }
+
+    private static func runLoggedChild(executable: String, arguments: [String], cwd: String?, environment: [String: String],
+                                       replaceEnvironment: Bool, logURL: URL, timeout: TimeInterval?, cancelGroup: String?,
+                                       escalation: GroupEscalation) -> GitSync.ShellResult {
         let log: LogSink
         do {
             log = try LogSink(url: logURL)

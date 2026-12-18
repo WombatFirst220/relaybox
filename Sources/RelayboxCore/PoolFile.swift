@@ -2127,7 +2127,9 @@ final class PoolReader: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: pause)
                 pause = 0
             }
-            job.work()
+            // macOS: what Foundation hands to the autorelease pool (listings, file handles) goes after each job – this
+            // thread lives as long as the program and never drains one by itself
+            Shell.drainingAutoreleased { job.work() }
             job.finish()
         }
     }
