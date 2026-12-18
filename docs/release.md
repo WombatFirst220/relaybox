@@ -10,13 +10,13 @@ Veröffentlichen (Tag, Release, Push) nur mit Freigabe des Eigentümers. Signier
 - Eine Signatur-Identität „Developer ID Application“ im Schlüsselbund (aus dem Apple-Developer-Konto). Ihren Namen zeigt `security find-identity -v -p codesigning`.
 - Ein Profil für die Notarisierung: `xcrun notarytool store-credentials <Profilname>` (fragt nach Apple-Account, Team und app-spezifischem Kennwort und legt sie im Schlüsselbund ab).
 - `gh` (GitHub CLI), angemeldet, für das Release.
-- **Geforderte Prüfungen auf GitHub** (eine Einstellung des Eigentümers, steht nicht im Repo): Damit nichts mit roter CI auf `main` landet, unter *Settings › Rules › Rulesets* (oder *Branches › Branch protection rules*) für `main` „Require status checks to pass“ einschalten und diese Prüfungen eintragen: `test-linux (swift:6.0-jammy)`, `test-linux (swift:6.2-noble)`, `test-macos`, `test-windows`, `dienst-image`. Ohne diese Regel ist ein roter Lauf nur ein rotes Kreuz – GitHub nimmt den Push trotzdem an. `test-windows` braucht rund 17 Minuten (RF-46).
+- **Geforderte Prüfungen auf GitHub** (eine Einstellung des Eigentümers, steht nicht im Repo; eingerichtet als Ruleset „main: CI muss grün sein“ unter *Settings › Rules › Rulesets*): Auf `main` landet nur ein Stand, für den diese Prüfungen grün sind: `test-linux (swift:6.0-jammy)`, `test-linux (swift:6.2-noble)`, `test-macos`, `test-windows`, `dienst-image`. Dazu sind Löschen und Force-Push auf `main` gesperrt. Folge: Direkt auf `main` geht kein Commit – auch die Fassung (Schritt 1) wird im Branch des Pull Requests angehoben und kommt mit dem Merge. `test-windows` braucht rund 17 Minuten (RF-46).
 
 Namen von Identität und Profil gehören nie ins Repo; das Skript liest sie aus der Umgebung.
 
 ## Ablauf
 
-1. **Fassung anheben – an beiden Stellen:** `Sources/RelayboxCore/Version.swift` (`RelayboxVersion.current`) und `App/project.yml` (`MARKETING_VERSION`). `swift test` vergleicht beide. Die Änderungen der Fassung für die Release-Notizen festhalten und alles committen.
+1. **Fassung anheben – an beiden Stellen:** `Sources/RelayboxCore/Version.swift` (`RelayboxVersion.current`) und `App/project.yml` (`MARKETING_VERSION`). `swift test` vergleicht beide. Die Änderungen der Fassung für die Release-Notizen festhalten und alles im Branch des Pull Requests committen; nach grüner CI mergen und `main` holen – Schritt 2 läuft auf dem gemergten Stand.
 2. **Bauen, signieren, notarisieren, packen:**
    ```bash
    RELAYBOX_SIGN_IDENTITY="<Name der Identität>" RELAYBOX_NOTARY_PROFILE="<Profilname>" scripts/release-mac.sh
