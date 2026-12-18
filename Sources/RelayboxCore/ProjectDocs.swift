@@ -903,28 +903,31 @@ public struct DocDraft: Equatable, Sendable {
     /// Reads the answer: the *last* run of the headings counts (it starts at the last `## Ziel`), so a prompt the AI
     /// repeats before its answer doesn't. The folder is the last `ORDNER:` line before that run (else the last one at
     /// all). Every line starting with `<!-- relaybox` and every `ORDNER:` line is left out of the sections, control
-    /// characters are removed, headings inside a section become `###`, each section at most 100 000 characters.
+    /// characters are removed, headings inside a section become `###` (not in a code block, `inCodeBlock`, where no
+    /// line starts a section either), each section at most 100 000 characters.
     /// Nil when „Ziel“ or „Technische Umsetzung“ is missing or empty.
     public static func parse(_ output: String) -> DocDraft? {
         let lines = cleanLines(output)
         let clean = lines.joined(separator: "\n")
-        guard let start = lines.lastIndex(where: { section(of: $0) == .goal }) else { return nil }
+        guard let start = lastHeading(in: lines, where: { section(of: $0) == .goal }) else { return nil }
         var bodies: [Section: [String]] = [:]
         var current = Section.goal
         var seen: Set<Section> = [.goal]
-        for line in lines[(start + 1)...] {
-            if let next = section(of: line), !seen.contains(next) {
+        let rest = Array(lines[(start + 1)...])
+        for (line, inCode) in zip(rest, inCodeBlock(rest)) {
+            // Relaybox's own lines never count – not even in a code block
+            let lead = line.trimmingCharacters(in: .whitespaces)
+            if lead.hasPrefix("<!-- relaybox") { continue }
+            if ReviewVerdict.parseWorkFolder(line) != nil { continue }
+            if !inCode, let next = section(of: line), !seen.contains(next) {
                 current = next
                 seen.insert(next)
                 continue
             }
-            let lead = line.trimmingCharacters(in: .whitespaces)
-            if lead.hasPrefix("<!-- relaybox") { continue }
-            if ReviewVerdict.parseWorkFolder(line) != nil { continue }
-            bodies[current, default: []].append(line)
+            bodies[current, default: []].append(inCode ? line : demoted(line))
         }
         func body(_ s: Section) -> String {
-            var text = (bodies[s] ?? []).map(demoted).joined(separator: "\n")
+            var text = (bodies[s] ?? []).joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if text.count > sectionLimit { text = String(text.prefix(sectionLimit)) }
             return text
@@ -936,6 +939,51 @@ public struct DocDraft: Equatable, Sendable {
         return DocDraft(workFolder: ReviewVerdict.parseWorkFolder(before) ?? ReviewVerdict.parseWorkFolder(clean),
                         goal: goal, domain: body(.domain), technical: technical, openPoints: body(.openPoints),
                         files: fileNotes(body(.files)))
+    }
+
+    /// The index of the last line that is no part of a code block (`inCodeBlock`) and meets `isHeading`; when there is
+    /// none, the last line that meets it at all.
+    static func lastHeading(in lines: [String], where isHeading: (String) -> Bool) -> Int? {
+        let inCode = inCodeBlock(lines)
+        return lines.indices.last { !inCode[$0] && isHeading(lines[$0]) } ?? lines.lastIndex(where: isHeading)
+    }
+
+    /// For each line whether it belongs to a code block – between fences of three or more ``` or `~~~` (indented by
+    /// at most three spaces), the fence lines included. A fence that is never closed opens no block (an answer that
+    /// forgets one keeps its headings). In a code block no line is a heading and nothing is changed (a `# Kommentar` in
+    /// a shell sample stays one).
+    static func inCodeBlock(_ lines: [String]) -> [Bool] {
+        var out: [Bool] = []
+        var open: (char: Character, count: Int, at: Int)?
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            let indent = line.prefix { $0 == " " }.count
+            let rest = line.dropFirst(indent)
+            let char = rest.first
+            let run = indent <= 3 && (char == "`" || char == "~") ? rest.prefix { $0 == char }.count : 0
+            if let fence = open {
+                out.append(true)
+                if char == fence.char, run >= fence.count,
+                   rest.dropFirst(run).trimmingCharacters(in: .whitespaces).isEmpty {
+                    open = nil
+                }
+            } else if run >= 3, let char, !(char == "`" && rest.dropFirst(run).contains("`")) {
+                open = (char, run, index)
+                out.append(true)
+            } else {
+                out.append(false)
+            }
+            index += 1
+            if index == lines.count, let fence = open {
+                // never closed: read the lines after it again as they are – a later fence may open a block of its own
+                out.removeSubrange(fence.at...)
+                out.append(false)
+                open = nil
+                index = fence.at + 1
+            }
+        }
+        return out
     }
 
     /// A heading inside a section one level below the sections (`# x`, `## x` → `### x`).

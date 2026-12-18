@@ -105,13 +105,17 @@ public enum FeatureDoc {
     /// own lines (`<!-- relaybox…`); nil when it is missing or empty.
     public static func section(_ name: String, of text: String) -> String? {
         let lines = DocPaths.unixLineEnds(text).components(separatedBy: "\n")
+        let inCode = DocDraft.inCodeBlock(lines)
         let wanted = name.lowercased()
-        guard let start = lines.firstIndex(where: { line in
-            line.hasPrefix("## ") && line.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased() == wanted
+        guard let start = lines.indices.first(where: { index in
+            let line = lines[index]
+            return !inCode[index] && line.hasPrefix("## ")
+                && line.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased() == wanted
         }) else { return nil }
         var body: [String] = []
-        for line in lines[(start + 1)...] {
-            if line.hasPrefix("## ") || line.hasPrefix("# ") { break }
+        for index in (start + 1)..<lines.count {
+            let line = lines[index]
+            if !inCode[index], line.hasPrefix("## ") || line.hasPrefix("# ") { break }
             if line.trimmingCharacters(in: .whitespaces).hasPrefix("<!-- relaybox") { continue }
             body.append(line)
         }
@@ -137,7 +141,8 @@ public enum FeatureDoc {
         if cut.count > limit {
             cut = String(cut.prefix(limit)).trimmingCharacters(in: .whitespacesAndNewlines) + " …"
         }
-        return cut.components(separatedBy: "\n").map(deepened).joined(separator: "\n")
+        let lines = cut.components(separatedBy: "\n")
+        return zip(lines, DocDraft.inCodeBlock(lines)).map { $1 ? $0 : deepened($0) }.joined(separator: "\n")
     }
 
     /// A heading with one to three `#` as `####` (an excerpt stands below a `###` heading).
@@ -427,22 +432,26 @@ public struct FeatureDraft: Equatable, Sendable {
     /// 100 000 characters. Nil without an overview.
     public static func parse(_ output: String) -> FeatureDraft? {
         let lines = DocDraft.cleanLines(output)
-        guard let start = lines.lastIndex(where: { DocDraft.heading(of: $0).map(isOverview) ?? false }) else { return nil }
+        guard let start = DocDraft.lastHeading(in: lines, where: { DocDraft.heading(of: $0).map(isOverview) ?? false })
+        else { return nil }
         var overview: [String] = []
         var points: [String] = []
         var inPoints = false
-        for line in lines[(start + 1)...] {
-            if !inPoints, let name = DocDraft.heading(of: line), isOpenPoints(name) {
-                inPoints = true
-                continue
-            }
+        let rest = Array(lines[(start + 1)...])
+        for (line, inCode) in zip(rest, DocDraft.inCodeBlock(rest)) {
+            // Relaybox's own lines never count – not even in a code block
             let lead = line.trimmingCharacters(in: .whitespaces)
             if lead.hasPrefix("<!-- relaybox") { continue }
             if ReviewVerdict.parseWorkFolder(line) != nil { continue }
-            if inPoints { points.append(line) } else { overview.append(line) }
+            if !inCode, !inPoints, let name = DocDraft.heading(of: line), isOpenPoints(name) {
+                inPoints = true
+                continue
+            }
+            let kept = inCode ? line : DocDraft.demoted(line)
+            if inPoints { points.append(kept) } else { overview.append(kept) }
         }
         func text(_ lines: [String]) -> String {
-            var t = lines.map(DocDraft.demoted).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            var t = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if t.count > DocDraft.sectionLimit { t = String(t.prefix(DocDraft.sectionLimit)) }
             return t
         }

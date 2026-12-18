@@ -312,6 +312,11 @@ final class FeatureDocTests: XCTestCase {
         XCTAssertNil(FeatureDraft.parse("ORDNER: /x\nNur Text."))
         XCTAssertNil(FeatureDraft.parse("ORDNER: /x\n## Überblick\n\n## Offene Punkte\nx"))
         XCTAssertEqual(FeatureDraft(workFolder: nil, overview: "A", openPoints: "Keine.").part, "A")
+
+        // code blocks stay as they are, a heading in one switches nothing
+        let fenced = try XCTUnwrap(FeatureDraft.parse("## Überblick\nA\n```sh\n# Kommentar\n## Offene Punkte\n```\n## Offene Punkte\nB"))
+        XCTAssertEqual(fenced.overview, "A\n```sh\n# Kommentar\n## Offene Punkte\n```")
+        XCTAssertEqual(fenced.openPoints, "B")
     }
 
     private final class FakeAI: @unchecked Sendable {

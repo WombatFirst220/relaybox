@@ -265,6 +265,55 @@ final class ItemDocTests: XCTestCase {
         XCTAssertEqual(d.workFolder, "/richtig")
     }
 
+    func testCodeBlocksStayAsTheyAre() throws {
+        let answer = """
+        ORDNER: /p
+        ## Ziel
+        Bauen.
+        ## Technische Umsetzung
+        So geht es:
+        ```bash
+        # Abhängigkeiten
+        swift build
+        ## Offene Punkte
+        ```
+        ~~~~yaml
+        # Kommentar
+        ## Ziel
+        ~~~~
+        # Eigene Überschrift
+        ## Offene Punkte
+        Keine.
+        """
+        let d = try XCTUnwrap(DocDraft.parse(answer))
+        XCTAssertEqual(d.goal, "Bauen.")
+        XCTAssertEqual(d.technical, """
+        So geht es:
+        ```bash
+        # Abhängigkeiten
+        swift build
+        ## Offene Punkte
+        ```
+        ~~~~yaml
+        # Kommentar
+        ## Ziel
+        ~~~~
+        ### Eigene Überschrift
+        """)
+        XCTAssertEqual(d.openPoints, "Keine.")
+        // a code block left open: the headings still count
+        let open = try XCTUnwrap(DocDraft.parse("## Ziel\nA\n```\n# B\n## Technische Umsetzung\nC"))
+        XCTAssertEqual(open.goal, "A\n```\n### B")
+        XCTAssertEqual(open.technical, "C")
+        XCTAssertEqual(DocDraft.inCodeBlock(["```", "x", "``` nicht zu", "```", "y", "`` kein Zaun", "```a`b"]),
+                       [true, true, true, true, false, false, false])
+        XCTAssertEqual(DocDraft.inCodeBlock(["```", "a", "~~~", "b", "~~~"]), [false, false, true, true, true])
+        // in the feature documentation the excerpt and its sections leave code blocks alone
+        let doc = "## Ziel\nA\n```\n## Offene Punkte\n# x\n```\n## Offene Punkte\nB"
+        XCTAssertEqual(FeatureDoc.section("Ziel", of: doc), "A\n```\n## Offene Punkte\n# x\n```")
+        XCTAssertEqual(FeatureDoc.excerpt("# a\n```\n# b\n```"), "#### a\n```\n# b\n```")
+    }
+
     func testParseWithoutGoalOrTechnicalGivesNothing() {
         XCTAssertNil(DocDraft.parse("ORDNER: /p\n## Fachliche Beschreibung\nx\n## Technische Umsetzung\ny"))
         XCTAssertNil(DocDraft.parse("ORDNER: /p\n## Ziel\nx\n## Offene Punkte\ny"))
