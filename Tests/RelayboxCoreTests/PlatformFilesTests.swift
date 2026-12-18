@@ -178,7 +178,8 @@ final class PlatformFilesTests: XCTestCase {
             "OneDrive": home.appendingPathComponent("OneDrive").path,  // the folder already found below home: once
             "OneDriveCommercial": firma.path,
         ]
-        let found = PoolMigration.detectSyncFolders(home: home.path, environment: environment, style: .posix)
+        // the paths are this system's own (under Windows with a drive): the rules of this system
+        let found = PoolMigration.detectSyncFolders(home: home.path, environment: environment, style: .current)
         XCTAssertEqual(found.map(\.service), ["OneDrive", "iCloud Drive", "OneDrive"])
         XCTAssertEqual(found.map(\.path), [home.appendingPathComponent("OneDrive").path,
                                            home.appendingPathComponent("iCloudDrive").path, firma.path])
@@ -188,7 +189,7 @@ final class PlatformFilesTests: XCTestCase {
         // variables that are no absolute path or name no folder are no suggestion
         let none = PoolMigration.detectSyncFolders(home: tmp.appendingPathComponent("leer").path,
                                                    environment: ["OneDrive": "relativ", "OneDriveCommercial": tmp.appendingPathComponent("fehlt").path],
-                                                   style: .posix)
+                                                   style: .current)
         XCTAssertEqual(none, [])
     }
 

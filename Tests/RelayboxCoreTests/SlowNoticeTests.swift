@@ -165,10 +165,16 @@ final class SlowNoticeTests: XCTestCase {
     func testWarningForManyFilesOfOneService() {
         let pool = RelayboxPaths.home + "/Library/CloudStorage/OneDrive-Privat/Relaybox-Pool"
         let lines = PoolPresenceNotice.warning(availability: availability(notLocal: 12, service: .oneDrive), poolPath: pool, system: .macOS)
+        // the folder is shown the way this system writes paths
+        #if os(Windows)
+        let folder = "~\\Library\\CloudStorage\\OneDrive-Privat\\Relaybox-Pool"
+        #else
+        let folder = "~/Library/CloudStorage/OneDrive-Privat/Relaybox-Pool"
+        #endif
         XCTAssertEqual(lines, [
             "12 Dateien im Pool liegen nur online (OneDrive) und sind auf diesem Rechner noch nicht geladen.",
             "Relaybox öffnet sie nicht, sonst bliebe rb stehen, bis der Sync-Dienst sie geladen hat.",
-            "Ordner: ~/Library/CloudStorage/OneDrive-Privat/Relaybox-Pool",
+            "Ordner: \(folder)",
             "Im Finder: Rechtsklick auf den Pool-Ordner › „Immer auf diesem Gerät behalten“. Danach den Befehl wiederholen.",
         ])
         XCTAssertEqual(PoolPresenceNotice.short(availability: availability(notLocal: 12, service: .oneDrive)),

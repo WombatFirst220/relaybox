@@ -174,10 +174,14 @@ final class PoolFileTests: XCTestCase {
         PoolFile.lstatOverride = { path in
             path == file.path ? .found(dataless: true, directory: false) : .found(dataless: false, directory: true)
         }
+        // Windows: dort nennt der Anbieter des Sync-Ordners den Dienst (`windowsSyncService`), nach iCloud wird nie
+        // gefragt – ausgenommen; die Windows-Wahl prüfen die Tests mit `WindowsFileQueries`.
+        #if !os(Windows)
         PoolFile.ubiquitousOverride = { _ in true }
         XCTAssertEqual(try PoolFile.presence(of: file, root: root), .onlineOnly(.iCloud))
         PoolFile.ubiquitousOverride = { _ in false }
         XCTAssertEqual(try PoolFile.presence(of: file, root: root), .onlineOnly(.other(name: nil)))
+        #endif
 
         let dropbox = URL(fileURLWithPath: "/Users/anna/Library/CloudStorage/Dropbox/Pool")
         PoolFile.lstatOverride = { path in

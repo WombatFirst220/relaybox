@@ -321,7 +321,13 @@ final class PoolAndSyncTests: XCTestCase {
 
     func testLegacyImportSkipsNamesThatLeaveThePool() throws {
         let old = tmp.appendingPathComponent("old")
-        for path in ["projects/Demo/tasks/t1", "projects/a\\b/tasks/t2", "projects/Demo/tasks/t\\3"] {
+        // names with `\` come from a POSIX pool; under Windows `\` separates folders, so no such name can exist there
+        #if os(Windows)
+        let backslashNames: [String] = []
+        #else
+        let backslashNames = ["projects/a\\b/tasks/t2", "projects/Demo/tasks/t\\3"]
+        #endif
+        for path in ["projects/Demo/tasks/t1"] + backslashNames {
             let dir = old.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try "---\ntitle: T\n---\n".write(to: dir.appendingPathComponent("task.md"), atomically: true, encoding: .utf8)
@@ -331,7 +337,7 @@ final class PoolAndSyncTests: XCTestCase {
         let rep = try LegacyPoolImport.run(from: old.path, into: newPool)
         XCTAssertEqual(rep.projects, 1)
         XCTAssertEqual(rep.items, 1)
-        XCTAssertEqual(Set(rep.skipped), ["../raus", "a\\b", "Demo/t\\3"])
+        XCTAssertEqual(Set(rep.skipped), Set(["../raus"] + (backslashNames.isEmpty ? [] : ["a\\b", "Demo/t\\3"])))
         XCTAssertEqual(newPool.loadProjects().map(\.name), ["Demo"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("raus").path))
     }
@@ -407,6 +413,8 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertNil(TaskPool.looseNumber(in: Data("kein json".utf8)))
     }
 
+    // Windows: POSIX-Pfade im Stil des eigenen Systems – ausgenommen; den Windows-Stil prüfen PathRulesTests.
+    #if !os(Windows)
     func testPortablePathIsRelativeToProjectsFolderOrHome() {
         let home = RelayboxPaths.home
         let dev = home + "/Developer"
@@ -416,6 +424,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(ProjectEntry.portablePath(for: "/opt/src/App", name: "App", projectsDir: dev), "/opt/src/App")
         XCTAssertEqual(ProjectEntry(name: "App", relativePath: "Kunde/App").localPath(projectsDir: dev), dev + "/Kunde/App")
     }
+    #endif
 
     // MARK: organize.json
 
@@ -1149,7 +1158,14 @@ final class PoolAndSyncTests: XCTestCase {
 
         // set but empty or relative (a typo in a script): never the real file – nothing can be read or written
         let usual = RelayboxPaths.configDir.appendingPathComponent("config").path
-        for value in ["", "  ", "relativ/config", "config"] {
+        // Windows: a variable can't be set to "" there – setting it so removes it (`_putenv_s`), the usual file would
+        // count and the test would write into the machine's real configuration
+        #if os(Windows)
+        let unusable = ["  ", "relativ/config", "config"]
+        #else
+        let unusable = ["", "  ", "relativ/config", "config"]
+        #endif
+        for value in unusable {
             env.set("RELAYBOX_CONFIG", value)
             XCTAssertNil(RelayboxConfig.configURL, "„\(value)“")
             XCTAssertNotNil(RelayboxConfig.configVariableProblem, "„\(value)“")
@@ -1244,6 +1260,9 @@ final class PoolAndSyncTests: XCTestCase {
         env.restore()
     }
 
+    // Windows: die Konfiguration liegt dort unter %LOCALAPPDATA%, nicht unter HOME (die Wahl prüft PlatformFilesTests);
+    // nur mit HOME schriebe der Test in die echte Konfiguration des Rechners – ausgenommen.
+    #if !os(Windows)
     func testConfigFollowsHomeVariable() throws {
         let realBefore = realConfigModificationDate()
         let home = tmp.appendingPathComponent("home")
@@ -1263,6 +1282,7 @@ final class PoolAndSyncTests: XCTestCase {
         env.restore()
         XCTAssertEqual(realConfigModificationDate(), realBefore)
     }
+    #endif
 
     func testSetPoolChangesOnlyPoolInTheFileAndNoEnvironmentValues() throws {
         let realBefore = realConfigModificationDate()
@@ -2167,7 +2187,7 @@ final class PoolAndSyncTests: XCTestCase {
 
     private func excludeFile(of dir: URL) throws -> String {
         let path = try git(["rev-parse", "--git-path", "info/exclude"], in: dir)
-        let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : dir.appendingPathComponent(path)
+        let url = PathRules.isAbsolute(path) ? URL(fileURLWithPath: path) : dir.appendingPathComponent(path)
         return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
     }
 
@@ -2948,7 +2968,7 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertThrowsError(try LegacyPoolImport.run(from: old.path, into: newPool)) { error in
             guard case LegacyPoolImport.ImportError.notAllLocal(1, .kDrive) = error else { return XCTFail("\(error)") }
             XCTAssertEqual(error.localizedDescription,
-                           "Übernehmen geht erst, wenn der ganze alte Pool auf diesem Rechner liegt – 1 Datei ist nur online (kDrive Lite Sync).")
+                           "Übernehmen geht erst, wenn der ganze alte Pool auf diesem Rechner liegt – 1 Datei ist nur online (\(PoolPresenceNotice.serviceName(.kDrive))).")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: newPool.rootURL.path))
     }

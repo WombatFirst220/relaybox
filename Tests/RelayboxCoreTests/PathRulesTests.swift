@@ -240,9 +240,16 @@ final class PathRulesTests: XCTestCase {
 
     func testConfigURLIsNilForAVariableThatIsNoAbsolutePath() {
         let home = tmp.path
-        XCTAssertEqual(RelayboxConfig.configURL(environment: ["HOME": home, "RELAYBOX_CONFIG": "/x/config"])?.path, "/x/config")
+        // absolute is what this system calls absolute: under Windows a drive path, elsewhere a path from `/`
+        #if os(Windows)
+        let (absolute, foreign) = ("C:\\x\\config", "/x/config")
+        #else
+        let (absolute, foreign) = ("/x/config", "C:\\config")
+        #endif
+        XCTAssertEqual(RelayboxConfig.configURL(environment: ["HOME": home, "RELAYBOX_CONFIG": absolute])?.path,
+                       URL(fileURLWithPath: absolute).path)
         XCTAssertEqual(RelayboxConfig.configURL(environment: ["HOME": home, "RELAYBOX_CONFIG": "~/c"])?.path, home + "/c")
-        for value in ["", " ", "relativ/config", "C:\\config"] {
+        for value in ["", " ", "relativ/config", foreign] {
             XCTAssertNil(RelayboxConfig.configURL(environment: ["HOME": home, "RELAYBOX_CONFIG": value]), value)
             XCTAssertNotNil(RelayboxConfig.configVariableProblem(environment: ["HOME": home, "RELAYBOX_CONFIG": value]), value)
         }
@@ -277,8 +284,12 @@ final class PathRulesTests: XCTestCase {
         // written by an older Relaybox: readable, and its entry can still change
         try "A:B\t-\n".write(to: tmp.appendingPathComponent("projects.conf"), atomically: true, encoding: .utf8)
         XCTAssertEqual(pool.loadProjects().map(\.name), ["A:B"])
+        // Windows: einen Ordner „A:B“ kann es dort nicht geben (`:` ist im Namen verboten) – ausgenommen; der Eintrag
+        // in der Liste ist oben geprüft.
+        #if !os(Windows)
         _ = try pool.createItem(project: "A:B", title: "Alt")
         XCTAssertEqual(pool.loadItems(project: "A:B").map(\.title), ["Alt"])
+        #endif
         try pool.addProject(ProjectEntry(name: "A:B", remote: "/srv/ab.git"))
         XCTAssertEqual(pool.loadProjects().first?.remote, "/srv/ab.git")
         // reactivating or importing keeps the name it had
