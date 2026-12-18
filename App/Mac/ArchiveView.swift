@@ -116,7 +116,7 @@ struct ArchiveView: View {
                 Button("Im Terminal anmelden") { store.runInTerminal(Self.loginCommand) }
                     .fixedSize()
                     .help("Startet die Anmeldung der GitHub CLI im Terminal")
-            case .githubUnreachable, .other:
+            case .githubUnreachable, .other, .parkHelps:
                 EmptyView()
             }
         }
@@ -135,7 +135,7 @@ struct ArchiveView: View {
         switch problem.kind {
         case .ghMissing, .ghNotLoggedIn:
             return hint.isEmpty ? "Danach „Neu laden“." : "\(hint) Danach „Neu laden“."
-        case .githubUnreachable, .other:
+        case .githubUnreachable, .other, .parkHelps:
             return hint.isEmpty ? nil : hint
         }
     }

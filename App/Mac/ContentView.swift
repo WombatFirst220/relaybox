@@ -266,6 +266,13 @@ struct ContentView: View {
             set: { if !$0 { store.syncReport = nil } }
         )) {
             Button("OK") { store.syncReport = nil }
+            // archiving stopped only because the open branch isn't on GitHub: save it, then archive
+            if let name = store.syncReport?.archiveAfterPark {
+                Button("Stand sichern und archivieren") {
+                    store.syncReport = nil
+                    Task { await store.parkThenArchive(name) }
+                }
+            }
             // „Stand holen“ skipped projects with unsaved changes: save exactly those (then fetch again by hand)
             if let targets = store.syncReport?.parkTargets, !targets.isEmpty {
                 Button("Stand sichern") {

@@ -317,7 +317,8 @@ mit `gh auth login`.
 1. **Erst prüfen:** Gibt es auf diesem Rechner ungesicherte Änderungen (auch in weiteren Arbeitskopien per
    `git worktree`), Zweige oder Änderungen, die nicht auf GitHub liegen (auch nicht per `rb park`), zeigt `origin`
    nicht auf das GitHub-Repo oder hat das Projekt keins, bricht Relaybox ab und sagt, was zu tun ist. Dann ist
-   nichts geändert.
+   nichts geändert. Fehlt nur der gerade offene Zweig auf GitHub, bietet die Mac-App **Stand sichern und
+   archivieren** an: erst sichern, dann wie gewohnt nachfragen.
 2. **GitHub:** Ein öffentliches Repo wird zuerst privat geschaltet, dann archiviert (nur noch lesbar). Ein schon
    archiviertes öffentliches Repo bleibt öffentlich – archivierte Repos lassen sich nicht mehr umschalten.
 3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog, Features und die KIs und
