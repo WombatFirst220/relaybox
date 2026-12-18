@@ -83,7 +83,7 @@ final class ShellTests: XCTestCase {
         let child = try TestEnvironment.testChildPath()
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-fd-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: log) }
-        func openDescriptors() -> Int {
+        @Sendable func openDescriptors() -> Int {
             (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
         }
         let box = CountsBox()
