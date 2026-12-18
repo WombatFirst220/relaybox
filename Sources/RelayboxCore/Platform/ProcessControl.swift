@@ -30,6 +30,18 @@ enum ProcessControl {
         }
     }
 
+    /// The null device as a child's standard input (`Shell.Input.closed`, `runLogged`): the child reads its end at once.
+    /// POSIX: `FileHandle.nullDevice`. Windows: `NUL`, opened here – Foundation's own null device (`run()` opens it as
+    /// a handle the child doesn't inherit) leaves the child without a valid standard input: reading it fails, a Swift
+    /// program stops with a trap (exit code 29, from 0xC000001D). An opened handle is made inheritable by `run()`.
+    static func nullDevice() -> FileHandle {
+        #if os(Windows)
+        return FileHandle(forUpdatingAtPath: "NUL") ?? FileHandle.nullDevice
+        #else
+        return FileHandle.nullDevice
+        #endif
+    }
+
     /// Called right after the child started, before anything waits for it. POSIX: nothing – Foundation already starts
     /// the child in its own process group, which `withInterruptHandling` addresses. Windows: puts the child into a job
     /// object of its own (a helper it started before this moment stays outside – Foundation can't start it paused).

@@ -244,7 +244,7 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(Shell.run(executable: child, arguments: ["eingabe"], timeout: 20, stdin: .data(Data(big.utf8))).stdout,
                        big)
         let closed = Shell.run(executable: child, arguments: ["eingabe"], timeout: 20, stdin: .closed)
-        XCTAssertEqual(closed.exitCode, 0)
+        XCTAssertEqual(closed.exitCode, 0, closed.stderr)
         XCTAssertEqual(closed.stdout, "")
         XCTAssertFalse(closed.timedOut, "the child didn't wait for input")
     }

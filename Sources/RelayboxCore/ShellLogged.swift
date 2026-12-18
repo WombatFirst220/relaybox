@@ -67,7 +67,7 @@ extension Shell {
         }
         let outPipe = Pipe()
         let errPipe = Pipe()
-        p.standardInput = FileHandle.nullDevice
+        p.standardInput = ProcessControl.nullDevice()
         p.standardOutput = outPipe
         p.standardError = errPipe
         let exited = Flag()

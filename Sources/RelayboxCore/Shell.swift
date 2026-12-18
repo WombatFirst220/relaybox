@@ -64,7 +64,7 @@ public enum Shell {
         var inputPipe: Pipe?
         switch stdin {
         case .inherit: break
-        case .closed: p.standardInput = FileHandle.nullDevice
+        case .closed: p.standardInput = ProcessControl.nullDevice()
         case .data:
             let pipe = Pipe()
             p.standardInput = pipe
