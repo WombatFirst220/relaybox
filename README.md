@@ -89,6 +89,13 @@ rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Ä
                                 (Tests nur, wenn die KI dort Befehle ausführen darf – sonst sagt sie es)
                                 Die Prüf-KI muss den Ordner nennen, in dem sie gearbeitet hat; passt er nicht
                                 zum Projekt, zählt die Prüfung nicht.
+rb doku                         Doku des Projekts: was dokumentiert ist, was fehlt oder veraltet ist (ohne KI)
+rb doku <V-Nr|F-Nr> [--neu]     Doku von der Doku-KI schreiben lassen (F-Nr: Überblick des Features;
+                                --neu: auch eine von Hand geänderte Doku ohne Rückfrage neu schreiben)
+rb doku zeigen <V-Nr|F-Nr>      Doku im Terminal anzeigen
+rb doku auffrischen             Feature-Dokus ohne KI auf den Stand ihrer Vorhaben bringen
+rb doku ordner <Ordner>         Ordner der Doku im Projekt (Standard docs; gilt für alle, die am Projekt arbeiten)
+rb doku wann fragen|immer|nie   Was nach bestandener Prüfung geschieht (gilt nur für dich)
 rb design <V-Nr>                UI-Entwurf erstellen (codex, agy oder claude-design)
 rb bild "Beschreibung"          Bild/Asset erstellen (codex, agy oder claude-design)
 rb release [Version]            Neue Fassung veröffentlichen (die KI übernimmt den Ablauf)
@@ -144,10 +151,10 @@ rb reaktivieren <Name|owner/repo>
 
 Optionen:
 -p, --projekt <Name>            Projekt wählen, statt des Ordners, in dem du stehst
---mit <KI>                      KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design, bild, release;
-                                design und bild: codex|agy|claude-design)
+--mit <KI>                      KI für diesen Aufruf (vorschlagen, ausarbeiten, pruefen, design, bild, release,
+                                doku; design und bild: codex|agy|claude-design)
 --modell <Modell>               Modell nur für diesen Aufruf (start, claude|codex|agy|copilot, vorschlagen,
-                                ausarbeiten, pruefen, design, bild, release)
+                                ausarbeiten, pruefen, design, bild, release, doku)
 --entwickelt-mit <KI>           Nur rb pruefen: womit gebaut wurde, falls Relaybox es nicht weiß
 --trotzdem                      Nur rb start und rb claude|codex|agy|copilot: auch starten, wenn jemand
                                 anderes oder der Relaybox-Dienst gerade am Vorhaben baut (sonst fragt rb)
@@ -216,6 +223,38 @@ Prüf-KI „Tests nicht ausgeführt“ in ihr Ergebnis.
 | Antigravity (Gemini, `agy`) | `agy -p <Auftrag>` | `agy --mode plan -p <Auftrag>` |
 | ChatGPT (Codex, `codex`) | nicht belegt – es gilt die Einstellung der CLI | nicht belegt – es gilt die Einstellung der CLI |
 | GitHub Copilot (`copilot`) | prüft nie (siehe Kreuz-Prüfung) | – |
+
+### Doku je Vorhaben und Feature
+
+**Doku je Vorhaben.** Nach bestandener Prüfung bietet `rb` an, die Doku schreiben zu lassen: Ziel, fachliche
+Beschreibung, technische Umsetzung, betroffene Dateien, Prüfergebnisse und offene Punkte – als Datei im Projekt
+(`docs/vorhaben/`), die mit „Stand sichern“ reist. Zu jedem Feature fasst Relaybox die Dokus seiner Vorhaben zusammen
+(`docs/features/`). Wer dokumentiert, legst du wie bei den anderen Rollen fest (`rb antriebe setzen doku <KI>`,
+`rb antriebe modell doku <Modell>`, beides mit `-p <Projekt>` auch nur für ein Projekt) – meist reicht ein kleineres
+Modell. Die Doku-KI liest nur; die Datei schreibt Relaybox.
+
+**Bei einem öffentlichen Repo ist die Doku öffentlich.** Sie wird Teil des Projekts; vor der ersten Doku eines Projekts
+sagt `rb` das einmal. Relaybox schreibt in die Doku keine Namen von Personen oder Rechnern (nur KI, Modell und Datum),
+und die Doku-KI ist gebeten, keine Zugangsdaten, Schlüssel und Namen zu nennen.
+
+- **Wann?** `rb doku wann fragen` (Standard: nach bestandener Prüfung fragt `rb`), `immer` (ohne Rückfrage) oder `nie`
+  (nur mit `rb doku <V-Nr>`) – das gilt nur für dich. `rb doku ordner <Ordner>` legt den Ordner fest; er gilt für alle,
+  die am Projekt arbeiten. Weder `rb` noch die Mac-App schreiben eine Doku von selbst.
+- **Was steht fest, was schreibt die KI?** Kopf, Prüfergebnisse (Prüfer-KI, Modell, Datum, Urteil), Abnahmekriterien
+  und die Liste der betroffenen Dateien setzt Relaybox aus dem Verlauf und aus git zusammen; die KI schreibt Ziel,
+  fachliche Beschreibung, technische Umsetzung und offene Punkte. Ändert die Doku-KI trotzdem etwas im Projekt, schreibt
+  Relaybox keine Doku und sagt, welche Dateien betroffen sind.
+- **Feature-Doku:** Die Übersicht eines Features (Stand, Vorhaben, Ziele, offene Punkte) setzt Relaybox ohne KI
+  zusammen, sobald eine Vorhaben-Doku des Features geschrieben wird; den Überblick darüber schreibt die Doku-KI mit
+  `rb doku F-3`. `rb doku auffrischen` bringt alle Feature-Dokus auf den Stand ihrer Vorhaben. Eine Doku, die du von
+  Hand geändert hast, überschreibt Relaybox nur nach Rückfrage (oder mit `--neu`).
+- **Ansehen:** `rb doku` zeigt, was dokumentiert ist, was fehlt und was veraltet ist (seit der Doku wurde
+  weitergebaut); `rb show <V-Nr>` und das Cockpit (Taste `t`) nennen die Doku eines Vorhabens. In der Mac-App steht im
+  Inspektor eines Vorhabens die Zeile **Doku** (Öffnen, Im Finder zeigen, Schreiben lassen – das läuft sichtbar im
+  Terminal); Ordner und „Nach bestandener Prüfung“ stellst du per Rechtsklick auf ein Projekt › **Doku …** ein.
+- **Copilot** dokumentiert nicht, solange Relaybox ihn nicht auf „nur lesen“ stellen kann. Die Startangaben für den
+  lesenden Lauf (`claude --disallowedTools …`, `codex exec -s read-only`, `agy --mode plan`) stammen aus der Hilfe der
+  KI-Programme und sind noch nicht im echten Lauf belegt.
 
 ### Claude Design – Voraussetzungen
 
@@ -440,6 +479,8 @@ KI-Sitzungen starten in `rb` und der App nur auf Tastendruck – beide bauen nie
 - `~/.local/state/relaybox/backlogs/<Projekt>/` – Kopie des gemeinsamen Backlogs (nur bei Projekten mit gemeinsamem
   Backlog; enthält die Anmelde-Einstellungen des Projekts für git, deshalb nur für dich lesbar).
 - `<Projekt>/.relaybox/backlog.md` – Spiegel des Backlogs für die KI, wird nicht eingecheckt.
+- `<Projekt>/docs/vorhaben/` und `<Projekt>/docs/features/` – die Doku je Vorhaben und Feature (Ordner einstellbar mit
+  `rb doku ordner`); gehört zum Projekt und reist mit „Stand sichern“ bzw. dem nächsten eigenen Commit.
 
 **Auf dem Server des Relaybox-Dienstes** (nur, wenn du ihn betreibst – [docs/dienst.md](docs/dienst.md)):
 
@@ -451,8 +492,9 @@ KI-Sitzungen starten in `rb` und der App nur auf Tastendruck – beide bauen nie
 Den Namen dieses Rechners ändert `rb rechner <Name>` oder die Mac-App unter **Einstellungen › Pool & Rechner**
 (Abschnitt **Dieser Rechner**). Den Projekte-Ordner ändert `rb pool projekte <Ordner>`.
 
-**Im Pool (für alle Rechner):** `projects.conf` (Projektliste), `organize.json` (Kategorien, KI-Rollen),
-`projects/<Name>/tasks`, `projects/<Name>/features` und `projects/<Name>/attachments`, `inbox/` (mit
+**Im Pool (für alle Rechner):** `projects.conf` (Projektliste), `organize.json` (Kategorien, KI-Rollen, wann `rb`
+die Doku schreibt), `projects/<Name>/tasks`, `projects/<Name>/features` und `projects/<Name>/attachments`,
+`projects/<Name>/doku.json` (Doku-Ordner des Projekts; bei gemeinsamem Backlog auf dessen Zweig), `inbox/` (mit
 `inbox/attachments/`), `archive/`; mit dem Relaybox-Dienst zusätzlich `projects/<Name>/dienst.json` (ob und womit ein
 Dienst im Projekt bauen darf), `projects/<Name>/dienst-laeufe/` (laufende Bauten) und `dienst/<Dienst>/status.json`
 (Lebenszeichen des Dienstes). Diese Dateien schreibt nur Relaybox. Nach einem Pool-Umzug liegt im alten Ordner
