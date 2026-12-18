@@ -1369,8 +1369,17 @@ final class RelayboxStore {
         case .success(let plan):
             archivePlan = plan
         case .failure(let e):
-            syncReport = SyncReport(title: "„\(name)“ lässt sich noch nicht archivieren", lines: [e.appText, e.appHint].filter { !$0.isEmpty })
+            syncReport = SyncReport(title: "„\(name)“ lässt sich noch nicht archivieren", lines: [e.appText, e.appHint].filter { !$0.isEmpty },
+                                    archiveAfterPark: e.kind == .parkHelps ? name : nil)
         }
+    }
+
+    /// „Stand sichern und archivieren“: saves the project's state (to GitHub), then checks again – the confirmation
+    /// comes as usual. Did saving fail, its report stays and nothing is archived.
+    func parkThenArchive(_ name: String) async {
+        await parkProjects(projectName: name)
+        guard syncReport == nil else { return }
+        await prepareArchive(named: name)
     }
 
     func performArchive(_ plan: ArchivePlan) async {
@@ -1640,6 +1649,9 @@ final class RelayboxStore {
         var lines: [String]
         /// Projects „Stand holen“ skipped because of unsaved changes: the alert offers „Stand sichern“ for them.
         var parkTargets: [String] = []
+        /// Archiving stopped only because the open branch isn't on GitHub yet: the alert offers „Stand sichern und
+        /// archivieren“ for this project.
+        var archiveAfterPark: String?
     }
 
     var syncReport: SyncReport?

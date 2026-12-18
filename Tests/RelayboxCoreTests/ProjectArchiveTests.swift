@@ -322,6 +322,20 @@ final class ProjectArchiveTests: XCTestCase {
         try git(["stash", "drop", "-q"], in: dir)
         XCTAssertNil(check())
 
+        // „Stand sichern“ helps (the app offers „Stand sichern und archivieren“) only when the open branch is all that
+        // is missing: uncommitted changes, or unpushed commits on the open branch – not on another branch
+        try "w".write(to: dir.appendingPathComponent("offen.txt"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(check()?.kind, .parkHelps)
+        try git(["add", "-A"], in: dir)
+        try git(["commit", "-qm", "offen"], in: dir)
+        XCTAssertEqual(check()?.kind, .parkHelps, check()?.message ?? "")
+        try git(["switch", "-q", "main"], in: dir)
+        XCTAssertNotNil(check())
+        XCTAssertEqual(check()?.kind, .other, "the unpushed branch isn't the open one: „Stand sichern“ wouldn't save it")
+        try git(["switch", "-q", "feature/x"], in: dir)
+        try git(["push", "-q"], in: dir)
+        XCTAssertNil(check())
+
         // a folder pointing to another GitHub repository
         try git(["remote", "set-url", "origin", "https://github.com/acme/fork.git"], in: dir)
         XCTAssertTrue(ProjectArchive.localSafetyProblem(folder: dir.path, name: "Demo", slug: slug, fetch: false)?.message.contains("acme/fork") == true)

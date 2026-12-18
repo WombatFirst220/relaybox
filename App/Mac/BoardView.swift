@@ -12,6 +12,8 @@ struct BoardView: View {
     /// Stages folded in the list view (raw values, comma-separated) – „Fertig“ starts folded.
     @AppStorage("listCollapsedStages") private var collapsedStages = "done"
     @State private var selectedIDs: Set<String> = []
+    /// The card whose mark box was clicked last – the start of a range for a shift-click.
+    @State private var markAnchorID: String?
     @State private var creatingKind: CreateKind?
     @State private var showSyncPopover = false
     /// „Bild erzeugen …“ from the menu „Aktionen“ is open.
@@ -125,7 +127,7 @@ struct BoardView: View {
                         let items = filteredItems.filter { $0.stage == stage }
                         Section {
                             if !isCollapsed(stage) {
-                                ForEach(items) { item in itemRow(item) }
+                                ForEach(items) { item in itemRow(item, column: items.map(\.id)) }
                                 if items.isEmpty {
                                     // as in the empty column – instead of a blank gap under „Bauen (0)“
                                     Text(emptyColumnText(stage))
@@ -133,7 +135,7 @@ struct BoardView: View {
                                 }
                             }
                         } header: {
-                            stageHeader(stage, count: items.count)
+                            stageHeader(stage, count: items.count, ids: items.map(\.id))
                         }
                     }
                 }
@@ -147,8 +149,7 @@ struct BoardView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
-        // the list has no mark boxes: marks from the columns would act unseen there
-        .onChange(of: layout.wrappedValue) { selectedIDs.removeAll() }
+        // marks stay when switching between columns and list: both show the mark boxes
         // an item deleted or moved meanwhile (here or by `rb`) is no longer marked
         .onChange(of: store.items(of: project.name).map(\.id)) { _, ids in selectedIDs.formIntersection(ids) }
         // „Neue Idee“ ⌘N / „Neuer Bug“ ⇧⌘N and „Filtern …“ ⌘F from the menu
@@ -551,6 +552,7 @@ struct BoardView: View {
         let list = filteredItems.filter { $0.stage == stage }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
+                if !list.isEmpty { markAllBox(stage, ids: list.map(\.id)) }
                 Circle().fill(color).frame(width: 8, height: 8)
                 Text(stage.label.uppercased()).font(.caption.weight(.bold)).foregroundStyle(.secondary)
                     .lineLimit(1).fixedSize()
@@ -575,7 +577,7 @@ struct BoardView: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(list) { item in
-                        itemCard(item, accent: color)
+                        itemCard(item, accent: color, column: list.map(\.id))
                     }
                 }
                 .padding(.bottom, 8)
@@ -589,7 +591,7 @@ struct BoardView: View {
 
     /// A card: the whole card is one button that opens the details (Tab + Space/Return, VoiceOver, click). Its texts
     /// are drawn above it but let clicks through; the mark box and the two AI buttons stay buttons of their own.
-    private func itemCard(_ item: WorkItem, accent: Color) -> some View {
+    private func itemCard(_ item: WorkItem, accent: Color, column: [String]) -> some View {
         let isInspected = store.inspectedItemID == item.id
         let isMarked = selectedIDs.contains(item.id)
         let pill = TintedPill(text: item.tag, color: item.isBug ? .red : accent,
@@ -600,14 +602,14 @@ struct BoardView: View {
             // open) it moves below the number and gets the whole card width – instead of „Luft-druck…“.
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    markBox(item, isMarked: isMarked)
+                    markBox(item, isMarked: isMarked, column: column)
                     pill
                     title.lineLimit(2)
                         .frame(minWidth: 110, idealWidth: 110, maxWidth: .infinity, alignment: .leading)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        markBox(item, isMarked: isMarked)
+                        markBox(item, isMarked: isMarked, column: column)
                         pill
                         Spacer(minLength: 0)
                     }
@@ -664,10 +666,14 @@ struct BoardView: View {
         }
     }
 
-    /// The mark box of a card: marks it for „Fertig“ or „Löschen“.
-    private func markBox(_ item: WorkItem, isMarked: Bool) -> some View {
+    /// The mark box of a card: marks it for „Fertig“ or „Löschen“. With the shift key held, everything in the column
+    /// between the last clicked card and this one gets the same mark.
+    private func markBox(_ item: WorkItem, isMarked: Bool, column: [String]) -> some View {
         Button {
-            if isMarked { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
+            if NSEvent.modifierFlags.contains(.shift) {
+                selectedIDs = BatchMarks.shiftClick(anchor: markAnchorID, target: item.id, in: column, marked: selectedIDs)
+            } else if isMarked { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
+            markAnchorID = item.id
         } label: {
             Image(systemName: isMarked ? "checkmark.square.fill" : "square")
                 .font(.caption)
@@ -676,7 +682,27 @@ struct BoardView: View {
         .buttonStyle(.borderless)
         .accessibilityLabel("\(item.tag) markieren")
         .accessibilityValue(isMarked ? "markiert" : "nicht markiert")
-        .help("Für „Fertig“ oder „Löschen“ markieren")
+        .help("Für „Fertig“ oder „Löschen“ markieren – mit gedrückter Umschalttaste alle bis hierher")
+    }
+
+    /// The box in a column's head: marks every card the column shows (filter included) – or, are all of them marked
+    /// already, unmarks them. Half filled when only some are marked.
+    private func markAllBox(_ stage: Stage, ids: [String]) -> some View {
+        let state = BatchMarks.state(of: ids, marked: selectedIDs)
+        let symbol = switch state { case .none: "square"; case .some: "minus.square.fill"; case .all: "checkmark.square.fill" }
+        let value = switch state { case .none: "keins markiert"; case .some: "einige markiert"; case .all: "alle markiert" }
+        return Button {
+            selectedIDs = BatchMarks.toggleAll(ids, in: selectedIDs)
+            markAnchorID = nil
+        } label: {
+            Image(systemName: symbol)
+                .font(.caption)
+                .foregroundStyle(state == .none ? Color.secondary : Color.accentColor)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Alle in „\(stage.label)“ markieren")
+        .accessibilityValue(value)
+        .help(state == .all ? "Markierung in „\(stage.label)“ aufheben" : "Alle \(ids.count) in „\(stage.label)“ markieren – für „Fertig“ oder „Löschen“")
     }
 
     /// What VoiceOver says for a card, e.g. „V-1, Regenmenge pro Stunde anzeigen, Bauen, Ungeprüft, 1 von 2
@@ -727,8 +753,9 @@ struct BoardView: View {
         }
     }
 
-    private func itemRow(_ item: WorkItem) -> some View {
+    private func itemRow(_ item: WorkItem, column: [String]) -> some View {
         HStack(spacing: 10) {
+            markBox(item, isMarked: selectedIDs.contains(item.id), column: column)
             // fixed width: the titles start in one line, from V-1 to V-100
             ItemTagText(item: item)
                 .frame(width: 48, alignment: .leading)
@@ -753,7 +780,15 @@ struct BoardView: View {
     }
 
     /// A section header of the list view: „Bauen (3)“ with an arrow, a click folds or unfolds the section.
-    private func stageHeader(_ stage: Stage, count: Int) -> some View {
+    private func stageHeader(_ stage: Stage, count: Int, ids: [String]) -> some View {
+        HStack(spacing: 6) {
+            // an empty section keeps the box's room: all headers start in one line
+            if ids.isEmpty { Image(systemName: "square").font(.caption).hidden() } else { markAllBox(stage, ids: ids) }
+            stageFoldButton(stage, count: count)
+        }
+    }
+
+    private func stageFoldButton(_ stage: Stage, count: Int) -> some View {
         let collapsed = isCollapsed(stage)
         return Button { toggleCollapsed(stage) } label: {
             HStack(spacing: 6) {

@@ -201,8 +201,10 @@ struct RBMain {
             return WorkflowCommands.criterionCommand(ctx: ctx, project: active, ref: ref, args: Array(pos.dropFirst()))
 
         case "fertig", "done":
-            guard let ref = CLIArguments.positionals(sub).first else { return usageError(cmd) }
-            return WorkflowCommands.markDone(ctx: ctx, project: active, ref: ref)
+            // several at once: rb fertig V-3 V-4 V-7 – each on its own, the worst exit code counts
+            let refs = CLIArguments.positionals(sub)
+            guard !refs.isEmpty else { return usageError(cmd) }
+            return refs.map { WorkflowCommands.markDone(ctx: ctx, project: active, ref: $0) }.max() ?? 0
 
         case "claude", "codex", "agy", "antigravity", "copilot", "start":
             guard let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }

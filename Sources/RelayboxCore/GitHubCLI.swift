@@ -437,6 +437,9 @@ public struct ArchiveError: LocalizedError, Equatable, Sendable {
     /// What the app can offer: a guide for a missing `gh`, the login in the Terminal, or nothing to click.
     public enum Kind: Sendable, Equatable {
         case other, ghMissing, ghNotLoggedIn, githubUnreachable
+        /// Only work in the open branch is missing on GitHub: „Stand sichern“ would bring it there (the app offers
+        /// „Stand sichern und archivieren“).
+        case parkHelps
     }
 
     public let message: String

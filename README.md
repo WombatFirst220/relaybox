@@ -78,7 +78,7 @@ rb ideen [--alle]               Offene Vorhaben des Projekts (--alle: alle Proje
 rb neu "Titel" [-d "Text"]      Neue Idee anlegen (Bug: rb bug "Titel")
 rb show <V-Nr>                  Beschreibung, Kriterien, Anhänge & Prüfergebnis anzeigen
 rb kriterium <V-Nr> […]         Abnahmekriterien zeigen, anlegen (neu), abhaken (ab), entfernen
-rb fertig <V-Nr>                Vorhaben als Fertig markieren
+rb fertig <V-Nr> […]            Vorhaben als Fertig markieren (auch mehrere: rb fertig V-3 V-4)
 rb zuordnen <V-Nr> <Projekt>    Idee aus dem Eingang einem Projekt geben
 
 rb start [V-Nr|"Auftrag"]       KI auswählen und im Projektordner starten
@@ -317,7 +317,8 @@ mit `gh auth login`.
 1. **Erst prüfen:** Gibt es auf diesem Rechner ungesicherte Änderungen (auch in weiteren Arbeitskopien per
    `git worktree`), Zweige oder Änderungen, die nicht auf GitHub liegen (auch nicht per `rb park`), zeigt `origin`
    nicht auf das GitHub-Repo oder hat das Projekt keins, bricht Relaybox ab und sagt, was zu tun ist. Dann ist
-   nichts geändert.
+   nichts geändert. Fehlt nur der gerade offene Zweig auf GitHub, bietet die Mac-App **Stand sichern und
+   archivieren** an: erst sichern, dann wie gewohnt nachfragen.
 2. **GitHub:** Ein öffentliches Repo wird zuerst privat geschaltet, dann archiviert (nur noch lesbar). Ein schon
    archiviertes öffentliches Repo bleibt öffentlich – archivierte Repos lassen sich nicht mehr umschalten.
 3. **Relaybox:** Das Projekt verschwindet aus der Projektliste und seiner Kategorie; Backlog, Features und die KIs und
@@ -461,11 +462,14 @@ R              Neue Fassung             r            Anzeige neu laden
 /              Filtern                  :            rb-Befehl eingeben (z. B. :archiv)
 ?              Alle Tasten              q            Beenden
 b              Zum Bauen freigeben / Freigabe zurücknehmen (Relaybox-Dienst)
+*              Ganze Gruppe markieren (nochmal: aufheben) – danach f oder x für alle markierten
 Esc            Zurück: Filter leeren, Markierung aufheben, zur Projektspalte (beendet nie)
 In den Details: e Bearbeiten · c Kriterium · g Bild aus der Zwischenablage · f Fertig · x Löschen
                 Leertaste Abhaken · - Kriterium entfernen
 In der KI-Auswahl: m Modell nur für diese Sitzung (dort ↑/↓: Vorschläge) · f als Bau-KI dieses Projekts merken
 ```
+
+**Mehrere Vorhaben auf einmal:** Im Cockpit markiert die Leertaste ein Vorhaben und `*` die ganze Gruppe; danach gelten `f` (Fertig) und `x` (Löschen) für alle markierten. In der Mac-App hat jede Karte und jede Zeile ein Kästchen, das Kästchen im Kopf einer Spalte (in der Liste: eines Abschnitts) markiert alle, die sie gerade zeigt – mit gedrückter Umschalttaste markiert ein Klick alle bis zum zuletzt angeklickten. Oben erscheinen dann „Fertig“ und „Löschen“. Gelöschte Vorhaben lassen sich wiederherstellen.
 
 In der Liste: `[freigegeben]` – für den Relaybox-Dienst zum Bauen freigegeben, `[Dienst baut]` – der Dienst baut gerade
 daran, `[Dienst: Fehler]` – sein Lauf ist fehlgeschlagen. `b` gibt nur frei oder nimmt zurück; erlaubt das Projekt

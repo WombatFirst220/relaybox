@@ -30,7 +30,7 @@ public enum CLIHelp {
         rb show <V-Nr>                 Beschreibung, Kriterien, Anhänge & Prüfergebnis anzeigen
         rb kriterium <V-Nr> […]        Abnahmekriterien zeigen, anlegen (neu), abhaken (ab)
                                        und entfernen
-        rb fertig <V-Nr>               Vorhaben als Fertig markieren
+        rb fertig <V-Nr> […]           Vorhaben als Fertig markieren (auch mehrere)
         rb zuordnen <V-Nr> <Projekt>   Idee aus dem Eingang einem Projekt geben
 
       KI-ARBEIT & QUALITÄT

@@ -334,6 +334,14 @@ final class RelayboxTUI {
                 } else if activePane == .projects {
                     sayChooseItemFirst()
                 }
+            case .char("*"):
+                if activePane == .items, let group = groupAtSelection(), !group.ids.isEmpty {
+                    let all = BatchMarks.state(of: group.ids, marked: markedItemIDs) == .all
+                    markedItemIDs = BatchMarks.toggleAll(group.ids, in: markedItemIDs)
+                    say(.hint, all ? "Markierung in „\(group.title)“ aufgehoben." : "Alle \(group.ids.count) in „\(group.title)“ markiert.")
+                } else if activePane == .projects {
+                    sayChooseItemFirst()
+                }
             case .enter:
                 if activePane == .projects, case .header(let n, _, _) = selectedProjectRow {
                     if collapsedCategories.contains(n) { collapsedCategories.remove(n) } else { collapsedCategories.insert(n) }
@@ -1281,9 +1289,26 @@ final class RelayboxTUI {
         return rows
     }
 
+    /// The items the list shows, with the filter applied (collapsed groups included).
+    private func listedItems() -> [WorkItem] {
+        let q = (activePane == .items ? filterText : "").lowercased()
+        return q.isEmpty ? items : items.filter { "\($0.tag) \($0.title) \($0.details)".lowercased().contains(q) }
+    }
+
+    /// `*`: the group of the selected row (its header or one of its items) – all its listed items, also when folded.
+    private func groupAtSelection() -> (title: String, ids: [String])? {
+        let stage: Stage
+        switch selectedItemRow {
+        case .header(let k, _, _, _, _)?: stage = k == "build" ? .build : (k == "ideas" ? .ideas : .done)
+        case .item(let it)?: stage = it.stage
+        default: return nil
+        }
+        return (stage.label, listedItems().filter { $0.stage == stage }.map(\.id))
+    }
+
     private func itemRows() -> [ItemRow] {
         let q = (activePane == .items ? filterText : "").lowercased()
-        let f = q.isEmpty ? items : items.filter { "\($0.tag) \($0.title) \($0.details)".lowercased().contains(q) }
+        let f = listedItems()
         let groups: [(String, String, [WorkItem], String)] = [
             ("build", "BAUEN", f.filter { $0.stage == .build }, pal.warn),
             ("ideas", "IDEEN", f.filter { $0.stage == .ideas }, pal.cyan),
@@ -1719,6 +1744,7 @@ final class RelayboxTUI {
         "  g  G           Anfang / Ende der Liste (auch Pos1 / Ende)",
         "  Tab  ← →       Spalte wechseln, Gruppe auf-/zuklappen",
         "  Leertaste      Gruppe auf-/zuklappen · Vorhaben markieren",
+        "  *              Ganze Gruppe markieren (nochmal: aufheben)",
         "  /              Liste filtern",
         "  Esc            Zurück (Filter, Markierung, Spalte)",
         "Vorhaben",

@@ -1147,8 +1147,8 @@ public struct ProjectArchive: Sendable {
         private static func changes(_ n: Int) -> String { n == 1 ? "1 Änderung" : "\(n) Änderungen" }
 
         /// Hints for work that isn't on GitHub yet – or, when the repository is read-only there already, the way out.
-        private func advise(_ message: String, cli: String, app: String) -> ArchiveError {
-            guard repoIsArchived else { return ArchiveError(message, hint: cli, appHint: app) }
+        private func advise(_ message: String, cli: String, app: String, parkHelps: Bool = false) -> ArchiveError {
+            guard repoIsArchived else { return ArchiveError(message, hint: cli, appHint: app, kind: parkHelps ? .parkHelps : .other) }
             return ArchiveError(
                 message,
                 hint: "Das Repo ist auf GitHub schon archiviert und nimmt nichts mehr an: erst wieder aktivieren (rb reaktivieren \(name)), sichern, dann nochmal archivieren – oder den Ordner selbst beiseitelegen.",
@@ -1175,7 +1175,8 @@ public struct ProjectArchive: Sendable {
                 return advise(
                     "„\(name)“ hat auf diesem Rechner \(dirty == 1 ? "1 ungesicherte Änderung" : "\(dirty) ungesicherte Änderungen").",
                     cli: "Erst „Stand sichern“ (rb park \(name)), dann nochmal archivieren.",
-                    app: "Erst „Stand sichern“, dann nochmal archivieren."
+                    app: "Erst „Stand sichern“, dann nochmal archivieren.",
+                    parkHelps: true
                 )
             }
             if GitSync.runGit(["rev-parse", "--verify", "--quiet", "refs/stash"], cwd: folder).ok {
@@ -1189,6 +1190,9 @@ public struct ProjectArchive: Sendable {
 
             var unpushed: [String] = []
             var localOnly: [String] = []
+            var unpushedBranches: [String] = []
+            let current = GitSync.runGit(["symbolic-ref", "--short", "-q", "HEAD"], cwd: folder)
+            let currentBranch = current.ok ? current.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil
             let branches = try git(["for-each-ref", "--format=%(refname)%09%(refname:short)%09%(upstream:short)", "refs/heads"])
             for line in branches.split(separator: "\n") {
                 let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
@@ -1196,7 +1200,7 @@ public struct ProjectArchive: Sendable {
                 let n = try missing(cols[0])
                 guard n > 0 else { continue }
                 let label = "„\(cols[1])“ (\(Self.changes(n)))"
-                if cols.count >= 3, !cols[2].isEmpty { unpushed.append(label) } else { localOnly.append(label) }
+                if cols.count >= 3, !cols[2].isEmpty { unpushed.append(label); unpushedBranches.append(cols[1]) } else { localOnly.append(label) }
             }
             if !GitSync.runGit(["symbolic-ref", "-q", "HEAD"], cwd: folder).ok {
                 let n = try missing("HEAD")
@@ -1212,7 +1216,9 @@ public struct ProjectArchive: Sendable {
                 return advise(
                     "In „\(name)“ liegen Änderungen, die noch nicht auf GitHub sind: Zweig \(unpushed.joined(separator: ", Zweig ")).",
                     cli: "Erst hochladen (git push) oder „Stand sichern“ (rb park \(name) – sichert nur den gerade offenen Zweig, also vorher hinwechseln), dann nochmal archivieren.",
-                    app: "Erst auf GitHub hochladen oder „Stand sichern“ (sichert nur den gerade offenen Zweig), dann nochmal archivieren."
+                    app: "Erst auf GitHub hochladen oder „Stand sichern“ (sichert nur den gerade offenen Zweig), dann nochmal archivieren.",
+                    // „Stand sichern“ brings exactly the open branch to GitHub: enough when it is the only one missing
+                    parkHelps: localOnly.isEmpty && currentBranch != nil && unpushedBranches == [currentBranch!]
                 )
             }
             if !localOnly.isEmpty {
