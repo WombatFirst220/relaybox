@@ -14,6 +14,8 @@ struct ContentView: View {
     @State private var projectToRemove: ProjectEntry?
     /// The project whose sheet „KI und Modelle für dieses Projekt …“ is open (nil: none).
     @State private var drivesSheetProject: String?
+    /// The project whose sheet „Doku …“ is open.
+    @State private var docsSheetProject: String?
 
     private var collapsedSet: Set<String> {
         Set(collapsedRaw.split(separator: "\n").map(String.init))
@@ -320,6 +322,9 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { drivesSheetProject != nil }, set: { if !$0 { drivesSheetProject = nil } })) {
             if let project = drivesSheetProject { ProjectDrivesSheet(project: project) }
         }
+        .sheet(isPresented: Binding(get: { docsSheetProject != nil }, set: { if !$0 { docsSheetProject = nil } })) {
+            if let project = docsSheetProject { ProjectDocsSheet(project: project) }
+        }
         #if DEBUG
         // a Debug start value (`DebugStart`) opens the settings once, without a click – the values are there once
         // the pool is read
@@ -337,6 +342,10 @@ struct ContentView: View {
             if let name = store.debugProjectDrives {
                 store.debugProjectDrives = nil
                 drivesSheetProject = name
+            }
+            if let name = store.debugDocSheet {
+                store.debugDocSheet = nil
+                docsSheetProject = name
             }
         }
         #endif
@@ -531,6 +540,8 @@ struct ContentView: View {
             }
             .help(ownDrives ? "Dieses Projekt nutzt eigene KIs oder Modelle"
                             : "KI und Modell je Rolle nur für dieses Projekt anders einstellen")
+            Button("Doku …") { docsSheetProject = project.name }
+                .help("Wo die Doku im Projekt liegt und was nach bestandener Prüfung geschieht")
             Menu("Backlog") {
                 Toggle("Privat (nur meine Rechner)", isOn: Binding(
                     get: { !shared },

@@ -288,4 +288,37 @@ final class DocOverviewTests: XCTestCase {
         XCTAssertFalse(DocItemState.notHere(path: path, date: start).canShow)
         XCTAssertFalse(DocItemState.missing.canShow)
     }
+
+    // MARK: The words of the Mac app (RF-96)
+
+    func testAppWordsForEachState() {
+        let day = Date(timeIntervalSince1970: 1_797_408_000) // 16.12.2026, 08:00 UTC
+        let path = "docs/vorhaben/V-12-messwerte-als-diagramm.md"
+        XCTAssertEqual(DocAppText.state(.written(path: path, date: day), timeZone: utc), "Geschrieben am 16.12.2026")
+        XCTAssertEqual(DocAppText.state(.outdated(path: path, date: day), timeZone: utc), "Veraltet – seitdem wurde weitergebaut")
+        XCTAssertEqual(DocAppText.state(.missing, timeZone: utc), "Noch keine")
+        XCTAssertEqual(DocAppText.state(.notHere(path: path, date: day), timeZone: utc),
+                       "Am 16.12.2026 auf einem anderen Rechner geschrieben – hier noch nicht da (erst „Stand holen“)")
+        XCTAssertEqual(DocAppText.writeButton(.written(path: path, date: day)), "Neu schreiben lassen")
+        XCTAssertEqual(DocAppText.writeButton(.outdated(path: path, date: day)), "Neu schreiben lassen")
+        XCTAssertEqual(DocAppText.writeButton(.missing), "Schreiben lassen")
+        XCTAssertEqual(DocAppText.writeButton(.notHere(path: path, date: day)), "Schreiben lassen")
+        // stands out only for an item that is done or reviewed and lacks a current documentation
+        XCTAssertTrue(DocAppText.writeStandsOut(.missing, documentable: true))
+        XCTAssertTrue(DocAppText.writeStandsOut(.outdated(path: path, date: day), documentable: true))
+        XCTAssertFalse(DocAppText.writeStandsOut(.written(path: path, date: day), documentable: true))
+        XCTAssertFalse(DocAppText.writeStandsOut(.missing, documentable: false))
+        XCTAssertEqual(DocSettings.When.allCases.map(DocAppText.whenChoice), ["Fragen", "Immer schreiben", "Nicht von selbst"])
+        XCTAssertEqual(DocAppText.sheetTitle(project: "wetterstation"), "Doku von „wetterstation“")
+        XCTAssertEqual(DocAppText.savedFolder(folder: "doku", oldFolderWithDocs: nil), "Gespeichert: Die Doku liegt unter doku/.")
+        XCTAssertEqual(DocAppText.savedFolder(folder: "doku", oldFolderWithDocs: "docs"),
+                       "Gespeichert: Die Doku liegt unter doku/. Die vorhandenen Dokus bleiben unter docs/ – verschiebe sie bei Bedarf selbst; Relaybox findet sie dort nicht mehr.")
+        // the app's words never name an `rb` command
+        let texts = [DocAppText.sheetNote, DocAppText.storedFolderInvalid, DocAppText.storedFolderInvalidHere, DocAppText.cannotOpen, DocAppText.overviewHelp,
+                     DocAppText.noFeatureDoc(tag: "F-3"), DocAppText.writeHelp(tag: "V-12", documentable: true),
+                     DocAppText.writeHelp(tag: "V-12", documentable: false), DocAppText.settingsUnreadable("kein gültiges JSON.")]
+        for text in texts { XCTAssertFalse(text.contains("rb "), text) }
+        XCTAssertEqual(DocAppText.settingsUnreadable("kein gültiges JSON."),
+                       "Die Doku-Einstellung des Projekts ist gerade nicht lesbar (kein gültiges JSON) – es wird nichts gespeichert.")
+    }
 }

@@ -24,7 +24,8 @@ import RelayboxCore
 ///   `backlog-dazulegen:<Projekt>` („… hat schon ein gemeinsames Backlog“ with 37 items on the server) |
 ///   `backlog-privat:<Projekt>` („wieder privat führen?“; greyed out with `RELAYBOX_DEBUG_BACKLOG=wartet:<n>`) |
 ///   `backlog-neu-verbinden:<Projekt>` – the sheets of the shared backlog without asking a server (the numbers of
-///   the server are made up; clicking in them acts on the test pool for real)
+///   the server are made up; clicking in them acts on the test pool for real) |
+///   `doku:<Projekt>` – the sheet „Doku …“ of the project (a change in it acts on the test pool for real)
 /// - `RELAYBOX_DEBUG_BACKLOG` = `gemeinsam` | `wartet:<n>` | `offline` | `angeboten`, optionally `…@<Projekt>` – the
 ///   selected project (else the first) shows as a shared backlog, with its first n items waiting (`wartet`), as a
 ///   server that didn't answer (`offline`: one item waits and the toast says so), or as a private project whose
@@ -34,6 +35,9 @@ import RelayboxCore
 ///   about „bauserver“): `bereit` – alive, the first open item released; `baut` – it builds the first item in „Bauen“
 ///   (else the first open one); `fehler` – the first open item failed; `still` – its last sign of life is two hours
 ///   old (the hint at the project). Only the marks: nothing is written; clicking acts on the test pool for real
+/// - `RELAYBOX_DEBUG_DOKU` = `geschrieben` | `veraltet` | `fehlt` – the line „Doku“ in the inspector shows every item's
+///   documentation in this state (written two days ago, outdated, missing), whatever lies in the project folder. Only
+///   what is shown: nothing is written; „Öffnen“ then finds no file
 /// - `RELAYBOX_DEBUG_KLICK` = comma list of clicks:
 ///   - `rb-installieren` – opens the settings (tab „ki“) and clicks „rb … installieren“ there
 ///     (writes `$HOME/.local/bin/rb`: only with a scratch `HOME` – with the account's real home nothing is clicked)
@@ -149,6 +153,13 @@ enum DebugStart {
                 if let first = store.projects.first { store.debugProjectDrives = first.name }
                 else { report("RELAYBOX_DEBUG_MODELLE=projekt: kein Projekt im Pool") }
             default: report("RELAYBOX_DEBUG_MODELLE: „\(models)“ – erwartet 1 oder projekt")
+            }
+        }
+
+        if let doc = value("RELAYBOX_DEBUG_DOKU") {
+            switch doc.lowercased() {
+            case "geschrieben", "veraltet", "fehlt": debugDoc = doc.lowercased()
+            default: report("RELAYBOX_DEBUG_DOKU: „\(doc)“ – erwartet geschrieben, veraltet oder fehlt")
             }
         }
 
@@ -462,6 +473,14 @@ enum DebugStart {
                 // the question „… wieder aktivieren?“ of this archive entry (name or owner/repo), in the Archiv
                 store.selectedProjectName = RelayboxStore.archiveSelection
                 store.debugReactivate = String(sheet.dropFirst("reaktivieren:".count))
+            } else if sheet.lowercased().hasPrefix("doku:") {
+                let name = String(sheet.dropFirst("doku:".count))
+                if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
+                    store.selectedProjectName = hit.name
+                    store.debugDocSheet = hit.name
+                } else {
+                    report("RELAYBOX_DEBUG_BLATT: kein Projekt „\(name)“")
+                }
             } else if sheet.lowercased().hasPrefix("entfernen:") {
                 let name = String(sheet.dropFirst("entfernen:".count))
                 if let hit = store.projects.first(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -478,7 +497,7 @@ enum DebugStart {
                 case "neue-kategorie": store.debugOpenNewCategory = true
                 case "einstellungen-pool": store.debugSettingsTab = "pool"
                 case "stand-holen": Task { await store.syncProjects() }
-                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, bild:<Projekt>, reaktivieren:<Name>, entfernen:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
+                default: report("RELAYBOX_DEBUG_BLATT: „\(sheet)“ – erwartet archivieren:<Projekt>, bild:<Projekt>, reaktivieren:<Name>, entfernen:<Projekt>, doku:<Projekt>, neue-idee, neues-feature:<Projekt>, neue-kategorie, einstellungen-ki, einstellungen-pool oder stand-holen")
                 }
             }
         }
@@ -540,6 +559,23 @@ enum DebugStart {
             report("RELAYBOX_DEBUG_BACKLOG: „\(mode)“ – erwartet gemeinsam, wartet:<Anzahl>, offline oder angeboten")
             debugBacklog = nil
         }
+    }
+
+    /// `RELAYBOX_DEBUG_DOKU`: the state every item's documentation shows (nil: as it really is).
+    static var debugDoc: String?
+
+    /// Puts the state of `RELAYBOX_DEBUG_DOKU` over what the store read (`docLook`): written or outdated two days ago
+    /// under the path Relaybox would choose, or missing. Nothing is written.
+    static func overrideDoc(_ look: inout DocLook, item: WorkItem, projectDir: URL?) {
+        guard let mode = debugDoc else { return }
+        let path = DocPaths.itemDoc(item, settings: DocSettings(folder: look.folder))
+        let day = Date().addingTimeInterval(-2 * 86_400)
+        switch mode {
+        case "geschrieben": look.state = .written(path: path, date: day)
+        case "veraltet": look.state = .outdated(path: path, date: day)
+        default: look.state = .missing
+        }
+        look.file = look.state.canShow ? projectDir?.appendingPathComponent(path) : nil
     }
 
     /// `RELAYBOX_DEBUG_DIENST`: the project and the state of the made-up dienst „bauserver“ (nil: as it really is).

@@ -14,6 +14,8 @@ struct ItemInspectorView: View {
     @State private var loadedDetails = ""
     @State private var newCriterion = ""
     @State private var newNote = ""
+    /// The item's documentation as last looked at (in the background; nil: not yet).
+    @State private var docLook: DocLook?
 
     private var projectEntry: ProjectEntry? {
         store.projects.first { $0.name == item.project }
@@ -120,6 +122,8 @@ struct ItemInspectorView: View {
                                 .help(local ? "Entwurf mit \(drives.config.effectiveDesign.label)"
                                             : RelayboxStore.notLocalHelp)
                             }
+                            Divider().padding(.vertical, 2)
+                            docSection(proj, local: local)
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -234,6 +238,11 @@ struct ItemInspectorView: View {
             }
         }
         .onAppear(perform: load)
+        // looked at again when the item changes (a new note after `rb doku`, another stage, a new title or feature)
+        // and when the project's folder arrives on this Mac
+        .task(id: docKey) {
+            docLook = await store.docLook(for: item)
+        }
         // renamed or re-described elsewhere (rb, another machine): take it over unless the field is being edited
         .onChange(of: item.title) { _, new in
             if title == loadedTitle { title = new }
@@ -318,6 +327,121 @@ struct ItemInspectorView: View {
         }
     }
 
+    /// What the documentation's look depends on.
+    private var docKey: String {
+        let local = projectEntry.map { store.isLocal($0) } ?? false
+        return [item.id, "\(item.notes.count)", item.stage.rawValue, item.title, item.featureID ?? "", "\(local)",
+                "\(item.updated.timeIntervalSince1970)"].joined(separator: "|")
+    }
+
+    /// „Doku“ under the AI buttons (RF-96): the state in words and „Öffnen“, „Im Finder zeigen“, „Schreiben lassen“ /
+    /// „Neu schreiben lassen“ – the last runs `rb doku <V-Nr>` visibly in the Terminal like every AI action (the
+    /// questions are asked there). For the item's feature „Feature-Doku öffnen“ and „Überblick schreiben lassen“
+    /// (`rb doku <F-Nr>`). The app never starts a documentation run on its own.
+    @ViewBuilder private func docSection(_ proj: ProjectEntry, local: Bool) -> some View {
+        let look = docLook
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("DOKU").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(look.map { DocAppText.state($0.state) } ?? "…")
+                    .font(.caption)
+                    .foregroundStyle(look.map(Self.docColor) ?? .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            if let problem = look?.problem {
+                Text(problem).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // one row when it fits, else „Schreiben lassen“ below the other two
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    docFileButtons(look, local: local)
+                    docWriteButton(proj, local: local, look: look)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    if look?.file != nil {
+                        HStack(spacing: 8) { docFileButtons(look, local: local) }
+                    }
+                    docWriteButton(proj, local: local, look: look)
+                }
+            }
+            .controlSize(.small)
+            if let feature = look?.feature {
+                Text(DocAppText.featureLine(tag: feature.tag, title: feature.title))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { featureButtons(feature, proj, local: local) }
+                    VStack(alignment: .leading, spacing: 6) { featureButtons(feature, proj, local: local) }
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    /// „Feature-Doku öffnen“ (greyed out while there is none) and „Überblick schreiben lassen“ (`rb doku <F-Nr>`).
+    @ViewBuilder private func featureButtons(_ feature: DocLook.FeatureLook, _ proj: ProjectEntry, local: Bool) -> some View {
+        Button {
+            if let file = feature.file { store.openDoc(file) }
+        } label: { Label("Feature-Doku öffnen", systemImage: "doc.richtext") }
+        .disabled(feature.file == nil)
+        .help(!local ? RelayboxStore.notLocalHelp
+                     : feature.file == nil ? DocAppText.noFeatureDoc(tag: feature.tag)
+                                           : "Die Doku von \(feature.tag) öffnen")
+        Button {
+            store.runRB(project: proj, args: ["doku", feature.tag])
+        } label: { Label("Überblick schreiben lassen", systemImage: "text.badge.star") }
+        .help(local ? DocAppText.overviewHelp : RelayboxStore.notLocalHelp)
+    }
+
+    /// „Öffnen“ and „Im Finder zeigen“ while the documentation file is in the project folder.
+    @ViewBuilder private func docFileButtons(_ look: DocLook?, local: Bool) -> some View {
+        if let file = look?.file {
+            Button { store.openDoc(file) } label: { Label("Öffnen", systemImage: "doc.text") }
+                .accessibilityLabel("Doku öffnen")
+                .help(local ? Self.relativePath(of: file, in: look?.state) : RelayboxStore.notLocalHelp)
+            Button { NSWorkspace.shared.activateFileViewerSelecting([file]) } label: {
+                Label("Im Finder zeigen", systemImage: "folder")
+            }
+            .accessibilityLabel("Doku im Finder zeigen")
+            .help(local ? "Die Doku-Datei im Finder zeigen" : RelayboxStore.notLocalHelp)
+        }
+    }
+
+    /// „Schreiben lassen“ / „Neu schreiben lassen“ – prominent only for an item that is done or reviewed and lacks a
+    /// current documentation.
+    @ViewBuilder private func docWriteButton(_ proj: ProjectEntry, local: Bool, look: DocLook?) -> some View {
+        let state = look?.state ?? .missing
+        let documentable = look?.documentable ?? DocOverview.isDocumentable(item)
+        let button = Button {
+            store.runRB(project: proj, args: ["doku", item.tag])
+        } label: { Label(DocAppText.writeButton(state), systemImage: "square.and.pencil") }
+            .accessibilityLabel("Doku schreiben lassen")
+            .help(local ? DocAppText.writeHelp(tag: item.tag, documentable: documentable) : RelayboxStore.notLocalHelp)
+        if DocAppText.writeStandsOut(state, documentable: documentable) {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button
+        }
+    }
+
+    private static func docColor(_ look: DocLook) -> Color {
+        switch look.state {
+        case .written: .primary
+        case .outdated, .notHere: .orange
+        case .missing: .secondary
+        }
+    }
+
+    /// The path relative to the project folder (the tooltip of „Öffnen“).
+    private static func relativePath(of file: URL, in state: DocItemState?) -> String {
+        switch state {
+        case .written(let path, _)?, .outdated(let path, _)?: path
+        default: file.lastPathComponent
+        }
+    }
+
     /// The review state above the details: the text in the text colour (readable in both modes), the meaning's colour
     /// in the symbol and the background.
     private func banner(_ text: String, systemImage: String, color: Color, weight: Font.Weight = .semibold) -> some View {
@@ -388,9 +512,23 @@ struct ItemInspectorView: View {
             } else {
                 Text(n.displayText).font(.caption)
             }
-            Text(n.byline.isEmpty ? when : "\(when) · \(n.byline)")
-                .font(.caption2).foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                Text(n.byline.isEmpty ? when : "\(when) · \(n.byline)")
+                    .font(.caption2).foregroundStyle(.tertiary)
+                // „Doku geschrieben …“: the newest one opens the documentation as it lies in the project folder now
+                if case .documented = n.kind, n.id == newestDocNoteID, let file = docLook?.file {
+                    Button("Öffnen") { store.openDoc(file) }
+                        .controlSize(.mini)
+                        .accessibilityLabel("Doku öffnen")
+                        .help("Die Doku von \(item.tag) öffnen")
+                }
+            }
         }
+    }
+
+    /// The newest note „Doku geschrieben …“.
+    private var newestDocNoteID: ItemNote.ID? {
+        item.notes.last { if case .documented = $0.kind { true } else { false } }?.id
     }
 
     private func addNote() {

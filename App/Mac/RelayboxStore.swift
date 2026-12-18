@@ -14,6 +14,27 @@ struct ActionResult: Equatable {
     }
 }
 
+/// What the inspector shows about an item's documentation (`RelayboxStore.docLook`, RF-96).
+struct DocLook: Equatable, Sendable {
+    /// The item's feature: tag, title and its documentation file in the project folder (nil: none).
+    struct FeatureLook: Equatable, Sendable {
+        var tag: String
+        var title: String
+        var file: URL?
+    }
+
+    var state: DocItemState
+    /// The documentation file in the project folder (written or outdated), nil otherwise.
+    var file: URL?
+    /// The item is done or reviewed (`DocOverview.isDocumentable`).
+    var documentable: Bool
+    var feature: FeatureLook?
+    /// Why the project's documentation settings can't be read (nil: fine).
+    var problem: String?
+    /// The documentation folder of the project (for the tooltips).
+    var folder: String
+}
+
 @Observable
 @MainActor
 final class RelayboxStore {
@@ -183,6 +204,8 @@ final class RelayboxStore {
     var debugRemoveProject: String?
     /// Project whose sheet „KI und Modelle für dieses Projekt …“ a Debug start value opens (`DebugStart`). Nil in Release.
     var debugProjectDrives: String?
+    /// `RELAYBOX_DEBUG_BLATT=doku:<Projekt>`: the sheet „Doku …“ of this project opens once.
+    var debugDocSheet: String?
     /// Items (`V-1`, `B-2`) a Debug start value marks on the first board shown (`DebugStart`). Always nil in Release.
     var debugMarks: [String]?
     /// Filter text a Debug start value puts into the first board shown (`DebugStart`). Always nil in Release.
@@ -2146,6 +2169,117 @@ final class RelayboxStore {
         let remote = SharedBacklog.address(projectFolder: Self.gitFolder(entry, projectsDir: cfg.projectsDir), entry: entry)
         guard !remote.isEmpty else { return }
         runInTerminal("git ls-remote -- \(TerminalLaunch.shellQuote(remote))")
+    }
+
+    // MARK: - Doku (like `rb doku`, RF-96)
+
+    /// The project's folder on this Mac, when it is there and its path may be used (like `rb doku`).
+    nonisolated static func docFolder(_ project: ProjectEntry, projectsDir: String) -> URL? {
+        guard !project.hasUnsafePath else { return nil }
+        let path = project.localPath(projectsDir: projectsDir)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    /// What the inspector shows about `item`'s documentation: its state (file in the project folder and notes), the file,
+    /// the item's feature with its documentation, and why the project's documentation settings can't be read. Read in
+    /// the background (`doku.json` and the features lie in the pool). Nil: the item belongs to no project of the list.
+    func docLook(for item: WorkItem) async -> DocLook? {
+        guard let pool, let cfg = config, let name = item.project,
+              let entry = projects.first(where: { $0.name == name }) else { return nil }
+        var look = await inBackground { () -> DocLook in
+            let dir = Self.docFolder(entry, projectsDir: cfg.projectsDir)
+            var settings: DocSettings?
+            var problem: String?
+            do {
+                settings = try pool.loadDocSettings(project: name)
+            } catch TaskPool.PoolError.invalidDocFolder {
+                problem = DocAppText.storedFolderInvalidHere
+            } catch {
+                problem = DocAppText.settingsUnreadable(error.localizedDescription)
+            }
+            // a folder that can't be used is never read as `docs`: then only the notes tell
+            let state = DocOverview.state(of: item, projectDir: settings == nil ? nil : dir, settings: settings ?? DocSettings())
+            var file: URL?
+            if let dir, case .written(let path, _) = state { file = dir.appendingPathComponent(path) }
+            if let dir, case .outdated(let path, _) = state { file = dir.appendingPathComponent(path) }
+            var feature: DocLook.FeatureLook?
+            if let id = item.featureID, let found = pool.loadFeatures(project: name).first(where: { $0.id == id && !$0.isDiscarded }) {
+                let featureFile = dir.flatMap { dir in
+                    settings.flatMap { DocPaths.existing(id: found.id, kind: .feature, projectDir: dir, settings: $0) }
+                }
+                feature = DocLook.FeatureLook(tag: found.tag, title: found.title, file: featureFile)
+            }
+            return DocLook(state: state, file: file, documentable: DocOverview.isDocumentable(item), feature: feature,
+                           problem: problem, folder: settings?.folder ?? DocPaths.defaultFolder)
+        }
+        #if DEBUG
+        DebugStart.overrideDoc(&look, item: item, projectDir: Self.docFolder(entry, projectsDir: cfg.projectsDir))
+        #endif
+        return look
+    }
+
+    /// Opens a documentation file with the program for Markdown files; says so when that didn't work.
+    func openDoc(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path), NSWorkspace.shared.open(url) else {
+            showToast(DocAppText.cannotOpen)
+            return
+        }
+    }
+
+    /// The sheet „Doku …“: the folder stored for the project (for everyone) – or why it can't be read.
+    func docFolderSetting(project: String) async -> (folder: String, problem: String?, readable: Bool) {
+        guard let pool else { return (DocPaths.defaultFolder, nil, false) }
+        return await inBackground {
+            do {
+                return (try pool.loadDocSettings(project: project).folder, nil, true)
+            } catch TaskPool.PoolError.invalidDocFolder {
+                // a new folder can be entered over it
+                return (DocPaths.defaultFolder, DocAppText.storedFolderInvalid, true)
+            } catch {
+                return (DocPaths.defaultFolder, DocAppText.settingsUnreadable(error.localizedDescription), false)
+            }
+        }
+    }
+
+    /// Like `rb doku ordner <Ordner>`: enters the documentation folder of `project` (`doku.json`, for everyone working on
+    /// it). Returns the sentence for the sheet: saved (and whether documentation stays in the old folder), or why not.
+    func saveDocFolder(_ folder: String, project: String) async -> ActionResult? {
+        guard let pool, let cfg = config, let entry = projects.first(where: { $0.name == project }) else { return nil }
+        if let sentence = DocPaths.folderProblem(folder) { return ActionResult(ok: false, text: sentence) }
+        let outcome = await inBackground { () -> Result<(folder: String, old: String?), Error> in
+            Result {
+                let before = try? pool.loadDocSettings(project: project)
+                try pool.saveDocFolder(folder, project: project)
+                let now = DocPaths.normalizedFolder(folder)
+                var old: String?
+                if let before, before.folder != now, let dir = Self.docFolder(entry, projectsDir: cfg.projectsDir),
+                   DocOverview.hasAnyDoc(projectDir: dir, settings: before) {
+                    old = before.folder
+                }
+                return (now, old)
+            }
+        }
+        backlogChanged([project])
+        switch outcome {
+        case .success(let saved):
+            return ActionResult(ok: true, text: DocAppText.savedFolder(folder: saved.folder, oldFolderWithDocs: saved.old))
+        case .failure(let error):
+            if case TaskPool.PoolError.invalidDocFolder(let sentence) = error { return ActionResult(ok: false, text: sentence) }
+            return ActionResult(ok: false, text: Self.saveFailed("Konnte den Doku-Ordner nicht speichern", error,
+                                                                 suffix: " – ist der Pool-Ordner erreichbar?"))
+        }
+    }
+
+    /// Like `rb doku wann <fragen|immer|nie>`: when `rb pruefen` writes the documentation after a passed review – for
+    /// this person only (`organize.json › dokuWann`). The app itself never starts a documentation run. Returns why it
+    /// wasn't saved.
+    func setDocWhen(_ when: DocSettings.When, project: String) async -> String? {
+        guard let pool else { return nil }
+        let outcome = await inBackground { Result { try pool.setDocWhen(when, project: project) } }
+        reloadItems(of: [], organization: true)
+        return settingsOutcome(outcome, inSettings: false)
     }
 
     // MARK: - Terminal / `rb` Launcher (1:1 CLI Parity)

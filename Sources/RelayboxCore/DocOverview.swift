@@ -368,3 +368,103 @@ public enum DocOverview {
         withoutFinalStop(problem) + ": rb antriebe setzen doku <KI>"
     }
 }
+
+// MARK: - Words of the Mac app (RF-96)
+
+/// What the Mac app says about the documentation – in the inspector of an item, in the sheet „Doku …“ of a project and
+/// at the item's feature. The app has no tests of its own: its words live here. No `rb` commands in them – the app
+/// starts `rb doku` itself (visibly in the Terminal) and has its own buttons.
+public enum DocAppText {
+    /// The state beside „Doku“ in the inspector.
+    public static func state(_ state: DocItemState, timeZone: TimeZone = .current) -> String {
+        switch state {
+        case .written(_, let date): "Geschrieben am \(ItemDoc.day(date, timeZone: timeZone))"
+        case .outdated: "Veraltet – seitdem wurde weitergebaut"
+        case .missing: "Noch keine"
+        case .notHere(_, let date):
+            "Am \(ItemDoc.day(date, timeZone: timeZone)) auf einem anderen Rechner geschrieben – hier noch nicht da (erst „Stand holen“)"
+        }
+    }
+
+    /// „Schreiben lassen“, or with a documentation in the project folder „Neu schreiben lassen“.
+    public static func writeButton(_ state: DocItemState) -> String {
+        state.canShow ? "Neu schreiben lassen" : "Schreiben lassen"
+    }
+
+    /// The button „Schreiben lassen“ stands out: the item is done or reviewed and its documentation is missing or
+    /// outdated. For an item still in work it is there, but plain.
+    public static func writeStandsOut(_ state: DocItemState, documentable: Bool) -> Bool {
+        guard documentable else { return false }
+        switch state {
+        case .missing, .notHere, .outdated: return true
+        case .written: return false
+        }
+    }
+
+    /// The tooltip of „Schreiben lassen“ / „Neu schreiben lassen“.
+    public static func writeHelp(tag: String, documentable: Bool) -> String {
+        documentable
+            ? "Die Doku-KI liest das Projekt und beschreibt \(tag) – läuft sichtbar im Terminal, dort stehen auch die Rückfragen"
+            : "\(tag) ist noch in Arbeit – das Terminal fragt, ob trotzdem dokumentiert werden soll"
+    }
+
+    /// The line about the item's feature: „Feature F-3 · Auswertung“.
+    public static func featureLine(tag: String, title: String) -> String {
+        "Feature \(tag) · \(title)"
+    }
+
+    /// The tooltip of „Feature-Doku öffnen“ while there is none.
+    public static func noFeatureDoc(tag: String) -> String {
+        "Zu \(tag) gibt es noch keine Feature-Doku – sie entsteht mit der ersten Vorhaben-Doku des Features"
+    }
+
+    /// The tooltip of „Überblick schreiben lassen“.
+    public static let overviewHelp =
+        "Die Doku-KI fasst die Vorhaben-Dokus des Features zu einem Überblick zusammen – läuft sichtbar im Terminal"
+
+    /// The title of the sheet „Doku …“ of a project.
+    public static func sheetTitle(project: String) -> String {
+        "Doku von „\(project)“"
+    }
+
+    /// The choices of „Nach bestandener Prüfung“.
+    public static func whenChoice(_ when: DocSettings.When) -> String {
+        switch when {
+        case .fragen: "Fragen"
+        case .immer: "Immer schreiben"
+        case .nie: "Nicht von selbst"
+        }
+    }
+
+    /// Grey under „Nach bestandener Prüfung“.
+    public static let whenOnlyForYou = "Gilt nur für dich."
+
+    /// Grey under the folder when the backlog of the project is shared.
+    public static let folderForEveryone = "Der Ordner gilt für alle, die am Projekt arbeiten."
+
+    /// The note at the bottom of the sheet.
+    public static let sheetNote = "Die Doku liegt im Projekt und reist mit „Stand sichern“. Wer sie schreibt, steht in den "
+        + "Einstellungen unter „Dokumentieren“ – oder, wenn dieses Projekt abweicht, unter „KI und Modelle für dieses Projekt …“."
+
+    /// Shown when the stored folder can't be used (the field then shows the default).
+    public static let storedFolderInvalid = "Der eingetragene Doku-Ordner geht nicht – bitte hier einen neuen eintragen."
+
+    /// In the inspector when the stored folder can't be used.
+    public static let storedFolderInvalidHere = "Der eingetragene Doku-Ordner geht nicht – neu setzen unter „Doku …“ im Menü des Projekts."
+
+    /// Said when the documentation file isn't there any more, or no program opens Markdown files.
+    public static let cannotOpen = "Die Doku ließ sich nicht öffnen – „Im Finder zeigen“ hilft weiter."
+
+    /// Shown when `doku.json` couldn't be read (lies only online, no answer, no JSON): nothing can be saved then.
+    public static func settingsUnreadable(_ reason: String) -> String {
+        "Die Doku-Einstellung des Projekts ist gerade nicht lesbar (\(DocOverview.withoutFinalStop(reason))) – "
+            + "es wird nichts gespeichert."
+    }
+
+    /// Said after the folder was saved; with the old folder still holding documentation, that it stays there.
+    public static func savedFolder(folder: String, oldFolderWithDocs: String?) -> String {
+        var text = "Gespeichert: Die Doku liegt unter \(folder)/."
+        if let old = oldFolderWithDocs { text += " " + DocOverview.oldFolderKept(old) }
+        return text
+    }
+}
