@@ -631,7 +631,8 @@ final class AIRunnerArgumentTests: XCTestCase {
 
     func testArgumentsPerDrive() {
         // Antigravity has no `chat` subcommand: one-shot is the top-level -p, a first interactive prompt is -i.
-        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Prüfe", interactive: false), ["-p", "Prüfe"])
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Prüfe", interactive: false),
+                       ["--settings", AIRunner.agyAllCommands, "-p", "Prüfe"])
         XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Baue", interactive: true), ["-i", "Baue"])
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Prüfe", interactive: false), ["-p", "Prüfe", "--allowedTools", "Bash"])
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "Baue", interactive: true), ["Baue"])
@@ -642,7 +643,8 @@ final class AIRunnerArgumentTests: XCTestCase {
         // may the reviewer run commands (tests)? only the switches that were tried out
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "p", interactive: false, allowCommands: true), ["-p", "p", "--allowedTools", "Bash"])
         XCTAssertEqual(AIRunner.arguments(for: .claude, prompt: "p", interactive: false, allowCommands: false), ["-p", "p"])
-        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "p", interactive: false, allowCommands: true), ["-p", "p"])
+        XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "p", interactive: false, allowCommands: true),
+                       ["--settings", AIRunner.agyAllCommands, "-p", "p"])
         XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "p", interactive: false, allowCommands: false), ["--mode", "plan", "-p", "p"])
         for allow in [true, false] {
             XCTAssertEqual(AIRunner.arguments(for: .codex, prompt: "p", interactive: false, allowCommands: allow), ["exec", "p"])
@@ -716,7 +718,8 @@ final class AIRunnerArgumentTests: XCTestCase {
             (.codex, "Prüfe", false, false, ["exec", "Prüfe"], ["exec", "-m", "claude-opus-5-5", "Prüfe"]),
             (.agy, "Baue", true, true, ["-i", "Baue"], ["--model", "claude-opus-5-5", "-i", "Baue"]),
             (.agy, nil, true, true, [], ["--model", "claude-opus-5-5"]),
-            (.agy, "Prüfe", false, true, ["-p", "Prüfe"], ["--model", "claude-opus-5-5", "-p", "Prüfe"]),
+            (.agy, "Prüfe", false, true, ["--settings", AIRunner.agyAllCommands, "-p", "Prüfe"],
+             ["--model", "claude-opus-5-5", "--settings", AIRunner.agyAllCommands, "-p", "Prüfe"]),
             (.agy, "Prüfe", false, false, ["--mode", "plan", "-p", "Prüfe"],
              ["--model", "claude-opus-5-5", "--mode", "plan", "-p", "Prüfe"]),
             (.copilot, "Baue", true, true, ["-i", "Baue"], ["--model", "claude-opus-5-5", "-i", "Baue"]),

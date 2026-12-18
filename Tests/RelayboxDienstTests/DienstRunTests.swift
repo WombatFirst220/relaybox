@@ -340,7 +340,8 @@ final class DienstRunTests: XCTestCase {
                        .fehler("bauserver", text: "Die KI hat nichts geändert."))
         let call = try XCTUnwrap(buildCalls().first)
         XCTAssertEqual(call.program, "agy")
-        XCTAssertEqual(Array(call.arguments.prefix(4)), ["--mode", "accept-edits", "--print-timeout", "3600s"])
+        XCTAssertEqual(Array(call.arguments.prefix(6)),
+                       ["--mode", "accept-edits", "--settings", AIRunner.agyAllCommands, "--print-timeout", "3600s"])
     }
 
     func testWorkInAnotherFolderEndsTheRun() throws {
@@ -401,14 +402,9 @@ final class DienstRunTests: XCTestCase {
         XCTAssertEqual(try pool.dienstRuns(project: "wetterstation"), [])
     }
 
-    func testAnUnconfirmedCallNeedsTheSwitch() throws {
-        configExtra = ""
-        let claim = try claimed("Regenmesser")
-        guard case .failed(let sentence) = runner().buildAndReview(claim) else { return XCTFail("expected a failure") }
-        XCTAssertEqual(sentence, "Claude Code ist auf „bauserver“ nicht einsatzbereit: Der Aufruf ohne Rückfragen ist noch nicht "
-            + "im echten Lauf erprobt (freischalten: UNBELEGTE_KI=\"ja\").")
-        XCTAssertEqual(buildCalls().count, 0)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: work.path))
+    func testEveryAIThatCanBuildUnattendedWasTriedInARealRun() {
+        // RF-67: the switch UNBELEGTE_KI matters only for an AI whose call wasn't tried; Copilot never builds there
+        XCTAssertTrue(DienstChoice.buildDrives.allSatisfy(AIRunner.isBuildVerified))
     }
 
     func testAnAIThatIsNotInstalledIsNotReady() throws {
@@ -880,7 +876,8 @@ final class DienstRunTests: XCTestCase {
                         "--allowedTools", "Bash"])
         XCTAssertEqual(DienstRun.reviewArguments(drive: .codex, prompt: "Prüfe", model: nil),
                        ["exec", "-s", "workspace-write", "Prüfe"])
-        XCTAssertEqual(DienstRun.reviewArguments(drive: .agy, prompt: "Prüfe", model: nil), ["-p", "Prüfe"])
+        XCTAssertEqual(DienstRun.reviewArguments(drive: .agy, prompt: "Prüfe", model: nil),
+                       ["--settings", AIRunner.agyAllCommands, "-p", "Prüfe"])
     }
 
     // MARK: Pure parts

@@ -23,7 +23,8 @@ final class AIModeTests: XCTestCase {
                                           mode: .build(folder: folder, timeout: 60, resultFile: nil)),
                        ["exec", "-s", "workspace-write", "-C", folder, "Baue V-12"])
         XCTAssertEqual(AIRunner.arguments(for: .agy, prompt: "Baue V-12", mode: build()),
-                       ["--mode", "accept-edits", "--print-timeout", "3600s", "--output-format", "json", "-p", "Baue V-12"])
+                       ["--mode", "accept-edits", "--settings", AIRunner.agyAllCommands, "--print-timeout", "3600s",
+                        "--output-format", "json", "-p", "Baue V-12"])
         XCTAssertEqual(AIRunner.arguments(for: .copilot, prompt: "Baue V-12", mode: build()), ["-p", "Baue V-12"],
                        "Copilot never builds unattended – its list is the harmless answer without tool rights")
     }
@@ -133,9 +134,14 @@ final class AIModeTests: XCTestCase {
         XCTAssertEqual(AIRunner.unattendedBuildProblem(.copilot),
                        "GitHub Copilot kann der Dienst nicht einsetzen – der Hersteller des Modells ist nicht erkennbar.")
         for d in [DriveKind.claude, .codex, .agy] { XCTAssertNil(AIRunner.unattendedBuildProblem(d)) }
-        for d in DriveKind.allCases {
-            XCTAssertFalse(AIRunner.isBuildVerified(d), "no build call was tried in a real run yet (RF-67)")
-        }
+        // RF-67: claude, codex and agy built in the container; Copilot never builds unattended
+        XCTAssertEqual(DriveKind.allCases.filter(AIRunner.isBuildVerified), [.claude, .codex, .agy])
+    }
+
+    func testCodexWritesWithoutItsOwnSandboxOnlyInTheDienstContainer() {
+        XCTAssertEqual(AIRunner.codexWriteSandbox(environment: [:]), "workspace-write")
+        XCTAssertEqual(AIRunner.codexWriteSandbox(environment: [AIRunner.containerVariable: "0"]), "workspace-write")
+        XCTAssertEqual(AIRunner.codexWriteSandbox(environment: [AIRunner.containerVariable: "1"]), "danger-full-access")
     }
 
     /// `rb` and the app never start an unattended build: `.build(` appears nowhere in their sources.

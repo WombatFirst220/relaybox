@@ -1,6 +1,6 @@
 # Relaybox-Dienst (`rb-dienst`) – optional
 
-> **Stand:** Die Bau-Aufrufe der KI-CLIs sind bisher nur aus deren Hilfe und Doku abgeleitet, noch nicht im echten Lauf belegt (Tabelle unter [Anmelden](#anmelden)). Solange eine KI dort nicht als belegt steht, baut der Dienst mit ihr nur, wenn in `dienst.conf` `UNBELEGTE_KI="ja"` steht.
+> **Stand:** Die Bau-Aufrufe von Claude Code, Codex und Antigravity sind im echten Lauf belegt (18.12.2026, im Container aus `packaging/dienst`; Tabelle unter [Anmelden](#anmelden)). Eine KI, die dort nicht als belegt steht, setzt der Dienst nur ein, wenn in `dienst.conf` `UNBELEGTE_KI="ja"` steht.
 
 **Inhalt:** [Was ist der Dienst?](#was-ist-der-dienst) · [Sicherheit](#sicherheit) · [Einrichten](#einrichten) · [Anmelden](#anmelden) · [Web-Seite](#web-seite) · [Erlauben und freigeben](#erlauben-und-freigeben-rb-cockpit) · [Betrieb](#betrieb) · [Bekannte Grenzen](#bekannte-grenzen) · [Störungen](#störungen)
 
@@ -159,10 +159,12 @@ Die KI-CLIs und `gh` werden **einmal auf dem Server** angemeldet – von einem M
 
 | KI | belegt mit Fassung | Ergebnis |
 |---|---|---|
-| Claude Code (`claude`) | – | noch nicht belegt |
-| Codex (`codex`) | – | noch nicht belegt |
-| Antigravity (`agy`) | – | noch nicht belegt |
+| Claude Code (`claude`) | 2.1.345 | baut ohne Rückfrage, nennt den Ordner; ein Hook und ein MCP-Server aus dem Repo laufen **nicht** (ohne die Schalter `--setting-sources user --strict-mcp-config` laufen beide – geprüft). `--max-budget-usd` endet mit Exit 1 und `"subtype": "error_max_budget_usd"`, prüft die Grenze aber erst nach einem Schritt: Bei 0,01 $ wurden 0,11 $ verbraucht. `--bare` geht mit einer claude.ai-Anmeldung nicht („Not logged in“) – nur mit API-Schlüssel. |
+| Codex (`codex`) | 0.179.0 | baut ohne Rückfrage, nennt den Ordner – mit `-s danger-full-access`: Seine eigene Sandbox (bubblewrap) kann im Container ohne Sonderrechte keinen Namensraum anlegen, dann lehnt Codex jeden Befehl und jede Änderung ab. Das Abbild setzt deshalb `RELAYBOX_IM_CONTAINER=1`, und nur dann lässt der Dienst Codex ohne eigene Sandbox arbeiten – der Container ist die Grenze. Außerhalb des Containers bleibt es bei `-s workspace-write`. Das Abbild braucht das ganze Paket (`codex-package-…`), `codex` allein findet `codex-code-mode-host` nicht. |
+| Antigravity (`agy`) | 1.6.0 | baut ohne Rückfrage, nennt den Ordner, auch in einem Ordner, den es nicht kennt – mit `--settings '{"permissions":{"allow":["command(*)"]}}'`: Ohne diese Regel lehnt der Druckmodus jeden Befehl ab (in jedem Modus) und verwirft dann die ganze Antwort (Exit 0, leere Antwort). |
 | GitHub Copilot | – | baut im Dienst nie (Hersteller des Modells nicht erkennbar) |
+
+Die Anmeldungen von Claude Code und Antigravity überstehen einen Neustart des Containers (Datenbereich `/home/relaybox`). Nicht belegt: welche Absender-Adresse die Web-Seite hinter Docker bzw. hinter `tailscale serve` sieht.
 
 ## Web-Seite
 

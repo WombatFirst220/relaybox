@@ -63,7 +63,9 @@ RUN if [ "$MIT_CLAUDE" = "1" ]; then \
    && rm -rf /var/lib/apt/lists/* \
    && claude --version; \
     fi
-# Codex: fertiges Programm aus dem neuesten Release von OpenAI (https://github.com/openai/codex › Installing)
+# Codex: das ganze Paket aus dem neuesten Release von OpenAI (https://github.com/openai/codex › Installing) – `codex`
+# allein reicht nicht: Es startet für Befehle `codex-code-mode-host` neben sich (RF-67). Eigene Sandbox: siehe
+# RELAYBOX_IM_CONTAINER unten.
 RUN if [ "$MIT_CODEX" = "1" ]; then \
       case "$(uname -m)" in \
         x86_64) arch=x86_64 ;; \
@@ -71,9 +73,11 @@ RUN if [ "$MIT_CODEX" = "1" ]; then \
         *) echo "Codex gibt es nicht für $(uname -m)" >&2; exit 1 ;; \
       esac \
    && dir="$(mktemp -d)" \
-   && curl -fsSL -o "$dir/codex.tar.gz" "https://github.com/openai/codex/releases/latest/download/codex-${arch}-unknown-linux-musl.tar.gz" \
-   && tar -xzf "$dir/codex.tar.gz" -C "$dir" \
-   && install -m 0755 "$dir/codex-${arch}-unknown-linux-musl" /usr/local/bin/codex \
+   && curl -fsSL -o "$dir/codex.tar.gz" "https://github.com/openai/codex/releases/latest/download/codex-package-${arch}-unknown-linux-musl.tar.gz" \
+   && mkdir -p /opt/codex \
+   && tar -xzf "$dir/codex.tar.gz" -C /opt/codex \
+   && chmod -R a+rX /opt/codex \
+   && ln -sf /opt/codex/bin/codex /usr/local/bin/codex \
    && rm -rf "$dir" \
    && codex --version; \
     fi
@@ -100,6 +104,9 @@ RUN groupadd --gid "$RELAYBOX_GID" relaybox \
 
 USER relaybox
 WORKDIR /home/relaybox
+# Dieser Container ist selbst die Grenze: `codex` bekommt beim Bauen und Prüfen `-s danger-full-access`, weil seine
+# eigene Sandbox (bubblewrap) ohne Sonderrechte keinen Namensraum anlegen kann (AIRunner.codexWriteSandbox, RF-67).
+ENV RELAYBOX_IM_CONTAINER=1
 ENV HOME=/home/relaybox \
     PATH=/home/relaybox/.local/bin:/usr/local/bin:/usr/bin:/bin \
     DISABLE_AUTOUPDATER=1 \

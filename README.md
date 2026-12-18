@@ -222,7 +222,7 @@ Prüf-KI „Tests nicht ausgeführt“ in ihr Ergebnis.
 | Prüf-KI | darf Befehle ausführen (`an`) | nur lesen (`aus`) |
 |---|---|---|
 | Claude Code (`claude`) | `claude -p <Auftrag> --allowedTools Bash` | `claude -p <Auftrag>` |
-| Antigravity (Gemini, `agy`) | `agy -p <Auftrag>` | `agy --mode plan -p <Auftrag>` |
+| Antigravity (Gemini, `agy`) | `agy --settings '{"permissions":{"allow":["command(*)"]}}' -p <Auftrag>` (ohne diese Regel lehnt `agy` Befehle ab, wenn seine eigenen Einstellungen sie nicht erlauben) | `agy --mode plan -p <Auftrag>` |
 | ChatGPT (Codex, `codex`) | nicht belegt – es gilt die Einstellung der CLI | nicht belegt – es gilt die Einstellung der CLI |
 | GitHub Copilot (`copilot`) | prüft nie (siehe Kreuz-Prüfung) | – |
 

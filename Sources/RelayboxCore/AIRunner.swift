@@ -429,11 +429,11 @@ public enum AIRunner {
     /// - `.interactive`: start a session that keeps running, optionally with a first prompt.
     /// - `.answer`: answer `prompt` and exit (print mode).
     /// - `.build`: build unattended (the calls of the Relaybox-Dienst, from `--help` – claude 2.1.349, codex 0.178.0,
-    ///   agy 1.5.32 – and the vendors' documentation; none tried in a real run yet, `isBuildVerified`):
+    ///   agy 1.5.32 – and the vendors' documentation; tried in a real run as `isBuildVerified` says):
     ///   `claude -p <Auftrag> --setting-sources user --strict-mcp-config --permission-mode acceptEdits
     ///   --allowedTools Bash,Read,Edit,Write --permission-prompts none --output-format json [--max-budget-usd <n>]`
     ///   (no settings, hooks or MCP servers from the repo), `codex exec -s workspace-write -C <Ordner> [-o <Datei>]
-    ///   <Auftrag>`, `agy --mode accept-edits --print-timeout <s>s --output-format json -p <Auftrag>`; Copilot can't
+    ///   <Auftrag>`, `agy --mode accept-edits --print-timeout <s>s --output-format json -p <Auftrag>` (with `--settings` `agyAllCommands` after the mode); Copilot can't
     ///   build unattended (`unattendedBuildProblem`) – its list is the harmless answer without tool rights.
     /// Antigravity (`agy`) has no `chat` subcommand: `-i` starts with a first prompt, `-p` prints one answer.
     /// A prompt that starts with `-` (after leading spaces/line breaks) gets one space in front, so no CLI can read
@@ -461,8 +461,8 @@ public enum AIRunner {
         case .answer(let allowCommands, let writableSandbox):
             switch drive {
             case .claude: return m + (allowCommands ? ["-p", prompt, "--allowedTools", "Bash"] : ["-p", prompt])
-            case .codex: return ["exec"] + m + (writableSandbox ? ["-s", "workspace-write"] : []) + [prompt]
-            case .agy: return m + (allowCommands ? ["-p", prompt] : ["--mode", "plan", "-p", prompt])
+            case .codex: return ["exec"] + m + (writableSandbox ? ["-s", codexWriteSandbox] : []) + [prompt]
+            case .agy: return m + (allowCommands ? ["--settings", agyAllCommands, "-p", prompt] : ["--mode", "plan", "-p", prompt])
             case .copilot: return m + ["-p", prompt]
             }
         case .build(let folder, let timeout, let resultFile, let maxBudgetUSD):
@@ -474,16 +474,38 @@ public enum AIRunner {
                 if let budget = budgetText(maxBudgetUSD) { args += ["--max-budget-usd", budget] }
                 return args
             case .codex:
-                return ["exec"] + m + ["-s", "workspace-write", "-C", folder]
+                return ["exec"] + m + ["-s", codexWriteSandbox, "-C", folder]
                     + (resultFile.map { ["-o", $0.path] } ?? []) + [prompt]
             case .agy:
-                return m + ["--mode", "accept-edits", "--print-timeout", printTimeoutText(timeout),
+                return m + ["--mode", "accept-edits", "--settings", agyAllCommands, "--print-timeout", printTimeoutText(timeout),
                             "--output-format", "json", "-p", prompt]
             case .copilot:
                 return m + ["-p", prompt]
             }
         }
     }
+
+    /// The variable the image of the Relaybox-Dienst sets (`packaging/dienst/Dockerfile`): this process runs in a container
+    /// that is itself the boundary.
+    public static let containerVariable = "RELAYBOX_IM_CONTAINER"
+
+    /// The sandbox `codex` gets where it may write (the dienst's build and review): `workspace-write`, in the dienst's
+    /// container `danger-full-access`. Tried in the real run (RF-67, codex 0.179.0, container without extra rights): its
+    /// own sandbox (bubblewrap) can't create a namespace there („No permissions to create a new namespace“), so every
+    /// command and every file change is refused – the container is the boundary instead, as for `claude` and `agy`.
+    public static func codexWriteSandbox(environment: [String: String]) -> String {
+        environment[containerVariable] == "1" ? "danger-full-access" : "workspace-write"
+    }
+
+    /// `codexWriteSandbox(environment:)` for this process.
+    static var codexWriteSandbox: String { codexWriteSandbox(environment: ProcessInfo.processInfo.environment) }
+
+    /// What `agy` gets when it may run commands (`.answer(allowCommands: true)`, `.build`) – for this session only, never
+    /// saved. Tried in the real run (RF-67, agy 1.6.0 in the container, and 1.5.32): without an allow rule its print mode
+    /// can't ask and refuses every command – in every mode (`accept-edits`, `auto`, none), and then throws the whole
+    /// answer away (exit 0, empty answer, `denied_actions` in the JSON). It ran commands only where the user's own agy
+    /// settings allowed them. `command(*)` allows all, like `--allowedTools Bash` for `claude`; `command` alone doesn't.
+    public static let agyAllCommands = "{\"permissions\":{\"allow\":[\"command(*)\"]}}"
 
     /// The cost limit as `claude` takes it: a whole amount without decimals (`5`), else with a point (`2.5`); nothing
     /// for a missing, zero, negative or broken amount.
@@ -509,9 +531,12 @@ public enum AIRunner {
         }
     }
 
-    /// Whether the unattended build call of `drive` (`.build`) was tried in a real run. Until the trial run (RF-67)
-    /// none was – the Relaybox-Dienst only uses one that wasn't with `UNBELEGTE_KI="ja"`.
-    static let buildVerified: [DriveKind: Bool] = [.claude: false, .codex: false, .agy: false, .copilot: false]
+    /// Whether the unattended build call of `drive` (`.build`) was tried in a real run – the Relaybox-Dienst only uses one
+    /// that wasn't with `UNBELEGTE_KI="ja"`. RF-67 (18.12.2026, in the container of `packaging/dienst`): `claude` 2.1.345
+    /// built without a question, named its folder, and ran neither a hook nor an MCP server of the repository; `agy` 1.6.0
+    /// built with `agyAllCommands` (without it, any command empties its answer); `codex` 0.179.0 built with
+    /// `codexWriteSandbox` in the container (with `workspace-write` its sandbox can't start there).
+    static let buildVerified: [DriveKind: Bool] = [.claude: true, .codex: true, .agy: true, .copilot: false]
 
     /// See `buildVerified`.
     public static func isBuildVerified(_ drive: DriveKind) -> Bool {
