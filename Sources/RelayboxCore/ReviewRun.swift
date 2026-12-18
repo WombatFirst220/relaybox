@@ -35,6 +35,9 @@ public enum ReviewRun {
         case crossReviewViolated(reviewer: DriveKind, blocking: [DeveloperSession], allowed: [DriveKind], copilotUnclear: Bool)
         /// The named reviewer is found here only as a script link (Windows) and can't take the prompt – the sentence.
         case scriptOnly(reviewer: DriveKind, message: String)
+        /// The named reviewer would run with a model of a builder's vendor (Antigravity with a Claude model over Claude's
+        /// work) – the sentence (`DriveRules.agyModelCannotReview`).
+        case modelOfBuilderVendor(reviewer: DriveKind, message: String)
         /// No AI may review work built in these sessions (cross-review rule).
         case noneAllowed
         /// Every allowed AI found here is only a script link (Windows).
@@ -44,7 +47,7 @@ public enum ReviewRun {
 
         public var exitCode: Int32 {
             switch self {
-            case .copilotCannotReview, .crossReviewViolated, .noneAllowed: 2
+            case .copilotCannotReview, .crossReviewViolated, .modelOfBuilderVendor, .noneAllowed: 2
             case .scriptOnly, .noneCanTakePrompt, .notInstalled: 1
             }
         }
@@ -55,14 +58,21 @@ public enum ReviewRun {
     /// (`TaskPool.drives(project:).config.review`), or in the Relaybox-Dienst the one its project asks for – when it may
     /// review, else the first allowed one (`AIRunner.reviewerPick`). `installed`: the AI CLIs found here
     /// (`AIRunner.foundTools`); a script link (Windows) counts as unusable. `confirmedCopilotFamily`: the vendor the
-    /// user confirmed for Copilot's model (asked in `rb pruefen`, never here).
+    /// user confirmed for Copilot's model (asked in `rb pruefen`, never here). `reviewerModels`: the model each AI would
+    /// review with – an Antigravity with a Claude model doesn't review Claude's work (named: the sentence; configured:
+    /// another allowed AI reviews).
     public static func chooseReviewer(developerSessions sessions: [DeveloperSession], configured: DriveKind?,
                                       installed: [DriveKind: AIRunner.FoundTool], explicit: DriveKind?,
                                       confirmedCopilotFamily: DriveRules.ProviderFamily? = nil,
+                                      reviewerModels: (DriveKind) -> String? = { _ in nil },
                                       style: PathStyle = .current) -> Result<DriveKind, ReviewProblem> {
         let reviewer: DriveKind
         if let explicit {
             if explicit == .copilot { return .failure(.copilotCannotReview) }
+            if let problem = DriveRules.reviewerModelProblem(reviewer: explicit, model: reviewerModels(explicit), sessions: sessions,
+                                                             confirmedCopilotFamily: confirmedCopilotFamily) {
+                return .failure(.modelOfBuilderVendor(reviewer: explicit, message: problem))
+            }
             guard DriveRules.canReview(reviewer: explicit, sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily) else {
                 let allowed = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
                 let blocking = sessions.filter {
@@ -77,15 +87,16 @@ public enum ReviewRun {
             }
             reviewer = explicit
         } else {
-            switch AIRunner.reviewerPick(sessions: sessions, configured: configured,
-                                         confirmedCopilotFamily: confirmedCopilotFamily, tools: installed, style: style) {
+            switch AIRunner.reviewerPick(sessions: sessions, configured: configured, confirmedCopilotFamily: confirmedCopilotFamily,
+                                         reviewerModels: reviewerModels, tools: installed, style: style) {
             case .chosen(let chosen): reviewer = chosen
             case .noneCanTakePrompt(let scriptOnly): return .failure(.noneCanTakePrompt(scriptOnly: scriptOnly))
             case .noneAllowed: return .failure(.noneAllowed)
             }
         }
         guard installed[reviewer] != nil else {
-            let others = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily)
+            let others = DriveRules.allowedReviewDrives(sessions: sessions, confirmedCopilotFamily: confirmedCopilotFamily,
+                                                        reviewerModels: reviewerModels)
                 .filter { $0 != reviewer && installed[$0].map { AIRunner.canTakePrompt($0, style: style) } == true }
             return .failure(.notInstalled(reviewer: reviewer, others: others))
         }

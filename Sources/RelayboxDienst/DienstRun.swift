@@ -413,6 +413,11 @@ public final class DienstRun: @unchecked Sendable {
             case .success(let chosen):
                 model = chosen
             }
+            if let problem = DriveRules.reviewerModelProblem(reviewer: reviewer, model: model?.value, sessions: sessions) {
+                record.reviewModel = nil
+                writeRecord(record, project: claim.project)
+                return unreviewed(problem)
+            }
             record.reviewModel = model?.value
             writeRecord(record, project: claim.project)
             journal.update {
@@ -513,10 +518,18 @@ public final class DienstRun: @unchecked Sendable {
         case .success(let kind): wished = kind
         }
         let none = DienstRunProblem("Keine Prüf-KI eines anderen Herstellers einsatzbereit.")
-        switch ReviewRun.chooseReviewer(developerSessions: sessions, configured: wished, installed: ready, explicit: nil) {
+        // the model each AI would review with: Antigravity with a Claude model doesn't review Claude's work
+        let reviewerModels: (DriveKind) -> String? = { kind in
+            (try? self.reviewModel(project: project, reviewer: kind).get())??.value
+        }
+        switch ReviewRun.chooseReviewer(developerSessions: sessions, configured: wished, installed: ready, explicit: nil,
+                                        reviewerModels: reviewerModels) {
         case .success(let reviewer): return .success(reviewer)
         case .failure(.notInstalled(_, let others)):
             guard let other = others.first(where: { ready[$0] != nil }) else { return .failure(none) }
+            if let problem = DriveRules.reviewerModelProblem(reviewer: other, model: reviewerModels(other), sessions: sessions) {
+                return .failure(DienstRunProblem(problem))
+            }
             return .success(other)
         case .failure:
             return .failure(none)
