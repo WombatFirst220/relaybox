@@ -118,9 +118,11 @@ enum ProcessControl {
     }
 
     /// Whether anything of the group is still running (POSIX: a process with the group's ID exists – the ID isn't given
-    /// to a new process while one does). Without a group: whether the child runs. Windows: whether the child runs.
+    /// to a new process while one does). Without a group: whether the child runs. Windows: whether a process of its job
+    /// still runs (without a job: whether the child runs).
     static func groupIsAlive(_ child: Process, group: Int32?) -> Bool {
         #if os(Windows)
+        if let active = WindowsJobs.shared.activeProcesses(child) { return active > 0 }
         return child.isRunning
         #else
         if let group { return kill(-group, 0) == 0 || errno == EPERM }
@@ -131,8 +133,10 @@ enum ProcessControl {
     /// Whether `child` has ended – also while a helper it started still holds its output open: under Linux Foundation
     /// only reports the end once every holder of the pipes is gone. POSIX: asks the system without collecting the
     /// child (`WNOWAIT` – Foundation still collects it and gets its exit code); already collected counts as ended.
+    /// Windows: asks the handle the job keeps of the child (without a job: Foundation's `isRunning`).
     static func hasEnded(_ child: Process) -> Bool {
         #if os(Windows)
+        if let ended = WindowsJobs.shared.hasEnded(child) { return ended }
         return !child.isRunning
         #else
         let pid = child.processIdentifier
@@ -143,6 +147,16 @@ enum ProcessControl {
         #else
         return info.si_pid == pid
         #endif
+        #endif
+    }
+
+    /// The exit code of a child that ended, asked of the system – for when Foundation hasn't reported the end yet
+    /// (Windows: from the job's handle of the child). POSIX: nil – there `hasEnded` leaves the child to Foundation.
+    static func exitCodeOfEnded(_ child: Process) -> Int32? {
+        #if os(Windows)
+        return WindowsJobs.shared.exitCode(child)
+        #else
+        return nil
         #endif
     }
 
@@ -243,28 +257,37 @@ private func forwardInterruptHandler(_ sig: Int32) {
 
 #if os(Windows)
 /// The job object of every running child of `Shell.run`, under one lock (a time limit, a cancelled group and the end
-/// of the run may meet).
+/// of the run may meet) – with a handle of the child itself: whether it ended, and its exit code, come from the system
+/// directly. Foundation reports the end of every child on one thread of its own, one child after the other; a child
+/// that ended doesn't wait there for another one that still runs.
 final class WindowsJobs: @unchecked Sendable {
     static let shared = WindowsJobs()
     private let lock = NSLock()
-    private var jobs: [ObjectIdentifier: HANDLE] = [:]
+    private struct Entry {
+        let job: HANDLE
+        let process: HANDLE
+    }
+    private var jobs: [ObjectIdentifier: Entry] = [:]
+    /// `STILL_ACTIVE`: what `GetExitCodeProcess` says while the process runs.
+    private static let stillActive: DWORD = 259
 
     /// Creates a job object and puts `child` into it; nothing when one of the steps fails (then only the child itself
     /// can be ended, as before).
     func attach(_ child: Process) {
         guard let job = CreateJobObjectW(nil, nil) else { return }
-        let access = DWORD(truncatingIfNeeded: PROCESS_SET_QUOTA | PROCESS_TERMINATE)
+        let access = DWORD(truncatingIfNeeded: PROCESS_SET_QUOTA) | DWORD(truncatingIfNeeded: PROCESS_TERMINATE)
+            | DWORD(truncatingIfNeeded: SYNCHRONIZE) | DWORD(truncatingIfNeeded: PROCESS_QUERY_LIMITED_INFORMATION)
         guard let process = OpenProcess(access, false, DWORD(truncatingIfNeeded: child.processIdentifier)) else {
             CloseHandle(job)
             return
         }
-        defer { CloseHandle(process) }
         guard AssignProcessToJobObject(job, process) else {
+            CloseHandle(process)
             CloseHandle(job)
             return
         }
         lock.lock()
-        jobs[ObjectIdentifier(child)] = job
+        jobs[ObjectIdentifier(child)] = Entry(job: job, process: process)
         lock.unlock()
     }
 
@@ -272,15 +295,49 @@ final class WindowsJobs: @unchecked Sendable {
     func terminate(_ child: Process) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let job = jobs[ObjectIdentifier(child)] else { return false }
-        return TerminateJobObject(job, UINT(ProcessControl.gaveUpExitCode))
+        guard let entry = jobs[ObjectIdentifier(child)] else { return false }
+        return TerminateJobObject(entry.job, UINT(ProcessControl.gaveUpExitCode))
+    }
+
+    /// Whether `child` itself ended; nil without a job.
+    func hasEnded(_ child: Process) -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = jobs[ObjectIdentifier(child)] else { return nil }
+        return WaitForSingleObject(entry.process, 0) == 0  // WAIT_OBJECT_0
+    }
+
+    /// The exit code of `child` once it ended; nil while it runs or without a job.
+    func exitCode(_ child: Process) -> Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = jobs[ObjectIdentifier(child)], WaitForSingleObject(entry.process, 0) == 0 else { return nil }
+        var code: DWORD = 0
+        guard GetExitCodeProcess(entry.process, &code), code != Self.stillActive else { return nil }
+        return Int32(bitPattern: UInt32(code))
+    }
+
+    /// How many processes of the job of `child` still run (the child and its helpers); nil without a job or answer.
+    func activeProcesses(_ child: Process) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = jobs[ObjectIdentifier(child)] else { return nil }
+        var info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        let size = DWORD(MemoryLayout<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>.size)
+        guard QueryInformationJobObject(entry.job, JobObjectBasicAccountingInformation, &info, size, nil) else {
+            return nil
+        }
+        return Int(info.ActiveProcesses)
     }
 
     func release(_ child: Process) {
         lock.lock()
-        let job = jobs.removeValue(forKey: ObjectIdentifier(child))
+        let entry = jobs.removeValue(forKey: ObjectIdentifier(child))
         lock.unlock()
-        if let job { CloseHandle(job) }
+        if let entry {
+            CloseHandle(entry.process)
+            CloseHandle(entry.job)
+        }
     }
 }
 

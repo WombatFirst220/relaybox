@@ -146,15 +146,16 @@ extension Shell {
                 break
             }
         }
-        // Under Linux Foundation reports the end only after the output closed – give it a moment.
+        // Under Linux Foundation reports the end only after the output closed – give it a moment (Windows: not needed
+        // once the system already gave the exit code).
         if !gaveUp {
             let until = Date().addingTimeInterval(2)
-            while !exited.isSet, Date() < until { Thread.sleep(forTimeInterval: 0.02) }
+            while !exited.isSet, ProcessControl.exitCodeOfEnded(p) == nil, Date() < until { Thread.sleep(forTimeInterval: 0.02) }
         }
         stopper.finish()
 
         var result = GitSync.ShellResult(
-            exitCode: exited.isSet ? p.terminationStatus : ProcessControl.gaveUpExitCode,
+            exitCode: exited.isSet ? p.terminationStatus : (ProcessControl.exitCodeOfEnded(p) ?? ProcessControl.gaveUpExitCode),
             stdout: outTail.text(),
             stderr: errTail.text()
         )

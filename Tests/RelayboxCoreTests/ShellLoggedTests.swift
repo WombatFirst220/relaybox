@@ -125,6 +125,50 @@ final class ShellLoggedTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the left helper ran on")
     }
 
+    #if os(Windows)
+    /// Windows, the steps of `testLeftoverHelperIsEnded` one by one: the job sees the child's end at once (from its own
+    /// handle of the child, not from Foundation), its exit code, and the helper left behind in the job; ending the job
+    /// ends the helper and closes the output.
+    func testJobSeesTheEndOfTheChildAndEndsTheHelperItLeft() throws {
+        let marker = folder.appendingPathComponent("wach.txt")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: try TestEnvironment.testChildPath())
+        p.arguments = ["verlasse", "4", marker.path]
+        let output = Pipe()
+        p.standardOutput = output
+        p.standardError = output
+        p.standardInput = ProcessControl.nullDevice()
+        let start = Date()
+        try p.run()
+        ProcessControl.attachToKillGroup(p)
+        defer { ProcessControl.release(p) }
+        var endedAfter: TimeInterval?
+        while Date().timeIntervalSince(start) < 3.5 {
+            if ProcessControl.hasEnded(p) {
+                endedAfter = Date().timeIntervalSince(start)
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let active = WindowsJobs.shared.activeProcesses(p)
+        XCTAssertNotNil(endedAfter, "the end of the child wasn't seen (Foundation: isRunning \(p.isRunning))")
+        XCTAssertLessThan(endedAfter ?? 99, 2, "the end of the child was seen late")
+        XCTAssertEqual(ProcessControl.exitCodeOfEnded(p), 0)
+        XCTAssertEqual(active, 1, "the helper isn't in the job (or no answer)")
+        XCTAssertTrue(ProcessControl.groupIsAlive(p, group: nil))
+        XCTAssertTrue(WindowsJobs.shared.terminate(p), "TerminateJobObject failed")
+        let closed = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            _ = output.fileHandleForReading.readDataToEndOfFile()
+            closed.signal()
+        }
+        XCTAssertEqual(closed.wait(timeout: .now() + 2), .success, "the helper still holds the output")
+        XCTAssertFalse(ProcessControl.groupIsAlive(p, group: nil), "active: \(WindowsJobs.shared.activeProcesses(p) ?? -1)")
+        Thread.sleep(forTimeInterval: max(0, 4.5 - Date().timeIntervalSince(start)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the left helper ran on")
+    }
+    #endif
+
     #if !os(Windows)
     /// A child that ignores SIGINT and SIGTERM is still ended (SIGKILL as the last step).
     func testStubbornChildIsKilledAtLast() throws {
