@@ -36,6 +36,46 @@ final class ShellTests: XCTestCase {
     }
 
     #if !os(Windows)
+    /// A child that `Shell` waits for itself (time limit, cancel group, `runLogged`) leaves no descriptor open once it
+    /// ended: outside Darwin Foundation would keep the `Process` and its pipes until `waitUntilExit()` (a dienst ran
+    /// into thousands of open pipes).
+    func testFinishedChildrenLeaveNoDescriptorsOpen() throws {
+        let child = try TestEnvironment.testChildPath()
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("relaybox-fd-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        func openDescriptors() -> Int {
+            (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
+        }
+        func runAll() {
+            XCTAssertEqual(Shell.run(executable: child, arguments: ["echo", "da"], timeout: 10).stdout, "da\n")
+            XCTAssertEqual(Shell.run(executable: child, arguments: ["echo", "da"], cancelGroup: "fd-test").stdout, "da\n")
+            XCTAssertEqual(Shell.run(executable: child, arguments: ["echo", "da"]).stdout, "da\n")
+            XCTAssertEqual(Shell.runLogged(executable: child, arguments: ["echo", "da"], cwd: nil, environment: [:],
+                                           logURL: log, timeout: 10).stdout, "da\n")
+        }
+        // macOS: Foundation hands pipes and handles to the caller's autorelease pool – drained after each round here,
+        // as a run loop or the end of a test would
+        func round() {
+            #if canImport(Darwin)
+            autoreleasepool { runAll() }
+            #else
+            runAll()
+            #endif
+        }
+        round()  // whatever is opened once (the log's folder, Foundation's own helpers) is open now
+        Thread.sleep(forTimeInterval: 0.3)
+        let before = openDescriptors()
+        for _ in 0..<15 { round() }
+        // the end is handled on threads of their own: give them a moment
+        var after = openDescriptors()
+        let until = Date().addingTimeInterval(5)
+        while after > before + 4, Date() < until {
+            Thread.sleep(forTimeInterval: 0.1)
+            after = openDescriptors()
+        }
+        XCTAssertLessThanOrEqual(after, before + 4, "60 children, \(after - before) descriptors more than before")
+    }
+
     /// Ctrl-C while a child runs with `forwardInterrupt` ends the child (not only the caller) and says so;
     /// afterwards the caller's own reaction to Ctrl-C is back.
     func testInterruptIsForwardedToChild() throws {

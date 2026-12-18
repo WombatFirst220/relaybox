@@ -75,7 +75,7 @@ public enum Shell {
         p.standardOutput = outPipe
         p.standardError = errPipe
         let exited = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in exited.signal() }
+        p.terminationHandler = ProcessControl.terminationHandler { exited.signal() }
         let cancelled = Flag()
         var runID: Int?
         do {
@@ -142,7 +142,12 @@ public enum Shell {
             // only seen once every helper is gone – so after SIGTERM, the SIGKILL 3 s later and a short grace, the
             // result is given without it.
             if timeout == nil, cancelGroup == nil {
+                #if canImport(Darwin)
                 p.waitUntilExit()
+                #else
+                // the handler calls `waitUntilExit()` itself (`ProcessControl.terminationHandler`) – never twice at once
+                exited.wait()
+                #endif
                 return true
             }
             while exited.wait(timeout: .now() + 0.25) == .timedOut {

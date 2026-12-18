@@ -14,6 +14,22 @@ import WinSDK
 /// and every helper it started (Foundation's `terminate()` is `TerminateProcess` and hits only the one process).
 /// [Windows unbelegt – nicht auf Windows gebaut; RF-35, Tests ab RF-36d in der CI]
 enum ProcessControl {
+    /// The termination handler for a child whose end `Shell` notices itself (`ended` runs once it ended) instead of
+    /// waiting in `waitUntilExit()`. Outside Darwin it first lets go of what Foundation still holds: there `run()`
+    /// adds a run loop source that keeps the `Process` – and with it the read ends of its pipes – alive until
+    /// `waitUntilExit()` drops it. A child never waited for that way stays in memory with two open descriptors, for
+    /// every git call of a long run (a dienst gets to thousands; the swift-corelibs-foundation of Swift 6.2 then even
+    /// crashes reading `/proc/self/fd` in `run()`). Here, right after the end, `waitUntilExit()` returns at once and
+    /// only drops that hold. Called on the handler's own thread – the one place for it, so it never runs twice at once.
+    static func terminationHandler(_ ended: @escaping @Sendable () -> Void) -> @Sendable (Process) -> Void {
+        return { process in
+            #if !canImport(Darwin)
+            process.waitUntilExit()
+            #endif
+            ended()
+        }
+    }
+
     /// Called right after the child started, before anything waits for it. POSIX: nothing – Foundation already starts
     /// the child in its own process group, which `withInterruptHandling` addresses. Windows: puts the child into a job
     /// object of its own (a helper it started before this moment stays outside – Foundation can't start it paused).

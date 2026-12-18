@@ -71,7 +71,7 @@ extension Shell {
         p.standardOutput = outPipe
         p.standardError = errPipe
         let exited = Flag()
-        p.terminationHandler = { _ in exited.set() }
+        p.terminationHandler = ProcessControl.terminationHandler { exited.set() }
         let cancelled = Flag()
         let expired = Flag()
         let stopper = GroupStopper(process: p, escalation: escalation)
