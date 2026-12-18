@@ -60,7 +60,7 @@ extension RelayboxStore {
 
     nonisolated static let dienstAllowExplanation = "Der Relaybox-Dienst baut freigegebene Vorhaben selbstständig auf seinem Server und legt das Ergebnis als Vorschlag zum Übernehmen ab. Auf dem Server muss das Projekt ebenfalls eingetragen sein."
     nonisolated static let dienstDeployHelp = "Führt den Befehl aus, der auf dem Server für dieses Projekt hinterlegt ist – vom noch nicht übernommenen Stand."
-    /// The choice „Standard“ of „Bauen mit“ / „Prüfen mit“ (the tag: no AI entered for the dienst).
+    /// The choice „Standard“ of „Bauen mit“ / „Prüfen mit“ / „Dokumentieren mit“ (the tag: no AI entered for the dienst).
     nonisolated static let dienstDefaultTag = DienstChoice.defaultWord
 
     /// A dienst left a sign of life in the pool.
@@ -205,7 +205,8 @@ extension RelayboxStore {
         }
     }
 
-    /// „Bauen mit“ / „Prüfen mit“: `value` is an AI's short name or `standard` – the same checks as `rb dienst ki`.
+    /// „Bauen mit“ / „Prüfen mit“ / „Dokumentieren mit“: `value` is an AI's short name or `standard` – the same checks as
+    /// `rb dienst ki`.
     func setDienstDrive(_ role: DriveRole, to value: String, project: String) {
         let projectBuild = projectBuildDrive(project)
         changeDienstPermission(project) { permission in
@@ -215,6 +216,14 @@ extension RelayboxStore {
                 text += " " + DienstChoice.reviewerSwitched(from: switched.old, to: switched.new, build: build)
             }
             return text
+        }
+    }
+
+    /// „Nach bestandener Prüfung Doku schreiben“ – the same switch as `rb dienst doku an|aus`.
+    func setDienstDocument(_ on: Bool, project: String) {
+        changeDienstPermission(project) { permission in
+            permission.documentEnabled = on
+            return DienstChoice.documentSaved(project: project, on: on)
         }
     }
 

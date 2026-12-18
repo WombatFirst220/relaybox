@@ -573,12 +573,13 @@ struct ContentView: View {
     }
 
     /// „Relaybox-Dienst“ in the project's context menu (only with a dienst in the pool or one allowed in the project):
-    /// per dienst whether it may build here and deliver, then for the project the AIs and the result – the same file
-    /// and rules as `rb dienst`.
+    /// per dienst whether it may build here and deliver, then for the project the AIs, the documentation and the result –
+    /// the same file and rules as `rb dienst`.
     private func dienstMenu(_ project: String) -> some View {
         let permission = store.dienstPermission(project)
         let build = permission.buildDrive ?? RelayboxStore.dienstDefaultTag
         let review = permission.reviewDrive ?? RelayboxStore.dienstDefaultTag
+        let document = permission.documentDrive ?? RelayboxStore.dienstDefaultTag
         return Menu("Relaybox-Dienst") {
             ForEach(store.menuDienste(in: project), id: \.self) { dienst in
                 let allowed = permission.isAllowed(dienst)
@@ -615,6 +616,21 @@ struct ContentView: View {
                     Text(drive.label).tag(drive.cliSlug)
                 }
             }
+            Toggle("Nach bestandener Prüfung Doku schreiben", isOn: Binding(
+                get: { permission.documentEnabled },
+                set: { store.setDienstDocument($0, project: project) }
+            ))
+            .help("Eine KI liest den geprüften Stand und liefert den Text, Relaybox schreibt die Doku-Datei in einem eigenen Commit")
+            Picker("Dokumentieren mit", selection: Binding(
+                get: { document },
+                set: { store.setDienstDrive(.doku, to: $0, project: project) }
+            )) {
+                Text("Standard: Doku-KI des Projekts, sonst die Bau-KI").tag(RelayboxStore.dienstDefaultTag)
+                ForEach(DriveRules.allowedDocumentDrives, id: \.self) { drive in
+                    Text(drive.label).tag(drive.cliSlug)
+                }
+            }
+            .disabled(!permission.documentEnabled)
             Picker("Ergebnis", selection: Binding(
                 get: { permission.target },
                 set: { store.setDienstTarget($0, project: project) }
