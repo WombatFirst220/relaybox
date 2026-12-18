@@ -208,8 +208,9 @@ rb claude V-3 --modell haiku                        Nur diese Sitzung mit einem 
 In der Mac-App: **Einstellungen › KI & Terminal** (für alle Projekte) und Rechtsklick auf ein Projekt › **KI und
 Modelle für dieses Projekt …**. Welche KI und welches Modell gearbeitet haben, steht am Vorhaben
 (`… Sitzung gestartet (Modell: opus)`). Die Startangaben (`claude --model`, `codex -m`, `agy --model`,
-`copilot --model`) stammen aus der Hilfe der KI-Programme bzw. für Copilot aus der Hersteller-Doku und sind noch nicht
-im echten Lauf belegt.
+`copilot --model`) sind für `claude` 2.1.349, `codex` 0.179.0 und `agy` 1.5.32 im echten Lauf belegt: Einmal-Antwort und
+interaktiver Start nehmen das Modell an, ein unbekannter Modellname endet mit einem Fehler. Für Copilot stammen sie nur
+aus der Hersteller-Doku.
 
 ### Prüf-KI: Tests ausführen
 
@@ -253,9 +254,11 @@ und die Doku-KI ist gebeten, keine Zugangsdaten, Schlüssel und Namen zu nennen.
   weitergebaut); `rb show <V-Nr>` und das Cockpit (Taste `t`) nennen die Doku eines Vorhabens. In der Mac-App steht im
   Inspektor eines Vorhabens die Zeile **Doku** (Öffnen, Im Finder zeigen, Schreiben lassen – das läuft sichtbar im
   Terminal); Ordner und „Nach bestandener Prüfung“ stellst du per Rechtsklick auf ein Projekt › **Doku …** ein.
-- **Copilot** dokumentiert nicht, solange Relaybox ihn nicht auf „nur lesen“ stellen kann. Die Startangaben für den
-  lesenden Lauf (`claude --disallowedTools …`, `codex exec -s read-only`, `agy --mode plan`) stammen aus der Hilfe der
-  KI-Programme und sind noch nicht im echten Lauf belegt.
+- **Copilot** dokumentiert nicht, solange Relaybox ihn nicht auf „nur lesen“ stellen kann.
+- **Belegt im echten Lauf:** `claude` 2.1.349 (`--disallowedTools …`) und `codex` 0.179.0 (`exec -s read-only`) liefern
+  die Doku im verlangten Format und ändern nichts – auch nicht, wenn das Vorhaben dazu auffordert oder die
+  `.claude/settings.json` des Repos Schreiben erlaubt. **Antigravity** (`agy` 1.5.32, `--mode plan`) liefert keine Doku:
+  Es bricht nach dem ersten Schritt ab. Nimm für die Doku `claude` oder `codex` (`rb antriebe setzen doku claude`).
 
 ### Claude Design – Voraussetzungen
 

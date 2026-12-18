@@ -1273,6 +1273,9 @@ public enum DocFailure: Error, Equatable, Sendable {
     case interrupted
     /// The AI isn't installed here.
     case notInstalled(DriveKind)
+    /// The AI gave no answer because something it tried was refused in the reading run – `agy` 1.5.32 throws its whole
+    /// answer away then (RF-99: in plan mode it runs `pwd && find …` or starts helpers that may not read).
+    case refusedAction(DriveKind)
     /// Relaybox can't tell this AI to only read (Copilot) – the sentence of `DriveRules.documentProblem`.
     case blocked(String)
     /// The documentation was changed by hand and may not be written over (`overwriteManualEdits` false).
@@ -1302,6 +1305,9 @@ public enum DocFailure: Error, Equatable, Sendable {
             return "\(drive.label) ist mit einem Fehler beendet worden: \(TerminalText.line(line))"
         case .noResult:
             return "Die Doku-KI hat kein verwertbares Ergebnis geliefert."
+        case .refusedAction(let drive):
+            return "\(drive.label) wollte beim Lesen etwas tun, das im Doku-Lauf gesperrt ist, und hat deshalb keine Antwort "
+                + "geliefert. Nimm für die Doku eine andere KI (rb antriebe setzen doku claude oder codex)."
         case .wrongFolder:
             return "Die Doku-KI hat in einem anderen Ordner gearbeitet."
         case .timeout(let seconds):
@@ -1368,6 +1374,15 @@ public struct DocSnapshot: Equatable, Sendable {
 /// and leaves nothing in the project but the one file Relaybox writes. Which AI documents is the caller's choice
 /// (`TaskPool.drives(project:).config.effectiveDocument` or `--mit`); `DocRun` reads no setting.
 public enum DocRun {
+    /// Why a run without a usable answer failed: `refusedAction` when the AI says its headless mode refused something
+    /// (agy 1.5.32: „a tool required the … permission that headless mode cannot prompt for, so it was auto-denied“),
+    /// else `noResult`.
+    static func noAnswer(_ drive: DriveKind, _ res: GitSync.ShellResult) -> DocFailure {
+        let said = (res.stderr + "\n" + res.stdout).lowercased()
+        if said.contains("auto-denied") || said.contains("headless mode cannot prompt") { return .refusedAction(drive) }
+        return .noResult
+    }
+
     /// How long the AI may take.
     public static let timeout: TimeInterval = 15 * 60
     /// The most changed and unversioned files a run is watched over with.
@@ -1516,7 +1531,7 @@ public enum DocRun {
         case .failure(let failure): return .failed(failure)
         case .success(let result): res = result
         }
-        guard let material, let draft = DocDraft.parse(res.stdout) else { return .failed(.noResult) }
+        guard let material, let draft = DocDraft.parse(res.stdout) else { return .failed(DocRun.noAnswer(drive, res)) }
         guard let folder = draft.workFolder, ReviewVerdict.sameFolder(folder, projectDir.path, style: style) else {
             return .failed(.wrongFolder)
         }

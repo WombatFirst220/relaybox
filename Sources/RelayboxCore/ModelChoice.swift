@@ -369,7 +369,7 @@ public enum ModelSuggestions {
     public static let limit = 12
 
     /// Vorschläge, keine Prüfliste: the short names an AI CLI names itself. `claude --help` (2.1.349) names `fable`,
-    /// `opus` and `sonnet`; `haiku` isn't named there [unbelegt → RF-86]. For `codex`, `agy` and `copilot` nothing is
+    /// `opus` and `sonnet`; `haiku` isn't named there, but was taken in the trial run (RF-86: „Haiku 5.5“). For `codex`, `agy` and `copilot` nothing is
     /// built in – their names change too often and aren't documented here.
     static let builtIn: [String: [String]] = [
         "claude": ["fable", "opus", "sonnet", "haiku"],

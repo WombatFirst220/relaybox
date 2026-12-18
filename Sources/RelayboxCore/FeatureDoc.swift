@@ -508,7 +508,7 @@ public extension DocRun {
         case .failure(let failure): return .failed(failure)
         case .success(let result): res = result
         }
-        guard let draft = FeatureDraft.parse(res.stdout) else { return .failed(.noResult) }
+        guard let draft = FeatureDraft.parse(res.stdout) else { return .failed(DocRun.noAnswer(drive, res)) }
         guard let folder = draft.workFolder, ReviewVerdict.sameFolder(folder, projectDir.path, style: style) else {
             return .failed(.wrongFolder)
         }

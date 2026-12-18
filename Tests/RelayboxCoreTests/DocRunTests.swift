@@ -181,6 +181,20 @@ final class DocRunTests: XCTestCase {
         XCTAssertEqual(run(runner(FakeAI(), output: "ORDNER: \(projectDir.path)\nIch habe nichts gefunden.")), .failed(.noResult))
     }
 
+    func testARefusedActionSaysSoAndNamesOtherAIs() {
+        // agy 1.5.32 in plan mode (RF-99): exit 0, an empty answer, the reason on stderr
+        let said = "jetski: no output produced — a tool required the \"command\" permission that headless mode cannot "
+            + "prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json."
+        let agy: DocRun.Runner = { _, _, _, _, _ in GitSync.ShellResult(exitCode: 0, stdout: "\n\n", stderr: said) }
+        let outcome = run(agy, drive: .agy)
+        XCTAssertEqual(outcome, .failed(.refusedAction(.agy)))
+        if case .failed(let f) = outcome {
+            XCTAssertTrue(f.sentence.hasPrefix("Antigravity"), f.sentence)
+            XCTAssertTrue(f.sentence.contains("rb antriebe setzen doku claude oder codex"), f.sentence)
+        }
+        XCTAssertEqual(DocRun.noAnswer(.codex, GitSync.ShellResult(exitCode: 0, stdout: "Nichts.", stderr: "")), .noResult)
+    }
+
     func testForeignOrMissingFolder() {
         let foreign = goodAnswer.replacingOccurrences(of: "ORDNER: \(projectDir.path)", with: "ORDNER: /anderswo")
         XCTAssertEqual(run(runner(FakeAI(), output: foreign)), .failed(.wrongFolder))
@@ -302,7 +316,8 @@ final class DocRunTests: XCTestCase {
         XCTAssertEqual(AIRunner.readOnlyArguments(for: .agy, prompt: p, model: nil, timeout: 900, unattended: true),
                        ["--mode", "plan", "--print-timeout", "900s", "-p", p])
         XCTAssertNil(AIRunner.readOnlyArguments(for: .copilot, prompt: p, model: nil, timeout: 900, unattended: true))
-        XCTAssertFalse(DriveKind.allCases.contains(where: AIRunner.isReadOnlyVerified), "not tried in a real run yet (RF-99)")
+        // RF-99: claude and codex held in the real run; agy ends without the documentation; Copilot can't be told to only read
+        XCTAssertEqual(DriveKind.allCases.filter(AIRunner.isReadOnlyVerified), [.claude, .codex])
     }
 
     #if !os(Windows)

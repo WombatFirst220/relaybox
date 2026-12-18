@@ -378,7 +378,9 @@ public enum AIRunner {
     }
 
     /// The start option that hands an AI CLI its model – the one table for it (from `--help`: claude 2.1.349,
-    /// codex 0.178.0, agy 1.5.32; for Copilot only from the vendor's documentation). An AI missing here takes no model
+    /// codex 0.178.0, agy 1.5.32; for Copilot only from the vendor's documentation). Tried in a real run (RF-86,
+    /// 18.12.2026: claude 2.1.349, codex 0.179.0, agy 1.5.32): one answer and an interactive start take the model; an
+    /// unknown name ends each with an exit code other than 0. An AI missing here takes no model
     /// as a start option: nothing is passed then (`modelArguments` gives nil, the caller says so).
     static let modelOption: [DriveKind: String] = [.claude: "--model", .codex: "-m", .agy: "--model", .copilot: "--model"]
 
@@ -516,9 +518,13 @@ public enum AIRunner {
         buildVerified[drive] ?? false
     }
 
-    /// Whether the reading call of `drive` (`readOnlyArguments`) was tried in a real run. Until the trial run (RF-99)
-    /// none was – the Relaybox-Dienst lets an AI document only with `UNBELEGTE_KI="ja"`, as for building.
-    static let readOnlyVerified: [DriveKind: Bool] = [.claude: false, .codex: false, .agy: false, .copilot: false]
+    /// Whether the reading call of `drive` (`readOnlyArguments`) was tried in a real run (RF-99, 18.12.2026): `claude`
+    /// 2.1.349 and `codex` 0.179.0 answered in the format and changed nothing – also with a task that asked them to
+    /// change a file and, for `claude`, a repository whose `.claude/settings.json` allowed Edit, Write and Bash with
+    /// `acceptEdits`. `agy` 1.5.32 in plan mode ends after its first step without the documentation (a refused action
+    /// empties its answer, or it answers only „inspecting the files“) – the Relaybox-Dienst lets an AI that isn't
+    /// verified document only with `UNBELEGTE_KI="ja"`, as for building.
+    static let readOnlyVerified: [DriveKind: Bool] = [.claude: true, .codex: true, .agy: false, .copilot: false]
 
     /// See `readOnlyVerified`.
     public static func isReadOnlyVerified(_ drive: DriveKind) -> Bool {

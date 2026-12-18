@@ -2102,9 +2102,11 @@ extension DienstRunTests {
 
     func testTheReadingCallNeedsTheSwitchUntilItIsTried() throws {
         configExtra = ""
-        XCTAssertEqual(runner().documentReadiness(.claude),
-                       .failure(DienstRunProblem("Der lesende Aufruf von Claude Code ist noch nicht im echten Lauf erprobt "
+        // agy didn't hold in the real run (RF-99); claude and codex did and need no switch
+        XCTAssertEqual(runner().documentReadiness(.agy),
+                       .failure(DienstRunProblem("Der lesende Aufruf von Antigravity (Gemini) ist noch nicht im echten Lauf erprobt "
                                                  + "(freischalten: UNBELEGTE_KI=\"ja\").")))
+        XCTAssertEqual(runner().documentReadiness(.claude), .success(bin.appendingPathComponent("claude").path))
         configExtra = "UNBELEGTE_KI=\"ja\""
         XCTAssertEqual(runner().documentReadiness(.claude), .success(bin.appendingPathComponent("claude").path))
         stubEnvironment["KI_TEST_ABGEMELDET"] = "claude"

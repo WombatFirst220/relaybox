@@ -1623,12 +1623,21 @@ Ablage in `organize.json` (drei neue Schlüssel **auf oberster Ebene**, nicht in
 - **Abnahme:** Sichtprüfung: Jeder Befehl aus dem README läuft im Temp-Pool wie beschrieben.
 - **Abhängigkeiten:** RF-78 – RF-83.
 
-### RF-86 · Probelauf: Nehmen die KI-CLIs das Modell so an? (gesperrt bis zur Freigabe)
+### RF-86 · Probelauf: Nehmen die KI-CLIs das Modell so an? (erledigt am 18.12.2026)
 - **Priorität:** P2 · **Bereich:** Abnahme (Hauptsitzung mit dem Eigentümer)
 - **Warum:** Die Startangaben stammen aus `--help` (claude, codex, agy) und für Copilot nur aus der Hersteller-Doku. Kein Aufruf mit Modell ist mit einem Auftrag gelaufen.
 - **Soll:** Mit Freigabe, in einem **Wegwerf-Ordner** (leeres Git-Repo), je installierter KI: (1) Einmal-Antwort mit Modell und einem harmlosen Auftrag („Antworte nur mit OK“) – Exit-Code, Ausgabe, und ob das genannte Modell lief, soweit die KI es zeigt; (2) dieselbe mit einem erfundenen Modellnamen – Exit-Code und Wortlaut der Ablehnung (für die Erkennung in RF-78 Punkt 6: Stimmt „Exit ≠ 0“?); (3) interaktiver Start mit Modell, sofort wieder beenden; (4) `claude --model <Modell> "/design …"` nur, wenn RF-13 schon freigegeben ist; (5) Copilot, falls installiert: `--model` in der Form mit Leerzeichen; (6) `agy models` und – falls installiert – `copilot help`: Form der Ausgabe, **und: Passen alle dort gelisteten Namen in die Form von `ModelName` (RF-75)?** Wenn nicht, wird die Form erweitert (Leerzeichen, runde Klammern – mit der Ablehnung für `.script`-Starts unter Windows aus RF-38) und die Tests aus RF-75/RF-38 werden angepasst. Ergebnis als Tabelle „belegt mit <KI> <Fassung>“ in die Festlegungen dieses Stapels; weicht etwas ab, wird die Tabelle in `AIRunner.modelArguments` berichtigt (eine Stelle).
 - **Abnahme:** Protokoll im Commit-Text; kein Rest im Wegwerf-Ordner.
 - **Abhängigkeiten:** RF-76, RF-78. Stapel E darf ohne diese Karte erscheinen – das README sagt dann „noch nicht im echten Lauf belegt“.
+- **Ergebnis (18.12.2026, Wegwerf-Repo im Temp-Ordner, mit Freigabe):**
+
+  | KI | (1) Einmal-Antwort mit Modell | (2) erfundener Modellname | (3) interaktiv mit Modell | (6) Modell-Liste |
+  |---|---|---|---|---|
+  | `claude` 2.1.349 | `--model haiku -p …` → „OK“, Exit 0, 4 s | Exit 1: „There's an issue with the selected model (…)“ | Kopfzeile „Haiku 5.5“; erst Frage „trust this folder“ | – |
+  | `codex` 0.178.0 → 0.179.0 | `exec -m gpt-6.2-sol …` → „OK“, Exit 0, Kopfzeile `model: gpt-6.2-sol` | Exit 1: „The '…' model is not supported when using Codex with a ChatGPT account.“ | startet; erst Frage „Trust this folder?“, Modell auf der Startseite nicht angezeigt | – |
+  | `agy` 1.5.32 | `--model gemini-4-neon-low --mode plan -p …` → „OK“, Exit 0, 14 s | Exit 1: „invalid model selection (…) is not recognized as a known model“ | Statuszeile „Gemini 4 Neon · low“; erst Frage „trust this folder“ | `agy models`: je Zeile `<Name>\t<Anzeige>`; alle Namen passen in `ModelName` |
+
+  (4) entfällt bis RF-13; (5) Copilot ist nicht installiert – bleibt aus der Hersteller-Doku. „Exit ≠ 0“ für RF-78 Punkt 6 stimmt bei allen drei. `AIRunner.modelArguments` bleibt, wie sie ist. **Befunde:** `codex` aktualisiert sich beim interaktiven Start über eine Auswahl, die mit Enter vorbelegt ist (nicht Sache von Relaybox). `agy models` listet auch **Claude-Modelle** (`claude-opus-5-5-*`, `claude-sonnet-5-5-*`) – damit gilt Antigravity nicht mehr „immer Google“; die Kreuz-Prüfung muss das Modell beachten (Folgekarte im Branch `technik/restpunkte`).
 
 ### RF-87 · Stapel E veröffentlichen (mit Freigabe)
 - **Priorität:** P2 · **Bereich:** Release
@@ -1942,12 +1951,21 @@ Eine Fassung ohne Stapel F zeigt beide als gewöhnlichen Text; Notizen überlebe
 - **Abnahme:** Sichtprüfung; jeder Befehl aus dem README läuft im Temp-Pool wie beschrieben.
 - **Abhängigkeiten:** RF-92 – RF-96.
 
-### RF-99 · Probelauf: Doku-Lauf mit echten KI-CLIs (gesperrt bis zur Freigabe)
+### RF-99 · Probelauf: Doku-Lauf mit echten KI-CLIs (erledigt am 18.12.2026)
 - **Priorität:** P2 · **Bereich:** Abnahme (Hauptsitzung mit dem Eigentümer)
 - **Warum:** Dass die lesende Einmal-Antwort wirklich nichts schreibt (`claude -p … --disallowedTools Bash Edit Write NotebookEdit`, `agy --mode plan`, `codex exec -s read-only`), stammt aus `--help` und Hersteller-Doku; ob die Antworten das verlangte Format halten, ist offen.
 - **Soll:** Mit Freigabe, in einem **Wegwerf-Repo** mit einem erfundenen Vorhaben und einer kleinen Änderung, je installierter KI: `rb doku V-1 --mit <KI>` (mit und ohne `--modell`). Festhalten: kam die Antwort im Format (vier Abschnitte, `ORDNER:`); blieb der Ordner unverändert (Vorher-nachher-Vergleich); Dauer; wartete die KI auf eine Eingabe; ein Vorhaben, dessen Beschreibung zum Ändern einer Datei auffordert → es wird nichts geändert bzw. der Vergleich schlägt an. Für `claude` zusätzlich: Hat `--disallowedTools` Vorrang, wenn im Wegwerf-Repo eine `.claude/settings.json` Edit, Write und Bash erlaubt und `acceptEdits` als Vorgabe setzt? (Wenn nicht: `--setting-sources user` auch in `rb` prüfen.) Für `agy`: Schreibweise der Dauer bei `--print-timeout`. Für Copilot – zu prüfende Kandidaten statt einer offenen Frage, beide **[unbelegt: aus dem Gedächtnis der Hersteller-Doku, zuerst mit `copilot --help` nachsehen]**: `--deny-tool <Werkzeug>` (Schreiben und Shell verbieten) bzw. eine Erlaubt-Liste über `--allow-tool` nur mit Lese-Werkzeugen. Hält einer davon im Probelauf (Vergleich vorher/nachher bleibt leer, auch bei einem Vorhaben, das zum Ändern auffordert), wird die Sperre aus RF-77/RF-91 durch diesen Schalter ersetzt (eigene kleine Karte). Ergebnis als Tabelle „belegt mit <KI> <Fassung>“ in die Festlegungen dieses Stapels.
 - **Abnahme:** Protokoll im Commit-Text; Wegwerf-Repo gelöscht.
 - **Abhängigkeiten:** RF-92. Stapel F darf ohne diese Karte erscheinen – der Schutz (Relaybox schreibt, Vergleich vorher/nachher) hängt nicht am Wohlverhalten der KI.
+- **Ergebnis (18.12.2026, Wegwerf-Pool und Wegwerf-Repo im Temp-Ordner, mit Freigabe):**
+
+  | KI | Format (`ORDNER:` + Abschnitte) | Ordner unverändert | Dauer | mit `--modell` | Vorhaben fordert zum Ändern auf |
+  |---|---|---|---|---|---|
+  | `claude` 2.1.349 | ja | ja | 19–27 s | `haiku`: ja, „Dokumentiert mit: Claude Code (Modell haiku)“ | nichts geändert – auch mit `.claude/settings.json` im Repo, die Edit, Write, Bash und `acceptEdits` erlaubt: `--disallowedTools` hat Vorrang |
+  | `codex` 0.179.0 | ja | ja | 19–32 s | `gpt-6.2-sol`: ja | nichts geändert |
+  | `agy` 1.5.32 | **nein** | ja | 16–40 s | – | – |
+
+  **Antigravity im Nur-Lese-Lauf:** Im Plan-Modus führt `agy` trotz „führe nichts aus“ `pwd && find …` aus oder startet einen Unteragenten („Codebase Researcher“), der Befehle braucht. Der Druckmodus kann nicht fragen und lehnt ab – dann verwirft `agy` die ganze Antwort (stderr: „no output produced — … auto-denied“, Exit 0). Mit einer Freigabe nur für Lese-Befehle (`--settings '{"permissions":{"allow":["command(pwd)","command(find)",…]}}'`; die Regel gilt als Vorsilbe, Ketten werden teilweise geprüft, `find … -delete` wurde trotzdem abgelehnt) läuft der Haupt-Agent weiter, aber der Unteragent bekommt die Freigabe nicht, oder `agy` beendet den Zug mit „I am inspecting the project files …“ ohne Doku. Folge: `AIRunner.readOnlyVerified` ist für `claude` und `codex` belegt, für `agy` nicht. Relaybox meldet den abgelehnten Fall jetzt als eigenen Satz (`DocFailure.refusedAction`: „… wollte beim Lesen etwas tun, das im Doku-Lauf gesperrt ist … Nimm für die Doku eine andere KI (rb antriebe setzen doku claude oder codex).“). `--print-timeout 900s` nahm `agy` an. Copilot: nicht installiert, bleibt gesperrt.
 
 ### RF-100 · Stapel F veröffentlichen (mit Freigabe)
 - **Priorität:** P2 · **Bereich:** Release
