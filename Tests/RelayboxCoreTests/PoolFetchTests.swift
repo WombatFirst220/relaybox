@@ -38,7 +38,8 @@ final class PoolFetchTests: XCTestCase {
     private func ok() -> GitSync.ShellResult { GitSync.ShellResult(exitCode: 0, stdout: "inhalt", stderr: "") }
 
     private func hanging() -> GitSync.ShellResult {
-        var result = GitSync.ShellResult(exitCode: SIGKILL, stdout: "", stderr: "")
+        // 9: what a child ended for good reports under POSIX (SIGKILL – unknown to Windows; only `timedOut` counts)
+        var result = GitSync.ShellResult(exitCode: 9, stdout: "", stderr: "")
         result.timedOut = true
         return result
     }
