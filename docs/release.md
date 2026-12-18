@@ -10,6 +10,7 @@ Veröffentlichen (Tag, Release, Push) nur mit Freigabe des Eigentümers. Signier
 - Eine Signatur-Identität „Developer ID Application“ im Schlüsselbund (aus dem Apple-Developer-Konto). Ihren Namen zeigt `security find-identity -v -p codesigning`.
 - Ein Profil für die Notarisierung: `xcrun notarytool store-credentials <Profilname>` (fragt nach Apple-Account, Team und app-spezifischem Kennwort und legt sie im Schlüsselbund ab).
 - `gh` (GitHub CLI), angemeldet, für das Release.
+- **Geforderte Prüfungen auf GitHub** (eine Einstellung des Eigentümers, steht nicht im Repo): Damit nichts mit roter CI auf `main` landet, unter *Settings › Rules › Rulesets* (oder *Branches › Branch protection rules*) für `main` „Require status checks to pass“ einschalten und diese Prüfungen eintragen: `test-linux (swift:6.0-jammy)`, `test-linux (swift:6.2-noble)`, `test-macos`, `test-windows`, `dienst-image`. Ohne diese Regel ist ein roter Lauf nur ein rotes Kreuz – GitHub nimmt den Push trotzdem an. `test-windows` braucht rund 17 Minuten (RF-46).
 
 Namen von Identität und Profil gehören nie ins Repo; das Skript liest sie aus der Umgebung.
 
@@ -26,7 +27,7 @@ Namen von Identität und Profil gehören nie ins Repo; das Skript liest sie aus 
    git tag v<Fassung> && git push origin v<Fassung>
    gh release create v<Fassung> build/Relaybox-<Fassung>.zip --title "Relaybox <Fassung>" --notes-file <Änderungen>
    ```
-4. **Windows-Paket dazulegen.** Der Push des Tags startet die CI; ihr Job `test-windows` baut `rb` für Windows, packt `rb-windows-x64.zip` (`scripts/paket-windows.ps1`: `rb.exe`, die DLLs der Swift-Laufzeit und der C/C++-Laufzeit, `LICENSE`, `HINWEISE-Swift-Laufzeit.txt`) und legt es als Artefakt `rb-windows-x64` ab – nur, wenn jeder Schritt des Jobs grün war (Tests, Rauchtests, Installationsskript); bei einem roten Windows-Lauf gibt es das Artefakt nicht. Weil der Job vorerst nur informativ ist (`continue-on-error`), kann `gh run list` den Lauf trotzdem als erfolgreich zeigen. Darum vor dem Herunterladen den Job selbst ansehen: `gh run view <Lauf-ID> --json jobs` muss für `test-windows` `"conclusion": "success"` zeigen.
+4. **Windows-Paket dazulegen.** Der Push des Tags startet die CI; ihr Job `test-windows` baut `rb` für Windows, packt `rb-windows-x64.zip` (`scripts/paket-windows.ps1`: `rb.exe`, die DLLs der Swift-Laufzeit und der C/C++-Laufzeit, `LICENSE`, `HINWEISE-Swift-Laufzeit.txt`) und legt es als Artefakt `rb-windows-x64` ab – nur, wenn jeder Schritt des Jobs grün war (Tests, Rauchtests, Installationsskript); bei einem roten Windows-Lauf gibt es das Artefakt nicht. Seit RF-46 ist der Job Pflicht: Ist er rot, ist der ganze Lauf rot. Vor dem Herunterladen trotzdem den Job selbst ansehen – `gh run view <Lauf-ID> --json jobs` muss für `test-windows` `"conclusion": "success"` zeigen.
    ```bash
    gh run list --workflow ci.yml --event push --commit "$(git rev-parse 'v<Fassung>^{commit}')"
    gh run view <Lauf-ID> --json jobs --jq '.jobs[] | select(.name == "test-windows") | .conclusion'   # muss „success“ sein

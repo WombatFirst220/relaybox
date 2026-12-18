@@ -998,6 +998,7 @@ Meldungen beim Übertragen (der Kern liefert `message` fürs Terminal und `appMe
 - **Soll:** `continue-on-error` entfernen; Laufzeit im Commit-Text notieren. (Den Job in die geforderten Prüfungen des Repos aufzunehmen, ist eine Einstellung bei GitHub – der Eigentümer.)
 - **Abnahme:** drei grüne Läufe in Folge (mit Freigabe gepusht).
 - **Abhängigkeiten:** RF-36 – RF-44.
+- **Stand (18.12.2026):** `continue-on-error` ist aus `ci.yml` entfernt, ebenso der Spike (`spike/windows/`, `windows-spike.yml`; Ergebnisse am Ende dieses Plans). Laufzeit des Jobs zuletzt 17 min 25 s (Lauf zu `38bacd9`). Beim Eigentümer: `test-windows` (mit den anderen Jobs) unter *Settings › Rules* als geforderte Prüfung für `main` eintragen – beschrieben in `docs/release.md` › Voraussetzungen.
 
 ### RF-47 · Abnahme am echten Windows (gesperrt: Hauptsitzung mit dem Eigentümer)
 - **Priorität:** P1 · **Bereich:** Abnahme
@@ -1984,7 +1985,7 @@ Die **zweite Gegenprüfung** (zu den drei Ergänzungen: Sync-Platzhalter für je
 
 Wird von RF-35 gefüllt (Tabelle: Frage · Ergebnis · betroffene Karte).
 
-**Stand (18.12.2026): gelaufen.** Eingetragen ist der Lauf [50232242238](https://github.com/WombatFirst220/relaybox/actions/runs/50232242238) auf `umsetzung/features-2` (Stand `38bacd9`, Swift 6.2-RELEASE, Windows Server 2025 Datacenter 10.0.26100 auf `windows-latest`); es ist der jüngste grüne Lauf des Jobs auf dem Zweig (davor scheiterte einer an einer Probe selbst, einer wurde abgebrochen). Die Ergebnisse stehen auch im Artefakt `windows-spike` des Laufs (`ergebnisse.md`, je Probe ein Protokoll). Der Job lag auf dem Umsetzungs-Zweig statt auf einem eigenen Wegwerf-Zweig (der Zweig durfte nicht gewechselt werden); Ordner `spike/windows/` und `.github/workflows/windows-spike.yml` werden mit RF-46 wieder entfernt.
+**Stand (18.12.2026): gelaufen.** Eingetragen ist der Lauf [50232242238](https://github.com/WombatFirst220/relaybox/actions/runs/50232242238) auf `umsetzung/features-2` (Stand `38bacd9`, Swift 6.2-RELEASE, Windows Server 2025 Datacenter 10.0.26100 auf `windows-latest`); es ist der jüngste grüne Lauf des Jobs auf dem Zweig (davor scheiterte einer an einer Probe selbst, einer wurde abgebrochen). Die Ergebnisse stehen auch im Artefakt `windows-spike` des Laufs (`ergebnisse.md`, je Probe ein Protokoll). Der Job lag auf dem Umsetzungs-Zweig statt auf einem eigenen Wegwerf-Zweig (der Zweig durfte nicht gewechselt werden); Ordner `spike/windows/` und `.github/workflows/windows-spike.yml` sind mit RF-46 wieder entfernt.
 
 **Schreibweise der Aktion** – `compnerd/gha-setup-swift` v0.5.1, festgenagelt auf `9ff1ee4c44888c5817fc14d1b257ac8cabb4935f`, mit `swift-version: swift-6.2-release` und `swift-build: 6.2-RELEASE` (die älteren Eingaben `branch`/`tag` gelten dort als veraltet). Für Swift neuer als 5.9 richtet die Aktion die Visual-Studio-Umgebung nicht mehr ein – `dumpbin` sucht der Spike deshalb über `vswhere`.
 

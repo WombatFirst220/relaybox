@@ -121,12 +121,11 @@ jobs:
           test -x "$RUNNER_TEMP/dd/Build/Products/Release/Relaybox.app/Contents/MacOS/rb"
 
   test-windows:
-    # rb and the tests on Windows (docs/featureplan.md › RF-36d). At first only informative: a red run doesn't fail the
-    # workflow until the job has been green for a while.
+    # rb and the tests on Windows (docs/featureplan.md › RF-36d). Required since RF-46: a red Windows run fails the
+    # workflow like any other job (making it a required check of the repository is a setting on GitHub, docs/release.md).
     runs-on: windows-latest
     # tests, the debug build and the release build of the package (RF-44)
     timeout-minutes: 60
-    continue-on-error: true
     steps:
       # Windows runners check out with core.autocrlf=true: the files stay as they are in the repository
       - name: Keep line ends
@@ -147,7 +146,7 @@ jobs:
       # rb without the cockpit (RF-37): output byte for byte as UTF-8, no escape sequences into a pipe, NO_COLOR, help
       # without Unix paths – pool, projects, configuration and state in a temp folder
       - name: rb smoke test (console, umlauts)
-        # also when single tests failed (the job is still informative): rb itself was built
+        # also when single tests failed (the job is red anyway): rb itself was built, the smoke test still tells more
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./scripts/rauchtest-windows.ps1 -Rb .build/debug/rb.exe
@@ -193,8 +192,8 @@ jobs:
           $expected = Join-Path $env:LOCALAPPDATA 'Programs\Relaybox\rb.exe'
           powershell.exe -NoProfile -Command "`$c = Get-Command rb -ErrorAction Stop; if (`$c.Source -ne '$expected') { Write-Host ('rb kommt von ' + `$c.Source); exit 1 }; rb --version; exit `$LASTEXITCODE"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      # Uploaded only when every step before was green (tests, smoke tests, install script): the job may still be
-      # informative (continue-on-error), a package from a run with red Windows tests must never reach a release
+      # Uploaded only when every step before was green (tests, smoke tests, install script): a package from a run with
+      # red Windows tests must never reach a release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ success() }}
         with:
