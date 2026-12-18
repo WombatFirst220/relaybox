@@ -171,6 +171,26 @@ final class FeatureDocTests: XCTestCase {
         XCTAssertTrue(DocPaths.isUntouched(featureFile))
     }
 
+    func testWrittenInAnotherTimeZoneStaysCurrent() throws {
+        try writeItemDoc(items[1], goal: "Zeigen.")
+        // 16.12. 23:30 in UTC is already 17.12. in Berlin
+        let berlin = TimeZone(identifier: "Europe/Berlin")!
+        XCTAssertEqual(FeatureDoc.refresh(feature: feature, items: items, projectDir: projectDir, settings: settings,
+                                          createIfMissing: true, now: date(23.5), timeZone: utc),
+                       .written(ItemDoc.WriteResult(path: "docs/features/F-3-auswertung.md")))
+        XCTAssertTrue(try String(contentsOf: featureFile, encoding: .utf8).contains("- **Stand:** 16.12.2026 ·"))
+        for zone in [utc, berlin, TimeZone(identifier: "America/Los_Angeles")!] {
+            XCTAssertEqual(FeatureDoc.status(feature: feature, items: items, projectDir: projectDir, settings: settings,
+                                             timeZone: zone),
+                           .current(path: "docs/features/F-3-auswertung.md", date: date(23.5)), zone.identifier)
+        }
+        let before = try Data(contentsOf: featureFile)
+        XCTAssertEqual(FeatureDoc.refresh(feature: feature, items: items, projectDir: projectDir, settings: settings,
+                                          createIfMissing: true, now: date(30), timeZone: berlin),
+                       .current(path: "docs/features/F-3-auswertung.md"))
+        XCTAssertEqual(try Data(contentsOf: featureFile), before, "nothing rewritten")
+    }
+
     func testRefreshKeepsTheOverviewByteForByte() throws {
         try writeItemDoc(items[1], goal: "Zeigen.")
         let overview = "Das Feature zeigt und sichert Messwerte.\n\n### Noch offen\n  - eingerückt  \n"

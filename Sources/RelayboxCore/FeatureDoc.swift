@@ -182,16 +182,17 @@ public enum FeatureDoc {
     /// The text below the first line of `feature`'s documentation (see the structure in the feature plan): title,
     /// description, state, the overview part (`overview`, else the sentence of `noOverview`), the table of its items,
     /// the „Ziel“ of each documented item and their open points. `items`: all items of the project (the feature's are
-    /// taken, discarded ones left out); `docs`: their documentation files by item ID.
+    /// taken, discarded ones left out); `docs`: their documentation files by item ID; `day`: the day of the Stand line
+    /// (`dd.MM.yyyy`).
     static func body(feature: Feature, items: [WorkItem], docs: [String: ItemFile], overview: String?,
-                     now: Date, timeZone: TimeZone) -> String {
+                     day: String) -> String {
         let own = members(of: feature, in: items)
         let documented = own.filter { docs[$0.id] != nil }
         var out = ["# \(feature.tag) · \(TerminalText.line(feature.title))", ""]
         let details = cleaned(feature.details)
         if !details.isEmpty { out += [details, ""] }
         let done = own.filter { $0.stage == .done }.count
-        out.append("- **Stand:** \(ItemDoc.day(now, timeZone: timeZone)) · \(done) von \(own.count) Vorhaben fertig · "
+        out.append("- **Stand:** \(day) · \(done) von \(own.count) Vorhaben fertig · "
                    + "\(documented.count) dokumentiert")
         out += ["", "## Überblick", DocPaths.overviewStart]
         if let overview {
@@ -245,7 +246,8 @@ public enum FeatureDoc {
     public static func render(feature: Feature, items: [WorkItem], docs: [String: ItemFile], overview: String?,
                               settings: DocSettings, now: Date, timeZone: TimeZone = .current) -> String {
         DocPaths.compose(kind: .feature, id: feature.id, stand: now,
-                         body: body(feature: feature, items: items, docs: docs, overview: overview, now: now, timeZone: timeZone))
+                         body: body(feature: feature, items: items, docs: docs, overview: overview,
+                                    day: ItemDoc.day(now, timeZone: timeZone)))
     }
 
     // MARK: State and refreshing
@@ -269,11 +271,23 @@ public enum FeatureDoc {
               let data = try? Data(contentsOf: file) else { return .changedByHand(path: path, date: header?.stand) }
         let docs = docs ?? itemFiles(for: members(of: feature, in: items), projectDir: projectDir, settings: settings)
         let text = String(decoding: data, as: UTF8.self)
-        let again = body(feature: feature, items: items, docs: docs, overview: overview(in: text),
-                         now: header.stand ?? Date(timeIntervalSince1970: 0), timeZone: timeZone)
+        // the day of the Stand line as the file has it: it was written in the writer's time zone, which needn't be ours
+        let day = standDay(in: text) ?? ItemDoc.day(header.stand ?? Date(timeIntervalSince1970: 0), timeZone: timeZone)
+        let again = body(feature: feature, items: items, docs: docs, overview: overview(in: text), day: day)
         let fits = DocPaths.checksum(DocPaths.checkedPart(again, kind: .feature)) == header.checksum
             && path == DocPaths.featureDoc(feature, settings: settings)
         return fits ? .current(path: path, date: header.stand) : .outdated(path: path, date: header.stand)
+    }
+
+    /// The day (`dd.MM.yyyy`) of the first „- **Stand:** “ line of a feature's documentation; nil without one.
+    static func standDay(in text: String) -> String? {
+        let prefix = "- **Stand:** "
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) where line.hasPrefix(prefix) {
+            let day = line.dropFirst(prefix.count).prefix(10)
+            let ok = day.count == 10 && day.enumerated().allSatisfy { i, c in (i == 2 || i == 5) ? c == "." : c.isASCII && c.isNumber }
+            return ok ? String(day) : nil
+        }
+        return nil
     }
 
     /// Puts `feature`'s documentation together and writes it when it is outdated (keeping its overview part as it is),
