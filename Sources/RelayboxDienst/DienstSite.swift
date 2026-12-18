@@ -175,7 +175,7 @@ public final class DienstSite: @unchecked Sendable {
         limit == 0 ? "Läufe heute: \(today) (keine Grenze)" : "Läufe heute: \(today) von \(limit)"
     }
 
-    /// The lines „Bauen: Claude Code · Modell opus“ and „Prüfen: …“ of a project, as the dienst would run it now (RF-84) –
+    /// The lines „Bauen: Claude Code · Modell opus“, „Prüfen: …“ and „Dokumentieren: …“ of a project, as the dienst would run it now (RF-84) –
     /// or the sentence why it wouldn't.
     func driveLines(project: String) -> [String] {
         let permission = (try? pool.dienstPermission(project: project)) ?? DienstPermission()
@@ -198,13 +198,21 @@ public final class DienstSite: @unchecked Sendable {
         case .success(nil): lines.append("\(DriveRole.pruefen.label): eine KI eines anderen Herstellers")
         case .failure(let problem): lines.append("\(DriveRole.pruefen.label): \(problem.sentence)")
         }
+        // documenting (RF-97): only when the project doesn't switch it off for the dienst
+        if permission.documentEnabled {
+            switch resolved.document {
+            case .success(let drive): lines.append(line(.doku, drive))
+            case .failure(let problem): lines.append("\(DriveRole.doku.label): \(problem.sentence)")
+            }
+        }
         return lines
     }
 
     // MARK: Logs
 
     /// The steps whose logs the page shows, with their names on the switch.
-    static let logSteps: [(step: String, label: String)] = [("bauen", "Bauen"), ("pruefen", "Prüfen"), ("ausliefern", "Ausliefern")]
+    static let logSteps: [(step: String, label: String)] = [("bauen", "Bauen"), ("pruefen", "Prüfen"), ("dokumentieren", "Doku"),
+                                                                ("ausliefern", "Ausliefern")]
     /// Lines of a log the page shows (the last ones).
     static let logLines = 200
     /// At most this much of the end of a log is read.

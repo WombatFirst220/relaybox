@@ -386,6 +386,22 @@ final class DienstFilesTests: XCTestCase {
         XCTAssertEqual(try pool.dienstRuns(project: "wetterstation").first, record)
     }
 
+    func testRunFileCarriesTheDocumentingAI() throws {
+        var record = DienstRunRecord(itemID: "A1B2", dienst: "bauserver", run: "x", phase: .dokumentieren, buildDrive: "claude")
+        record.documentDrive = "agy"
+        record.documentModel = "gemini-x"
+        try pool.writeDienstRun(record, project: "wetterstation")
+        let raw = try json(poolDir.appendingPathComponent("projects/wetterstation/dienst-laeufe/A1B2.bauserver.json"))
+        XCTAssertEqual(raw["phase"] as? String, "dokumentieren")
+        XCTAssertEqual(raw["dokuKI"] as? String, "agy")
+        XCTAssertEqual(raw["dokuModell"] as? String, "gemini-x")
+        XCTAssertEqual(try pool.dienstRuns(project: "wetterstation").first, record)
+        XCTAssertEqual(record.phaseText(now: Date()), "wird dokumentiert")
+        let status = DienstStatus(name: "bauserver", heartbeat: Date(),
+                                  running: .init(project: "wetterstation", item: "A1B2", phase: "dokumentieren"))
+        XCTAssertEqual(status.line(now: Date(), itemTag: "V-12"), "bauserver · dokumentiert V-12 (wetterstation)")
+    }
+
     func testRunFileNames() {
         XCTAssertEqual(DienstRunRecord.fileName(itemID: "A1B2", dienst: "bauserver"), "A1B2.bauserver.json")
         XCTAssertNil(DienstRunRecord.fileName(itemID: "A.1", dienst: "bauserver"))

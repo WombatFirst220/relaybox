@@ -68,10 +68,17 @@ final class DienstRunTests: XCTestCase {
         { printf -- '--- %s\\n' "$NAME"; for a in "$@"; do printf '%s\\0' "$a"; done; printf '\\n'; } >> "$KI_TEST_LOG"
         build=no
         review=no
-        for a in "$@"; do case "$a" in -p|exec) build=yes ;; *"ERGEBNIS: OK"*) review=yes ;; esac; done
+        doku=no
+        for a in "$@"; do case "$a" in -p|exec) build=yes ;; *"ERGEBNIS: OK"*) review=yes ;; *"Du schreibst die Dokumentation"*) doku=yes ;; esac; done
         if [ "$build" = no ]; then
           case ",$KI_TEST_ABGEMELDET," in *",$NAME,"*) echo "nicht angemeldet" >&2; exit 1 ;; esac
           echo "0.0.0 ($NAME-Testattrappe)"; exit 0
+        fi
+        if [ "$doku" = yes ]; then
+          if [ -n "$KI_TEST_DOKU_DATEI" ]; then printf 'von der Doku-KI %s\n' "$NAME" > "$KI_TEST_DOKU_DATEI"; fi
+          if [ -n "$KI_TEST_DOKU_SCHLAF" ]; then sleep "$KI_TEST_DOKU_SCHLAF"; fi
+          printf 'ORDNER: %s\n## Ziel\nRegen messen (%s)\n## Fachliche Beschreibung\nMisst Regen.\n## Technische Umsetzung\nEine Datei.\n## Offene Punkte\nKeine.\n' "${KI_TEST_DOKU_ORDNER:-$PWD}" "$NAME"
+          exit ${KI_TEST_DOKU_EXIT:-0}
         fi
         if [ "$review" = yes ]; then
           n=$(cat "$KI_TEST_LOG.pruefungen" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$KI_TEST_LOG.pruefungen"
@@ -204,7 +211,16 @@ final class DienstRunTests: XCTestCase {
     }
 
     private func buildCalls() -> [(program: String, arguments: [String])] {
-        aiCalls().filter { ($0.arguments.contains("-p") || $0.arguments.first == "exec") && !Self.isReview($0.arguments) }
+        aiCalls().filter { ($0.arguments.contains("-p") || $0.arguments.first == "exec") && !Self.isReview($0.arguments)
+            && !Self.isDoc($0.arguments) }
+    }
+
+    private func docCalls() -> [(program: String, arguments: [String])] {
+        aiCalls().filter { Self.isDoc($0.arguments) }
+    }
+
+    private static func isDoc(_ arguments: [String]) -> Bool {
+        arguments.contains { $0.contains("Du schreibst die Dokumentation") }
     }
 
     private func reviewCalls() -> [(program: String, arguments: [String])] {
@@ -957,7 +973,7 @@ final class DienstRunTests: XCTestCase {
         }
 
         XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:ok:codex]",
-                                        "[dienst:fertig:bauserver]"])
+                                        "[doku:ok:claude]", "[dienst:fertig:bauserver]"])
         XCTAssertEqual(notes(claim).last, DienstMarker.finished(dienst: "bauserver", branch: result.branch, proposal: address))
         let current = try item(claim)
         XCTAssertEqual(DienstState.of(current).phase, .fertig("bauserver", adresse: address))
@@ -971,7 +987,7 @@ final class DienstRunTests: XCTestCase {
         XCTAssertEqual(journal.entry.hochgeladen, result.branch)
         XCTAssertEqual(journal.entry.vorschlag, address)
         XCTAssertEqual(journal.entry.pruefSatz, "Tests grün")
-        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "hochladen"])
+        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "dokumentieren", "hochladen"])
         XCTAssertNil(journal.entry.laufDateiOffen)
         XCTAssertTrue(journal.entry.notizen.allSatisfy(\.geschrieben))
     }
@@ -1105,15 +1121,16 @@ final class DienstRunTests: XCTestCase {
         let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
         XCTAssertEqual(journal.entry.notizen.filter { !$0.geschrieben }.map(\.text),
                        ["[pruefung:ok:codex] alles gut",
+                        DocMarker.written(drive: .claude, model: nil, path: "docs/vorhaben/\(claim.item.tag)-regenmesser.md"),
                         DienstMarker.finished(dienst: "bauserver", branch: result.branch, proposal: nil)])
         XCTAssertEqual(journal.entry.laufDateiOffen, true)
 
         // still moved: nothing is caught up
         XCTAssertEqual(runner().catchUp(), 0)
         try PoolMigration.clearMovedMarker(in: poolPath)
-        XCTAssertEqual(runner().catchUp(), 2)
+        XCTAssertEqual(runner().catchUp(), 3)
         XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:ok:codex]",
-                                        "[dienst:fertig:bauserver]"])
+                                        "[doku:ok:claude]", "[dienst:fertig:bauserver]"])
         let fertig = try XCTUnwrap(try item(claim).notes.last)
         XCTAssertEqual(fertig.date, journal.entry.notizen.last?.am, "with the time it happened")
         XCTAssertEqual(try pool.dienstRuns(project: "wetterstation"), [])
@@ -1674,7 +1691,7 @@ extension DienstRunTests {
         let result = try built(deployRunner().run(claim))
         XCTAssertTrue(result.uploaded)
         XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:ok:codex]",
-                                        "[dienst:fertig:bauserver]", "[dienst:ausgeliefert:bauserver]"])
+                                        "[doku:ok:claude]", "[dienst:fertig:bauserver]", "[dienst:ausgeliefert:bauserver]"])
         XCTAssertEqual(notes(claim).last, DienstMarker.delivered(
             dienst: "bauserver", "Ausgeliefert vom Zweig \(result.branch) (noch nicht übernommen)."))
         XCTAssertEqual(DienstState.of(try item(claim)).phase, .fertig("bauserver", adresse: nil), "deploying only adds to „fertig“")
@@ -1693,7 +1710,8 @@ extension DienstRunTests {
         XCTAssertEqual(place[2], "von claude, Bau 1")
 
         let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
-        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "hochladen", "ausliefern"])
+        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "dokumentieren", "hochladen",
+                                                             "ausliefern"])
         XCTAssertEqual(journal.entry.ausgeliefert, "ausgeliefert")
         XCTAssertEqual(journal.entry.ergebnis, "fertig")
         let log = try String(contentsOf: result.journal.appendingPathComponent("ausliefern.log"), encoding: .utf8)
@@ -1870,6 +1888,257 @@ extension DienstRunTests {
         XCTAssertEqual(DienstRun.deliveryResult(result(-1, cancelled: true), branch: "b", minutes: 15),
                        R.failure("Das Ausliefern wurde unterbrochen und nicht wiederholt."))
         XCTAssertEqual(DienstRun.deliveryResult(result(-1), branch: "b", minutes: 15), R.failure("Der Befehl ließ sich nicht starten."))
+    }
+
+    // MARK: Documenting after a passed review (RF-97)
+
+    /// The files of the last commit on the server's branch and its subject.
+    private func lastServerCommit(_ branch: String) -> (subject: String, files: [String]) {
+        let subject = git(["--git-dir", remote.path, "log", "-1", "--format=%s", "refs/heads/\(branch)"], in: scratch.root)
+        let files = git(["--git-dir", remote.path, "show", "--name-only", "--format=", "refs/heads/\(branch)"], in: scratch.root)
+            .split(separator: "\n").map(String.init)
+        return (subject, files)
+    }
+
+    func testAPassedReviewIsDocumentedInACommitOfItsOwn() throws {
+        try useGitHubAddress()
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        let person = scratch.taskPool(machine: "buero-mac")
+        let feature = try person.createFeature(project: "wetterstation", title: "Wetterdaten")
+        _ = try person.update(id: claim.item.id, project: "wetterstation") { $0.featureID = feature.id }
+        let result = try built(runner().run(claim))
+
+        XCTAssertTrue(result.uploaded)
+        XCTAssertNil(result.docMissing)
+        XCTAssertEqual(serverBranch(result.branch), result.head, "the documentation commit is on the server")
+        let doc = "docs/vorhaben/\(claim.item.tag)-regenmesser.md"
+        let last = lastServerCommit(result.branch)
+        XCTAssertEqual(last.subject, "Doku zu \(claim.item.tag)")
+        XCTAssertEqual(last.files, ["docs/features/\(feature.tag)-wetterdaten.md", doc],
+                       "only the documentation of the item and the refreshed one of its feature")
+        XCTAssertEqual(git(["--git-dir", remote.path, "log", "-1", "--format=%an", "refs/heads/\(result.branch)"], in: scratch.root),
+                       "Relaybox-Dienst bauserver")
+        let text = serverFile("refs/heads/\(result.branch)", doc)
+        XCTAssertTrue(text.contains("- `regen.txt`"), "the files of the branch since its base: \(text)")
+        XCTAssertTrue(text.contains("Regen messen (claude)"))
+        XCTAssertTrue(text.contains("**Dokumentiert mit:** Claude Code"))
+        XCTAssertTrue(notes(claim).contains(DocMarker.written(drive: .claude, model: nil, path: doc)))
+        let body = try String(contentsOf: URL(fileURLWithPath: aiLog.path + ".pr-rumpf"), encoding: .utf8)
+        XCTAssertFalse(body.contains("Doku fehlt"))
+
+        // the reading call: claude without settings or MCP servers of the repository, tools that write forbidden
+        let call = try XCTUnwrap(docCalls().first)
+        XCTAssertEqual(call.program, "claude")
+        let p = try XCTUnwrap(call.arguments.firstIndex(of: "-p"))
+        XCTAssertEqual(Array(call.arguments[..<p]), ["--setting-sources", "user", "--strict-mcp-config"])
+        XCTAssertEqual(Array(call.arguments[(p + 2)...]), ["--disallowedTools"] + AIRunner.readOnlyDeniedClaudeTools)
+        XCTAssertEqual(buildCalls().count, 1)
+
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(journal.entry.dokuKI, "claude")
+        XCTAssertEqual(journal.entry.doku, doc)
+        XCTAssertEqual(journal.entry.dokuCommit, result.head)
+        XCTAssertNotEqual(journal.entry.commit, result.head, "the build's own commit stays in the journal")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.journal.appendingPathComponent("dokumentieren.log").path))
+        XCTAssertEqual(git(["status", "--porcelain"], in: work), "")
+    }
+
+    func testADocAIThatChangesCodeIsResetAndTheBranchGoesUpWithoutDocumentation() throws {
+        try useGitHubAddress()
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_DOKU_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        let result = try built(runner().run(claim))
+
+        XCTAssertTrue(result.uploaded)
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(result.head, journal.entry.commit, "no documentation commit")
+        XCTAssertEqual(serverBranch(result.branch), journal.entry.commit)
+        XCTAssertEqual(serverFile("refs/heads/\(result.branch)", "regen.txt"), "von claude, Bau 1",
+                       "the change of the documenting AI isn't uploaded")
+        let sentence = DocFailure.changedFiles(["regen.txt"]).sentence
+        XCTAssertEqual(result.docMissing, sentence)
+        XCTAssertEqual(markers(claim), ["[dienst:start:bauserver]", "[entwickelt-mit:claude]", "[pruefung:ok:codex]",
+                                        "[doku:fehler:claude]", "[dienst:fertig:bauserver]"])
+        XCTAssertTrue(notes(claim).contains(DocMarker.failed(drive: .claude, sentence: sentence)))
+        let body = try String(contentsOf: URL(fileURLWithPath: aiLog.path + ".pr-rumpf"), encoding: .utf8)
+        XCTAssertTrue(body.contains("Doku fehlt: \(sentence)"), body)
+        XCTAssertEqual(journal.entry.dokuFehler, sentence)
+        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "dokumentieren", "hochladen"])
+        XCTAssertEqual(git(["status", "--porcelain"], in: work), "")
+    }
+
+    func testAHangingDocAIRunsIntoItsTimeLimitAndTheRunGoesOn() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_DOKU_SCHLAF"] = "20"
+        let claim = try claimed("Regenmesser")
+        let timeouts = CallBox()
+        // the limit of the configuration (15 minutes) is named; the stub is ended after one second
+        let short: DienstRun.AIRun = { executable, arguments, cwd, environment, log, timeout in
+            if log.lastPathComponent == "dokumentieren.log" { timeouts.add([String(Int(timeout))]) }
+            return DienstRun.loggedAIRun(executable, arguments, cwd, environment, log,
+                                         log.lastPathComponent == "dokumentieren.log" ? 1 : timeout)
+        }
+        let started = Date()
+        let result = try built(runner(aiRun: short).run(claim))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15)
+        XCTAssertEqual(timeouts.all, [["900"]], "ZEIT_DOKU_MIN, default 15")
+        XCTAssertTrue(result.uploaded)
+        let sentence = "Die Doku-KI hat nach 15 Minuten nicht geantwortet – der Lauf geht ohne Doku weiter."
+        XCTAssertEqual(result.docMissing, sentence)
+        XCTAssertTrue(notes(claim).contains(DocMarker.failed(drive: .claude, sentence: sentence)))
+        XCTAssertEqual(notes(claim).last, DienstMarker.finished(dienst: "bauserver", branch: result.branch, proposal: nil))
+    }
+
+    func testTheTimeLimitOfTheDocumentationComesFromTheConfiguration() throws {
+        configExtra += "\nZEIT_DOKU_MIN=\"3\""
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        let timeouts = CallBox()
+        let watching: DienstRun.AIRun = { executable, arguments, cwd, environment, log, timeout in
+            if log.lastPathComponent == "dokumentieren.log" { timeouts.add([String(Int(timeout))]) }
+            return DienstRun.loggedAIRun(executable, arguments, cwd, environment, log, timeout)
+        }
+        _ = try built(runner(aiRun: watching).run(claim))
+        XCTAssertEqual(timeouts.all, [["180"]])
+    }
+
+    func testSwitchedOffForTheDienstThereIsNoDocumentationPhase() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        try pool.updateDienstPermission(project: "wetterstation") { $0.documentEnabled = false }
+        let result = try built(runner().run(claim))
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(docCalls().count, 0)
+        XCTAssertFalse(markers(claim).contains { $0.hasPrefix("[doku:") })
+        let journal = try XCTUnwrap(DienstRunJournal.load(folder: result.journal))
+        XCTAssertEqual(journal.entry.schritte.map(\.phase), ["vorbereiten", "bauen", "pruefen", "hochladen"])
+        XCTAssertEqual(serverBranch(result.branch), journal.entry.commit)
+    }
+
+    func testAPersonalNeverInThePoolDoesNotCountInTheDienst() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        try scratch.taskPool(machine: "buero-mac").setDocWhen(.nie, project: "wetterstation")
+        let claim = try claimed("Regenmesser")
+        _ = try built(runner().run(claim))
+        XCTAssertEqual(docCalls().count, 1)
+        XCTAssertTrue(markers(claim).contains("[doku:ok:claude]"))
+    }
+
+    func testNoDocumentationWithoutAPassedReview() throws {
+        configExtra += "\nNACHBESSERN=\"0\""
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        stubEnvironment["KI_TEST_URTEILE"] = "ZURUECK Tests fehlen"
+        let claim = try claimed("Regenmesser")
+        _ = try built(runner().run(claim))
+        XCTAssertEqual(docCalls().count, 0)
+    }
+
+    func testWhoDocumentsTheDienstTheProjectOrTheBuilder() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        // the dienst names its own
+        var claim = try claimed("Regenmesser")
+        try pool.updateDienstPermission(project: "wetterstation") { $0.documentDrive = "agy" }
+        _ = try scratch.taskPool(machine: "buero-mac").setProjectDrive("codex", role: .doku, project: "wetterstation",
+                                                                   installed: DriveKind.allCases)
+        _ = try built(runner().run(claim))
+        var call = try XCTUnwrap(docCalls().last)
+        XCTAssertEqual(call.program, "agy")
+        XCTAssertTrue(call.arguments.starts(with: ["--mode", "plan"]), "\(call.arguments)")
+        XCTAssertTrue(markers(claim).contains("[doku:ok:agy]"))
+        var record = try XCTUnwrap(DienstRunJournal.load(folder: try XCTUnwrap(lastJournal(claim))))
+        XCTAssertEqual(record.entry.dokuKI, "agy")
+
+        // without it: the project's documenting AI in the pool
+        try pool.updateDienstPermission(project: "wetterstation") { $0.documentDrive = nil }
+        stubEnvironment["KI_TEST_DATEI"] = "wind.txt"
+        claim = try claimed("Windmesser")
+        _ = try built(runner().run(claim))
+        call = try XCTUnwrap(docCalls().last)
+        XCTAssertEqual(call.program, "codex")
+        XCTAssertEqual(Array(call.arguments.prefix(3)), ["exec", "-s", "read-only"])
+        XCTAssertTrue(markers(claim).contains("[doku:ok:codex]"))
+        record = try XCTUnwrap(DienstRunJournal.load(folder: try XCTUnwrap(lastJournal(claim))))
+        XCTAssertEqual(record.entry.dokuKI, "codex")
+
+        // without both: the builder of this run
+        _ = try scratch.taskPool(machine: "buero-mac").setProjectDrive(nil, role: .doku, project: "wetterstation",
+                                                                       installed: DriveKind.allCases)
+        stubEnvironment["KI_TEST_DATEI"] = "sonne.txt"
+        claim = try claimed("Sonnenmesser")
+        _ = try built(runner().run(claim))
+        XCTAssertEqual(docCalls().last?.program, "claude")
+        XCTAssertTrue(markers(claim).contains("[doku:ok:claude]"))
+    }
+
+    /// The journal folder of the newest run of `claim`'s item.
+    private func lastJournal(_ claim: DienstQueue.Claim) -> URL? {
+        DienstRunJournal.all(data: scratch.data).filter { $0.entry.vorhaben == claim.item.id }.last?.folder
+    }
+
+    func testTheDocumentationModelOfTheDienstReachesTheCall() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        try pool.updateDienstPermission(project: "wetterstation") { _ = $0.setModel("haiku", role: .doku, drive: .claude) }
+        _ = try built(runner().run(claim))
+        let call = try XCTUnwrap(docCalls().first)
+        XCTAssertEqual(Array(call.arguments.prefix(2)), ["--model", "haiku"])
+        XCTAssertTrue(notes(claim).contains(DocMarker.written(drive: .claude, model: ModelName("haiku"),
+                                                              path: "docs/vorhaben/\(claim.item.tag)-regenmesser.md")))
+    }
+
+    func testCopilotNeverDocumentsInTheDienst() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        try pool.updateDienstPermission(project: "wetterstation") { $0.documentDrive = "copilot" }
+        let result = try built(runner().run(claim))
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(docCalls().count, 0)
+        XCTAssertEqual(result.docMissing, DriveRules.documentProblem(.copilot))
+        // no documenting AI could be chosen: a plain note, no marker of an AI that never ran
+        XCTAssertTrue(notes(claim).contains("Doku fehlt: " + (DriveRules.documentProblem(.copilot) ?? "")), "\(notes(claim))")
+    }
+
+    func testTheReadingCallNeedsTheSwitchUntilItIsTried() throws {
+        configExtra = ""
+        XCTAssertEqual(runner().documentReadiness(.claude),
+                       .failure(DienstRunProblem("Der lesende Aufruf von Claude Code ist noch nicht im echten Lauf erprobt "
+                                                 + "(freischalten: UNBELEGTE_KI=\"ja\").")))
+        configExtra = "UNBELEGTE_KI=\"ja\""
+        XCTAssertEqual(runner().documentReadiness(.claude), .success(bin.appendingPathComponent("claude").path))
+        stubEnvironment["KI_TEST_ABGEMELDET"] = "claude"
+        XCTAssertEqual(runner().documentReadiness(.claude),
+                       .failure(DienstRunProblem(DienstRun.signedOutSentence(.claude, dienst: "bauserver"))))
+    }
+
+    func testAnInterruptedDocumentationIsDoneAgainFromTheReviewedState() throws {
+        stubEnvironment["KI_TEST_DATEI"] = "regen.txt"
+        let claim = try claimed("Regenmesser")
+        let local = try built(runner().buildAndReview(claim))
+        var record = try XCTUnwrap(try runRecord(claim))
+        record.phaseValue = DienstRunRecord.Phase.dokumentieren.rawValue
+        try pool.writeDienstRun(record, project: "wetterstation")
+        // what a documenting run left half done
+        try Data("halb\n".utf8).write(to: work.appendingPathComponent("halb.txt"))
+
+        let result = try built(XCTUnwrap(runner().resume(project: "wetterstation", record: record)))
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(buildCalls().count, 1, "not built again")
+        XCTAssertEqual(docCalls().count, 1)
+        XCTAssertEqual(lastServerCommit(local.branch).subject, "Doku zu \(claim.item.tag)")
+        XCTAssertEqual(git(["--git-dir", remote.path, "rev-parse", "refs/heads/\(local.branch)^"], in: scratch.root), local.head)
+        XCTAssertTrue(serverFile("refs/heads/\(local.branch)", "halb.txt").isEmpty, "the leftover isn't uploaded")
+        XCTAssertNil(try runRecord(claim))
+    }
+
+    func testTheProposalSaysWhenTheDocumentationIsMissing() {
+        let item = WorkItem(title: "Regenmesser")
+        let body = DienstRun.proposalBody(item: item, dienst: "bauserver", drive: .claude, model: nil, reviewer: .codex,
+                                          reviewModel: nil, summary: "gut", docMissing: "Die Doku-KI hat kein verwertbares Ergebnis geliefert.")
+        XCTAssertTrue(body.contains("Doku fehlt: Die Doku-KI hat kein verwertbares Ergebnis geliefert."), body)
+        XCTAssertFalse(DienstRun.proposalBody(item: item, dienst: "bauserver", drive: .claude, model: nil, reviewer: .codex,
+                                              reviewModel: nil, summary: "gut").contains("Doku fehlt"))
     }
 }
 

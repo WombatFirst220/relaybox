@@ -17,7 +17,7 @@ public enum DienstDriveSource: Equatable, Sendable {
     /// The project's AI roles in the dienst's pool – entered for the project, as in all projects, or adjusted
     /// (`DriveSource`) („aus den KI-Rollen von <Projekt>“).
     case pool(DriveSource)
-    /// Documenting only: the builder of this run.
+    /// Documenting only: the builder of this run (no documenting AI named for the dienst or the project).
     case buildDrive
 
     /// `für den Dienst eingestellt` / `aus den KI-Rollen von <Projekt>` / `Bau-KI dieses Laufs` – as `rb dienst zeigen`,
@@ -45,8 +45,8 @@ public enum DienstModelOrigin: Equatable, Sendable {
 /// the app and the dienst say the same (`rb` and the app never import the dienst's own target):
 ///
 /// - **AI** per role: `dienst.json › bauen`/`pruefen` → the AI that applies to the project in the dienst's pool
-///   (`TaskPool.drives(project:)`: `kiJeProjekt` → `cli`) → without a pool only `dienst.json`. Documenting: the project's
-///   documenting AI from the pool, else the builder of this run. The dienst's locks hold for the result, wherever it
+///   (`TaskPool.drives(project:)`: `kiJeProjekt` → `cli`) → without a pool only `dienst.json`. Documenting (RF-97):
+///   `dienst.json › dokumentieren` → the project's documenting AI from the pool → the builder of this run. The dienst's locks hold for the result, wherever it
 ///   comes from: Copilot never builds (its model's vendor can't be told), the reviewer is always of another vendor
 ///   (`ReviewRun.chooseReviewer` at review time), Copilot never documents.
 /// - **Model** for the AI that applies: `dienst.json › modelle` → `modelleJeProjekt` → `modelle` of the dienst's pool →
@@ -61,8 +61,11 @@ public enum DienstChoice {
         public var sources: [DriveRole: DienstDriveSource]
     }
 
-    /// The roles the dienst runs and `rb dienst ki`/`modell` set (documenting comes with the documenting step).
-    public static let settableRoles: [DriveRole] = [.bauen, .pruefen]
+    /// The roles the dienst runs and `rb dienst ki`/`modell` set.
+    public static let settableRoles: [DriveRole] = [.bauen, .pruefen, .doku]
+
+    /// When a role other than these is asked for.
+    public static let onlyTheseRoles = "Für den Dienst gibt es nur die Rollen bauen, pruefen und doku."
 
     /// The AIs of `project`: `permission` is its `dienst.json`, `poolDrives` what applies to it in the dienst's pool
     /// (`TaskPool.drives(project:)`; nil: the dienst runs without a pool).
@@ -98,9 +101,16 @@ public enum DienstChoice {
             review = .success(nil)
         }
 
-        // documenting: the project's documenting AI, else the builder of this run
+        // documenting: the dienst's own, the project's documenting AI, else the builder of this run
         let document: Result<DriveKind, DienstSentence>
-        if let pool = poolDrives, pool.sources[.doku] != .buildDrive {
+        if let raw = permission.documentDrive?.trimmingCharacters(in: .whitespaces), !raw.isEmpty {
+            sources[.doku] = .dienst
+            if let kind = permission.documentDriveKind {
+                document = DriveRules.documentProblem(kind).map { .failure(DienstSentence($0)) } ?? .success(kind)
+            } else {
+                document = .failure(invalidDrive(.doku, project: project))
+            }
+        } else if let pool = poolDrives, pool.sources[.doku] != .buildDrive {
             sources[.doku] = .pool(pool.sources[.doku] ?? .global)
             if pool.problem(.doku) != nil {
                 document = .failure(invalidDrive(.doku, project: project))
@@ -173,7 +183,22 @@ public enum DienstChoice {
     /// `standard` „wetterstation: Der Dienst nimmt die KI, die in rb antriebe für wetterstation gilt.“
     public static func driveSaved(project: String, role: DriveRole, drive: DriveKind?) -> String {
         guard let drive else { return "\(project): Der Dienst nimmt die KI, die in rb antriebe für \(project) gilt." }
-        return "\(project): Der Dienst \(role == .bauen ? "baut" : "prüft") mit \(drive.label)."
+        return "\(project): Der Dienst \(verb(role, plural: false)) mit \(drive.label)."
+    }
+
+    /// „baut“/„prüft“/„dokumentiert“ (plural: „bauen“ …).
+    public static func verb(_ role: DriveRole, plural: Bool) -> String {
+        switch role {
+        case .bauen: plural ? "bauen" : "baut"
+        case .doku: plural ? "dokumentieren" : "dokumentiert"
+        default: plural ? "prüfen" : "prüft"
+        }
+    }
+
+    /// The answer to `rb dienst doku an|aus` (RF-97).
+    public static func documentSaved(project: String, on: Bool) -> String {
+        on ? "\(project): Der Dienst schreibt nach bestandener Prüfung die Doku."
+            : "\(project): Der Dienst schreibt keine Doku."
     }
 
     /// The answer to `rb dienst modell`: „Gespeichert: bauserver baut wetterstation mit dem Modell „opus“.“; for
@@ -186,8 +211,7 @@ public enum DienstChoice {
         case 1: who = dienste[0]
         default: who = dienste.dropLast().joined(separator: ", ") + " und " + (dienste.last ?? "")
         }
-        let plural = dienste.count > 1
-        let verb = role == .bauen ? (plural ? "bauen" : "baut") : (plural ? "prüfen" : "prüft")
+        let verb = verb(role, plural: dienste.count > 1)
         let what = model.map { "dem Modell „\($0.value)“" } ?? "dem Modell, das in rb antriebe für \(project) gilt"
         return "Gespeichert: \(who) \(verb) \(project) mit \(what)."
     }
@@ -217,20 +241,22 @@ public struct DienstDriveChange: Equatable, Sendable {
 }
 
 public extension DienstPermission {
-    /// Sets the AI the dienst uses for `role` (`bauen` or `pruefen`) from what was typed: a short name of an AI or
+    /// Sets the AI the dienst uses for `role` (`bauen`, `pruefen` or `doku`) from what was typed: a short name of an AI or
     /// `standard` (empties the field – the AI that applies to the project in the dienst's pool). Checked here, the same
     /// for `rb dienst ki` and the app: Claude Design and Copilot never build; Copilot never reviews; the reviewer is of
-    /// another vendor than the builder – `dienst.json › bauen`, or else `projectBuild` (the project's builder in the pool).
+    /// another vendor than the builder – `dienst.json › bauen`, or else `projectBuild` (the project's builder in the pool);
+    /// Copilot never documents (`DriveRules.documentProblem`) – for documenting there is no vendor rule.
     /// Setting a builder whose vendor a reviewer in `dienst.json` shares switches that reviewer in the same step (like
     /// `rb antriebe setzen bauen`). Nothing changes on a failure.
     mutating func setDrive(_ role: DriveRole, to value: String, projectBuild: DriveKind?) -> Result<DienstDriveChange, DienstSentence> {
         let word = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard DienstChoice.settableRoles.contains(role) else {
-            return .failure(DienstSentence("Für den Dienst gibt es nur die Rollen bauen und pruefen."))
+            return .failure(DienstSentence(DienstChoice.onlyTheseRoles))
         }
         if word == DienstChoice.defaultWord {
             switch role {
             case .bauen: buildDrive = nil
+            case .doku: documentDrive = nil
             default: reviewDrive = nil
             }
             return .success(DienstDriveChange(drive: nil))
@@ -251,6 +277,10 @@ public extension DienstPermission {
             }
             buildDrive = kind.cliSlug
             return .success(change)
+        case .doku:
+            if let problem = DriveRules.documentProblem(kind) { return .failure(DienstSentence(problem)) }
+            documentDrive = kind.cliSlug
+            return .success(DienstDriveChange(drive: kind))
         default:
             if kind == .copilot { return .failure(DienstSentence(DriveRules.copilotCannotReview)) }
             if let build = buildDriveKind ?? projectBuild, !DriveRules.canReview(reviewer: kind, developedWith: build) {

@@ -134,10 +134,11 @@ rb dienst zeigen                Was im Projekt für den Dienst gilt: erlaubte Di
 rb dienst erlauben <Dienst>     Dem Dienst das Bauen im Projekt erlauben (rb dienst sperren <Dienst>: wieder verbieten)
 rb dienst ausliefern an|aus <Dienst>
                                 Nach bestandener Prüfung den Befehl ausführen lassen, der auf dem Server hinterlegt ist
-rb dienst ki bauen|pruefen <KI|standard>
+rb dienst ki bauen|pruefen|doku <KI|standard>
                                 KI des Dienstes im Projekt (standard: die KI aus rb antriebe für das Projekt)
-rb dienst modell <Projekt> bauen|pruefen <Modell|standard>
+rb dienst modell <Projekt> bauen|pruefen|doku <Modell|standard>
                                 Modell des Dienstes im Projekt (standard: das Modell aus rb antriebe)
+rb dienst doku an|aus           Nach bestandener Prüfung die Doku schreiben lassen (Standard: an)
 rb dienst ziel vorschlag|zweig  Vorschlag zum Übernehmen anlegen oder nur den Zweig hochladen
 rb dienst abbrechen <V-Nr>      Laufenden Bau abbrechen (der Dienst sichert den Zwischenstand)
 rb freigeben <V-Nr> [--dienst <Name>]

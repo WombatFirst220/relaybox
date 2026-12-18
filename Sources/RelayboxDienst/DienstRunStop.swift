@@ -102,7 +102,8 @@ extension DienstRun {
 
     /// Takes up a run a former process left behind; nil when nothing was to be built (the file was only tidied away).
     /// `wartet` (ended by SIGTERM, or claimed just before a crash) and `vorbereiten`/`bauen`/`pruefen` (a crash – the
-    /// intermediate state is kept first, one attempt more) begin once more from the start; after the second interruption
+    /// intermediate state is kept first, one attempt more) begin once more from the start; `dokumentieren` documents once
+    /// more from the reviewed state and uploads; after the second interruption
     /// `[dienst:fehler:<Dienst>] Der Bau wurde zweimal unterbrochen. Der Zwischenstand ist gesichert.` and no repeat
     /// without a new release. `hochladen` is repeated; `ausliefern` never (`[dienst:ausliefern-fehler:…]`).
     public func resume(project: String, record: DienstRunRecord) -> Outcome? {
@@ -160,6 +161,16 @@ extension DienstRun {
                                               model: record.buildModel.flatMap(ModelName.init), record: record)
                 beginRun(claim)
                 return upload(built, claim: claim)
+            }
+            next.attempt += 1
+        case .dokumentieren?:
+            // reviewed and committed: the documentation once more from the reviewed state, then the upload
+            if let built = rebuilt(project: project, item: item, record: record, journal: journal) {
+                let claim = DienstQueue.Claim(project: project, item: item, drive: built.drive,
+                                              model: record.buildModel.flatMap(ModelName.init), record: record)
+                beginRun(claim)
+                resetWorkingCopy(URL(fileURLWithPath: built.folder), branch: built.branch, to: built.head)
+                return documentAndUpload(built, claim: claim)
             }
             next.attempt += 1
         case .ausliefern?:

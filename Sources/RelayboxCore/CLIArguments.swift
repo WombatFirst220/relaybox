@@ -445,29 +445,32 @@ public enum CLIArguments {
         case forbid(String)
         /// `rb dienst ausliefern an|aus <Dienst>`.
         case deploy(on: Bool, dienst: String)
-        /// `rb dienst ki bauen|pruefen <KI|standard>`.
+        /// `rb dienst ki bauen|pruefen|doku <KI|standard>`.
         case drive(role: DriveRole, value: String)
-        /// `rb dienst modell <Projekt> bauen|pruefen <Modell|standard> [--ki <KI>]`.
+        /// `rb dienst modell <Projekt> bauen|pruefen|doku <Modell|standard> [--ki <KI>]`.
         case model(project: String, role: DriveRole, value: String, drive: String?)
         /// `rb dienst ziel vorschlag|zweig`.
         case target(DienstPermission.Target)
         /// `rb dienst abbrechen <V-Nr>`.
         case stop(ref: String)
+        /// `rb dienst doku an|aus` (RF-97): whether the dienst documents after a passed review.
+        case document(on: Bool)
     }
 
     /// The usage of `rb dienst`, one form per line.
     public static let dienstUsage = [
         "rb dienst", "rb dienst zeigen [-p <Projekt>]", "rb dienst erlauben <Dienst> [-p <Projekt>]",
         "rb dienst sperren <Dienst> [-p <Projekt>]", "rb dienst ausliefern an|aus <Dienst> [-p <Projekt>]",
-        "rb dienst ki bauen|pruefen <KI|standard> [-p <Projekt>]",
-        "rb dienst modell <Projekt> bauen|pruefen <Modell|standard> [--ki <KI>]",
+        "rb dienst ki bauen|pruefen|doku <KI|standard> [-p <Projekt>]",
+        "rb dienst modell <Projekt> bauen|pruefen|doku <Modell|standard> [--ki <KI>]",
+        "rb dienst doku an|aus [-p <Projekt>]",
         "rb dienst ziel vorschlag|zweig [-p <Projekt>]", "rb dienst abbrechen <V-Nr>",
     ]
 
-    /// The role of `rb dienst ki`/`modell`: only `bauen` and `pruefen`.
+    /// The role of `rb dienst ki`/`modell`: only `bauen`, `pruefen` and `doku`.
     static func dienstRole(_ word: String) -> Result<DriveRole, UsageError> {
         guard let role = DriveRole.fromCLI(word), DienstChoice.settableRoles.contains(role) else {
-            return .failure(UsageError("Für den Dienst gibt es nur die Rollen bauen und pruefen (nicht „\(TerminalText.line(word))“)."))
+            return .failure(UsageError("Für den Dienst gibt es nur die Rollen bauen, pruefen und doku (nicht „\(TerminalText.line(word))“)."))
         }
         return .success(role)
     }
@@ -506,11 +509,18 @@ public enum CLIArguments {
             default: return .failure(UsageError("Bei rb dienst ausliefern bitte „an“ oder „aus“ angeben, z. B.: rb dienst ausliefern an \(TerminalText.line(words[2]))"))
             }
         case "ki":
-            guard words.count == 3 else { return usage("rb dienst ki bauen|pruefen <KI|standard> [-p <Projekt>]") }
+            guard words.count == 3 else { return usage("rb dienst ki bauen|pruefen|doku <KI|standard> [-p <Projekt>]") }
             return dienstRole(words[1]).map { .drive(role: $0, value: words[2]) }
         case "modell", "model":
-            guard words.count == 4 else { return usage("rb dienst modell <Projekt> bauen|pruefen <Modell|standard> [--ki <KI>]") }
+            guard words.count == 4 else { return usage("rb dienst modell <Projekt> bauen|pruefen|doku <Modell|standard> [--ki <KI>]") }
             return dienstRole(words[2]).map { .model(project: words[1], role: $0, value: words[3], drive: kiFlag) }
+        case "doku", "dokumentieren":
+            guard words.count == 2 else { return usage("rb dienst doku an|aus [-p <Projekt>]") }
+            switch words[1].lowercased() {
+            case "an", "ein", "on": return .success(.document(on: true))
+            case "aus", "off": return .success(.document(on: false))
+            default: return .failure(UsageError("Bei rb dienst doku bitte „an“ oder „aus“ angeben."))
+            }
         case "ziel":
             guard words.count == 2 else { return usage("rb dienst ziel vorschlag|zweig [-p <Projekt>]") }
             switch words[1].lowercased() {

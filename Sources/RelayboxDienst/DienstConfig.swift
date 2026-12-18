@@ -113,6 +113,8 @@ public struct DienstConfig: Equatable, Sendable {
     public var buildMinutes: Int { positive("ZEIT_BAUEN_MIN", 60) }
     public var reviewMinutes: Int { positive("ZEIT_PRUEFEN_MIN", 20) }
     public var deployMinutes: Int { positive("ZEIT_AUSLIEFERN_MIN", 15) }
+    /// The time limit of the documenting AI after a passed review (RF-97).
+    public var docMinutes: Int { positive("ZEIT_DOKU_MIN", 15) }
     public var settleSeconds: Int { nonNegative("SETZZEIT_SEK", 30) }
     public var reworkRounds: Int { nonNegative("NACHBESSERN", 1) }
 
@@ -267,6 +269,7 @@ public struct DienstConfig: Equatable, Sendable {
         ("ERLAUBTE_NETZE", defaultNetworks.joined(separator: ","), ["Nur aus diesen Netzen nimmt die Web-Seite Anfragen an."]),
         ("ZEIT_BAUEN_MIN", "60", ["Zeitgrenzen in Minuten."]),
         ("ZEIT_PRUEFEN_MIN", "20", []),
+        ("ZEIT_DOKU_MIN", "15", []),
         ("ZEIT_AUSLIEFERN_MIN", "15", []),
         ("SETZZEIT_SEK", "30", ["So lange wartet der Dienst nach dem Belegen, ob jemand anderes schneller war."]),
         ("NACHBESSERN", "1", ["Nachbesser-Runden nach „Zurückgegeben“."]),

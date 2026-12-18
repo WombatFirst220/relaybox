@@ -76,6 +76,11 @@ public struct DienstPermission: Equatable, Sendable {
     public var buildDrive: String? { didSet { touchedKeys.insert(Key.bauen.rawValue) } }
     /// The AI that reviews (`pruefen`); nil or empty as with `buildDrive`.
     public var reviewDrive: String? { didSet { touchedKeys.insert(Key.pruefen.rawValue) } }
+    /// The AI that documents after a passed review (`dokumentieren`, RF-97); nil or empty: the project's documenting AI
+    /// in the dienst's pool, else the builder of the run.
+    public var documentDrive: String? { didSet { touchedKeys.insert(Key.dokumentieren.rawValue) } }
+    /// `doku` as written (nil: not set – on).
+    public private(set) var documentValue: Bool?
     /// `ziel` as written (nil: not set – `vorschlag`).
     public private(set) var targetValue: String?
     /// The models of the dienst (`modelle`): role → AI short name → model, the same form as `organize.json › modelle`.
@@ -92,7 +97,7 @@ public struct DienstPermission: Equatable, Sendable {
     /// The model entries changed since reading (role word, AI short name).
     private(set) var touchedModels: Set<[String]> = []
 
-    enum Key: String, CodingKey { case version, dienste, bauen, pruefen, ziel, modelle }
+    enum Key: String, CodingKey { case version, dienste, bauen, pruefen, ziel, modelle, doku, dokumentieren }
     enum GrantKey: String, CodingKey { case erlaubt, von, am, ausliefern }
 
     public init() {}
@@ -114,6 +119,8 @@ public struct DienstPermission: Equatable, Sendable {
         // set through the storage, so reading marks nothing as changed
         buildDrive = object.value(String.self, .bauen)
         reviewDrive = object.value(String.self, .pruefen)
+        documentDrive = object.value(String.self, .dokumentieren)
+        documentValue = object.value(Bool.self, .doku)
         targetValue = object.value(String.self, .ziel)
         let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         models = ModelSettings(rawGlobal: raw?[Key.modelle.rawValue], rawPerProject: nil).global
@@ -134,10 +141,19 @@ public struct DienstPermission: Equatable, Sendable {
         set { targetValue = newValue.rawValue; touchedKeys.insert(Key.ziel.rawValue) }
     }
 
+    /// Whether the dienst writes the documentation after a passed review (`doku`, RF-97) – on unless the project switches
+    /// it off. The personal `dokuWann` of `rb` never counts in the dienst: releasing the run is the consent.
+    public var documentEnabled: Bool {
+        get { documentValue ?? true }
+        set { documentValue = newValue; touchedKeys.insert(Key.doku.rawValue) }
+    }
+
     /// The AI to build with, when the project names one this version knows (`bauen`).
     public var buildDriveKind: DriveKind? { Self.kind(buildDrive) }
     /// The AI to review with, when the project names one this version knows (`pruefen`).
     public var reviewDriveKind: DriveKind? { Self.kind(reviewDrive) }
+    /// The AI to document with, when the project names one this version knows (`dokumentieren`).
+    public var documentDriveKind: DriveKind? { Self.kind(documentDrive) }
 
     private static func kind(_ name: String?) -> DriveKind? {
         guard let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return nil }
@@ -225,6 +241,8 @@ public struct DienstPermission: Equatable, Sendable {
         raw[Key.dienste.rawValue] = dienste
         if touchedKeys.contains(Key.bauen.rawValue) { raw[Key.bauen.rawValue] = Self.cleaned(buildDrive) }
         if touchedKeys.contains(Key.pruefen.rawValue) { raw[Key.pruefen.rawValue] = Self.cleaned(reviewDrive) }
+        if touchedKeys.contains(Key.dokumentieren.rawValue) { raw[Key.dokumentieren.rawValue] = Self.cleaned(documentDrive) }
+        if touchedKeys.contains(Key.doku.rawValue) { raw[Key.doku.rawValue] = documentValue }
         if touchedKeys.contains(Key.ziel.rawValue) { raw[Key.ziel.rawValue] = targetValue }
         for path in touchedModels.sorted(by: { $0.joined(separator: "/") < $1.joined(separator: "/") }) {
             guard path.count == 2, let role = DriveRole(rawValue: path[0]) else { continue }
@@ -240,7 +258,7 @@ public struct DienstPermission: Equatable, Sendable {
 
     public static func == (a: DienstPermission, b: DienstPermission) -> Bool {
         a.services == b.services && a.buildDrive == b.buildDrive && a.reviewDrive == b.reviewDrive && a.targetValue == b.targetValue
-            && a.models == b.models
+            && a.models == b.models && a.documentDrive == b.documentDrive && a.documentValue == b.documentValue
     }
 }
 
@@ -367,7 +385,7 @@ public struct DienstRunRecord: Equatable, Sendable {
     public static let folderName = "dienst-laeufe"
 
     public enum Phase: String, CaseIterable, Equatable, Sendable {
-        case wartet, vorbereiten, bauen, pruefen, hochladen, ausliefern
+        case wartet, vorbereiten, bauen, pruefen, dokumentieren, hochladen, ausliefern
     }
 
     /// The item (first part of the file name).
@@ -392,6 +410,9 @@ public struct DienstRunRecord: Equatable, Sendable {
     public var buildModel: String?
     /// `pruefModell` – the model handed to the reviewer.
     public var reviewModel: String?
+    /// `dokuKI` and `dokuModell` – the documenting AI after a passed review (RF-97) and the model handed to it.
+    public var documentDrive: String?
+    public var documentModel: String?
     /// `runde` – rework rounds so far.
     public var round: Int
     /// `versuch`.
@@ -439,7 +460,7 @@ public struct DienstRunRecord: Equatable, Sendable {
     }
 
     enum Key: String, CodingKey {
-        case lauf, phase, seit, lebenszeichen, zweig, bauKI, pruefKI, bauModell, pruefModell, runde, versuch
+        case lauf, phase, seit, lebenszeichen, zweig, bauKI, pruefKI, bauModell, pruefModell, dokuKI, dokuModell, runde, versuch
     }
 
     /// Reads a run file; content that is no JSON object gives a record with `readProblem`.
@@ -459,6 +480,8 @@ public struct DienstRunRecord: Equatable, Sendable {
         reviewDrive = object.value(String.self, .pruefKI)
         buildModel = object.value(String.self, .bauModell)
         reviewModel = object.value(String.self, .pruefModell)
+        documentDrive = object.value(String.self, .dokuKI)
+        documentModel = object.value(String.self, .dokuModell)
         round = max(0, object.value(Int.self, .runde) ?? 0)
         attempt = max(1, object.value(Int.self, .versuch) ?? 1)
     }
@@ -475,6 +498,8 @@ public struct DienstRunRecord: Equatable, Sendable {
         raw[Key.pruefKI.rawValue] = reviewDrive
         raw[Key.bauModell.rawValue] = buildModel
         raw[Key.pruefModell.rawValue] = reviewModel
+        raw[Key.dokuKI.rawValue] = documentDrive
+        raw[Key.dokuModell.rawValue] = documentModel
         return (try? JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
     }
 }

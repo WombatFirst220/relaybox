@@ -142,6 +142,13 @@ public final class DienstRunJournal: @unchecked Sendable {
         /// The deploy step (RF-60): `ausgeliefert`, or the sentence of `[dienst:ausliefern-fehler:…]`; nil when nothing
         /// was deployed.
         public var ausgeliefert: String?
+        /// The documentation after a passed review (RF-97): the AI and its model, the file written (relative to the
+        /// project) and the commit with it – or the sentence why there is none.
+        public var dokuKI: String?
+        public var dokuModell: String?
+        public var doku: String?
+        public var dokuCommit: String?
+        public var dokuFehler: String?
         /// True while the run has ended but its run file couldn't be taken out of the pool yet (caught up later).
         public var laufDateiOffen: Bool?
         /// `ORDNER:`, `FERTIG:` and `OFFEN:` of the AI's answer (the newest build).

@@ -95,7 +95,7 @@ public extension DienstState {
 // MARK: - The list of `rb dienst`
 
 public extension DienstRunRecord {
-    /// „baut seit 12 Minuten“, „wird geprüft“, „wird vorbereitet“, „wird hochgeladen“, „wird ausgeliefert“, „beginnt
+    /// „baut seit 12 Minuten“, „wird geprüft“, „wird dokumentiert“, „wird vorbereitet“, „wird hochgeladen“, „wird ausgeliefert“, „beginnt
     /// gleich“ – the phase in everyday words (`rb dienst`, the web page).
     func phaseText(now: Date) -> String {
         switch phase {
@@ -105,6 +105,7 @@ public extension DienstRunRecord {
             guard let since else { return "baut" }
             return "baut " + DienstStatus.sinceText(since, now: now)
         case .pruefen: return "wird geprüft"
+        case .dokumentieren: return "wird dokumentiert"
         case .hochladen: return "wird hochgeladen"
         case .ausliefern: return "wird ausgeliefert"
         case nil: return "läuft"
@@ -163,6 +164,7 @@ public extension DienstStatus {
             case .bauen: parts.append("baut \(what)" + (phaseSince.map { " " + Self.sinceText($0, now: now) } ?? ""))
             case .vorbereiten: parts.append("bereitet \(what) vor")
             case .pruefen: parts.append("prüft \(what)")
+            case .dokumentieren: parts.append("dokumentiert \(what)")
             case .hochladen: parts.append("lädt \(what) hoch")
             case .ausliefern: parts.append("liefert \(what) aus")
             case .wartet: parts.append("beginnt gleich mit \(what)")

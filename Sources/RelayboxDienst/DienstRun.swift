@@ -47,6 +47,11 @@ import RelayboxCore
 /// the review's summary); otherwise only the branch (enough for TFS/Azure DevOps Server). Closing: `[dienst:fertig:…]`,
 /// the run file goes, the working copy goes back to the base.
 ///
+/// Documenting (RF-97, `DienstDocument.swift`): after a passed review, unless `dienst.json › doku` is off, the documenting
+/// AI (`dienst.json › dokumentieren` → the project's in the pool → the builder) reads only (`DocRun.run`, log
+/// `dokumentieren.log`, `ZEIT_DOKU_MIN`); Relaybox commits the file as `Doku zu <V-Nr>`. A failure resets the working
+/// copy to the reviewed state and the branch goes up without documentation (the proposal says so).
+///
 /// Deploying (RF-60, `DienstDeploy.swift`): after the closing note, only when the project switches it on for this dienst
 /// (`dienst.json`), the server has a command for the project (`PROJEKT.<Name>.AUSLIEFERN` in `dienst.conf` – never from
 /// the pool) and the review passed; `/bin/sh -c <Befehl>` in the working copy on the reviewed branch, log
@@ -135,6 +140,8 @@ public final class DienstRun: @unchecked Sendable {
         public var uploaded = false
         /// The address of the proposal to take it over, when one was opened.
         public var proposal: String?
+        /// Why the documentation after the passed review is missing (RF-97); nil when it was written or not asked for.
+        public var docMissing: String? = nil
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -252,7 +259,7 @@ public final class DienstRun: @unchecked Sendable {
             secureIntermediate(in: URL(fileURLWithPath: built.folder), branch: built.branch, journal: journal)
             return fail("Bauen abgebrochen.", claim: claim, journal: journal, cancelled: true)
         }
-        return upload(built, claim: claim)
+        return documentAndUpload(built, claim: claim)
     }
 
     /// The build of `claim` up to the local commit and its review – nothing is uploaded, the run file stays.
@@ -1040,7 +1047,8 @@ public final class DienstRun: @unchecked Sendable {
 
         var proposal: String?
         if case .passed(let reviewer, let summary) = built.review {
-            switch openProposal(built, reviewer: reviewer, summary: summary, reviewModel: record.reviewModel) {
+            switch openProposal(built, reviewer: reviewer, summary: summary, reviewModel: record.reviewModel,
+                                docMissing: built.docMissing) {
             case .none: break
             case .opened(let url):
                 proposal = url
@@ -1087,7 +1095,8 @@ public final class DienstRun: @unchecked Sendable {
 
     /// The proposal to take `built` over (`GitHubCLI.createPullRequest`): only when `dienst.json › ziel` is `vorschlag`
     /// and the project's address is a GitHub repository; `gh` must be installed and signed in here.
-    func openProposal(_ built: Built, reviewer: DriveKind, summary: String, reviewModel: String?) -> Proposal {
+    func openProposal(_ built: Built, reviewer: DriveKind, summary: String, reviewModel: String?,
+                      docMissing: String? = nil) -> Proposal {
         let permission = (try? pool.dienstPermission(project: built.project)) ?? DienstPermission()
         guard permission.target == .vorschlag, let slug = GitHubSlug.parse(remote: built.remote) else { return .none }
         let onlyBranch = " Hochgeladen ist nur der Zweig."
@@ -1104,16 +1113,18 @@ public final class DienstRun: @unchecked Sendable {
         let title = LogRedaction.clean(Self.commitMessage(built.item), secrets: secrets)
         let body = LogRedaction.clean(Self.proposalBody(item: built.item, dienst: name, drive: built.drive,
                                                         model: built.record.buildModel, reviewer: reviewer,
-                                                        reviewModel: reviewModel, summary: summary), secrets: secrets)
+                                                        reviewModel: reviewModel, summary: summary, docMissing: docMissing),
+                                     secrets: secrets)
         switch gitHub().createPullRequest(slug: slug, head: built.branch, base: built.base, title: title, body: body) {
         case .success(let url): return .opened(url)
         case .failure(let problem): return .notOpened(problem.appMessage + onlyBranch)
         }
     }
 
-    /// The body of the proposal: description, criteria, the review's summary – and who built it.
+    /// The body of the proposal: description, criteria, the review's summary, a missing documentation
+    /// (`Doku fehlt: …`, RF-97) – and who built it.
     static func proposalBody(item: WorkItem, dienst: String, drive: DriveKind, model: String?, reviewer: DriveKind,
-                             reviewModel: String?, summary: String) -> String {
+                             reviewModel: String?, summary: String, docMissing: String? = nil) -> String {
         var parts: [String] = []
         let details = TerminalText.block(item.details).trimmingCharacters(in: .whitespacesAndNewlines)
         if !details.isEmpty { parts.append(details) }
@@ -1123,6 +1134,7 @@ public final class DienstRun: @unchecked Sendable {
         let reviewWho = reviewer.label + (reviewModel.map { ", Modell \($0)" } ?? "")
         let said = TerminalText.block(summary).trimmingCharacters(in: .whitespacesAndNewlines)
         parts.append("**Prüfung** (\(reviewWho)): bestanden" + (said.isEmpty ? "" : "\n\n\(said)"))
+        if let docMissing { parts.append(docMissingText(TerminalText.line(docMissing))) }
         let buildWho = drive.label + (model.map { ", Modell \($0)" } ?? "")
         parts.append("Gebaut vom Relaybox-Dienst „\(dienst)“ mit \(buildWho) (\(item.tag)). Übernehmen entscheidet ein Mensch.")
         return parts.joined(separator: "\n\n") + "\n"

@@ -241,7 +241,67 @@ final class DienstOverviewTests: XCTestCase {
         XCTAssertEqual(p.setDrive(.bauen, to: "standard", projectBuild: nil), .success(DienstDriveChange(drive: nil)))
         XCTAssertNil(p.buildDrive)
         XCTAssertEqual(p.setDrive(.planen, to: "codex", projectBuild: nil),
-                       .failure(DienstSentence("Für den Dienst gibt es nur die Rollen bauen und pruefen.")))
+                       .failure(DienstSentence("Für den Dienst gibt es nur die Rollen bauen, pruefen und doku.")))
+    }
+
+    func testSettingTheDocumentingAIOfTheDienst() throws {
+        var p = DienstPermission()
+        XCTAssertEqual(p.setDrive(.doku, to: "agy", projectBuild: .claude), .success(DienstDriveChange(drive: .agy)))
+        XCTAssertEqual(p.documentDrive, "agy")
+        XCTAssertEqual(p.setDrive(.doku, to: "claude", projectBuild: .claude), .success(DienstDriveChange(drive: .claude)),
+                       "documenting knows no vendor rule")
+        XCTAssertEqual(p.setDrive(.doku, to: "copilot", projectBuild: nil),
+                       .failure(DienstSentence(DriveRules.documentProblem(.copilot) ?? "")))
+        XCTAssertEqual(p.setDrive(.doku, to: "claude-design", projectBuild: nil), .failure(DienstSentence(DienstChoice.claudeDesignNever)))
+        XCTAssertEqual(p.documentDrive, "claude")
+        XCTAssertEqual(p.setDrive(.doku, to: "standard", projectBuild: nil), .success(DienstDriveChange(drive: nil)))
+        XCTAssertNil(p.documentDrive)
+        XCTAssertEqual(DienstChoice.driveSaved(project: "wetterstation", role: .doku, drive: .agy),
+                       "wetterstation: Der Dienst dokumentiert mit Antigravity (Gemini).")
+        XCTAssertEqual(DienstChoice.modelSaved(dienste: ["bauserver"], role: .doku, project: "wetterstation", model: ModelName("haiku")),
+                       "Gespeichert: bauserver dokumentiert wetterstation mit dem Modell „haiku“.")
+        XCTAssertEqual(DienstChoice.documentSaved(project: "wetterstation", on: true),
+                       "wetterstation: Der Dienst schreibt nach bestandener Prüfung die Doku.")
+        XCTAssertEqual(DienstChoice.documentSaved(project: "wetterstation", on: false), "wetterstation: Der Dienst schreibt keine Doku.")
+    }
+
+    func testTheDocumentSwitchAndAIInDienstJson() throws {
+        var p = try DienstPermission(data: Data(#"{"version": 1, "eigenes": 7, "bauen": "codex"}"#.utf8))
+        XCTAssertTrue(p.documentEnabled, "on unless switched off")
+        XCTAssertNil(p.documentDriveKind)
+        p.documentEnabled = false
+        p.documentDrive = "agy"
+        let raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: p.encoded()) as? [String: Any])
+        XCTAssertEqual(raw["doku"] as? Bool, false)
+        XCTAssertEqual(raw["dokumentieren"] as? String, "agy")
+        XCTAssertEqual(raw["eigenes"] as? Int, 7, "unknown keys stay")
+        XCTAssertEqual(raw["bauen"] as? String, "codex")
+        let again = try DienstPermission(data: p.encoded())
+        XCTAssertFalse(again.documentEnabled)
+        XCTAssertEqual(again.documentDriveKind, .agy)
+        XCTAssertEqual(again, p)
+        // nothing changed: neither key is written
+        let untouched = try DienstPermission(data: Data(#"{"version": 1}"#.utf8))
+        let plain = try XCTUnwrap(try JSONSerialization.jsonObject(with: untouched.encoded()) as? [String: Any])
+        XCTAssertNil(plain["doku"])
+        XCTAssertNil(plain["dokumentieren"])
+    }
+
+    func testWhoDocumentsInTheDienst() throws {
+        let pool = EffectiveDrives(project: "wetterstation", config: CLIDriveConfig(develop: .claude, document: .codex), sources: [.doku: .global])
+        var p = DienstPermission()
+        var resolved = DienstChoice.resolve(project: "wetterstation", permission: p, poolDrives: pool)
+        XCTAssertEqual(resolved.document, .success(.codex))
+        p.documentDrive = "agy"
+        resolved = DienstChoice.resolve(project: "wetterstation", permission: p, poolDrives: pool)
+        XCTAssertEqual(resolved.document, .success(.agy))
+        XCTAssertEqual(resolved.sources[.doku], .dienst)
+        p.documentDrive = "copilot"
+        XCTAssertEqual(DienstChoice.resolve(project: "wetterstation", permission: p, poolDrives: pool).document,
+                       .failure(DienstSentence(DriveRules.documentProblem(.copilot) ?? "")))
+        p.documentDrive = "quatsch"
+        XCTAssertEqual(DienstChoice.resolve(project: "wetterstation", permission: p, poolDrives: nil).document,
+                       .failure(DienstChoice.invalidDrive(.doku, project: "wetterstation")))
     }
 
     func testReviewerOfTheBuildersVendorIsRefused() {

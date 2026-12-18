@@ -516,6 +516,15 @@ public enum AIRunner {
         buildVerified[drive] ?? false
     }
 
+    /// Whether the reading call of `drive` (`readOnlyArguments`) was tried in a real run. Until the trial run (RF-99)
+    /// none was – the Relaybox-Dienst lets an AI document only with `UNBELEGTE_KI="ja"`, as for building.
+    static let readOnlyVerified: [DriveKind: Bool] = [.claude: false, .codex: false, .agy: false, .copilot: false]
+
+    /// See `readOnlyVerified`.
+    public static func isReadOnlyVerified(_ drive: DriveKind) -> Bool {
+        readOnlyVerified[drive] ?? false
+    }
+
     /// True when Relaybox passes a confirmed switch for `allowCommands` to this AI CLI (see `arguments`).
     public static func controlsCommandRights(_ drive: DriveKind) -> Bool {
         drive == .claude || drive == .agy
@@ -581,14 +590,18 @@ public enum AIRunner {
     /// - `agy --model <m> --mode plan --print-timeout <s>s -p <Auftrag>` (`timeout` as `printTimeoutText`; Relaybox's own
     ///   limit holds as well).
     /// The model (`modelArguments`) comes first as in `arguments`; a prompt starting with `-` gets a space in front.
+    /// `unattended` (the Relaybox-Dienst, RF-97): `claude` additionally gets `--setting-sources user --strict-mcp-config`
+    /// before `-p`, as in the dienst's build – so hooks and MCP servers of the repository never run on the server.
     public static func readOnlyArguments(for drive: DriveKind, prompt: String, model: ModelName?,
-                                         timeout: TimeInterval) -> [String]? {
+                                         timeout: TimeInterval, unattended: Bool = false) -> [String]? {
         guard DriveRules.canDocument(drive) else { return nil }
         let trimmed = String(prompt.drop(while: { $0.isWhitespace }))
         let prompt = trimmed.hasPrefix("-") ? " " + trimmed : prompt
         let m = modelArguments(for: drive, model: model) ?? []
         switch drive {
-        case .claude: return m + ["-p", prompt, "--disallowedTools"] + readOnlyDeniedClaudeTools
+        case .claude:
+            let guarded = unattended ? ["--setting-sources", "user", "--strict-mcp-config"] : []
+            return m + guarded + ["-p", prompt, "--disallowedTools"] + readOnlyDeniedClaudeTools
         case .codex: return ["exec"] + m + ["-s", "read-only", prompt]
         case .agy: return m + ["--mode", "plan", "--print-timeout", printTimeoutText(timeout), "-p", prompt]
         case .copilot: return nil

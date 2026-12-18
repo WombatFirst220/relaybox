@@ -263,6 +263,16 @@ final class DocRunTests: XCTestCase {
         XCTAssertNil(AIRunner.readOnlyArguments(for: .copilot, prompt: p, model: nil, timeout: 900))
         XCTAssertEqual(AIRunner.readOnlyArguments(for: .codex, prompt: "--frei", model: nil, timeout: 1), ["exec", "-s", "read-only", " --frei"],
                        "a prompt is never read as an option")
+        // the Relaybox-Dienst (RF-97): claude without settings, hooks and MCP servers of the repository
+        XCTAssertEqual(AIRunner.readOnlyArguments(for: .claude, prompt: p, model: ModelName("haiku"), timeout: 900, unattended: true),
+                       ["--model", "haiku", "--setting-sources", "user", "--strict-mcp-config", "-p", p,
+                        "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit"])
+        XCTAssertEqual(AIRunner.readOnlyArguments(for: .codex, prompt: p, model: nil, timeout: 900, unattended: true),
+                       ["exec", "-s", "read-only", p])
+        XCTAssertEqual(AIRunner.readOnlyArguments(for: .agy, prompt: p, model: nil, timeout: 900, unattended: true),
+                       ["--mode", "plan", "--print-timeout", "900s", "-p", p])
+        XCTAssertNil(AIRunner.readOnlyArguments(for: .copilot, prompt: p, model: nil, timeout: 900, unattended: true))
+        XCTAssertFalse(DriveKind.allCases.contains(where: AIRunner.isReadOnlyVerified), "not tried in a real run yet (RF-99)")
     }
 
     #if !os(Windows)

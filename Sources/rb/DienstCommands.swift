@@ -75,6 +75,12 @@ enum DienstCommands {
             }
         case .stop(let ref):
             return itemAction(ctx: ctx, project: project, ref: ref, command: "dienst abbrechen") { _, _ in .success(.stop) }
+        case .document(let on):
+            guard let project = needProject(project, form: "rb -p <Projekt> dienst doku \(on ? "an" : "aus")") else { return 2 }
+            return change(ctx: ctx, project: project) { permission in
+                permission.documentEnabled = on
+                return { UI.ok(UI.t(DienstChoice.documentSaved(project: project.name, on: on))) }
+            }
         }
     }
 
@@ -168,7 +174,7 @@ enum DienstCommands {
         return 0
     }
 
-    /// `rb dienst modell <Projekt> bauen|pruefen <Modell|standard> [--ki <KI>]`: writes `dienst.json › modelle` for the
+    /// `rb dienst modell <Projekt> bauen|pruefen|doku <Modell|standard> [--ki <KI>]`: writes `dienst.json › modelle` for the
     /// AI the dienst uses for the role in the project (or the one named with `--ki`); `standard` removes the entry (the
     /// model from `rb antriebe` applies).
     private static func setModel(ctx: CLIContext, project: ProjectEntry, role: DriveRole, value: String, ki: String?) -> Int32 {
@@ -187,13 +193,18 @@ enum DienstCommands {
             }
             if role == .bauen, let blocked = AIRunner.unattendedBuildProblem(kind) { UI.err(blocked); return 2 }
             if role == .pruefen, kind == .copilot { UI.err(DriveRules.copilotCannotReview); return 2 }
+            if role == .doku, let problem = DriveRules.documentProblem(kind) { UI.err(UI.t(problem)); return 2 }
             drive = kind
         } else {
             let resolved = DienstChoice.resolve(project: project.name, permission: permission,
                                                 poolDrives: ctx.pool.drives(project: project.name))
-            let result: Result<DriveKind, DienstSentence> = role == .bauen
-                ? resolved.build
-                : resolved.review.flatMap { $0.map { .success($0) } ?? .failure(DienstChoice.noDrive(.pruefen, project: project.name)) }
+            let result: Result<DriveKind, DienstSentence>
+            switch role {
+            case .bauen: result = resolved.build
+            case .doku: result = resolved.document
+            default:
+                result = resolved.review.flatMap { $0.map { .success($0) } ?? .failure(DienstChoice.noDrive(.pruefen, project: project.name)) }
+            }
             switch result {
             case .success(let kind): drive = kind
             case .failure(let problem):
@@ -225,7 +236,7 @@ enum DienstCommands {
         }
         guard code == 0 else { return code }
         UI.ok(UI.t(DienstChoice.modelSaved(dienste: allowed, role: role, project: project.name, model: model)))
-        let verb = role == .bauen ? "baut" : "prüft"
+        let verb = DienstChoice.verb(role, plural: false)
         let note = "Gilt, wenn der Dienst mit \(drive.label) \(verb). Ob das Modell auf dem Server laufen darf, "
             + "entscheidet dort MODELLE_ERLAUBT."
         print("  \(UI.dim(UI.t(note)))")
@@ -325,11 +336,16 @@ enum DienstCommands {
                 + DriveRules.defaultReviewer(forDevelopedWith: build, configured: nil).label))
         }
         row("Prüfen", review)
+        if permission.documentEnabled {
+            row("Dokumentieren", driveText(.doku, resolved.document.map { Optional($0) }))
+        } else {
+            row("Dokumentieren", UI.dim("aus – der Dienst schreibt keine Doku (einschalten: rb dienst doku an)"))
+        }
         row("Ergebnis", permission.target == .vorschlag ? "Vorschlag zum Übernehmen" : "Nur hochladen (Zweig)")
         print()
-        let changeLine = "Ändern: rb dienst ki bauen|pruefen <KI|standard> · rb dienst modell \(UI.t(name)) bauen|pruefen <Modell|standard>"
+        let changeLine = "Ändern: rb dienst ki bauen|pruefen|doku <KI|standard> · rb dienst modell \(UI.t(name)) bauen|pruefen|doku <Modell|standard>"
         print("  \(UI.dim(changeLine))")
-        print("  \(UI.dim("        rb dienst ziel vorschlag|zweig · rb dienst ausliefern an|aus <Dienst>"))")
+        print("  \(UI.dim("        rb dienst ziel vorschlag|zweig · rb dienst ausliefern an|aus <Dienst> · rb dienst doku an|aus"))")
         print("  \(UI.dim("Die Tagesgrenze stellt nur der Server ein (rb-dienst laeufe oder seine Web-Seite)."))")
         print()
         return 0

@@ -610,9 +610,10 @@ public struct DocMaterial: Equatable, Sendable {
     }
 
     /// Gathers the material of `item` (and its `feature`) in `projectDir`. `settings` names the documentation folder,
-    /// whose files never count as touched by the work.
+    /// whose files never count as touched by the work. `filesSince`: the state the file list starts from instead of
+    /// `item.firstStartCommit` (the Relaybox-Dienst: the base of its branch, RF-97).
     public static func collect(item: WorkItem, feature: Feature?, projectDir: URL, settings: DocSettings = DocSettings(),
-                               git: DocGit = defaultGit) -> DocMaterial {
+                               filesSince: String? = nil, git: DocGit = defaultGit) -> DocMaterial {
         let ordered = item.notes.enumerated().sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }
             .map(\.element)
         var builders: [Builder] = []
@@ -630,7 +631,7 @@ public struct DocMaterial: Equatable, Sendable {
                 continue
             }
         }
-        let files = changedFiles(since: item.firstStartCommit, projectDir: projectDir.path,
+        let files = changedFiles(since: filesSince ?? item.firstStartCommit, projectDir: projectDir.path,
                                  docFolder: DocPaths.normalizedFolder(settings.folder), git: git)
         return DocMaterial(
             tag: item.tag,
@@ -1337,8 +1338,9 @@ public enum DocRun {
     /// 3. after: the state again – when it differs, nothing is written and the changes stay (`.changedFiles`);
     /// 4. time limit, Ctrl-C, exit code ≠ 0, no usable answer, no or another `ORDNER:` → the failure;
     /// 5. success: `ItemDoc.render` + `ItemDoc.write`.
+    /// `filesSince`: where the list of touched files starts (`DocMaterial.collect`; nil: the item's first start state).
     public static func run(item: WorkItem, feature: Feature?, project: ProjectEntry, projectDir: URL, drive: DriveKind,
-                           model: ModelName?, settings: DocSettings, overwriteManualEdits: Bool,
+                           model: ModelName?, settings: DocSettings, overwriteManualEdits: Bool, filesSince: String? = nil,
                            timeout: TimeInterval = DocRun.timeout, now: Date = Date(), style: PathStyle = .current,
                            isInstalled: (DriveKind) -> Bool = { AIRunner.findBinary($0.binaryName) != nil },
                            runner: Runner = defaultRunner, git: DocGit = DocMaterial.defaultGit) -> DocOutcome {
@@ -1362,7 +1364,7 @@ public enum DocRun {
         switch watchedRun(drive: drive, projectDir: projectDir, model: model, timeout: timeout, isInstalled: isInstalled,
                           runner: runner, git: git, prompt: {
                               let m = DocMaterial.collect(item: item, feature: feature, projectDir: projectDir,
-                                                          settings: settings, git: git)
+                                                          settings: settings, filesSince: filesSince, git: git)
                               material = m
                               return DocPrompt.text(material: m)
                           }) {

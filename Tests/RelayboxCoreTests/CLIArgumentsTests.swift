@@ -649,11 +649,20 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertEqual(try dienst(["ziel", "vorschlag"]), .target(.vorschlag))
         XCTAssertEqual(try dienst(["ziel", "zweig"]), .target(.zweig))
         XCTAssertEqual(try dienst(["abbrechen", "V-12"]), .stop(ref: "V-12"))
+        // RF-97: documenting after a passed review
+        XCTAssertEqual(try dienst(["doku", "an"]), .document(on: true))
+        XCTAssertEqual(try dienst(["doku", "aus"]), .document(on: false))
+        XCTAssertEqual(try dienst(["ki", "doku", "agy"]), .drive(role: .doku, value: "agy"))
+        XCTAssertEqual(try dienst(["ki", "dokumentieren", "standard"]), .drive(role: .doku, value: "standard"))
+        XCTAssertEqual(try dienst(["modell", "wetterstation", "doku", "haiku"]),
+                       .model(project: "wetterstation", role: .doku, value: "haiku", drive: nil))
     }
 
     func testDienstErrors() {
-        XCTAssertEqual(dienstError(["ki", "planen", "codex"]), "Für den Dienst gibt es nur die Rollen bauen und pruefen (nicht „planen“).")
-        XCTAssertEqual(dienstError(["ki", "bauen"]), "Nutzung: rb dienst ki bauen|pruefen <KI|standard> [-p <Projekt>]")
+        XCTAssertEqual(dienstError(["ki", "planen", "codex"]), "Für den Dienst gibt es nur die Rollen bauen, pruefen und doku (nicht „planen“).")
+        XCTAssertEqual(dienstError(["ki", "bauen"]), "Nutzung: rb dienst ki bauen|pruefen|doku <KI|standard> [-p <Projekt>]")
+        XCTAssertEqual(dienstError(["doku"]), "Nutzung: rb dienst doku an|aus [-p <Projekt>]")
+        XCTAssertEqual(dienstError(["doku", "vielleicht"]), "Bei rb dienst doku bitte „an“ oder „aus“ angeben.")
         XCTAssertEqual(dienstError(["ausliefern", "vielleicht", "bauserver"]),
                        "Bei rb dienst ausliefern bitte „an“ oder „aus“ angeben, z. B.: rb dienst ausliefern an bauserver")
         XCTAssertEqual(dienstError(["ziel", "irgendwo"]), "Bei rb dienst ziel bitte „vorschlag“ oder „zweig“ angeben.")
@@ -684,12 +693,13 @@ final class CLIArgumentsTests: XCTestCase {
             XCTAssertTrue(CLIArguments.isReadOnly(args), "\(args)")
             XCTAssertFalse(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
         }
-        for args in [["dienst", "erlauben", "bauserver"], ["dienst", "abbrechen", "V-1"], ["freigeben", "V-1"]] {
+        for args in [["dienst", "erlauben", "bauserver"], ["dienst", "abbrechen", "V-1"], ["freigeben", "V-1"], ["dienst", "doku", "aus"]] {
             XCTAssertFalse(CLIArguments.isReadOnly(args), "\(args)")
             XCTAssertTrue(CLIArguments.carriesBacklogAfterwards(args), "\(args)")
         }
         for needed in ["rb dienst erlauben <Dienst>", "rb freigeben <V-Nr> [--dienst <Name>]", "--zurueck", "rb dienst abbrechen <V-Nr>",
-                       "rb dienst ki bauen|pruefen <KI|standard>", "rb dienst modell <Projekt> bauen|pruefen <Modell|standard>",
+                       "rb dienst ki bauen|pruefen|doku <KI|standard>", "rb dienst modell <Projekt> bauen|pruefen|doku <Modell|standard>",
+                       "rb dienst doku an|aus",
                        "rb-dienst laeufe"] {
             XCTAssertTrue(CLIHelp.body.contains(needed), needed)
         }
