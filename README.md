@@ -427,7 +427,7 @@ und schreibt neue Vorhaben weiter in den Pool. Relaybox findet solche Vorhaben s
   damit.)
 - Automatiken, die alte Zweige aufräumen, müssen `relaybox/backlog` auslassen.
 
-„Stand sichern“ mit TFS/Azure DevOps Server ist nicht belegt.
+„Stand sichern“ und das gemeinsame Backlog sind mit einem Azure DevOps Server (TFS, im Firmennetz, Git über SSH) im echten Lauf belegt: Er nimmt eigene Verweise unter `refs/relaybox/…` an, auch für Commits, die auf keinem Branch liegen.
 
 ## Relaybox-Dienst (optional)
 
