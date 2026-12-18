@@ -90,10 +90,10 @@ struct CLIContext {
 
     /// The project whose folder contains the current directory, if any.
     func projectOfCurrentFolder() -> ProjectEntry? {
-        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
+        let cwd = PathRules.standardizedPath(URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
         // a folder of another system's machine (`isForeignPath`) doesn't lie here
         for p in projects where !p.isForeignPath {
-            let pPath = URL(fileURLWithPath: p.localPath(projectsDir: config.projectsDir)).standardizedFileURL.path
+            let pPath = PathRules.standardizedPath(URL(fileURLWithPath: p.localPath(projectsDir: config.projectsDir)))
             if cwd == pPath || cwd.hasPrefix(pPath + "/") {
                 return p
             }

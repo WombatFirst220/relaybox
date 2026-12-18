@@ -33,8 +33,8 @@ enum BacklogCommands {
 
     /// A folder as it may be shown: inside the pool relative to it, else the full path.
     static func shownFolder(_ folder: URL, ctx: CLIContext) -> String {
-        let root = ctx.pool.rootURL.standardizedFileURL.path
-        let path = folder.standardizedFileURL.path
+        let root = PathRules.standardizedPath(ctx.pool.rootURL)
+        let path = PathRules.standardizedPath(folder)
         return path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path
     }
 

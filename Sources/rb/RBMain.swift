@@ -321,7 +321,7 @@ struct RBMain {
         }
         if sub == "add" || sub == "hinzufuegen" || sub == "hinzufügen" {
             let rawPath = args.count >= 2 ? RelayboxConfig.expandTilde(args[1]) : FileManager.default.currentDirectoryPath
-            let url = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let url = PathRules.standardizedFileURL(URL(fileURLWithPath: rawPath))
             let name = url.lastPathComponent
             guard PoolPath.isSafeComponent(name) else {
                 UI.err(PoolPath.invalidNameMessage(name))

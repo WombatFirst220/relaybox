@@ -54,9 +54,16 @@ public enum PathRules {
     /// The parts of a path: split at `/` (Windows also at `\`), without empty parts and `.`; `..` removes the part
     /// before it. A drive (`C:`) or the server of a network share stays the first part. Absolute or not is not part
     /// of the result (see `equal`).
+    /// Under Windows the long forms `\\?\UNC\srv\frei\…` and `\\?\C:\…` (also with `.` for `?`) give the same parts
+    /// as `\\srv\frei\…` and `C:\…`.
     public static func components(_ p: String, style: PathStyle = .current) -> [String] {
         var out: [String] = []
-        for part in p.split(whereSeparator: style.isSeparator).map(String.init) where part != "." {
+        var parts = p.split(whereSeparator: style.isSeparator).map(String.init)
+        if style == .windows, isNetworkPath(p), let first = parts.first, first == "?" || first == "." {
+            parts.removeFirst()
+            if parts.first?.uppercased() == "UNC" { parts.removeFirst() }
+        }
+        for part in parts where part != "." {
             if part == ".." { _ = out.popLast() } else { out.append(part) }
         }
         return out
@@ -170,13 +177,93 @@ public enum PathRules {
 
     /// The root of the drive a Windows path lies on, as the Windows API wants it (`GetDriveTypeW`,
     /// `SHQueryRecycleBinW`): `C:\Users\a` → `C:\`, `\\srv\frei\x` → `\\srv\frei\`; nil for a path without drive or share.
+    /// The long forms count as the short ones: `\\?\C:\x` → `C:\`, `\\?\UNC\srv\frei\x` → `\\srv\frei\`.
     public static func windowsVolumeRoot(_ path: String) -> String? {
         let native = windowsNativePath(path)
         if hasDrivePrefix(native, separatorRequired: true) { return String(native.prefix(2)) + "\\" }
         guard isNetworkPath(native) else { return nil }
-        let parts = native.split(separator: "\\", omittingEmptySubsequences: true)
+        let parts = components(native, style: .windows)
+        guard let first = parts.first else { return nil }
+        if hasDrivePrefix(first, separatorRequired: false), first.count == 2, deviceHead(native) != nil { return first + "\\" }
         guard parts.count >= 2 else { return nil }
         return "\\\\\(parts[0])\\\(parts[1])\\"
+    }
+
+    // MARK: - Network paths (Windows)
+    //
+    // Spike RF-35 (a): Foundation folds the two separators at the start of a network path into one –
+    // `URL(fileURLWithPath: "\\\\srv\\frei\\p").standardizedFileURL.path` is `/srv/frei/p`, a folder on the current drive –
+    // and its `resolvingSymlinksInPath` makes `UNC/srv/frei/p` (relative!) of what Windows answers (`\\?\UNC\…`). Pool
+    // and project paths therefore go through these three instead of Foundation's; for every other path, and outside
+    // Windows always, they give exactly what Foundation gives.
+
+    /// `url.standardizedFileURL.path` – under Windows a network path keeps its head (`//srv/frei`, `//?/UNC/srv/frei`,
+    /// `//?/C:`): `.`, `..` and doubled separators go behind it, written with `/` as Foundation writes paths there.
+    public static func standardizedPath(_ url: URL, style: PathStyle = .current) -> String {
+        if style == .windows, let kept = standardizedNetworkPath(url.path) { return kept }
+        return url.standardizedFileURL.path
+    }
+
+    /// `url.standardizedFileURL` – under Windows a network path keeps its head (`standardizedPath`).
+    public static func standardizedFileURL(_ url: URL, style: PathStyle = .current) -> URL {
+        if style == .windows, let kept = standardizedNetworkPath(url.path) {
+            return URL(fileURLWithPath: kept, isDirectory: url.hasDirectoryPath)
+        }
+        return url.standardizedFileURL
+    }
+
+    /// `url.resolvingSymlinksInPath()` – under Windows asked of the system itself (`GetFinalPathNameByHandleW`, the
+    /// answer through `pathFromWindowsFinalPath`): a network path and a network drive (`S:` → `\\srv\frei`) stay
+    /// usable. A path that doesn't exist (or can't be opened) comes back standardized.
+    public static func resolvingSymlinks(_ url: URL) -> URL {
+        #if os(Windows)
+        if let final = WindowsFinalPath.of(windowsNativePath(standardizedPath(url))) {
+            return URL(fileURLWithPath: pathFromWindowsFinalPath(final), isDirectory: url.hasDirectoryPath)
+        }
+        return standardizedFileURL(url)
+        #else
+        return url.resolvingSymlinksInPath()
+        #endif
+    }
+
+    /// A network path (`\\srv\frei\…`, `//srv/frei/…`, `\\?\UNC\srv\frei\…`, `\\?\C:\…`; `\` or `/`) with `.`,
+    /// `..` and doubled separators gone behind its head, which stays as it is – `..` never climbs above the share (or
+    /// the drive of a long form). Written with `/`. Nil for every other path.
+    public static func standardizedNetworkPath(_ p: String) -> String? {
+        guard isNetworkPath(p) else { return nil }
+        var parts = p.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+        // the head: `?` or `.` and the drive (`//?/C:`), `?`/`.`, `UNC`, server and share, or server and share
+        var headCount = 2
+        if let device = deviceHead(p) { headCount = device }
+        guard parts.count >= headCount else { return "//" + parts.joined(separator: "/") }
+        let head = parts[..<headCount]
+        parts.removeFirst(headCount)
+        var rest: [String] = []
+        for part in parts where part != "." {
+            if part == ".." { _ = rest.popLast() } else { rest.append(part) }
+        }
+        return "//" + (head + rest).joined(separator: "/")
+    }
+
+    /// What Windows answers for the final path of an open file (`GetFinalPathNameByHandleW`, `VOLUME_NAME_DOS`) as a
+    /// path Foundation and Relaybox take: `\\?\UNC\srv\frei\p` → `//srv/frei/p`, `\\?\C:\p` → `C:/p`; else only
+    /// `/` for `\`.
+    public static func pathFromWindowsFinalPath(_ final: String) -> String {
+        var path = final.replacingOccurrences(of: "\\", with: "/")
+        if path.hasPrefix("//?/UNC/") || path.hasPrefix("//?/unc/") {
+            path = "//" + path.dropFirst("//?/UNC/".count)
+        } else if path.hasPrefix("//?/"), hasDrivePrefix(String(path.dropFirst(4)), separatorRequired: false) {
+            path.removeFirst(4)
+        }
+        return path
+    }
+
+    /// The number of parts in the head of a long form (`\\?\…`, `\\.\…`): 4 for `\\?\UNC\srv\frei`, 2 for
+    /// `\\?\C:`; nil for an ordinary network path.
+    static func deviceHead(_ p: String) -> Int? {
+        let parts = p.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        guard isNetworkPath(p), let first = parts.first, first == "?" || first == "." else { return nil }
+        return parts.count > 1 && parts[1].uppercased() == "UNC" ? 4 : 2
     }
 
     // MARK: - Windows details
