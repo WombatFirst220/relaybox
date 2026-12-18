@@ -43,7 +43,12 @@ Namen von Identität und Profil gehören nie ins Repo; das Skript liest sie aus 
    git checkout -
    ```
    Erwartet: die neue Fassung. Der CI-Job `dienst-image` baut das Abbild bei jedem Lauf ebenso; dieser Schritt prüft den Stand des Tags auf dem eigenen Rechner.
-6. **Windows-Installation gegen das veröffentlichte Release prüfen** – auf einem Windows-Rechner (eine VM genügt) in PowerShell:
+6. **Homebrew-Cask nachziehen** (Tap `WombatFirst220/homebrew-relaybox`, Datei `Casks/relaybox.rb`): `version` auf die neue Fassung, `sha256` auf `shasum -a 256 build/Relaybox-<Fassung>.zip`, committen und pushen. Prüfen:
+   ```bash
+   brew update && brew audit --cask --online wombatfirst220/relaybox/relaybox && brew fetch --cask wombatfirst220/relaybox/relaybox
+   ```
+   `brew fetch` lädt die ZIP aus dem Release und vergleicht die Prüfsumme. Der Cask muss auf die ZIP **mit** angeheftetem Notar-Ticket zeigen – also die Datei, die im Release liegt.
+7. **Windows-Installation gegen das veröffentlichte Release prüfen** – auf einem Windows-Rechner (eine VM genügt) in PowerShell:
    ```powershell
    irm https://raw.githubusercontent.com/WombatFirst220/relaybox/main/scripts/install-windows.ps1 | iex
    ```
