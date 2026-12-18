@@ -424,6 +424,35 @@ final class PoolAndSyncTests: XCTestCase {
         XCTAssertEqual(ProjectEntry.portablePath(for: "/opt/src/App", name: "App", projectsDir: dev), "/opt/src/App")
         XCTAssertEqual(ProjectEntry(name: "App", relativePath: "Kunde/App").localPath(projectsDir: dev), dev + "/Kunde/App")
     }
+
+    /// An existing projects or home folder and a project folder that doesn't exist yet match also when one is written
+    /// through a link: Foundation's `standardizedFileURL` dropped `/private` (macOS) only for the existing one.
+    func testPortablePathMatchesThroughLinksAndPrivate() throws {
+        let real = tmp.appendingPathComponent("echt")
+        let link = tmp.appendingPathComponent("verweis")
+        try FileManager.default.createDirectory(at: real.appendingPathComponent("Developer"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let dev = real.path + "/Developer"
+        // the project folder written through the link, the projects folder as it really is – and the other way round
+        XCTAssertNil(ProjectEntry.portablePath(for: link.path + "/Developer/App", name: "App", projectsDir: dev))
+        XCTAssertEqual(ProjectEntry.portablePath(for: dev + "/Kunde/App", name: "App", projectsDir: link.path + "/Developer"),
+                       "Kunde/App")
+        XCTAssertEqual(ProjectEntry.portablePath(for: link.path + "/Code/App", name: "App", projectsDir: "/nirgends",
+                                                 home: real.path), "~/Code/App")
+        // as written: `.`, `..` and double separators go, a path outside stays absolute
+        XCTAssertEqual(ProjectEntry.portablePath(for: dev + "/./x/../Kunde//App/", name: "App", projectsDir: dev), "Kunde/App")
+        XCTAssertEqual(ProjectEntry.portablePath(for: "/opt//src/./App/", name: "App", projectsDir: dev), "/opt/src/App")
+        #if os(macOS)
+        // `/tmp` and `/var` are links into `/private`: the existing folder with, the new one without – and the other way
+        let base = real.resolvingSymlinksInPath().path
+        guard base.hasPrefix("/private/") else { return }
+        let short = String(base.dropFirst("/private".count))
+        XCTAssertNil(ProjectEntry.portablePath(for: short + "/Developer/App", name: "App", projectsDir: base + "/Developer"))
+        XCTAssertNil(ProjectEntry.portablePath(for: base + "/Developer/App", name: "App", projectsDir: short + "/Developer"))
+        XCTAssertEqual(ProjectEntry.portablePath(for: base + "/Code/App", name: "App", projectsDir: "/nirgends", home: short),
+                       "~/Code/App")
+        #endif
+    }
     #endif
 
     // MARK: organize.json
