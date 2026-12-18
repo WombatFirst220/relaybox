@@ -1202,6 +1202,37 @@ public enum ItemDoc {
         return target
     }
 
+    /// A documentation changed by hand that writing `relative` anew would affect.
+    public struct ManualEdit: Equatable, Sendable {
+        /// The file changed by hand, relative to the project folder.
+        public var path: String
+        /// True: it lies at `relative` and would be written over. False: it lies under another name (found by its ID)
+        /// and stays – the new documentation just doesn't carry its changes.
+        public var overwrites: Bool
+    }
+
+    /// The documentation of `id` changed by hand that a write of `relative` would affect: first the file at `relative`
+    /// itself, then the one `DocPaths.existing` finds under another name (two files with one ID can come from two
+    /// machines writing before and after a renaming). Nil when neither was changed by hand.
+    public static func manualEdit(relative: String, id: String, kind: DocKind, projectDir: URL,
+                                  settings: DocSettings) -> ManualEdit? {
+        let target = projectDir.appendingPathComponent(relative)
+        if DocPaths.isPlainFile(target), !DocPaths.isUntouched(target) {
+            return ManualEdit(path: relative, overwrites: true)
+        }
+        if let existing = DocPaths.existing(id: id, kind: kind, projectDir: projectDir, settings: settings),
+           !sameFile(existing, target), !DocPaths.isUntouched(existing) {
+            return ManualEdit(path: DocPaths.folder(kind, settings: settings) + "/" + existing.lastPathComponent, overwrites: false)
+        }
+        return nil
+    }
+
+    /// `manualEdit` for `item`'s documentation.
+    public static func manualEdit(for item: WorkItem, projectDir: URL, settings: DocSettings) -> ManualEdit? {
+        manualEdit(relative: DocPaths.itemDoc(item, settings: settings), id: item.id, kind: .vorhaben,
+                   projectDir: projectDir, settings: settings)
+    }
+
     /// Whether `a` and `b` are the same file on the disk (also when their names differ only in case on a file system
     /// that ignores it): the same file number, else the same resolved path without regard to case.
     static func sameFile(_ a: URL, _ b: URL) -> Bool {
@@ -1469,12 +1500,9 @@ public enum DocRun {
             return .failed(.cannotWrite(error.localizedDescription))
         }
         var replacesManualEdit = false
-        if let existing = DocPaths.existing(id: item.id, kind: .vorhaben, projectDir: projectDir, settings: settings),
-           !DocPaths.isUntouched(existing) {
-            guard overwriteManualEdits else {
-                return .failed(.manualEdits(tag: item.tag, path: DocPaths.folder(.vorhaben, settings: settings) + "/" + existing.lastPathComponent))
-            }
-            replacesManualEdit = true
+        if let edit = ItemDoc.manualEdit(for: item, projectDir: projectDir, settings: settings) {
+            guard overwriteManualEdits else { return .failed(.manualEdits(tag: item.tag, path: edit.path)) }
+            replacesManualEdit = edit.overwrites
         }
         var material: DocMaterial?
         let res: GitSync.ShellResult

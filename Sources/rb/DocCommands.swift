@@ -177,11 +177,10 @@ enum DocCommands {
             if afterReview { UI.warn(UI.t(sentence)) } else { UI.err(UI.t(sentence)) }
         }
         var overwrite = fresh
-        if !fresh, let existing = DocPaths.existing(id: item.id, kind: .vorhaben, projectDir: projectDir, settings: settings),
-           !DocPaths.isUntouched(existing) {
-            let path = DocPaths.folder(.vorhaben, settings: settings) + "/" + existing.lastPathComponent
-            guard UI.confirm(UI.t(DocOverview.manualEditQuestion(tag: item.tag, path: path)), defaultYes: false, onEOF: false) else {
-                fail(DocFailure.manualEdits(tag: item.tag, path: path).sentence)
+        if !fresh, let edit = ItemDoc.manualEdit(for: item, projectDir: projectDir, settings: settings) {
+            guard UI.confirm(UI.t(DocOverview.manualEditQuestion(tag: item.tag, path: edit.path, overwrites: edit.overwrites)),
+                             defaultYes: false, onEOF: false) else {
+                fail(DocFailure.manualEdits(tag: item.tag, path: edit.path).sentence)
                 return 1
             }
             overwrite = true
@@ -288,11 +287,10 @@ enum DocCommands {
             choice = (drive, model, source)
         }
         var overwrite = fresh
-        if !fresh, let existing = DocPaths.existing(id: feature.id, kind: .feature, projectDir: projectDir, settings: settings),
-           !DocPaths.isUntouched(existing) {
-            let path = DocPaths.folder(.feature, settings: settings) + "/" + existing.lastPathComponent
-            guard UI.confirm(UI.t(DocOverview.manualEditQuestion(tag: feature.tag, path: path)), defaultYes: false, onEOF: false) else {
-                UI.err(UI.t(DocFailure.manualEdits(tag: feature.tag, path: path).sentence))
+        if !fresh, let edit = FeatureDoc.manualEdit(for: feature, projectDir: projectDir, settings: settings) {
+            guard UI.confirm(UI.t(DocOverview.manualEditQuestion(tag: feature.tag, path: edit.path, overwrites: edit.overwrites)),
+                             defaultYes: false, onEOF: false) else {
+                UI.err(UI.t(DocFailure.manualEdits(tag: feature.tag, path: edit.path).sentence))
                 return 1
             }
             overwrite = true

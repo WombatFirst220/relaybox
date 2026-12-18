@@ -288,8 +288,11 @@ public enum DocOverview {
     }
 
     /// Asked before writing over a documentation changed by hand (end of input = no).
-    public static func manualEditQuestion(tag: String, path: String) -> String {
-        "Die Doku zu \(tag) wurde von Hand geändert (\(path)). Neu schreiben lassen? Die Änderungen gehen dabei verloren."
+    public static func manualEditQuestion(tag: String, path: String, overwrites: Bool = true) -> String {
+        overwrites
+            ? "Die Doku zu \(tag) wurde von Hand geändert (\(path)). Neu schreiben lassen? Die Änderungen gehen dabei verloren."
+            : "Die Doku zu \(tag) wurde von Hand geändert (\(path)). Neu schreiben lassen? Die neue Doku übernimmt die "
+                + "Änderungen nicht – die bisherige Datei bleibt liegen."
     }
 
     /// Asked once per project, before its first documentation (end of input = no).

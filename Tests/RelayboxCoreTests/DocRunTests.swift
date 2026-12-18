@@ -218,6 +218,36 @@ final class DocRunTests: XCTestCase {
         XCTAssertTrue(DocPaths.isUntouched(doc))
     }
 
+    func testTwoFilesWithOneIDTheTargetCounts() throws {
+        // two machines wrote before and after a renaming: V-7-alt.md (first by name) and the target
+        let dir = "docs/vorhaben/"
+        let target = projectDir.appendingPathComponent(dir + "V-7-messwerte-als-diagramm.md")
+        let old = projectDir.appendingPathComponent(dir + "V-7-alt.md")
+        func untouched() -> String { DocPaths.compose(kind: .vorhaben, id: "item-7", stand: Date(), body: "# alt\n") }
+        try write(untouched(), dir + "V-7-alt.md")
+        try write(untouched() + "Von Hand.\n", dir + "V-7-messwerte-als-diagramm.md")
+        XCTAssertEqual(ItemDoc.manualEdit(for: item, projectDir: projectDir, settings: DocSettings()),
+                       ItemDoc.ManualEdit(path: dir + "V-7-messwerte-als-diagramm.md", overwrites: true))
+        let fake = FakeAI()
+        XCTAssertEqual(run(runner(fake)), .failed(.manualEdits(tag: "V-7", path: dir + "V-7-messwerte-als-diagramm.md")))
+        XCTAssertEqual(fake.calls, 0)
+        guard case .written(let result, let replaced) = run(runner(fake), overwrite: true) else { return XCTFail() }
+        XCTAssertTrue(replaced, "the target changed by hand was written over")
+        XCTAssertEqual(result.removedOld, dir + "V-7-alt.md")
+        XCTAssertTrue(DocPaths.isUntouched(target))
+
+        // the other way round: the old name was changed by hand, the target is untouched – asked, but nothing is lost
+        try write(untouched() + "Von Hand.\n", dir + "V-7-alt.md")
+        XCTAssertEqual(ItemDoc.manualEdit(for: item, projectDir: projectDir, settings: DocSettings()),
+                       ItemDoc.ManualEdit(path: dir + "V-7-alt.md", overwrites: false))
+        XCTAssertEqual(run(runner(fake)), .failed(.manualEdits(tag: "V-7", path: dir + "V-7-alt.md")))
+        guard case .written(let again, let replacedAgain) = run(runner(fake), overwrite: true) else { return XCTFail() }
+        XCTAssertFalse(replacedAgain, "no file changed by hand was written over")
+        XCTAssertEqual(again.keptOld, dir + "V-7-alt.md")
+        XCTAssertTrue(try String(contentsOf: old, encoding: .utf8).hasSuffix("Von Hand.\n"))
+        XCTAssertTrue(DocOverview.manualEditQuestion(tag: "V-7", path: "x", overwrites: false).contains("bleibt liegen"))
+    }
+
     func testCopilotIsRefusedWithTheSentence() {
         let fake = FakeAI()
         let outcome = run(runner(fake), drive: .copilot)

@@ -334,6 +334,12 @@ public enum FeatureDoc {
                           projectDir: projectDir, settings: settings)
     }
 
+    /// `ItemDoc.manualEdit` for `feature`'s documentation.
+    public static func manualEdit(for feature: Feature, projectDir: URL, settings: DocSettings) -> ItemDoc.ManualEdit? {
+        ItemDoc.manualEdit(relative: DocPaths.featureDoc(feature, settings: settings), id: feature.id, kind: .feature,
+                           projectDir: projectDir, settings: settings)
+    }
+
     /// `checkedPlace` for `feature`'s documentation (before an AI runs for it).
     public static func checkedPlace(for feature: Feature, projectDir: URL, settings: DocSettings) throws -> URL {
         try ItemDoc.checkedPlace(relative: DocPaths.featureDoc(feature, settings: settings), id: feature.id, kind: .feature,
@@ -491,12 +497,9 @@ public extension DocRun {
             return .failed(.cannotWrite(error.localizedDescription))
         }
         var replacesManualEdit = false
-        if let existing = DocPaths.existing(id: feature.id, kind: .feature, projectDir: projectDir, settings: settings),
-           !DocPaths.isUntouched(existing) {
-            guard overwriteManualEdits else {
-                return .failed(.manualEdits(tag: feature.tag, path: DocPaths.folder(.feature, settings: settings) + "/" + existing.lastPathComponent))
-            }
-            replacesManualEdit = true
+        if let edit = FeatureDoc.manualEdit(for: feature, projectDir: projectDir, settings: settings) {
+            guard overwriteManualEdits else { return .failed(.manualEdits(tag: feature.tag, path: edit.path)) }
+            replacesManualEdit = edit.overwrites
         }
         let res: GitSync.ShellResult
         switch watchedRun(drive: drive, projectDir: projectDir, model: model, timeout: timeout, isInstalled: isInstalled,
