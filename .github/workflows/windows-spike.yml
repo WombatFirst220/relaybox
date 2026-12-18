@@ -74,7 +74,8 @@ jobs:
           if (Test-Path $file) {
             Get-Content -Path $file -Encoding utf8 | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
           } else {
-            "Keine Ergebnisse – der Schritt „Probes“ lief nicht bis zum Ende." | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            # single quotes: PowerShell takes „ and “ for a double quote and would end a "…" string there
+            'Keine Ergebnisse – der Schritt „Probes“ lief nicht bis zum Ende.' | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

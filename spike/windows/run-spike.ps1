@@ -184,7 +184,8 @@ if ("$rbExit".Trim() -eq "0") {
     }
     Pop-Location
 } else {
-    $staticNotes += "rb.exe: übersprungen – rb baut unter Windows noch nicht (Schritt „Build rb“)"
+    # single quotes: PowerShell takes „ and “ for a double quote and would end a "…" string there
+    $staticNotes += 'rb.exe: übersprungen – rb baut unter Windows noch nicht (Schritt „Build rb“)'
 }
 Add-Row "e" 'Baut `swift build -c release --static-swift-stdlib`, und welche DLLs braucht das Ergebnis (`dumpbin /dependents`)?' ($staticNotes -join "`n") "RF-44"
 
