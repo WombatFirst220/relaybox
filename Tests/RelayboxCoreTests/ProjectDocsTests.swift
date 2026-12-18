@@ -200,6 +200,34 @@ final class ProjectDocsTests: XCTestCase {
                                                    withDestinationURL: projectDir.appendingPathComponent("README.md"))
         XCTAssertThrowsError(try DocPaths.checkedTarget(relative, projectDir: projectDir, settings: DocSettings()))
 
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("V-1-x.md"))
+        try FileManager.default.removeItem(at: projectDir.appendingPathComponent("docs"))
+
+        // `..` in a link target counts after the link before it: docs -> sub/../inside with sub -> ../anderswo/tief
+        // leads to anderswo/inside, not to <projekt>/inside
+        let deep = tmp.appendingPathComponent("projekte/anderswo/tief")
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: projectDir.appendingPathComponent("sub").path,
+                                                   withDestinationPath: "../anderswo/tief")
+        try FileManager.default.createSymbolicLink(atPath: projectDir.appendingPathComponent("docs").path,
+                                                   withDestinationPath: "sub/../inside")
+        XCTAssertThrowsError(try DocPaths.checkedTarget(relative, projectDir: projectDir, settings: DocSettings())) {
+            XCTAssertEqual($0 as? DocError, .outsideProject(relative))
+        }
+        XCTAssertEqual(DocPaths.resolved(projectDir.appendingPathComponent("docs/vorhaben").path),
+                       DocPaths.resolved(tmp.appendingPathComponent("projekte/anderswo/inside/vorhaben").path))
+        XCTAssertFalse(DocPaths.isInsideAfterResolving(projectDir.appendingPathComponent("docs").path,
+                                                       projectDir: projectDir.path))
+        // the same chain inside the project stays allowed: sub -> lokal/tief, docs -> sub/../inside = lokal/inside
+        try FileManager.default.removeItem(at: projectDir.appendingPathComponent("sub"))
+        try FileManager.default.createDirectory(at: projectDir.appendingPathComponent("lokal/tief"),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: projectDir.appendingPathComponent("sub").path,
+                                                   withDestinationPath: "lokal/tief")
+        XCTAssertNoThrow(try DocPaths.checkedTarget(relative, projectDir: projectDir, settings: DocSettings()))
+        try FileManager.default.removeItem(at: projectDir.appendingPathComponent("docs"))
+        try FileManager.default.removeItem(at: projectDir.appendingPathComponent("sub"))
+
         // a path that isn't one Relaybox builds
         XCTAssertThrowsError(try DocPaths.checkedTarget("docs/../../x.md", projectDir: projectDir, settings: DocSettings()))
         XCTAssertThrowsError(try DocPaths.checkedTarget("anderswo/x.md", projectDir: projectDir, settings: DocSettings()),

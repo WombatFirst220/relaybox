@@ -337,41 +337,70 @@ public enum DocPaths {
     }
 
     /// `path` with every link resolved, part by part – also a link whose target doesn't exist (yet); parts that don't
-    /// exist are taken as they are. More than 40 links in a row (a loop): `""`, which lies inside nothing. Built by hand
-    /// (not `resolvingSymlinksInPath`/`standardizedFileURL`, which drop `/private` on macOS and leave a link to
+    /// exist are taken as they are. `..` is applied where the file system applies it: to the place reached so far, after
+    /// the links before it have been followed (so `sub/../x` with `sub` a link goes to the parent of `sub`'s target) –
+    /// never removed by text beforehand. More than 40 links in a row (a loop): `""`, which lies inside nothing. Built by
+    /// hand (not `resolvingSymlinksInPath`/`standardizedFileURL`, which drop `/private` on macOS and leave a link to
     /// nowhere as it is).
     static func resolved(_ path: String, depth: Int = 0, style: PathStyle = .current) -> String {
         guard depth <= 40 else { return "" }
         let absolute = PathRules.isAbsolute(path, style: style) ? path : URL(fileURLWithPath: path).path
-        var parts = PathRules.components(absolute, style: style)
-        var current: String
+        guard let start = rootAndParts(absolute, style: style) else { return absolute }
+        var root = start.root
+        var done: [String] = []
+        for part in start.parts {
+            if part == ".." {
+                _ = done.popLast()
+                continue
+            }
+            let base = build(root, done, style: style)
+            let next = build(root, done + [part], style: style)
+            if let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: next) {
+                let target: String
+                if PathRules.isAbsolute(destination, style: style) {
+                    target = destination
+                } else {
+                    let glue = base.last.map(style.isSeparator) == true ? "" : (style == .posix ? "/" : "\\")
+                    target = base + glue + destination
+                }
+                let resolvedTarget = resolved(target, depth: depth + 1, style: style)
+                guard !resolvedTarget.isEmpty, let again = rootAndParts(resolvedTarget, style: style) else { return "" }
+                root = again.root
+                done = again.parts
+            } else {
+                done.append(part)
+            }
+        }
+        return build(root, done, style: style)
+    }
+
+    /// The root of an absolute path (`/`, `C:\`, `\\server\share`) and its parts after it, as written – `.` and empty
+    /// parts left out, `..` kept (`resolved` applies it). Nil for a Windows path without drive or share.
+    static func rootAndParts(_ absolute: String, style: PathStyle) -> (root: String, parts: [String])? {
+        var parts = absolute.split(whereSeparator: style.isSeparator).map(String.init).filter { $0 != "." }
         switch style {
         case .posix:
-            current = "/"
+            return ("/", parts)
         case .windows:
             if PathRules.isNetworkPath(absolute) {
-                guard parts.count >= 2 else { return absolute }
-                current = "\\\\\(parts[0])\\\(parts[1])"
+                guard parts.count >= 2 else { return nil }
+                let root = "\\\\\(parts[0])\\\(parts[1])"
                 parts.removeFirst(2)
-            } else {
-                guard let drive = parts.first else { return absolute }
-                current = drive + "\\"
-                parts.removeFirst()
+                return (root, parts)
             }
+            guard let drive = parts.first else { return nil }
+            parts.removeFirst()
+            return (drive + "\\", parts)
         }
-        for part in parts {
-            let next = PathRules.join(current, part, style: style)
-            if let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: next) {
-                let target = PathRules.isAbsolute(destination, style: style)
-                    ? destination : PathRules.join(current, destination, style: style)
-                let resolvedTarget = resolved(target, depth: depth + 1, style: style)
-                guard !resolvedTarget.isEmpty else { return "" }
-                current = resolvedTarget
-            } else {
-                current = next
-            }
+    }
+
+    /// `root` and `parts` put together again (the parts contain no `..`).
+    static func build(_ root: String, _ parts: [String], style: PathStyle) -> String {
+        guard !parts.isEmpty else { return root }
+        switch style {
+        case .posix: return "/" + parts.joined(separator: "/")
+        case .windows: return PathRules.join(root, parts.joined(separator: "\\"), style: .windows)
         }
-        return current
     }
 
     static func isInsideAfterResolving(_ path: String, projectDir: String) -> Bool {
