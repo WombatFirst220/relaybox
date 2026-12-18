@@ -1998,7 +1998,7 @@ Schon festgehalten: **Schreibweise der Aktion** – `compnerd/gha-setup-swift` v
 | (e) `--static-swift-stdlib`, DLLs von `rb.exe` | offen – Lauf steht aus | RF-44 |
 | (f) `Get-Clipboard -Format Image` in `powershell.exe` | offen – Lauf steht aus | RF-42 |
 | (g) `SHFileOperationW` mit `FOF_ALLOWUNDO` (auch `subst`- und Netzlaufwerk) | offen – Lauf steht aus | RF-39 |
-| (h) `_write` im Textmodus | offen – Lauf steht aus | RF-37 |
+| (h) `_write` im Textmodus | belegt (Rauchtest in `test-windows`, 18.12.2026): im Textmodus wird jedes `\n` zu `\r\n`, auch in eine Pipe – `Console.prepare()` schaltet stdout und stderr deshalb auf `_O_BINARY` | RF-37 |
 | (i) conhost: 24-Bit-Farbe, `?2004` | offen – Lauf steht aus (Einfügen selbst nur von Hand: RF-47) | RF-37, RF-40 |
 | (j) `FILE_FLAG_OPEN_NO_RECALL` an einer Nur-online-Datei | offen – Lauf steht aus (mit echtem Sync-Dienst: RF-47) | RF-41 |
 | (k) `CfGetSyncRootInfoByPath` aus Swift | offen – Lauf steht aus | RF-41, RF-72 |

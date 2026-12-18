@@ -4,6 +4,7 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #elseif os(Windows)
+import ucrt
 import WinSDK
 #endif
 
@@ -20,8 +21,9 @@ extension Console {
     /// Prepares the console before a command runs – `RBMain` calls it first, for every command. POSIX: nothing to do –
     /// the terminal already speaks UTF-8 and understands escape sequences. Windows: remembers code pages and output
     /// modes (`restore()` puts them back), switches both code pages to UTF-8 (65001) and turns on escape sequences
-    /// (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`) for stdout and stderr where they are a console. Whether that worked says
-    /// `virtualTerminalEnabled` afterwards.
+    /// (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`) for stdout and stderr where they are a console, and puts both into binary
+    /// mode – the C runtime would otherwise write every `\n` as `\r\n` (into a file or pipe as well). Whether the
+    /// escape sequences work says `virtualTerminalEnabled` afterwards.
     public static func prepare() {
         #if os(Windows)
         WindowsConsole.shared.prepare()
@@ -146,6 +148,8 @@ final class WindowsConsole: @unchecked Sendable {
     /// how the SDK's macros are imported.
     static let utf8CodePage: UINT = 65001
     static let virtualTerminalProcessing: DWORD = 0x0004
+    /// `_O_BINARY` of the C runtime: no line end translation on the descriptor.
+    static let binaryMode: Int32 = 0x8000
 
     var virtualTerminal: Bool {
         lock.lock()
@@ -158,6 +162,12 @@ final class WindowsConsole: @unchecked Sendable {
         defer { lock.unlock() }
         guard start == nil else { return }
         start = WindowsConsole.currentState()
+        // stdout and stderr byte for byte, like on POSIX: `\n` stays `\n` (a console takes it as a new line all the
+        // same). Not put back at the end – nothing is written after `restore()`. stdin stays in text mode, so a line
+        // read from a pipe loses its `\r`.
+        fflush(nil)
+        _ = _setmode(1, WindowsConsole.binaryMode)
+        _ = _setmode(2, WindowsConsole.binaryMode)
         _ = SetConsoleOutputCP(WindowsConsole.utf8CodePage)
         _ = SetConsoleCP(WindowsConsole.utf8CodePage)
         var anyConsole = false
