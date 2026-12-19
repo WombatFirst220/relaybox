@@ -526,8 +526,10 @@ final class PoolFileTests: XCTestCase {
         urls.append(tmp.appendingPathComponent("tasks/V-41.json"))  // only the placeholder is there
         urls.append(tmp.appendingPathComponent("tasks/fehlt.json"))
         let onReader = PathLog()
+        let mine = Set(urls)
         PoolFile.presenceOverride = { url in
-            if PoolReader.isCurrentThread { onReader.add("reader") }
+            // only this test's files: a look of an earlier test may still come in late on the reader thread
+            if PoolReader.isCurrentThread, mine.contains(url) { onReader.add("reader") }
             return url.lastPathComponent == "V-7.json" ? .loading(.box) : nil
         }
         let single = try urls.map { try PoolFile.presence(of: $0, root: tmp) }
