@@ -176,6 +176,10 @@ struct RBMain {
         case "projekt", "project":
             return projectCommand(ctx: ctx, args: sub, explicitProject: explicitProject != nil ? active?.name : nil)
 
+        case "kategorie", "kategorien", "category":
+            guard let call = checked(CategoryEdit.parse(CLIArguments.positionals(sub))) else { return 2 }
+            return WorkflowCommands.categoryCommand(ctx: ctx, call: call)
+
         case "ideen", "backlog", "ls", "liste":
             let all = CLIArguments.has(anyOf: ["--alle", "-a"], in: sub)
             return WorkflowCommands.listIdeas(ctx: ctx, project: active, all: all)

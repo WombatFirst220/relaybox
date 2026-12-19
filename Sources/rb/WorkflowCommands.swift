@@ -248,6 +248,40 @@ enum WorkflowCommands {
         return failures == 0 ? 0 : 1
     }
 
+    /// `rb kategorie …` – the categories of the sidebar, written like the Mac app does (`TaskPool.updateOrganization`).
+    static func categoryCommand(ctx: CLIContext, call: CategoryEdit.Call) -> Int32 {
+        if call == .list {
+            let rows = CategoryEdit.overview(ctx.pool.loadOrganization(), projects: ctx.projects.map(\.name))
+            UI.header("Kategorien", subtitle: "für alle Rechner")
+            if rows.isEmpty {
+                UI.info("Noch keine Kategorien. Anlegen: rb kategorie neu <Name>")
+            }
+            for row in rows {
+                let list = row.projects.isEmpty ? UI.dim("(leer)") : UI.t(row.projects.joined(separator: ", "))
+                print("  \(UI.pad(UI.bold(UI.t(row.title)), to: 22)) \(list)")
+            }
+            print()
+            return 0
+        }
+        var project: String?
+        if case .assign(let query, _) = call {
+            guard let entry = ctx.namedProject(query) else { return 1 }
+            project = entry.name
+        }
+        var sentence = ""
+        do {
+            try ctx.pool.updateOrganization { org in sentence = try CategoryEdit.apply(call, project: project, to: &org) }
+        } catch let failure as CategoryEdit.Failure {
+            UI.err(UI.t(failure.message))
+            return 1
+        } catch {
+            UI.err(UI.t("Kategorien nicht gespeichert: \(error.localizedDescription)"))
+            return 1
+        }
+        UI.ok(UI.t(sentence))
+        return 0
+    }
+
     static func status(ctx: CLIContext) -> Int32 {
         UI.header("Relaybox Status", subtitle: "Rechner: \(UI.t(ctx.config.machineName))",
                   note: "Pool: \(UI.t(ProjectArchive.displayPath(ctx.config.poolPath)))")

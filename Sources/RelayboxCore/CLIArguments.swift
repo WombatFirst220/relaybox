@@ -245,6 +245,8 @@ public enum CLIArguments {
             return !words.dropFirst().contains { backlogMode($0) != nil } && !has(anyOf: ["--wiederherstellen", "--neu-verbinden"], in: rest)
         case "pool":
             return words.isEmpty
+        case "kategorie":
+            return words.isEmpty || ["liste", "list", "zeigen", "show"].contains(words[0])
         case "rechner":
             return words.isEmpty
         case "dienst":
@@ -258,13 +260,13 @@ public enum CLIArguments {
     }
 
     /// Whether `rb` carries what waits in the shared backlogs once the call is done (RF-23b): every command that may
-    /// change items – not reading calls (`isReadOnly`), not `sync`/`park` and `rb projekt` (they carry themselves
-    /// or change no items), not the settings of this machine (`pool`, `rechner`, `install`, `update`) and not the
+    /// change items – not reading calls (`isReadOnly`), not `sync`/`park`, `rb projekt` and `rb kategorie` (they carry
+    /// themselves or change no items), not the settings of this machine (`pool`, `rechner`, `install`, `update`) and not the
     /// cockpit or a word that is no command.
     public static func carriesBacklogAfterwards(_ args: [String]) -> Bool {
         guard let first = args.first, let command = CLICommands.find(first), !isReadOnly(args) else { return false }
         switch command.name {
-        case "sync", "park", "projekt", "pool", "rechner", "install", "update": return false
+        case "sync", "park", "projekt", "kategorie", "pool", "rechner", "install", "update": return false
         default: return true
         }
     }
@@ -630,6 +632,10 @@ public enum CLICommands {
                            "rb projekt backlog <Projekt> privat"],
                    summary: "Git-Projekt in Relaybox aufnehmen oder aus Relaybox nehmen (Ordner und Backlog bleiben); "
                        + "zeigen und umstellen, wo sein Backlog liegt (privat im Pool | gemeinsam im Projekt-Repo)."),
+        CLICommand(["kategorie", "kategorien", "category"],
+                   usage: CategoryEdit.usage,
+                   summary: "Kategorien der Seitenleiste zeigen, anlegen und entfernen; ein Projekt hineinlegen oder herausnehmen "
+                       + "(für alle Rechner, wie in der Mac-App)."),
         CLICommand(["ideen", "backlog", "ls", "liste"], options: ["--alle", "-a"],
                    usage: ["rb ideen [--alle]"],
                    summary: "Offene Vorhaben des Projekts zeigen (--alle: alle Projekte und Eingang)."),
