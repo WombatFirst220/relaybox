@@ -506,10 +506,17 @@ enum WorkflowCommands {
             UI.section("Anhänge", count: item.attachments.count)
             for a in item.attachments { print("  \(UI.cyan("•")) \(UI.t(a))") }
         }
-        // the history, newest first (like the cockpit); the verdict shown above isn't repeated
+        if let handover = item.handover, let text = item.handoverText {
+            UI.section("Übergabe")
+            for l in TerminalText.block(text).components(separatedBy: .newlines) { print("  \(l)") }
+            print("  \(UI.dim(UI.t("– \(handover.headLine)")))")
+        }
+        // the history, newest first (like the cockpit); the verdict and the handover shown above aren't repeated
         let shownVerdict = item.reviewBadgeNoteID
+        let shownHandover = item.handover?.id
         let notes = item.notes.enumerated()
-            .filter { $0.element.id != shownVerdict && !$0.element.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            .filter { $0.element.id != shownVerdict && $0.element.id != shownHandover
+                && !$0.element.text.trimmingCharacters(in: .whitespaces).isEmpty }
             .sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset > $1.offset }
             .map(\.element)
         if !notes.isEmpty {
@@ -520,6 +527,36 @@ enum WorkflowCommands {
             }
         }
         print()
+        return 0
+    }
+
+    /// `rb uebergabe <V-Nr> ["Text"]`: shows the item's newest handover, or leaves a new one (`[uebergabe] …`) – the
+    /// next session on the item and the reviewer get it with their task (`BuildPrompt`, `ReviewRun`).
+    static func handoverCommand(ctx: CLIContext, project: ProjectEntry?, ref: String, text: String?) -> Int32 {
+        let items = (project.map { ctx.pool.loadItems(project: $0.name) } ?? ctx.pool.loadAllItems()).filter { !$0.isDiscarded }
+        guard let item = resolveItem(ctx, ref, in: items, places: project.map { [$0.name] }, command: "uebergabe") else { return 1 }
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard let current = item.handoverText else {
+                UI.info("\(item.tag) hat noch keine Übergabe. Festhalten: rb uebergabe \(item.tag) \"<Stand · offen · nächste Schritte>\"")
+                return 0
+            }
+            UI.header("Übergabe · \(item.tag)", subtitle: UI.t(item.title))
+            for l in TerminalText.block(current).components(separatedBy: .newlines) { print("  \(l)") }
+            if let note = item.handover { print("  \(UI.dim(UI.t("– \(note.headLine)")))") }
+            print()
+            return 0
+        }
+        guard let note = WorkItem.handoverNote(text, machine: ctx.config.machineName) else { return 2 }
+        do {
+            _ = try ctx.pool.update(id: item.id, project: item.project) { $0.notes.append(note) }
+        } catch {
+            UI.err("\(item.tag): \(UI.t(error.localizedDescription))")
+            return 1
+        }
+        if let name = item.project, let entry = ctx.pool.loadProjects().first(where: { $0.name == name }) {
+            ctx.pool.syncBacklogFile(project: entry, projectsDir: ctx.config.projectsDir)
+        }
+        UI.ok("Übergabe für \(item.tag) festgehalten – die nächste Sitzung und die Prüfung bekommen sie mit.")
         return 0
     }
 
@@ -662,9 +699,13 @@ enum WorkflowCommands {
     /// is reported as „Ungültige Auswahl.“
     static func pickDrive(installed: [DriveKind], preferred: DriveKind, title: String) -> DrivePick {
         UI.section(title)
+        // what is left of the subscriptions, where an AI wrote it into its files (V-3) – helps to pick; no program is
+        // started for it (`rb verbrauch` asks agy too)
+        let quotas = QuotaUsage.all(installed: installed, askPrograms: false)
         for (i, k) in installed.enumerated() {
             let mark = k == preferred ? UI.dim(" (Standard)") : ""
-            print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))\(mark)")
+            let quota = QuotaUsage.pickerHint(quotas[k] ?? []).map { UI.dim(" · \($0)") } ?? ""
+            print("  \(UI.cyan("[\(i + 1)]")) \(UI.pad(k.label, to: 24)) \(UI.dim(k.cliSlug))\(mark)\(quota)")
         }
         let defaultValue = String((installed.firstIndex(of: preferred) ?? 0) + 1)
         let raw = UI.ask("Auswahl", defaultValue: defaultValue)
@@ -726,6 +767,38 @@ enum WorkflowCommands {
         }
     }
 
+    /// What an interactive start of `role` adds to the AI's arguments and environment: the switches of the rights level
+    /// (`RightsLevel`, with its line before the start) and the hooks for notices on the phone (`PhoneNotice`) – prints
+    /// the dimmed lines.
+    static func startExtras(ctx: CLIContext, role: DriveRole, drive: DriveKind, project: String,
+                            item: WorkItem? = nil) -> (arguments: [String], environment: [String: String]) {
+        let (level, source) = ctx.pool.loadOrganization().rights.resolve(role: role, project: project)
+        var arguments: [String] = []
+        if let line = RightsSettings.startLine(role: role, level: level, source: source, project: project) {
+            print("  \(level == .voll ? UI.yellow(UI.t(line)) : UI.dim(UI.t(line)))")
+        }
+        if let args = RightsLevel.arguments(for: drive, level: level) {
+            arguments += args
+        } else {
+            print("  \(UI.dim(UI.t(RightsLevel.notTakenMessage(drive, level: level))))")
+        }
+        // notices on the phone (V-6): only with an address on this machine and an AI that can call `rb melden`
+        var environment: [String: String] = [:]
+        if let address = PhoneNotice.address() {
+            if let rb = HostInfo.executablePath(), let args = PhoneNotice.arguments(for: drive, rb: rb) {
+                environment = PhoneNotice.environment(drive: drive, project: project, item: item)
+                if let id = environment[PhoneNotice.idVariable], let file = PhoneNotice.timerFile(id: id) {
+                    PhoneNotice.writeTimer(file, Date())
+                }
+                arguments += args
+                print("  \(UI.dim(UI.t("Meldung aufs Handy, wenn \(drive.label) länger gearbeitet hat und wartet (\(PhoneNotice.shownAddress(address))).")))")
+            } else {
+                print("  \(UI.dim(UI.t("Meldungen aufs Handy gibt es mit \(drive.label) hier nicht.")))")
+            }
+        }
+        return (arguments, environment)
+    }
+
     /// After a start with a model that ended with an error (a one-time answer, or a session within 5 seconds): the AI
     /// may not know the model. Said after the AI's own message; there is no second try.
     static func hintIfModelRejected(ctx: CLIContext, role: DriveRole, drive: DriveName, project: String,
@@ -746,9 +819,11 @@ enum WorkflowCommands {
     /// `driveDefault`: start with the AI's own model even when one is stored (the cockpit's model field left empty).
     /// `askIfOthersWork`: before starting on an item someone else last built on, ask „… Trotzdem starten? [j/N]“
     /// (the cockpit asked in its bottom line already and passes false).
+    /// `resumeID`: continue this earlier session of the item (`rb weiter`); without it, a start on an item whose last
+    /// session here ran with the same AI asks first whether to continue it (`SessionResume`).
     static func launchAI(ctx: CLIContext, project: ProjectEntry, explicitDrive: DriveKind? = nil, itemRef: String? = nil,
                          askForItem: Bool = true, model explicitModel: ModelName? = nil, driveDefault: Bool = false,
-                         askIfOthersWork: Bool = true) -> Int32 {
+                         askIfOthersWork: Bool = true, resumeID: String? = nil) -> Int32 {
         guard let cwd = localFolder(ctx, project) else { return 1 }
         let drives = ctx.pool.drives(project: project.name)
         // a named AI (`rb codex`) goes first; otherwise the project's entry must be usable before anything is asked
@@ -811,6 +886,15 @@ enum WorkflowCommands {
         // Remembered so a start that fails can take back the stage and the session note.
         var stageBefore: Stage?
         var sessionNoteID: String?
+        // a session of this item that ran here with the same AI: continue it? (end of input: no – start new)
+        var session: SessionResume.Start = .fresh
+        if let resumeID {
+            session = .resume(resumeID)
+        } else if let picked = selectedItem, let last = SessionResume.last(of: picked, machine: ctx.config.machineName),
+                  last.drive == chosenKind {
+            if UI.confirm(UI.t(SessionResume.question(last)), defaultYes: true, onEOF: false) { session = .resume(last.id) }
+        }
+        if selectedItem != nil, session == .fresh { session = SessionResume.freshStart(for: chosenKind) }
         // the Relaybox-Dienst builds it: only after a clear „ja“ – end of input is „no“
         if askIfOthersWork, let picked = selectedItem, let question = DienstState.of(picked).startAnywayQuestion(tag: picked.tag) {
             guard UI.confirm(UI.t(question), defaultYes: false, onEOF: false) else {
@@ -829,7 +913,8 @@ enum WorkflowCommands {
         if let picked = selectedItem {
             let note = WorkItem.sessionNote(drive: chosenKind, machine: ctx.config.machineName,
                                             model: passedModel(model.model, to: chosenKind),
-                                            startCommit: GitSync.startCommit(in: cwd))
+                                            startCommit: GitSync.startCommit(in: cwd),
+                                            sessionID: SessionResume.knownID(session))
             stageBefore = picked.stage
             sessionNoteID = note.id
             // A pool that can't be written (moved away, file not readable) would lose the session's state: stop first.
@@ -845,19 +930,24 @@ enum WorkflowCommands {
             }
             selectedItem = item
 
-            prompt = BuildPrompt.text(item: item, unattended: false)
+            // a continued session knows the task already
+            if case .resume = session { prompt = nil } else { prompt = BuildPrompt.text(item: item, unattended: false) }
         } else if let fp = freePrompt, !fp.isEmpty {
             prompt = BuildPrompt.freeText(fp)
         }
 
-        UI.header("Starte \(chosenKind.label)", subtitle: UI.t("\(project.name) · \(cwd)"))
+        let resuming: Bool
+        if case .resume = session { resuming = true } else { resuming = false }
+        UI.header(resuming ? "Setze \(chosenKind.label) fort" : "Starte \(chosenKind.label)", subtitle: UI.t("\(project.name) · \(cwd)"))
         if let item = selectedItem { UI.info("Vorhaben: \(item.tag) – \(UI.t(item.title))") }
         printStartLines(role: .bauen, drive: driveName, driveSource: driveSource, project: project.name, model: model)
+        let extra = startExtras(ctx: ctx, role: .bauen, drive: chosenKind, project: project.name, item: selectedItem)
         print("  \(UI.dim("Nach dem Beenden landest du automatisch wieder in rb."))")
         print()
 
         let started = Date()
-        let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt, model: model.model)
+        let code = AIRunner.launchInteractive(drive: chosenKind, cwd: cwd, initialPrompt: prompt, model: model.model,
+                                              session: session, extra: extra.arguments, environment: extra.environment)
         hintIfModelRejected(ctx: ctx, role: .bauen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         print()
@@ -884,6 +974,16 @@ enum WorkflowCommands {
                 UI.err("\(chosenKind.label) konnte nicht gestartet werden.")
             }
             return code
+        }
+
+        // the ID of a new codex/agy session is learned from the AI's own files afterwards
+        if let item = selectedItem, session == .fresh, let sessionNoteID,
+           let id = SessionResume.discover(drive: chosenKind, cwd: cwd, since: started) {
+            _ = try? ctx.pool.update(id: item.id, project: item.project) { updated in
+                if let i = updated.notes.firstIndex(where: { $0.id == sessionNoteID }) {
+                    updated.notes[i] = updated.notes[i].addingSessionID(id)
+                }
+            }
         }
 
         if let item = selectedItem {
@@ -921,6 +1021,101 @@ enum WorkflowCommands {
             }
         }
         return code
+    }
+
+    /// `rb weiter <V-Nr>`: continue the item's last session on this machine with the AI it ran with (`SessionResume`).
+    static func resumeAI(ctx: CLIContext, project: ProjectEntry, ref: String, model: ModelName?) -> Int32 {
+        let items = ctx.pool.loadItems(project: project.name).filter { !$0.isDiscarded }
+        guard let item = resolveItem(ctx, ref, in: items, places: [project.name], command: "weiter") else { return 1 }
+        guard let last = SessionResume.last(of: item, machine: ctx.config.machineName) else {
+            UI.err(UI.t(SessionResume.nothingToResume(tag: item.tag)))
+            return 1
+        }
+        return launchAI(ctx: ctx, project: project, explicitDrive: last.drive, itemRef: item.tag, askForItem: false,
+                        model: model, resumeID: last.id)
+    }
+
+    /// `rb verbrauch`: what is left of the AI subscriptions, as the AIs on this machine say it (`QuotaUsage`).
+    static func usageCommand(ctx: CLIContext) -> Int32 {
+        let installed = AIRunner.installedDrives()
+        UI.header("Verbrauch der KI-Abos", subtitle: "was die KIs auf diesem Rechner selbst melden")
+        guard !installed.isEmpty else {
+            UI.err("Keine KI-CLI (claude, codex, agy, copilot) gefunden.")
+            return 1
+        }
+        let quotas = QuotaUsage.all(installed: installed)
+        for drive in installed {
+            let reports = quotas[drive] ?? []
+            guard !reports.isEmpty else {
+                print("  \(UI.pad(UI.bold(drive.label), to: 24)) \(UI.dim(UI.t(QuotaUsage.unavailable(drive))))")
+                continue
+            }
+            for (i, report) in reports.enumerated() {
+                let name = i == 0 ? UI.bold(drive.label) : ""
+                let group = report.group.map { UI.dim("\(UI.t($0)): ") } ?? ""
+                let text = UI.t(QuotaUsage.line(report))
+                let low = (report.lowestLeft ?? 100) < 20
+                print("  \(UI.pad(name, to: 24)) \(group)\(low ? UI.yellow(text) : text)")
+            }
+        }
+        print()
+        return 0
+    }
+
+    /// `rb meldungen [an <Adresse> | aus | test]`: the address on this machine notices go to (`PhoneNotice`).
+    static func noticesCommand(args: [String]) -> Int32 {
+        let words = CLIArguments.positionals(args)
+        let configured = PhoneNotice.address()
+        switch words.first?.lowercased() {
+        case nil:
+            UI.header("Meldungen aufs Handy", subtitle: "wenn eine KI-Sitzung länger gearbeitet hat und auf dich wartet")
+            if let configured {
+                UI.ok("An: \(PhoneNotice.shownAddress(configured)) (nur auf diesem Rechner)")
+            } else {
+                UI.info("Aus. Einschalten: rb meldungen an <Adresse>  (z. B. ein ntfy-Thema: https://ntfy.sh/<geheimes-thema>)")
+            }
+            print("  \(UI.dim("Mit Claude Code und Codex; nur Schritte ab einer Minute melden sich. Unter Windows noch nicht."))")
+            print("  \(UI.dim("Gesendet werden nur KI, Projekt und Vorhaben – nichts aus der Sitzung."))")
+            print()
+            return 0
+        case "an"?, "on"?:
+            guard words.count == 2, PhoneNotice.isValidAddress(words[1]) else {
+                UI.err("Nutzung: rb meldungen an <https://…>  (eine Adresse ohne Leerzeichen und Anführungszeichen)")
+                return 2
+            }
+            do {
+                try RelayboxConfig.setFileValue(PhoneNotice.configKey, words[1].trimmingCharacters(in: .whitespaces))
+            } catch {
+                UI.err(UI.t(error.localizedDescription))
+                return 1
+            }
+            UI.ok("Meldungen gehen ab dem nächsten KI-Start an \(PhoneNotice.shownAddress(words[1])). Ausprobieren: rb meldungen test")
+            return 0
+        case "aus"?, "off"?:
+            do {
+                try RelayboxConfig.setFileValue(PhoneNotice.configKey, nil)
+            } catch {
+                UI.err(UI.t(error.localizedDescription))
+                return 1
+            }
+            UI.ok("Meldungen aufs Handy sind aus.")
+            return 0
+        case "test"?:
+            guard let configured else {
+                UI.err("Noch keine Adresse eingetragen: rb meldungen an <Adresse>")
+                return 1
+            }
+            let (title, body) = PhoneNotice.message(.fertig, drive: DriveKind.claude.cliSlug, subject: "Probe aus rb")
+            guard PhoneNotice.send(address: configured, title: title, body: body) else {
+                UI.err("Die Meldung kam nicht an \(PhoneNotice.shownAddress(configured)) (Adresse, Netz, curl?).")
+                return 1
+            }
+            UI.ok("Probe-Meldung gesendet.")
+            return 0
+        default:
+            UI.err("Nutzung: rb meldungen [an <Adresse> | aus | test]")
+            return 2
+        }
     }
 
     // MARK: - Release (Pure AI-Session Handoff)
@@ -965,8 +1160,10 @@ enum WorkflowCommands {
         printStartLines(role: .bauen, drive: driveName, driveSource: driveSource, project: project.name, model: model)
         print("  \(UI.dim("Die KI übernimmt den gesamten Release-Prozess. Danach landest du wieder in rb."))")
         print()
+        let extra = startExtras(ctx: ctx, role: .bauen, drive: chosen, project: project.name)
         let started = Date()
-        let code = AIRunner.launchInteractive(drive: chosen, cwd: cwd, initialPrompt: prompt, model: model.model)
+        let code = AIRunner.launchInteractive(drive: chosen, cwd: cwd, initialPrompt: prompt, model: model.model,
+                                              extra: extra.arguments, environment: extra.environment)
         hintIfModelRejected(ctx: ctx, role: .bauen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         return code
@@ -995,9 +1192,10 @@ enum WorkflowCommands {
         // a shared backlog: what the AI proposes reaches the others only after asking (the `rb neu` inside don't carry)
         let shared = SharedBacklog.status(project: project.name, pool: ctx.pool).isShared
         let before = shared ? Set(ctx.pool.scanItems(project: project.name).items.map(\.id)) : []
+        let extra = startExtras(ctx: ctx, role: .planen, drive: drive, project: project.name)
         let started = Date()
-        let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model,
-                                              environment: shared ? [SharedBacklog.holdBackVariable: "1"] : [:])
+        let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model, extra: extra.arguments,
+                                              environment: extra.environment.merging(shared ? [SharedBacklog.holdBackVariable: "1"] : [:]) { _, new in new })
         hintIfModelRejected(ctx: ctx, role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         if shared { askBeforeCarryingProposals(ctx: ctx, project: project, before: before) }
@@ -1048,8 +1246,10 @@ enum WorkflowCommands {
         2. Schlage klare Abnahmekriterien vor.
         3. Wenn das Vorhaben größer ist, schlage vor, es in ein Feature mit kleinen Einzelvorhaben aufzusplitten (und lege bestätigte Teilvorhaben per `rb neu` an).
         """
+        let extra = startExtras(ctx: ctx, role: .planen, drive: drive, project: project.name)
         let started = Date()
-        let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model)
+        let code = AIRunner.launchInteractive(drive: drive, cwd: cwd, initialPrompt: prompt, model: model.model,
+                                              extra: extra.arguments, environment: extra.environment)
         hintIfModelRejected(ctx: ctx, role: .planen, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         return code
@@ -1380,8 +1580,10 @@ enum WorkflowCommands {
             sessionNoteID = note.id
             ctx.pool.syncBacklogFile(project: project, projectsDir: ctx.config.projectsDir)
         }
+        let extra = startExtras(ctx: ctx, role: .design, drive: drive.cli, project: project.name)
         let started = Date()
-        let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt, model: model.model)
+        let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt, model: model.model,
+                                              extra: extra.arguments, environment: extra.environment)
         hintIfModelRejected(ctx: ctx, role: .design, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         // 126/127: the AI never ran – nothing was designed or built, so the note goes again.
@@ -1414,8 +1616,10 @@ enum WorkflowCommands {
                         project: project.name, model: model)
         guard prepareDesignSession(drive, image: true, cwd: cwd) else { return 1 }
         let prompt = drive.firstPrompt(brief: drive.imageBrief(description))
+        let extra = startExtras(ctx: ctx, role: .design, drive: drive.cli, project: project.name)
         let started = Date()
-        let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt, model: model.model)
+        let code = AIRunner.launchInteractive(drive: drive.cli, cwd: cwd, initialPrompt: prompt, model: model.model,
+                                              extra: extra.arguments, environment: extra.environment)
         hintIfModelRejected(ctx: ctx, role: .design, drive: driveName, project: project.name, model: model, interactive: true,
                             exitCode: code, since: started)
         return code
@@ -1483,6 +1687,54 @@ enum WorkflowCommands {
             let note = project == nil ? explanation : explanation + " · gilt für alle Projekte"
             print("  \(UI.pad(word, to: 14)) \(toggle(on)) \(String(repeating: " ", count: 21)) \(UI.dim(note))")
         }
+        for line in org.rights.overviewLines(project: project) { print("  \(UI.dim(UI.t(line)))") }
+    }
+
+    /// `rb antriebe rechte <bauen|planen|design> <standard|lesen|aenderungen|voll|wie-alle> [-p <Projekt>]`.
+    static func setRightsCommand(ctx: CLIContext, words: [String], project: ProjectEntry?) -> Int32 {
+        let usage = "Nutzung: rb antriebe rechte <bauen|planen|design> <\(RightsLevel.cliWords)|wie-alle> [-p <Projekt>]"
+        guard words.count == 3 else {
+            UI.err(usage)
+            return 2
+        }
+        guard let role = DriveRole.fromCLI(words[1]) else {
+            UI.err("Unbekannte Rolle „\(UI.t(words[1]))“ (bauen, planen, design).")
+            return 2
+        }
+        if let problem = RightsLevel.roleProblem(role) {
+            UI.err(problem)
+            return 2
+        }
+        let word = words[2].lowercased()
+        let level: RightsLevel?
+        if word == "wie-alle" {
+            guard project != nil else {
+                UI.err("„wie-alle“ gibt es nur für ein Projekt (-p <Projekt>).")
+                return 2
+            }
+            level = nil
+        } else if let parsed = RightsLevel.fromCLI(word) {
+            level = parsed
+        } else {
+            UI.err("Unbekannte Rechte-Stufe „\(UI.t(words[2]))“ (\(RightsLevel.cliWords)).")
+            return 2
+        }
+        do {
+            try ctx.pool.setRights(level, role: role, project: project?.name)
+        } catch {
+            UI.err(UI.t(error.localizedDescription))
+            return 1
+        }
+        let place = project.map { "in \(UI.t($0.name))" } ?? "für alle Projekte"
+        if let level {
+            UI.ok("Rechte für \(role.label) \(place): \(level.label).")
+            if level == .voll {
+                UI.warn("Die KI führt dann alles ohne Rückfrage aus – nur in Projekten, denen du das zutraust.")
+            }
+        } else {
+            UI.ok("Rechte für \(role.label) in \(UI.t(project?.name ?? "")): wieder wie für alle Projekte.")
+        }
+        return 0
     }
 
     /// `rb antriebe …`: show, set the AI of a role, set its model. Only an explicit `-p` (`project`) aims at a project –
@@ -1511,6 +1763,8 @@ enum WorkflowCommands {
             return setModelCommand(ctx: ctx, words: words, kiFlag: kiFlag, project: project)
         case "modelle"?, "models"?:
             return modelSuggestionsCommand(ctx: ctx, words: words)
+        case "rechte"?, "rights"?:
+            return setRightsCommand(ctx: ctx, words: words, project: project)
         default:
             UI.err("Unbekannt: „rb antriebe \(UI.t(args.joined(separator: " ")))“. \(DriveMessages.possibleForms)")
             return 2

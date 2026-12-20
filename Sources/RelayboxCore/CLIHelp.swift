@@ -30,6 +30,8 @@ public enum CLIHelp {
         rb show <V-Nr>                 Beschreibung, Kriterien, Anhänge & Prüfergebnis anzeigen
         rb kriterium <V-Nr> […]        Abnahmekriterien zeigen, anlegen (neu), abhaken (ab)
                                        und entfernen
+        rb uebergabe <V-Nr> ["Text"]   Übergabe-Notiz zeigen oder festhalten (Stand · offen · nächste
+                                       Schritte) – die nächste Sitzung und die Prüfung bekommen sie mit
         rb fertig <V-Nr> […]           Vorhaben als Fertig markieren (auch mehrere)
         rb zuordnen <V-Nr> <Projekt>   Idee aus dem Eingang einem Projekt geben
 
@@ -37,6 +39,12 @@ public enum CLIHelp {
         rb start [V-Nr|"Auftrag"]      KI auswählen und im Projektordner starten
         rb claude|codex|agy|copilot [V-Nr|"Auftrag"]
                                        Diese KI direkt starten (danach zurück in rb)
+        rb weiter <V-Nr>               Letzte KI-Sitzung des Vorhabens auf diesem Rechner fortsetzen
+                                       (claude, codex, agy; rb start fragt bei derselben KI von selbst)
+        rb verbrauch                   Was von den KI-Abos noch übrig ist (agy, codex; Claude: /usage)
+        rb meldungen [an <Adresse>|aus|test]
+                                       Meldung aufs Handy, wenn eine KI länger gearbeitet hat und wartet
+                                       (z. B. ein ntfy-Thema; Claude Code und Codex)
         rb vorschlagen                 KI schlägt Ideen fürs Backlog vor
         rb ausarbeiten <V-Nr>          Idee ausarbeiten, ggf. in Feature + Vorhaben teilen
         rb pruefen [V-Nr] [--auto]     Zweit-KI eines anderen Herstellers prüft die Änderungen
@@ -47,7 +55,7 @@ public enum CLIHelp {
         rb doku [<V-Nr|F-Nr>]          Doku ansehen oder von der Doku-KI schreiben lassen
                                        (zeigen <V-Nr|F-Nr> · auffrischen · ordner <Ordner> ·
                                        wann fragen|immer|nie)
-        rb antriebe [-p <Projekt>]     KI und Modell je Rolle anzeigen (-p: was in einem Projekt gilt)
+        rb antriebe [-p <Projekt>]     KI, Modell und Rechte je Rolle (-p: was in einem Projekt gilt)
         rb antriebe setzen <Rolle> <KI>
                                        KI je Rolle (-p: nur für ein Projekt; wie-alle: wieder wie alle)
                                        Rolle: bauen|planen|pruefen · KI: claude|codex|agy|copilot
@@ -55,6 +63,9 @@ public enum CLIHelp {
         rb antriebe modell <Rolle> <Modell>
                                        Modell je Rolle (-p: nur für ein Projekt; standard: das der KI)
         rb antriebe modelle [<KI>]     Vorschläge für Modellnamen je KI (agy: auch die Liste von agy)
+        rb antriebe rechte <Rolle> <Stufe>
+                                       Rechte je Rolle (-p: nur für ein Projekt): standard|lesen|
+                                       aenderungen|voll · Rolle: bauen|planen|design
         rb antriebe setzen auto-merge|pruef-befehle an|aus
                                        Nach bestandener Prüfung gleich als Fertig markieren ·
                                        Prüf-KI darf Befehle (z. B. Tests) ausführen

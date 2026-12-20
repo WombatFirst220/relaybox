@@ -8,7 +8,8 @@ final class BuildPromptTests: XCTestCase {
                                 details: "Ausreißer verwerfen.",
                                 criteria: [Criterion(text: "Werte über 60 °C fallen weg"), Criterion(text: "Tests grün")])
 
-    /// The text `rb start` built itself up to 1.0.1 – a copy, so the interactive prompt provably stays byte for byte.
+    /// The text `rb start` built itself up to 1.0.1 – a copy, so the interactive prompt provably stays byte for byte –
+    /// plus, since V-5, the line asking for a handover (`BuildPrompt.handoverRule`) under „Arbeitsweise“.
     private func textOf101(_ item: WorkItem) -> String {
         let backlogHint = "Das vollständige Projekt-Backlog findest du in `.relaybox/backlog.md` (oder per `rb ideen`)."
         var lines = ["Bearbeite Vorhaben \(item.tag): \(item.title)"]
@@ -16,7 +17,8 @@ final class BuildPromptTests: XCTestCase {
         if !item.criteria.isEmpty {
             lines.append("\nAbnahmekriterien:\n" + item.criteria.map { "- \($0.text)" }.joined(separator: "\n"))
         }
-        lines.append("\nArbeitsweise:\n- Committe deine fertige Umsetzung lokal (z. B. `\(item.tag): \(item.title)`), ohne zu pushen und ohne nach PR/Merge zu fragen – Prüfung und Übernahme steuert Relaybox danach.")
+        lines.append("\nArbeitsweise:\n- Committe deine fertige Umsetzung lokal (z. B. `\(item.tag): \(item.title)`), ohne zu pushen und ohne nach PR/Merge zu fragen – Prüfung und Übernahme steuert Relaybox danach."
+            + "\n" + BuildPrompt.handoverRule(tag: item.tag))
         lines.append("\n\(backlogHint)")
         return lines.joined(separator: "\n")
     }
@@ -46,6 +48,7 @@ final class BuildPromptTests: XCTestCase {
 
         Arbeitsweise:
         - Committe deine fertige Umsetzung lokal (z. B. `V-12: Messwerte glätten`), ohne zu pushen und ohne nach PR/Merge zu fragen – Prüfung und Übernahme steuert Relaybox danach.
+        - Bevor du aufhörst (oder wenn ich die Sitzung beenden will): halte den Stand für die nächste Sitzung fest – `rb uebergabe V-12 "<Stand · offen · nächste Schritte>"` (kurz, ohne Geheimnisse).
 
         Das vollständige Projekt-Backlog findest du in `.relaybox/backlog.md` (oder per `rb ideen`).
         """

@@ -232,9 +232,9 @@ public enum CLIArguments {
         if has(anyOf: ["--help", "-h"], in: rest) { return true }
         let words = positionals(rest, valueOptions: command.valueOptions).map { $0.lowercased() }
         switch command.name {
-        case "ideen", "show", "status", "archiv", "update":
+        case "ideen", "show", "status", "archiv", "update", "verbrauch":
             return true
-        case "kriterium":
+        case "kriterium", "uebergabe":
             return words.count <= 1
         case "antriebe":
             return words.first.map { $0 == "modelle" } ?? true
@@ -249,6 +249,8 @@ public enum CLIArguments {
             return words.isEmpty || ["liste", "list", "zeigen", "show"].contains(words[0])
         case "rechner":
             return words.isEmpty
+        case "meldungen":
+            return words.isEmpty || words[0] == "test"
         case "dienst":
             return words.isEmpty || ["zeigen", "show", "liste", "list"].contains(words[0])
         case "doku":
@@ -266,7 +268,7 @@ public enum CLIArguments {
     public static func carriesBacklogAfterwards(_ args: [String]) -> Bool {
         guard let first = args.first, let command = CLICommands.find(first), !isReadOnly(args) else { return false }
         switch command.name {
-        case "sync", "park", "projekt", "kategorie", "pool", "rechner", "install", "update": return false
+        case "sync", "park", "projekt", "kategorie", "pool", "rechner", "install", "update", "meldungen": return false
         default: return true
         }
     }
@@ -648,6 +650,10 @@ public enum CLICommands {
         CLICommand(["kriterium", "kriterien"],
                    usage: ["rb kriterium <V-Nr> [neu \"Text\" | ab <Nr> | entfernen <Nr>]"],
                    summary: "Abnahmekriterien eines Vorhabens zeigen, anlegen (neu), abhaken oder wieder öffnen (ab), entfernen."),
+        CLICommand(["uebergabe", "übergabe", "handover"],
+                   usage: ["rb uebergabe <V-Nr> [\"Text\"]"],
+                   summary: "Übergabe-Notiz eines Vorhabens zeigen oder festhalten (Stand, offen, nächste Schritte) – die "
+                       + "nächste KI-Sitzung und die Prüfung bekommen sie mit."),
         CLICommand(["fertig", "done"],
                    usage: ["rb fertig <V-Nr> [<V-Nr> …]"],
                    summary: "Vorhaben als Fertig markieren – auch mehrere auf einmal."),
@@ -657,9 +663,21 @@ public enum CLICommands {
         CLICommand(["start"], options: ["--trotzdem"], valueOptions: ["--modell"],
                    usage: ["rb start [V-Nr|\"Auftrag\"] [--modell <Modell>] [--trotzdem]"],
                    summary: "KI auswählen und im Projektordner starten (danach zurück in rb). Baut jemand anderes oder der Relaybox-Dienst gerade am Vorhaben, fragt rb vorher (außer mit --trotzdem)."),
+        CLICommand(["weiter", "fortsetzen", "resume"], valueOptions: ["--modell"],
+                   usage: ["rb weiter <V-Nr> [--modell <Modell>]"],
+                   summary: "Die letzte KI-Sitzung eines Vorhabens auf diesem Rechner fortsetzen (claude, codex, agy) – statt neu "
+                       + "anzufangen. rb start fragt das bei derselben KI auch von selbst."),
         CLICommand(["claude", "codex", "agy", "antigravity", "copilot"], options: ["--trotzdem"], valueOptions: ["--modell"],
                    usage: ["rb claude|codex|agy|copilot [V-Nr|\"Auftrag\"] [--modell <Modell>] [--trotzdem]"],
                    summary: "Diese KI direkt im Projektordner starten (danach zurück in rb). Baut jemand anderes oder der Relaybox-Dienst gerade am Vorhaben, fragt rb vorher (außer mit --trotzdem)."),
+        CLICommand(["verbrauch", "usage", "kontingent"],
+                   usage: ["rb verbrauch"],
+                   summary: "Was von den KI-Abos noch übrig ist – so, wie es die KIs auf diesem Rechner melden (agy, codex; "
+                       + "Claude Code nur in der Sitzung mit /usage)."),
+        CLICommand(["meldungen", "notices"],
+                   usage: ["rb meldungen", "rb meldungen an <Adresse>", "rb meldungen aus", "rb meldungen test"],
+                   summary: "Meldung aufs Handy, wenn eine KI-Sitzung (Claude Code, Codex) länger gearbeitet hat und wartet – "
+                       + "an eine Adresse nach Wahl (z. B. ein ntfy-Thema), nur auf diesem Rechner."),
         CLICommand(["vorschlagen", "propose"], valueOptions: ["--mit", "--modell"],
                    usage: ["rb vorschlagen [--mit <KI>] [--modell <Modell>]"],
                    summary: "KI schlägt Ideen fürs Backlog vor."),
@@ -691,8 +709,9 @@ public enum CLICommands {
                            "rb antriebe setzen <Rolle> wie-alle -p <Projekt>",
                            "rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]",
                            "rb antriebe modelle [claude|codex|agy|copilot|claude-design]",
+                           "rb antriebe rechte bauen|planen|design standard|lesen|aenderungen|voll|wie-alle [-p <Projekt>]",
                            "rb antriebe setzen auto-merge|pruef-befehle an|aus"],
-                   summary: "KI und Modell je Rolle und die Regeln anzeigen oder ändern – für alle Projekte oder "
+                   summary: "KI, Modell und Rechte-Stufe je Rolle und die Regeln anzeigen oder ändern – für alle Projekte oder "
                        + "(nur mit -p) abweichend für eines."),
         CLICommand(["dienst"], valueOptions: ["--ki"],
                    usage: CLIArguments.dienstUsage,

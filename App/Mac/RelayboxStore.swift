@@ -452,6 +452,16 @@ final class RelayboxStore {
         return settingsOutcome(outcome, inSettings: project == nil)
     }
 
+    /// Like `rb antriebe rechte <Rolle> <Stufe>` for all projects (V-4).
+    func setRights(role: DriveRole, level: RightsLevel) {
+        guard let pool else { return }
+        Task {
+            let outcome = await inBackground { Result { try pool.setRights(level, role: role, project: nil) } }
+            reloadItems(of: [], organization: true)
+            _ = settingsOutcome(outcome, inSettings: true)
+        }
+    }
+
     /// Like `rb antriebe setzen doku <KI|bau-ki>` for all projects: nil = the builder documents.
     func setDocumentDrive(_ value: DriveKind?) {
         changeOrganization { $0.cli.document = value }

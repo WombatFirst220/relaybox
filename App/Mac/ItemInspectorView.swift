@@ -90,6 +90,13 @@ struct ItemInspectorView: View {
                                         .help(local ? (drives.problem(.bauen) ?? "Mit \(drive.label) bearbeiten (\(item.tag))")
                                                     : RelayboxStore.notLocalHelp)
                                 } menu: {
+                                    // the item's last session on this Mac can be continued (V-2, `rb weiter`)
+                                    if let last = SessionResume.last(of: item, machine: store.currentMachineName) {
+                                        Button("Letzte Sitzung fortsetzen (\(last.drive.label), \(SessionResume.ago(last.date, now: Date())))") {
+                                            store.runRB(project: proj, args: ["weiter", item.tag])
+                                        }
+                                        Divider()
+                                    }
                                     ForEach(store.offeredDrives) { k in
                                         Button(RelayboxStore.driveMenuTitle(k, builder: drives)) {
                                             store.startAI(project: proj, args: [k.cliSlug, item.tag], item: item)
@@ -147,6 +154,23 @@ struct ItemInspectorView: View {
                             .padding(6)
                             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
                             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+                    }
+
+                    // Handover of the last session (V-5, `rb uebergabe`)
+                    if let handover = item.handoverText {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("ÜBERGABE").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(handover).font(.callout).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+                            if let note = item.handover {
+                                let when = DisplayDate.dayAndTime(note.date)
+                                Text(note.byline.isEmpty ? when : "\(when) · \(note.byline)")
+                                    .font(.caption2).foregroundStyle(.tertiary)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
                     }
 
                     // Criteria
@@ -499,6 +523,7 @@ struct ItemInspectorView: View {
         case .dienst: ("server.rack", .secondary)
         case .documented: ("doc.text", .secondary)
         case .documentationFailed: ("doc.text", .orange)
+        case .handover: ("arrow.right.doc.on.clipboard", .secondary)
         }
         let when = DisplayDate.dayAndTime(n.date)
         return VStack(alignment: .leading, spacing: 2) {
