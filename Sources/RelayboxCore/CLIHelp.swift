@@ -87,6 +87,9 @@ public enum CLIHelp {
                                        Backlog im Projekt-Repo führen – für alle, die daran arbeiten
         rb projekt backlog <Projekt> privat
                                        Backlog wieder nur im eigenen Pool führen
+        rb kategorie                   Kategorien der Seitenleiste und ihre Projekte zeigen
+        rb kategorie neu <Name>        Kategorie anlegen (entfernen <Name>: wieder entfernen)
+        rb kategorie <Projekt> [Name]  Projekt in eine Kategorie legen (ohne Name: herausnehmen)
         rb pool [--details]            Pool-Ordner und Projekte-Ordner anzeigen (wo der Pool liegt)
         rb pool setzen <Pfad> [--projekte <Ordner>]
                                        Diesen Rechner mit einem Pool verbinden

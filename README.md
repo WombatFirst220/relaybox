@@ -111,6 +111,9 @@ rb projekt backlog <Projekt> gemeinsam
                                 Backlog im Projekt-Repo führen – für alle, die daran arbeiten
 rb projekt backlog <Projekt> privat
                                 Backlog wieder nur im eigenen Pool führen
+rb kategorie                    Kategorien der Seitenleiste und ihre Projekte zeigen
+rb kategorie neu <Name>         Kategorie anlegen (rb kategorie entfernen <Name>: wieder entfernen, Projekte bleiben)
+rb kategorie <Projekt> [Name]   Projekt in eine Kategorie legen (ohne Name: herausnehmen) – für alle Rechner
 rb pool                         Pool-Ordner und Projekte-Ordner anzeigen
 rb pool setzen <Pfad> [--projekte <Ordner>]
                                 Diesen Rechner mit einem Pool verbinden
