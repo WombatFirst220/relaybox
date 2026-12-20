@@ -45,7 +45,7 @@ targets:
         SWIFT_VERSION: "6.0"
         PRODUCT_NAME: Relaybox
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaybox.mac
-        MARKETING_VERSION: "1.1.1"
+        MARKETING_VERSION: "1.1.2"
         CURRENT_PROJECT_VERSION: "2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Relaybox
