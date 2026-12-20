@@ -131,11 +131,15 @@ public struct ItemNote: Codable, Equatable, Identifiable, Sendable {
     /// One line of an item's history for `rb show`: „16.12. 10:02 · Anna (buero-mac): <Text>“ (`byline`; without
     /// one only the date). The time is the local one of this machine.
     public var historyLine: String {
+        "\(headLine): \(displayText)"
+    }
+
+    /// When and who of the note: „16.12. 10:02 · Anna (buero-mac)“ (without a byline only the date).
+    public var headLine: String {
         let df = DateFormatter()
         df.locale = Locale(identifier: "de_DE")
         df.dateFormat = "dd.MM. HH:mm"
-        let head = byline.isEmpty ? df.string(from: date) : "\(df.string(from: date)) · \(byline)"
-        return "\(head): \(displayText)"
+        return byline.isEmpty ? df.string(from: date) : "\(df.string(from: date)) · \(byline)"
     }
 }
 
@@ -159,6 +163,9 @@ public enum NoteKind: Equatable, Sendable {
     case documented(by: String)
     /// `[doku:fehler:<KI>] <Satz>` – a documentation run didn't give one; the item's state doesn't change by it.
     case documentationFailed(by: String)
+    /// `[uebergabe] <Text>` – the state handed to the next session (done, open, next steps; `rb uebergabe`). The
+    /// newest one is the item's handover (`WorkItem.handover`); the review state doesn't change by it.
+    case handover
 }
 
 /// The markers of the documentation (`[doku:ok:…]`, `[doku:fehler:…]`) – written by `rb` and the dienst. A version
@@ -193,6 +200,7 @@ public extension ItemNote {
         if let t = tagged("[pruefung:ok:") { return (.reviewPassed(reviewer: t.value), t.rest) }
         if let t = tagged("[pruefung:zurueck:") { return (.reviewRejected(reviewer: t.value), t.rest) }
         if let t = tagged("[ungeprueft]") { return (.unreviewed, t.rest) }
+        if let t = tagged("[uebergabe]") { return (.handover, t.rest) }
         if let t = tagged("[doku:ok:") { return (.documented(by: t.value), t.rest) }
         if let t = tagged("[doku:fehler:") { return (.documentationFailed(by: t.value), t.rest) }
         if let t = tagged("[dienst:"), let parsed = DienstMarker.parse(t.value) {
@@ -215,6 +223,7 @@ public extension ItemNote {
     static let knownSuffixKeys: [String: @Sendable (String) -> String?] = [
         modelKey: { ModelName($0)?.value },
         startCommitKey: { ItemNote.isStartCommit($0) ? $0 : nil },
+        sessionKey: { SessionResume.isSessionID($0) ? $0 : nil },
     ]
 
     /// True for a commit as it may stand after `ab:` – 7 to 40 hex digits.
@@ -239,9 +248,11 @@ public extension ItemNote {
 
     /// The text of a session note: `[entwickelt-mit:<KI>] <text>` plus the suffix at the end, when there is one – the
     /// model and the state of the project when the session started (`ab:`; only a valid one, `isStartCommit`).
-    static func sessionNoteText(drive: DriveKind, text: String, model: ModelName?, startCommit: String? = nil) -> String {
+    static func sessionNoteText(drive: DriveKind, text: String, model: ModelName?, startCommit: String? = nil,
+                                sessionID: String? = nil) -> String {
         let start = startCommit.flatMap { isStartCommit($0) ? [(key: startCommitKey, value: $0)] : nil } ?? []
-        let suffix = suffix(modelPairs(model) + start)
+        let session = sessionID.flatMap { SessionResume.isSessionID($0) ? [(key: sessionKey, value: $0)] : nil } ?? []
+        let suffix = suffix(modelPairs(model) + start + session)
         return "[entwickelt-mit:\(drive.cliSlug)] \(text)" + (suffix.isEmpty ? "" : " \(suffix)")
     }
 
@@ -336,6 +347,7 @@ public extension ItemNote {
         case .documentationFailed(let drive):
             return rest.isEmpty ? "Doku nicht geschrieben (\(DriveKind.displayName(drive)))"
                 : "Doku nicht geschrieben (\(DriveKind.displayName(drive))): \(rest)"
+        case .handover: return rest.isEmpty ? "Übergabe" : "Übergabe: \(rest)"
         }
     }
 
@@ -509,10 +521,11 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
     /// The note a build session leaves (`[entwickelt-mit:<KI>] Sitzung gestartet`, with `(Modell: …)` when Relaybox
     /// handed the AI a model and `ab: <Commit>` for the state of the project when it started – `(Modell: opus · ab:
     /// 1a2b3c4d5e6f)`, without a model `(ab: …)`).
+    /// `sessionID`: the AI session's ID when Relaybox set it at the start (`Sitzung: …`, `SessionResume`).
     public static func sessionNote(drive: DriveKind, machine: String, model: ModelName? = nil,
-                                   startCommit: String? = nil) -> ItemNote {
+                                   startCommit: String? = nil, sessionID: String? = nil) -> ItemNote {
         ItemNote(machine: machine, text: ItemNote.sessionNoteText(drive: drive, text: sessionText, model: model,
-                                                                  startCommit: startCommit))
+                                                                  startCommit: startCommit, sessionID: sessionID))
     }
 
     /// The text after the marker of a build session note (`sessionNote`).
@@ -538,7 +551,7 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
             switch n.kind {
             case .sessionStarted:
                 sawNewerSession = true
-            case .plain, .dienst, .documented, .documentationFailed:
+            case .plain, .dienst, .documented, .documentationFailed, .handover:
                 continue
             case _ where sawNewerSession:
                 // a verdict older than the newest build session
@@ -561,11 +574,35 @@ public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
             switch n.kind {
             case .sessionStarted: return nil
             case .reviewPassed, .reviewRejected, .unreviewed: return n.id
-            case .plain, .dienst, .documented, .documentationFailed: continue
+            case .plain, .dienst, .documented, .documentationFailed, .handover: continue
             }
         }
         return nil
     }
+
+    /// The newest handover note (`[uebergabe] …`, `rb uebergabe`); nil without one.
+    public var handover: ItemNote? {
+        notes.last { $0.kind == .handover }
+    }
+
+    /// The text of the newest handover (without the marker); nil without one or when it is empty.
+    public var handoverText: String? {
+        guard let note = handover else { return nil }
+        let text = note.marker.rest
+        return text.isEmpty ? nil : text
+    }
+
+    /// The note `rb uebergabe <V-Nr> "<Text>"` leaves: `[uebergabe] <Text>` (blanks around it removed; at most
+    /// `maxHandoverLength` characters – the rest is cut off with „…“). Nil for an empty text.
+    public static func handoverNote(_ text: String, machine: String) -> ItemNote? {
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return nil }
+        if body.count > maxHandoverLength { body = String(body.prefix(maxHandoverLength - 1)) + "…" }
+        return ItemNote(machine: machine, text: "[uebergabe] \(body)")
+    }
+
+    /// The longest handover text kept.
+    public static let maxHandoverLength = 4000
 }
 
 // MARK: - Documentation and the state a session started from (RF-89)
@@ -921,16 +958,21 @@ public struct Organization: Codable, Equatable, Sendable {
     /// missing or unknown entry is `fragen`) – this person's own choice, never the team's. Read only; written by
     /// `TaskPool.setDocWhen`.
     public var docWhen: [String: DocSettings.When]
+    /// How much the AI of a role may do on its own (`rechte`, `rechteJeProjekt`) – read only; written by
+    /// `TaskPool.setRights`.
+    public var rights: RightsSettings
 
     public init(categories: [ProjectCategory] = [], cli: CLIDriveConfig = CLIDriveConfig(),
                 models: ModelSettings = ModelSettings(), drives: DriveSettings = DriveSettings(),
-                backlogs: [String: BacklogSetting] = [:], docWhen: [String: DocSettings.When] = [:]) {
+                backlogs: [String: BacklogSetting] = [:], docWhen: [String: DocSettings.When] = [:],
+                rights: RightsSettings = RightsSettings()) {
         self.categories = categories
         self.cli = cli
         self.models = models
         self.drives = drives
         self.backlogs = backlogs
         self.docWhen = docWhen
+        self.rights = rights
     }
 
     /// Only these two are written by `saveOrganization`/`updateOrganization`: the keys for models and AIs per project,
@@ -959,6 +1001,7 @@ public struct Organization: Codable, Equatable, Sendable {
         drives = DriveSettings(raw: loose("kiJeProjekt"))
         backlogs = Self.backlogs(raw: loose("backlogs"))
         docWhen = Self.docWhen(raw: loose(TaskPool.docWhenKey))
+        rights = RightsSettings(rawGlobal: loose(TaskPool.rightsKey), rawPerProject: loose(TaskPool.rightsPerProjectKey))
     }
 
     /// The usable entries of the raw `dokuWann` value: project → `immer`/`nie` (`fragen` and unknown words are left
@@ -1319,6 +1362,23 @@ public struct RelayboxConfig: Equatable, Sendable {
 
     public func save(to url: URL? = RelayboxConfig.configURL) throws {
         try Self.saveFile(pool: poolPath, projects: projectsDir, machine: machineName, to: url)
+    }
+
+    /// Writes `key="value"` into the file of this machine (nil removes the key); every other line stays. Refuses a value
+    /// with a quote or a line break (`ConfigError.invalidPath`) and a file that can't be found.
+    public static func setFileValue(_ key: String, _ value: String?, to url: URL? = configURL) throws {
+        guard let url else { throw ConfigError.unusableLocation }
+        if let value, value.contains("\"") || value.contains(where: \.isNewline) { throw ConfigError.invalidPath(value) }
+        var lines: [String] = []
+        if let raw = try? String(contentsOf: url, encoding: .utf8) {
+            lines = TextLines.split(raw)
+            while lines.last?.isEmpty == true { lines.removeLast() }
+        }
+        lines.removeAll { parseLine($0)?.0 == key }
+        if let value { lines.append("\(key)=\"\(value)\"") }
+        if lines.isEmpty { lines = ["# Relaybox local configuration (per machine)"] }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PoolFile.writeAtomically(Data((lines.joined(separator: "\n") + "\n").utf8), to: url)
     }
 
     /// `~` and `~/…` (under Windows also `~\…`) with the home folder in front (`PathRules.expandTilde`).

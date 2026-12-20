@@ -451,17 +451,11 @@ public enum AIRunner {
     /// before.
     public static func arguments(for drive: DriveKind, prompt: String?, mode: AIMode,
                                  model: ModelName? = nil) -> [String] {
-        let raw = prompt ?? ""
-        let trimmed = String(raw.drop(while: { $0.isWhitespace }))
-        let prompt = trimmed.hasPrefix("-") ? " " + trimmed : raw
+        let prompt = optionSafePrompt(prompt)
         let m = modelArguments(for: drive, model: model) ?? []
         switch mode {
         case .interactive:
-            guard !prompt.isEmpty else { return m }
-            switch drive {
-            case .claude, .codex: return m + [prompt]
-            case .agy, .copilot: return m + ["-i", prompt]
-            }
+            return interactiveArguments(for: drive, prompt: prompt, model: model)
         case .answer(let allowCommands, let writableSandbox):
             switch drive {
             case .claude: return m + (allowCommands ? ["-p", prompt, "--allowedTools", "Bash"] : ["-p", prompt])
@@ -491,6 +485,40 @@ public enum AIRunner {
 
     /// The variable the image of the Relaybox-Dienst sets (`packaging/dienst/Dockerfile`): this process runs in a container
     /// that is itself the boundary.
+    /// A prompt that starts with `-` (after blanks) gets a leading blank, so no AI CLI reads it as an option.
+    static func optionSafePrompt(_ prompt: String?) -> String {
+        let raw = prompt ?? ""
+        let trimmed = String(raw.drop(while: { $0.isWhitespace }))
+        return trimmed.hasPrefix("-") ? " " + trimmed : raw
+    }
+
+    /// The arguments of an interactive session: the model, `extra` (rights level, notices – fixed switches, never free
+    /// text), how the session starts (`SessionResume.Start`) and the first prompt.
+    /// - new: claude/codex `[prompt]`, agy/copilot `-i <prompt>`; claude with a preset ID adds `--session-id <ID>`.
+    /// - continue: claude `--resume <ID>`, codex `resume … <ID>` (subcommand first), agy `--conversation <ID>`;
+    ///   Copilot can't continue – it starts new.
+    public static func interactiveArguments(for drive: DriveKind, prompt: String?, model: ModelName? = nil,
+                                            session: SessionResume.Start = .fresh, extra: [String] = []) -> [String] {
+        let prompt = optionSafePrompt(prompt)
+        let m = modelArguments(for: drive, model: model) ?? []
+        let id = SessionResume.knownID(session).flatMap { SessionResume.isSessionID($0) ? $0 : nil }
+        let start = m + extra
+        if case .resume = session, let id {
+            switch drive {
+            case .claude: return start + ["--resume", id] + (prompt.isEmpty ? [] : [prompt])
+            case .codex: return ["resume"] + start + [id] + (prompt.isEmpty ? [] : [prompt])
+            case .agy: return start + ["--conversation", id] + (prompt.isEmpty ? [] : ["-i", prompt])
+            case .copilot: break
+            }
+        }
+        let preset: [String] = drive == .claude && session != .fresh ? (id.map { ["--session-id", $0] } ?? []) : []
+        guard !prompt.isEmpty else { return start + preset }
+        switch drive {
+        case .claude, .codex: return start + preset + [prompt]
+        case .agy, .copilot: return start + ["-i", prompt]
+        }
+    }
+
     public static let containerVariable = "RELAYBOX_IM_CONTAINER"
 
     /// The sandbox `codex` gets where it may write (the dienst's build and review): `workspace-write`, in the dienst's
@@ -572,13 +600,14 @@ public enum AIRunner {
     /// Under Windows a script link (`.cmd`/`.bat`) gets no prompt (`launchDecision`): the sentence goes to stderr and
     /// nothing starts (126).
     public static func launchInteractive(drive: DriveKind, cwd: String, initialPrompt: String? = nil,
-                                         model: ModelName? = nil, environment: [String: String] = [:],
+                                         model: ModelName? = nil, session: SessionResume.Start = .fresh,
+                                         extra: [String] = [], environment: [String: String] = [:],
                                          searchPaths dirs: [String]? = nil) -> Int32 {
         guard let tool = findTool(drive.binaryName, searchPaths: dirs) else {
             Console.writeError("Fehler: `\(drive.binaryName)` nicht im PATH gefunden.\n")
             return 127
         }
-        let args = arguments(for: drive, prompt: initialPrompt, interactive: true, model: model)
+        let args = interactiveArguments(for: drive, prompt: initialPrompt, model: model, session: session, extra: extra)
         switch launchDecisionHere(tool: tool, arguments: args, hasFreeText: !(initialPrompt ?? "").isEmpty) {
         case .refuse(let message):
             Console.writeError("Fehler: \(message)\n")

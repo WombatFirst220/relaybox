@@ -51,6 +51,11 @@ struct RBMain {
             print("relaybox \(version)")
             return 0
         }
+        // called by the hooks of a running AI session: quiet, fast, never the pool (`PhoneNotice`)
+        if rest.first?.lowercased() == "melden" {
+            if rest.count == 2, let event = PhoneNotice.Event(rawValue: rest[1].lowercased()) { PhoneNotice.handle(event) }
+            return 0
+        }
         if let first = rest.first, ["hilfe", "help", "-h", "--help"].contains(first.lowercased()) {
             printHelp()
             return 0
@@ -81,6 +86,9 @@ struct RBMain {
         }
         if ["update", "aktualisieren"].contains(rest.first?.lowercased() ?? "") {
             return updateCommand()
+        }
+        if ["meldungen", "notices"].contains(rest.first?.lowercased() ?? "") {
+            return WorkflowCommands.noticesCommand(args: Array(rest.dropFirst()))
         }
         if ["rechner", "machine"].contains(rest.first?.lowercased() ?? "") {
             return machineCommand(args: Array(rest.dropFirst()))
@@ -199,6 +207,12 @@ struct RBMain {
             guard let ref = CLIArguments.positionals(sub).first else { return usageError(cmd) }
             return WorkflowCommands.showItem(ctx: ctx, project: active, ref: ref)
 
+        case "uebergabe", "übergabe", "handover":
+            let pos = CLIArguments.positionals(sub)
+            guard let ref = pos.first else { return usageError(cmd) }
+            let text = pos.dropFirst().joined(separator: " ")
+            return WorkflowCommands.handoverCommand(ctx: ctx, project: active, ref: ref, text: text.isEmpty ? nil : text)
+
         case "kriterium", "kriterien":
             let pos = CLIArguments.positionals(sub)
             guard let ref = pos.first else { return usageError(cmd) }
@@ -217,6 +231,15 @@ struct RBMain {
             return WorkflowCommands.launchAI(ctx: ctx, project: proj, explicitDrive: drive,
                                              itemRef: firstPositional(in: sub, valueFlags: ["--modell"]), model: model,
                                              askIfOthersWork: !CLIArguments.has("--trotzdem", in: sub))
+
+        case "weiter", "fortsetzen", "resume":
+            guard let model = checked(CLIArguments.modelFlag("--modell", in: sub)) else { return 2 }
+            guard let proj = requireProject(ctx: ctx, current: active) else { return 1 }
+            guard let ref = firstPositional(in: sub, valueFlags: ["--modell"]) else { return usageError(cmd) }
+            return WorkflowCommands.resumeAI(ctx: ctx, project: proj, ref: ref, model: model)
+
+        case "verbrauch", "usage", "kontingent":
+            return WorkflowCommands.usageCommand(ctx: ctx)
 
         case "vorschlagen", "propose":
             guard let mit = checked(CLIArguments.driveFlag("--mit", in: sub)),

@@ -21,10 +21,21 @@ public enum BuildPrompt {
         if let reason = feedbackReason(reviewFeedback) {
             lines.append("\nDie Prüfung hat das Ergebnis zurückgegeben: \(reason). Behebe das.")
         }
-        lines.append("\nArbeitsweise:\n- Committe deine fertige Umsetzung lokal (z. B. `\(item.tag): \(item.title)`), ohne zu pushen und ohne nach PR/Merge zu fragen – Prüfung und Übernahme steuert Relaybox danach.")
+        if let handover = item.handoverText {
+            lines.append("\nÜbergabe aus der letzten Sitzung:\n\(handover)")
+        }
+        var rules = "\nArbeitsweise:\n- Committe deine fertige Umsetzung lokal (z. B. `\(item.tag): \(item.title)`), ohne zu pushen und ohne nach PR/Merge zu fragen – Prüfung und Übernahme steuert Relaybox danach."
+        if !unattended { rules += "\n" + handoverRule(tag: item.tag) }
+        lines.append(rules)
         lines.append("\n\(backlogHint)")
         if unattended { lines.append("\n\(unattendedRules)") }
         return lines.joined(separator: "\n")
+    }
+
+    /// The line that asks a session in the terminal to leave a handover for the next one (`rb uebergabe`).
+    public static func handoverRule(tag: String) -> String {
+        "- Bevor du aufhörst (oder wenn ich die Sitzung beenden will): halte den Stand für die nächste Sitzung fest – "
+            + "`rb uebergabe \(tag) \"<Stand · offen · nächste Schritte>\"` (kurz, ohne Geheimnisse)."
     }
 
     /// A free task of `rb start` (no item): the text as typed, then where the backlog stands.

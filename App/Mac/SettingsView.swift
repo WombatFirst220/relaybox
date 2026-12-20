@@ -105,6 +105,20 @@ struct SettingsView: View {
                     }
                     modelField(.doku)
 
+                    // how much the AI of a role may do on its own in the terminal (V-4)
+                    ForEach(RightsLevel.roles, id: \.self) { role in
+                        Picker("Rechte beim \(role == .bauen ? "Bauen" : role == .planen ? "Planen" : "Design")", selection: Binding(
+                            get: { store.organization.rights.resolve(role: role, project: nil).level },
+                            set: { store.setRights(role: role, level: $0) }
+                        )) {
+                            ForEach(RightsLevel.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                    }
+                    Text("Relaybox gibt die Stufe der KI beim Start mit (Claude Code, Codex, Antigravity). „Volle Rechte“ führt alles ohne Rückfrage aus. Im Terminal: rb antriebe rechte <Rolle> <Stufe>.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
                     Toggle("Nach bestandener Prüfung automatisch als Fertig markieren", isOn: Binding(
                         get: { store.organization.cli.autoMergeAfterGreenReview },
                         set: { store.setAutoMerge($0) }

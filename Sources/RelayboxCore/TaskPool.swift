@@ -704,6 +704,8 @@ public final class TaskPool: Sendable {
     static let modelsPerProjectKey = "modelleJeProjekt"
     static let drivesPerProjectKey = "kiJeProjekt"
     static let docWhenKey = "dokuWann"
+    static let rightsKey = "rechte"
+    static let rightsPerProjectKey = "rechteJeProjekt"
 
     /// Sets (or with nil removes) the value at `path` inside nested objects; levels that become empty are removed, a
     /// level that isn't an object is replaced only when a value is set.
@@ -785,9 +787,10 @@ public final class TaskPool: Sendable {
     public func resetProjectSettings(project: String) throws {
         let raw = try readOrganizationRaw()
         guard (raw[Self.modelsPerProjectKey] as? [String: Any])?[project] != nil
-            || (raw[Self.drivesPerProjectKey] as? [String: Any])?[project] != nil else { return }
+            || (raw[Self.drivesPerProjectKey] as? [String: Any])?[project] != nil
+            || (raw[Self.rightsPerProjectKey] as? [String: Any])?[project] != nil else { return }
         try updateOrganizationRaw { raw in
-            for key in [Self.modelsPerProjectKey, Self.drivesPerProjectKey] {
+            for key in [Self.modelsPerProjectKey, Self.drivesPerProjectKey, Self.rightsPerProjectKey] {
                 Self.setNested(&raw, [key, project], nil)
             }
         }
@@ -813,6 +816,20 @@ public final class TaskPool: Sendable {
         }
         let path = project.map { [Self.modelsPerProjectKey, $0, role.rawValue, drive] }
             ?? [Self.modelsKey, role.rawValue, drive]
+        try updateOrganizationRaw { raw in
+            Self.setNested(&raw, path, value)
+        }
+    }
+
+    /// Enters the rights level of `role` (`RightsLevel`, only `bauen`, `planen`, `design`), for all projects (`rechte`)
+    /// or for `project` (`rechteJeProjekt`). nil removes the entry (inherit); for all projects `standard` removes it as
+    /// well (it is the default). A role without a level → `PoolError.invalidDrive`, nothing written. Only this one entry
+    /// is written.
+    public func setRights(_ level: RightsLevel?, role: DriveRole, project: String?) throws {
+        if let project { try Self.checkName(project) }
+        if let problem = RightsLevel.roleProblem(role) { throw PoolError.invalidDrive(problem) }
+        let value: String? = (project == nil && level == .standard) ? nil : level?.rawValue
+        let path = project.map { [Self.rightsPerProjectKey, $0, role.rawValue] } ?? [Self.rightsKey, role.rawValue]
         try updateOrganizationRaw { raw in
             Self.setNested(&raw, path, value)
         }

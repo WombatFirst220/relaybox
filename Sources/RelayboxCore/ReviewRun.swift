@@ -14,13 +14,20 @@ public enum ReviewRun {
         Du bist der unabhängige Code-Prüfer (anderer Hersteller als \(devLabels)).
         Prüfe die aktuellen Änderungen (Diff / letzten Commit) in diesem Projekt gründlich.
         Führe die vorhandenen Tests aus, falls du hier Befehle ausführen darfst. Darfst du das nicht oder liefen sie nicht, schreibe in deine Zusammenfassung ausdrücklich „Tests nicht ausgeführt“ – behaupte nie, Tests seien grün, die du nicht laufen gesehen hast.
-        \(item.map { "Vorhaben: \($0.tag) – \($0.title)\nBeschreibung: \($0.details)" } ?? "")
+        \(item.map { "Vorhaben: \($0.tag) – \($0.title)\nBeschreibung: \($0.details)" + handoverBlock($0) } ?? "")
 
         Antworte am Ende mit genau diesen zwei Zeilen:
         ORDNER: <absoluter Pfad des Ordners, in dem du gearbeitet hast>
         ERGEBNIS: OK <kurze Zusammenfassung>
         (oder statt der zweiten Zeile: ERGEBNIS: ZURUECK <konkreter Grund>)
         """
+    }
+
+    /// The handover of the build session for the reviewer (what it says was done and is still open) – it isn't proof:
+    /// the reviewer checks the code. Empty without one.
+    static func handoverBlock(_ item: WorkItem) -> String {
+        guard let text = item.handoverText else { return "" }
+        return "\nÜbergabe der Bau-Sitzung (Angaben der Bau-KI, prüfe sie am Code):\n\(text)"
     }
 
     // MARK: Choosing the reviewer

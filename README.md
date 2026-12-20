@@ -78,6 +78,7 @@ rb ideen [--alle]               Offene Vorhaben des Projekts (--alle: alle Proje
 rb neu "Titel" [-d "Text"]      Neue Idee anlegen (Bug: rb bug "Titel")
 rb show <V-Nr>                  Beschreibung, Kriterien, Anhänge & Prüfergebnis anzeigen
 rb kriterium <V-Nr> […]         Abnahmekriterien zeigen, anlegen (neu), abhaken (ab), entfernen
+rb uebergabe <V-Nr> ["Text"]    Übergabe-Notiz zeigen oder festhalten (Stand · offen · nächste Schritte)
 rb fertig <V-Nr> […]            Vorhaben als Fertig markieren (auch mehrere: rb fertig V-3 V-4)
 rb zuordnen <V-Nr> <Projekt>    Idee aus dem Eingang einem Projekt geben
 
@@ -85,6 +86,10 @@ rb start [V-Nr|"Auftrag"]       KI auswählen und im Projektordner starten
 rb claude|codex|agy|copilot [V-Nr|"Auftrag"]
                                 Diese KI direkt starten (danach zurück in rb); baut gerade jemand
                                 anderes am Vorhaben, fragt rb vorher (--trotzdem: ohne Frage)
+rb weiter <V-Nr>                Letzte KI-Sitzung des Vorhabens auf diesem Rechner fortsetzen
+rb verbrauch                    Was von den KI-Abos noch übrig ist (so, wie es die KIs hier melden)
+rb meldungen [an <Adresse>|aus|test]
+                                Meldung aufs Handy, wenn eine KI länger gearbeitet hat und wartet
 rb vorschlagen                  KI schlägt Ideen fürs Backlog vor
 rb ausarbeiten <V-Nr>           Idee ausarbeiten, ggf. in Feature + Vorhaben teilen
 rb pruefen [V-Nr] [--auto]      Zweit-KI eines anderen Herstellers prüft die Änderungen
@@ -122,7 +127,7 @@ rb pool umziehen <Zielpfad>     Pool in einen neuen Sync-Ordner umziehen
 rb pool importieren <Pfad>      Älteren roam/Signalbox-Pool einmalig übernehmen (der alte bleibt unverändert)
 rb pool laden                   Dateien laden lassen, die nur online liegen (je Datei ein eigener Lesevorgang)
 rb rechner [Name]               Namen dieses Rechners zeigen oder ändern (gesicherte Stände ziehen mit um)
-rb antriebe [-p <Projekt>]      KI und Modell je Rolle & Regeln anzeigen (-p: was in einem Projekt gilt)
+rb antriebe [-p <Projekt>]      KI, Modell und Rechte je Rolle & Regeln anzeigen (-p: was in einem Projekt gilt)
 rb antriebe setzen <Rolle> <KI> [-p <Projekt>]
                                 KI je Rolle (-p: nur für ein Projekt; wie-alle: dort wieder wie alle)
                                 Rolle: bauen|planen|pruefen · KI: claude|codex|agy|copilot
@@ -130,6 +135,8 @@ rb antriebe setzen <Rolle> <KI> [-p <Projekt>]
 rb antriebe modell <Rolle> <Modell|standard|wie-alle> [--ki <KI>] [-p <Projekt>]
                                 Modell je Rolle (standard: das Modell, das in der KI eingestellt ist)
 rb antriebe modelle [<KI>]      Vorschläge für Modellnamen je KI (agy: auch die Liste von agy selbst)
+rb antriebe rechte <Rolle> <standard|lesen|aenderungen|voll|wie-alle> [-p <Projekt>]
+                                Wie viel die KI einer Rolle (bauen, planen, design) ohne Rückfrage darf
 rb antriebe setzen auto-merge|pruef-befehle an|aus
                                 Nach bestandener Prüfung gleich als Fertig markieren ·
                                 Prüf-KI darf Befehle (z. B. Tests) ausführen
@@ -218,6 +225,48 @@ Modelle für dieses Projekt …**. Welche KI und welches Modell gearbeitet haben
 `copilot --model`) sind für `claude` 2.1.349, `codex` 0.179.0 und `agy` 1.5.32 im echten Lauf belegt: Einmal-Antwort und
 interaktiver Start nehmen das Modell an, ein unbekannter Modellname endet mit einem Fehler. Für Copilot stammen sie nur
 aus der Hersteller-Doku.
+
+### Rechte je Rolle
+
+Wie das Modell lässt sich je Rolle einstellen, wie viel die KI in einer Sitzung im Terminal ohne Rückfrage darf – für
+alle Projekte oder mit `-p` für eines (Mac-App: **Einstellungen › KI & Terminal**). Prüfen und Dokumentieren laufen
+mit festen Rechten.
+
+| Stufe | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| `standard` | nichts – wie in der KI eingestellt | nichts | nichts |
+| `lesen` | `--permission-mode plan` | `-s read-only` | `--mode plan` |
+| `aenderungen` | `--permission-mode acceptEdits` | `-s workspace-write` | `--mode accept-edits` |
+| `voll` | `--permission-mode bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` |
+
+GitHub Copilot läuft immer wie eingestellt. `voll` führt alles ohne Rückfrage aus – nur für Projekte, denen du das
+zutraust; `rb` sagt es vor jedem Start in Gelb.
+
+### Sitzungen fortsetzen und Übergabe
+
+Startet `rb` eine KI an einem Vorhaben, merkt es sich die Sitzung am Vorhaben (`… Sitzung gestartet (Sitzung: <ID>)`):
+Claude Code bekommt die ID beim Start (`--session-id`), bei Codex und Antigravity liest `rb` sie danach aus deren
+eigenen Dateien. Beim nächsten `rb start V-3` mit derselben KI fragt `rb`, ob es die letzte Sitzung fortsetzen soll
+(`claude --resume`, `codex resume`, `agy --conversation`); `rb weiter V-3` tut es direkt, in der Mac-App „Letzte
+Sitzung fortsetzen“ im Menü neben „Mit KI bearbeiten“. Das geht nur auf dem Rechner, auf dem die Sitzung lief.
+
+Damit eine neue Sitzung, eine andere KI oder die Prüfung den Stand kennt, hält die Bau-KI am Ende eine kurze Übergabe
+fest – der Bau-Auftrag bittet darum: `rb uebergabe V-3 "CSV fertig · PDF offen · nächster Schritt: Tests"`. Die
+neueste Übergabe steht in `rb show`, im Inspektor der App, im nächsten Bau-Auftrag und im Auftrag der Prüf-KI (als
+Angabe der Bau-KI, die sie am Code prüft).
+
+### Verbrauch der Abos und Meldungen aufs Handy
+
+`rb verbrauch` zeigt, was von den Abos noch übrig ist – so, wie es die KIs auf diesem Rechner selbst melden: Antigravity
+über `agy usage`, Codex aus seinen Sitzungsdateien (der Stand am Ende der letzten Codex-Sitzung). Claude Code nennt
+seinen Verbrauch nur in der Sitzung (`/usage`). Die Auswahl der KI in `rb start` zeigt den Codex-Stand daneben.
+
+`rb meldungen an <Adresse>` schaltet Meldungen aufs Handy ein, wenn eine KI-Sitzung mindestens eine Minute gearbeitet
+hat und auf dich wartet (oder eine Freigabe braucht). Die Adresse gilt nur auf diesem Rechner und bekommt einen kurzen
+Text per HTTP POST im Stil von [ntfy](https://ntfy.sh) – z. B. ein eigenes ntfy-Thema mit schwer zu erratendem Namen
+oder ein eigener ntfy-Server. Gesendet werden nur KI, Projekt und Vorhaben, nichts aus der Sitzung. Es geht mit Claude
+Code (Hooks nur für diese Sitzung über `--settings`) und Codex (`notify`), noch nicht unter Windows.
+`rb meldungen test` schickt eine Probe, `rb meldungen aus` schaltet sie ab.
 
 ### Prüf-KI: Tests ausführen
 
